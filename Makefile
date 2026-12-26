@@ -8,6 +8,7 @@ $(BIN): *.swift Info.plist AppIcon.icns Makefile
 	swiftc -swift-version 6 -target arm64-apple-macos15.0 -module-cache-path build/modules -O *.swift -o $@
 	xattr -d com.apple.FinderInfo $(APP) 2>/dev/null || true
 	codesign --force --sign - $(APP)
+	[ -n "$$CI" ] || swift scripts/open-canvas-files.swift $(APP)
 
 BENCH_APP = build/bench/MindMap.app
 BENCH_BIN = $(BENCH_APP)/Contents/MacOS/MindMap
