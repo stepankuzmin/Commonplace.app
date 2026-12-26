@@ -1,3 +1,5 @@
+<img src="AppIcon.svg" width="128" alt="MindMap app icon">
+
 # MindMap
 
 MindMap is a Mac app for exploring a topic with AI on a canvas instead of in a

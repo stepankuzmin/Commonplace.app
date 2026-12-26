@@ -19,6 +19,8 @@
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>MindMap</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.github.stepankuzmin.MindMap</string>
 	<key>CFBundleName</key>
