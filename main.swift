@@ -372,11 +372,25 @@ final class Board: NSView {
                         width:frame.width/scale,height:frame.height/scale)
         moved()
     }
-    func encode() throws -> Data {
-        var document = root
-        document["nodes"] = cards.map { $0.data }
-        document["edges"] = edges
-        return try JSONSerialization.data(withJSONObject: document,options:[.prettyPrinted,.withoutEscapingSlashes])
+    // Canvas records contain JSON values only. Edits replace values in copy-on-write dictionaries.
+    struct Snapshot: @unchecked Sendable {
+        private let document: Record
+
+        @MainActor init(_ board: Board) {
+            var copy = board.root
+            copy["nodes"] = board.cards.map { $0.data }
+            copy["edges"] = board.edges
+            document = copy
+        }
+
+        func write(to file: URL, replacing original: Data?) throws -> Data {
+            let bytes = try JSONSerialization.data(withJSONObject: document,options:[.prettyPrinted,.withoutEscapingSlashes])
+            if let original, try Data(contentsOf:file) != original {
+                throw NSError(domain:"MindMap",code:1,userInfo:[NSLocalizedDescriptionKey:"The canvas changed on disk. Use Save As to keep your edits in a separate file."])
+            }
+            try bytes.write(to:file,options:.atomic)
+            return bytes
+        }
     }
     func choose(_ card: Card) {
         if let source = pending {
@@ -840,7 +854,30 @@ mapWindow.contentView!.addSubview(status)
     var url: URL?
     var original: Data?
     var dirty = false
-    var timer: Timer?
+    private var timer: Timer?
+    private var saving: Save?
+    private var editedDuringSave = false
+
+    // Only explicit saves, switching files and closing need to wait for an in-flight write.
+    private final class Save: @unchecked Sendable {
+        private let group = DispatchGroup()
+        private var result: Result<Data,Error>?
+
+        init(_ snapshot: Board.Snapshot, file: URL, original: Data) {
+            DispatchQueue.global(qos:.utility).async(group:group) {
+                self.result = Result { try snapshot.write(to:file,replacing:original) }
+            }
+        }
+
+        func notify(_ done: @escaping @MainActor @Sendable () -> Void) {
+            group.notify(queue:.main) { MainActor.assumeIsolated { done() } }
+        }
+
+        func finish() throws -> Data {
+            group.wait()
+            return try result!.get()
+        }
+    }
     let defaults = UserDefaults.standard
     let draft = URL.applicationSupportDirectory.appending(path:"MindMap/Untitled.canvas")
     let canvasType = UTType(filenameExtension:"canvas") ?? .data
@@ -855,23 +892,48 @@ mapWindow.contentView!.addSubview(status)
         mapWindow.isDocumentEdited = false
     }
     func changed() {
+        if saving != nil { editedDuringSave = true }
         dirty = true
         mapWindow.isDocumentEdited = true
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval:0.4,repeats:false) { [weak self] _ in
-            MainActor.assumeIsolated { _ = self?.flush() }
+            MainActor.assumeIsolated { self?.autosave() }
         }
     }
-    func write(_ file: URL) throws {
-        if file == url, try Data(contentsOf:file) != original {
-            throw NSError(domain:"MindMap",code:1,userInfo:[NSLocalizedDescriptionKey:"The canvas changed on disk. Use Save As to keep your edits in a separate file."])
+
+    private func autosave() {
+        guard dirty, saving == nil else { return }
+        guard let url, let original else { _ = flush(); return }
+        let save = Save(Board.Snapshot(board),file:url,original:original)
+        saving = save
+        editedDuringSave = false
+        save.notify { [weak self] in
+            guard let self, self.saving === save else { return }
+            do {
+                try self.finishSave()
+                if self.dirty && self.timer?.isValid != true { self.autosave() }
+            } catch { self.report(error) }
         }
-        let bytes = try board.encode()
-        try bytes.write(to:file,options:.atomic)
+    }
+
+    private func finishSave() throws {
+        guard let saving else { return }
+        self.saving = nil
+        original = try saving.finish()
+        if !editedDuringSave {
+            dirty = false
+            status.isHidden = true
+            mapWindow.isDocumentEdited = false
+        }
+    }
+
+    func write(_ file: URL) throws {
+        let bytes = try Board.Snapshot(board).write(to:file,replacing:file == url ? original : nil)
         remember(file,bytes)
     }
     func flush() -> Bool {
         timer?.invalidate()
+        do { try finishSave() } catch { report(error); return false }
         guard dirty else { return true }
         do {
             if let url { try write(url) }
@@ -910,12 +972,14 @@ mapWindow.contentView!.addSubview(status)
         panel.nameFieldStringValue = url?.lastPathComponent ?? "Untitled.canvas"
         let initial = url
         timer?.invalidate()
+        do { try finishSave() } catch { report(error) }
         panel.begin { [weak self] result in
             guard let self, self.url == initial else { return }
             guard result == .OK, let file = panel.url else {
                 if self.dirty && initial != nil { _ = self.flush() }
                 return
             }
+            do { try self.finishSave() } catch { self.report(error) }
             do { try self.write(file) } catch { self.report(error) }
         }
     }
