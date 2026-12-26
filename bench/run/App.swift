@@ -97,7 +97,8 @@ struct Failure: LocalizedError {
     // Keys go to MindMap only, so they can never end up in another app.
 
     /// Where "Fit Canvas" puts the middle of the canvas, which is where every test canvas has a card to drag.
-    var canvasCenter: CGPoint { CGPoint(x: frame.midX, y: frame.maxY - 327) }
+    /// Board.fit() leaves 46 points for the toolbar, and the title bar takes 32.
+    var canvasCenter: CGPoint { CGPoint(x: frame.midX, y: frame.maxY - (frame.height - 46 - 32) / 2) }
 
     @discardableResult func scroll(_ dx: Int32, _ dy: Int32, command: Bool = false) -> Double {
         let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)!

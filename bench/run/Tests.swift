@@ -84,7 +84,7 @@ struct Result {
             app.mouse(.leftMouseDragged, at: point, movedBy: Int64(dx), Int64(dy))
         }
         guard try positions(canvas) != positions(before) else {
-            throw Failure("The drag did not move a card. Check App.canvasCenter against Board.fit().")
+            throw Failure("The drag did not move a card. Check App.canvasCenter against Board.fit(). The window is at \(app.frame), the display is \(NSScreen.main!.frame.size).")
         }
         return results
     }
