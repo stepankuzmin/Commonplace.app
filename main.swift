@@ -2,7 +2,6 @@ import AppKit
 import UniformTypeIdentifiers
 
 typealias Record = [String: Any]
-let blue = adaptive(NSColor(srgbRed:0.24,green:0.33,blue:0.73,alpha:1),NSColor(srgbRed:0.55,green:0.67,blue:1,alpha:1))
 let fields = ["text":"text", "file":"file", "link":"url", "group":"label"]
 
 import Security
@@ -107,102 +106,6 @@ if let first = arguments.first, ["ask", "--help"].contains(first) {
     dispatchMain()
 }
 
-let canvasColor = adaptive(NSColor(srgbRed:0.965,green:0.958,blue:0.936,alpha:1),NSColor(white:0.10,alpha:1))
-let ink = adaptive(NSColor(white:0.15,alpha:1),NSColor(white:0.93,alpha:1))
-let stone = adaptive(NSColor(srgbRed:0.49,green:0.47,blue:0.43,alpha:1),NSColor(white:0.73,alpha:1))
-let paper = adaptive(NSColor(srgbRed:0.995,green:0.991,blue:0.982,alpha:1),NSColor(white:0.15,alpha:1))
-let rule = adaptive(NSColor(srgbRed:0.88,green:0.86,blue:0.82,alpha:1),NSColor(white:0.27,alpha:1))
-
-@MainActor enum Markdown {
-    static func render(_ source:String, factor:CGFloat = 1) -> NSAttributedString {
-        guard let parsed = try? AttributedString(markdown:source) else {
-            return NSAttributedString(string:source)
-        }
-        let output = NSMutableAttributedString()
-        var last: Int?
-        var tables = [Int:NSTextTable]()
-        var previous: [NSAttributedString.Key:Any] = [:]
-        for run in parsed.runs {
-            guard let parts = run.presentationIntent?.components, let block = parts.first else { continue }
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 5
-            paragraph.paragraphSpacing = 13
-            var font = NSFont(name:"Charter",size:16) ?? .systemFont(ofSize:16)
-            var color = ink
-            var prefix = ""
-            var ordered = false
-            var code = false
-            var table: NSTextTable?
-            var row = 0
-            for part in parts.reversed() {
-                switch part.kind {
-                case .header(let level):
-                    font = .systemFont(ofSize:level == 1 ? 23 : level == 2 ? 19 : 16,weight:.semibold)
-                    paragraph.paragraphSpacingBefore = 9
-                    paragraph.lineSpacing = 2
-                case .orderedList: ordered = true
-                case .unorderedList: ordered = false
-                case .listItem(let n):
-                    prefix = ordered ? "\(n).  " : "•   "
-                    paragraph.firstLineHeadIndent = paragraph.headIndent
-                    paragraph.headIndent += 21
-                    paragraph.paragraphSpacing = 7
-                case .blockQuote:
-                    paragraph.headIndent = 14
-                    paragraph.firstLineHeadIndent = 14
-                    color = stone
-                case .codeBlock: code = true
-                case .table(let columns):
-                    let grid = tables[part.identity] ?? NSTextTable()
-                    grid.numberOfColumns = columns.count
-                    grid.layoutAlgorithm = .fixedLayoutAlgorithm
-                    grid.collapsesBorders = true
-                    tables[part.identity] = grid
-                    table = grid
-                case .tableRow(let index): row = index
-                case .tableCell(let column):
-                    guard let table else { break }
-                    let cell = NSTextTableBlock(table:table,startingRow:row,rowSpan:1,startingColumn:column,columnSpan:1)
-                    cell.setWidth(6,type:.absoluteValueType,for:.padding)
-                    cell.setWidth(1,type:.absoluteValueType,for:.border,edge:.maxY)
-                    cell.setBorderColor(rule)
-                    cell.setContentWidth(100/CGFloat(table.numberOfColumns),type:.percentageValueType)
-                    paragraph.textBlocks = [cell]
-                    paragraph.lineSpacing = 2
-                    paragraph.paragraphSpacing = 0
-                    font = .systemFont(ofSize:13,weight:row == 0 ? .semibold : .regular)
-                    if row == 0 { color = stone }
-                default: break
-                }
-            }
-            if last != nil && last != block.identity {
-                output.append(NSAttributedString(string:"\n",attributes:previous))
-            }
-            let intent = run.inlinePresentationIntent ?? []
-            code = code || intent.contains(.code)
-            if code { font = .monospacedSystemFont(ofSize:13,weight:.regular) }
-            if intent.contains(.stronglyEmphasized) { font = NSFontManager.shared.convert(font,toHaveTrait:.boldFontMask) }
-            if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font,toHaveTrait:.italicFontMask) }
-            font = NSFontManager.shared.convert(font,toSize:font.pointSize * readingSize * factor)
-            var attributes: [NSAttributedString.Key:Any] = [.font:font,.foregroundColor:color,.paragraphStyle:paragraph]
-            if code { attributes[.backgroundColor] = rule.withAlphaComponent(0.38) }
-            if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = 1 }
-            if let url = run.link, ["http","https"].contains(url.scheme?.lowercased() ?? "") {
-                attributes[.link] = url
-            }
-            var text = String(parsed.characters[run.range])
-            if intent.contains(.softBreak) { text = " " }
-            if last != block.identity { text = prefix + text }
-            output.append(NSAttributedString(string:text,attributes:attributes))
-            previous = [.paragraphStyle:paragraph,.font:font]
-            last = block.identity
-        }
-        if (previous[.paragraphStyle] as? NSParagraphStyle)?.textBlocks.isEmpty == false {
-            output.append(NSAttributedString(string:"\n",attributes:previous))
-        }
-        return output
-    }
-}
 
 @MainActor func icon(_ button:NSButton,_ name:String,_ tip:String) {
     button.isBordered = false
@@ -213,279 +116,14 @@ let rule = adaptive(NSColor(srgbRed:0.88,green:0.86,blue:0.82,alpha:1),NSColor(w
     button.imagePosition = .imageOnly
 }
 
-final class Reader: NSTextView {
-    override func keyDown(with event:NSEvent) {
-        if !isEditable && composer.shortcut(event) { return }
-        guard let card = owner, card.superview != nil, !hasMarkedText() else {
-            super.keyDown(with:event)
-            return
-        }
-        if event.keyCode == 53 {
-            if !composer.isHidden { composer.cancel(); return }
-            if card.editing && card.field == "text" { card.toggle() }
-            card.board.navigate(card)
-        } else if !isEditable && event.keyCode == 48 {
-            card.board.cycle(event.modifierFlags.contains(.shift) ? -1 : 1)
-        } else if !isEditable && selectedRange().length == 0 &&
-                  event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty &&
-                  [123,124,125,126,36].contains(event.keyCode) {
-            card.board.keyDown(with:event)
-        } else { super.keyDown(with:event) }
-    }
-    weak var owner: Card?
-    override func mouseDown(with event:NSEvent) {
-        if let card = owner { card.board.focus(card,revealCard:false) }
-        super.mouseDown(with:event)
-        guard !isEditable, selectedRange().length > 0 else { return }
-        owner?.offerQuestion()
-    }
-}
-
-final class Card: NSView, NSTextViewDelegate {
-    var data: Record
-    let field: String
-    let editor = Reader(frame:.zero)
-    let port = NSButton()
-    let edit = NSButton()
-    let askButton = NSButton()
-    let expand = NSButton()
-    let title = NSTextField(labelWithString:"")
-    let scroll = CardScroll()
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateSurface()
-    }
-    private func updateSurface() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (group ? blue.withAlphaComponent(0.06) : paper).cgColor
-            if layer?.borderWidth == 1 { layer?.borderColor = rule.cgColor }
-        }
-        needsDisplay = true
-    }
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil { updateSurface() }
-    }
-    var lastViewed = Date()
-    var draft = ""
-    var generation: Task<Void,Never>?
-    var board: Board { superview as! Board }
-    var id: String { data["id"] as! String }
-    var group: Bool { field == "label" }
-    var raw: String { data[field] as? String ?? "" }
-    var quote = ""
-    var editing = false
-    var compactSize: CGSize?
-
-    init(_ node:Record) {
-        data = node
-        field = fields[node["type"] as! String]!
-        let height = node["height"] as! Int
-        super.init(frame:NSRect(x:Double(node["x"] as! Int),y:-Double(node["y"] as! Int)-Double(height),
-                                width:Double(node["width"] as! Int),height:Double(height)))
-        wantsLayer = true
-        layer?.backgroundColor = (group ? blue.withAlphaComponent(0.06) : paper).cgColor
-        layer?.cornerRadius = 11
-        layer?.borderColor = rule.cgColor
-        layer?.borderWidth = 1
-        layer?.shadowColor = NSColor.brown.cgColor
-        layer?.shadowOpacity = 0.09
-        layer?.shadowRadius = 10
-        layer?.shadowOffset = CGSize(width:0,height:-3)
-        layer?.masksToBounds = false
-        title.font = .systemFont(ofSize:13,weight:.semibold)
-        title.textColor = ink
-        title.lineBreakMode = .byTruncatingTail
-        addSubview(title)
-        icon(port,"circle.fill","Connect two cards")
-        port.contentTintColor = blue
-        port.image = port.image?.withSymbolConfiguration(.init(pointSize:8,weight:.medium))
-        icon(edit,"pencil","Edit Markdown")
-        icon(askButton,"bubble.left","Ask about this card")
-        icon(expand,"arrow.up.left.and.arrow.down.right","Expand or restore card")
-        for (button,action) in [(port,#selector(connect)),(edit,#selector(toggle)),(askButton,#selector(ask)),(expand,#selector(enlarge))] {
-            button.target = self
-            button.action = action
-            addSubview(button)
-        }
-        edit.isHidden = field != "text"
-        askButton.isHidden = field != "text"
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.scrollerStyle = .overlay
-        scroll.autohidesScrollers = true
-        editor.owner = self
-        _ = editor.layoutManager
-        editor.isVerticallyResizable = true
-        editor.autoresizingMask = .width
-        editor.textContainer?.widthTracksTextView = true
-        editor.textContainer?.containerSize = CGSize(width:frame.width,height:CGFloat.greatestFiniteMagnitude)
-        editor.textContainerInset = NSSize(width:12,height:14)
-        editor.drawsBackground = false
-        editor.delegate = self
-        editor.allowsUndo = true
-        editor.linkTextAttributes = [.foregroundColor:blue,.underlineStyle:1]
-        scroll.documentView = editor
-        scroll.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(self,selector:#selector(scrolled),name:NSView.boundsDidChangeNotification,object:scroll.contentView)
-        addSubview(scroll)
-        arrange()
-        editing = field != "text"
-        render()
-    }
-    @objc func scrolled() { superview?.needsDisplay = true }
-    func arrange() {
-        let w = frame.width, h = frame.height
-        port.frame = CGRect(x:2,y:h-34,width:28,height:30)
-        title.frame = CGRect(x:30,y:h-28,width:max(0,w-133),height:18)
-        for (i,b) in [expand,edit,askButton].enumerated() {
-            b.frame = CGRect(x:w-34-CGFloat(i)*30,y:h-34,width:28,height:30)
-        }
-        scroll.frame = CGRect(x:2,y:group ? max(2,h-95) : 6,width:max(1,w-4),height:max(1,group ? 55 : h-45))
-        editor.minSize = NSSize(width:0,height:scroll.contentSize.height)
-        editor.frame.size = scroll.contentSize
-        editor.sizeToFit()
-    }
-    override func draw(_ dirtyRect:NSRect) {
-        rule.setFill()
-        CGRect(x:0,y:bounds.height-38,width:bounds.width,height:1).fill()
-    }
-    @objc func enlarge() {
-        let size = compactSize ?? CGSize(width:max(560,frame.width),height:max(600,frame.height))
-        compactSize = compactSize == nil ? frame.size : nil
-        frame = CGRect(x:frame.minX,y:frame.maxY-size.height,width:size.width,height:size.height)
-        data["width"] = Int(size.width)
-        data["height"] = Int(size.height)
-        arrange()
-        board.reveal(frame)
-        board.changed()
-    }
-    func render() {
-        let offset = scroll.contentView.bounds.origin
-        editor.isEditable = editing
-        editor.isRichText = !editing
-        if editing {
-            editor.string = raw
-            editor.font = field == "text" ? .monospacedSystemFont(ofSize:14,weight:.regular) : .systemFont(ofSize:15)
-            editor.textColor = ink
-            editor.isAutomaticQuoteSubstitutionEnabled = false
-            editor.isAutomaticDashSubstitutionEnabled = false
-            icon(edit,"checkmark.circle.fill","Read formatted Markdown")
-            edit.contentTintColor = blue
-        } else {
-            editor.textStorage?.setAttributedString(Markdown.render(raw,factor:CGFloat(data["mindMapReadingSize"] as? Int ?? 100)/100))
-            icon(edit,"pencil","Edit Markdown")
-            if let board = superview as? Board {
-                for edge in board.edges where edge["fromNode"] as? String == id {
-                    if let passage = edge["mindMapSelection"] as? String { board.highlight(self,passage) }
-                }
-            }
-        }
-        editor.sizeToFit()
-        scroll.contentView.scroll(to:offset)
-        updateTitle()
-    }
-    func updateTitle() {
-        defer { title.toolTip = title.stringValue }
-        title.stringValue = editor.string.split(separator:"\n").first.map { String($0).trimmingCharacters(in:CharacterSet(charactersIn:"# ")) } ?? "Untitled"
-        if field != "text" { title.stringValue = (data["type"] as! String).capitalized }
-    }
-    @objc func toggle() {
-        if composer.owner === self { composer.hide() }
-        editing.toggle()
-        render()
-        board.focus(self,revealCard:false)
-        if editing { window?.makeFirstResponder(editor) } else { board.navigate(self) }
-    }
-    func offerQuestion() {
-        guard generation == nil, !editing, superview != nil else { return }
-        showQuestion(focus:false)
-    }
-    @objc func ask() { showQuestion(focus:true) }
-    func showQuestion(focus:Bool) {
-        if let generation { generation.cancel(); return }
-        let range = editor.selectedRange()
-        quote = range.location == NSNotFound || raw == "New idea" ? "" : (editor.string as NSString).substring(with:range)
-        composer.show(self,focus:focus)
-    }
-    func submit(preset:String? = nil) {
-        guard composer.owner === self, superview != nil else { return }
-        var question = preset ?? composer.input.string.trimmingCharacters(in:.whitespacesAndNewlines)
-        if question.isEmpty && !quote.isEmpty { question = "Explain this passage" }
-        guard !question.isEmpty else { return }
-        composer.hide()
-        if preset == nil { draft = "" }
-        let source = raw == "New idea" ? "" : raw
-        if source.isEmpty { data["text"] = question }
-        editing = false
-        render()
-        let child = board.branch(from:self,question:question,quote:quote)
-        child.generate(question:question,source:source,quote:quote)
-    }
-    func generate(question:String,source:String,quote:String) {
-        icon(askButton,"stop.circle.fill","Stop generating")
-        edit.isEnabled = false
-        editor.isEditable = false
-        generation = Task {
-            defer {
-                generation = nil
-                icon(askButton,"bubble.left","Ask about this card")
-                edit.isEnabled = true
-            }
-            var body = ""
-            var last = Date.distantPast
-            do {
-                try await Router.answer(question:question,source:source,selection:quote) { chunk in
-                    body += chunk
-                    if Date().timeIntervalSince(last) > 0.08 {
-                        self.displayAnswer(question,body)
-                        last = Date()
-                    }
-                }
-                displayAnswer(question,body)
-            } catch {
-                displayAnswer(question,body + "\n\n" + (Task.isCancelled ? "Stopped." : error.localizedDescription))
-            }
-        }
-    }
-    func displayAnswer(_ question:String,_ body:String) {
-        guard superview != nil else { return }
-        let text = "# " + question + "\n\n" + body
-        data["text"] = text
-        render()
-        board.changed()
-    }
-    func textDidChange(_ notification: Notification) {
-        guard editing else { return }
-        data[field] = editor.string
-        updateTitle()
-        board.changed()
-    }
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        if group && point.y < frame.maxY-62 { return nil }
-        return super.hitTest(point)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    @objc func connect() { board.choose(self) }
-    override func mouseDown(with event: NSEvent) { board.navigate(self) }
-    override func mouseDragged(with event: NSEvent) {
-        frame.origin.x += event.deltaX / board.scale
-        frame.origin.y -= event.deltaY / board.scale
-        data["x"] = Int(frame.minX.rounded())
-        data["y"] = Int(-frame.maxY.rounded())
-        board.changed()
-        board.needsDisplay = true
-    }
-}
-
 final class Board: NSView {
     weak var focused: Card?
     override var acceptsFirstResponder: Bool { true }
     func focus(_ card:Card?, revealCard:Bool = true) {
         if composer.owner !== card { composer.hide() }
         if let old = focused, old !== pending {
-            old.layer?.borderColor = rule.cgColor
             old.layer?.borderWidth = 1
+            old.updateSurface()
         }
         focused = card
         if let card { for node in trail(card) { node.lastViewed = Date(); node.isHidden = false } }
@@ -520,7 +158,7 @@ final class Board: NSView {
     @objc func parentCard() { navigate(links.first { $0.1 === focused }?.0) }
     @objc func childCard() { navigate(links.first { $0.0 === focused }?.1) }
     @objc func question() {
-        if let card = focused, card.field == "text" {
+        if let card = focused, card.isText {
             if composer.owner === card {
                 if window?.firstResponder === composer.input { card.submit() }
                 else { window?.makeFirstResponder(composer.input) }
@@ -530,7 +168,7 @@ final class Board: NSView {
     @objc func editFocused() {
         guard let card = focused, card.generation == nil else { return }
         if !card.editing { card.toggle() }
-        window?.makeFirstResponder(card.editor)
+        window?.makeFirstResponder(card.use().editor)
     }
     override func keyDown(with event:NSEvent) {
         if composer.shortcut(event) { return }
@@ -550,7 +188,7 @@ final class Board: NSView {
             if let pending { choose(pending) }
             focus(nil)
         case 49:
-            if let focused { focused.editor.pageDown(nil) }
+            focused?.pageDown()
         default: super.keyDown(with:event)
         }
     }
@@ -560,7 +198,11 @@ final class Board: NSView {
     var root: Record = [:]
     var cards: [Card] = []
     var edges: [Record] = []
-    var changed: () -> Void = {}
+    var saveChanges: () -> Void = {}
+    func changed() {
+        saveChanges()
+        library.refresh()
+    }
 
     func branch(from parent:Card,question:String,quote:String) -> Card {
         var rect = CGRect(x:parent.frame.maxX+64,y:parent.frame.maxY-440,width:410,height:440)
@@ -570,13 +212,14 @@ final class Board: NSView {
         let child = Card(["id":UUID().uuidString,"type":"text","x":Int(rect.minX),"y":Int(-rect.maxY),
                           "width":410,"height":440,"text":"# " + question + "\n\n…","mindMapQuestion":question])
         cards.append(child)
-        addSubview(child)
         links.append((parent,child))
         var edge:Record = ["id":UUID().uuidString,"fromNode":parent.id,"toNode":child.id,
                            "fromSide":"right","toSide":"left","label":question]
         if !quote.isEmpty { edge["mindMapSelection"] = quote }
         edges.append(edge)
-        highlight(parent,quote)
+        parent.addPassage(quote)
+        backdrop.updateLinks(of:child)
+        showNearbyCards()
         navigate(child)
         changed()
         return child
@@ -586,15 +229,102 @@ final class Board: NSView {
         let left = (library.sidebarWidth + 18) / scale
         bounds.origin.x = min(rect.minX-left,max(bounds.minX,rect.maxX+margin-bounds.width))
         bounds.origin.y = max(rect.maxY+74/scale-bounds.height,min(bounds.minY,rect.minY-margin))
-        needsDisplay = true
+        moved()
     }
-    func highlight(_ card:Card,_ quote:String) {
-        guard !quote.isEmpty else { return }
-        let range = (card.editor.string as NSString).range(of:quote)
-        if range.location != NSNotFound {
-            card.editor.layoutManager?.addTemporaryAttribute(.backgroundColor,value:blue.withAlphaComponent(0.14),forCharacterRange:range)
+
+    // MARK: Showing only what is near
+
+    private var pause: Timer?
+
+    /// Call after any change to the visible part of the canvas.
+    func moved(panning:Bool = false) {
+        // Whole pixels keep the pictures sharp.
+        let pixels = scale * (window?.backingScaleFactor ?? 2)
+        let origin = CGPoint(x:(bounds.minX*pixels).rounded()/pixels,y:(bounds.minY*pixels).rounded()/pixels)
+        if origin != bounds.origin { setBoundsOrigin(origin) }
+        // AppKit redraws real controls at every zoom step, so a moving canvas shows only pictures.
+        // A pressed card keeps its controls, because they receive the rest of the drag.
+        if let card = hovered, NSEvent.pressedMouseButtons == 0 {
+            hovered = nil
+            card.removeControlsIfUnused()
+        }
+        backdrop.follow()
+        showNearbyCards(panning:panning)
+        pause?.invalidate()
+        pause = Timer.scheduledTimer(withTimeInterval:0.1,repeats:false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if panning { self?.showNearbyCards() }
+                self?.settled()
+            }
         }
     }
+
+    /// Once the canvas is still, draws stretched pictures again at the exact zoom.
+    private func settled() {
+        backdrop.sharpen()
+        for card in cards where card.superview != nil { card.drawIfNeeded(sharp:true) }
+        updateHover()
+    }
+
+    /// Keeps only the cards near the visible part in the view tree. AppKit does work for every view on every frame.
+    func showNearbyCards(panning:Bool = false) {
+        // Keep cards beyond the preload margin so reversing a pan can reuse their pictures.
+        let visible = bounds
+        let loadMargin: CGFloat = panning ? 0.25 : 0.5
+        let keepMargin: CGFloat = panning ? 0.75 : 0.5
+        let load = visible.insetBy(dx:-visible.width*loadMargin,dy:-visible.height*loadMargin)
+        let keep = visible.insetBy(dx:-visible.width*keepMargin,dy:-visible.height*keepMargin)
+        var below: Card?
+        for card in cards {
+            if (card.frame.intersects(card.superview == nil ? load : keep) && !card.isHidden) || card.controls != nil {
+                if card.superview == nil { addSubview(card,positioned:below == nil ? .below : .above,relativeTo:below) }
+                below = card
+            } else if card.superview != nil {
+                card.removeFromSuperview()
+                card.dropPicture()
+            }
+        }
+        for onScreen in [true,false] {
+            for card in cards where card.superview != nil && card.frame.intersects(visible) == onScreen { card.drawIfNeeded() }
+        }
+        for (parent,child) in links where child.superview != nil { parent.findPassages() }
+    }
+
+    // MARK: The card under the pointer
+
+    weak var hovered: Card?
+    private var rest: Timer?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard trackingAreas.isEmpty else { return }
+        addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseMoved,.mouseEnteredAndExited,.activeInKeyWindow,.inVisibleRect],owner:self))
+    }
+    override func mouseMoved(with event:NSEvent) {
+        // The pointer has to rest on a card for a moment, so crossing the canvas costs nothing.
+        if let hovered, hovered === card(at:event.locationInWindow) { return }
+        rest?.invalidate()
+        rest = Timer.scheduledTimer(withTimeInterval:0.04,repeats:false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateHover() }
+        }
+    }
+    override func mouseExited(with event:NSEvent) { updateHover() }
+
+    private func card(at location:CGPoint) -> Card? {
+        guard let host = superview, var view = host.hitTest(host.superview!.convert(location,from:nil)) else { return nil }
+        while !(view is Card), let next = view.superview { view = next }
+        return view as? Card
+    }
+
+    /// Gives real controls to the card under the pointer and takes them from the one it left.
+    func updateHover() {
+        guard let window, NSEvent.pressedMouseButtons == 0 else { return }
+        let old = hovered, new = window.isKeyWindow ? card(at:window.mouseLocationOutsideOfEventStream) : nil
+        hovered = new
+        if let old, old !== new { old.removeControlsIfUnused() }
+        if let new, new.generation == nil { new.use() }
+    }
+
     func load(_ bytes: Data) throws {
         let invalid = CocoaError(.fileReadCorruptFile)
         guard var document = try JSONSerialization.jsonObject(with: bytes) as? Record,
@@ -618,19 +348,18 @@ final class Board: NSView {
         composer.hide()
         pending = nil
         cards.forEach { $0.generation?.cancel(); $0.removeFromSuperview() }
+        hovered = nil
         root = document
         edges = lines
         welcome.isHidden = true
         cards = nodes.map(Card.init)
         var index: [String:Card] = [:]
-        for card in cards {
-            addSubview(card)
-            index[card.id] = card
-        }
+        for card in cards { index[card.id] = card }
         links = lines.map { (index[$0["fromNode"] as! String]!, index[$0["toNode"] as! String]!) }
         for (edge,link) in zip(lines,links) {
-            if let quote = edge["mindMapSelection"] as? String { highlight(link.0,quote) }
+            if let quote = edge["mindMapSelection"] as? String { link.0.addPassage(quote) }
         }
+        backdrop.reset()
         fit()
         window?.makeFirstResponder(self)
         focus(cards.first,revealCard:false)
@@ -641,7 +370,7 @@ final class Board: NSView {
         let center = area.isNull ? CGPoint.zero : CGPoint(x:area.midX,y:area.midY)
         bounds = CGRect(x:center.x-frame.width/scale/2,y:center.y-(frame.height-46)/scale/2,
                         width:frame.width/scale,height:frame.height/scale)
-        needsDisplay = true
+        moved()
     }
     func encode() throws -> Data {
         var document = root
@@ -652,19 +381,19 @@ final class Board: NSView {
     func choose(_ card: Card) {
         if let source = pending {
             source.layer?.borderWidth = 1
-            source.layer?.borderColor = NSColor(white: 0.83, alpha: 1).cgColor
+            source.updateSurface()
             pending = nil
             if source !== card && !links.contains(where: {
                 ($0.0 === source && $0.1 === card) || ($0.1 === source && $0.0 === card)
             }) { links.append((source, card))
                 edges.append(["id":UUID().uuidString,"fromNode":source.id,"toNode":card.id])
+                backdrop.updateLinks(of:card)
                 changed() }
         } else {
             pending = card
             card.layer?.borderColor = blue.cgColor
             card.layer?.borderWidth = 2
         }
-        needsDisplay = true
     }
     @discardableResult func add(at point: CGPoint, type: String = "text") -> Card {
         welcome.isHidden = true
@@ -675,15 +404,15 @@ final class Board: NSView {
                          "width":w,"height":h,fields[type]!:["text":"New idea","file":"Note.md","link":"https://","group":"Group"][type]!])
         if group {
             cards.insert(card,at:0)
-            addSubview(card, positioned:.below, relativeTo:nil)
         } else {
             cards.append(card)
-            addSubview(card)
         }
+        showNearbyCards()
         focus(card)
         if type == "text" { card.toggle() }
-        window?.makeFirstResponder(card.editor)
-        card.editor.selectAll(nil)
+        let editor = card.use().editor
+        window?.makeFirstResponder(editor)
+        editor.selectAll(nil)
         changed()
         return card
     }
@@ -699,7 +428,7 @@ final class Board: NSView {
     func pan(_ x: CGFloat, _ y: CGFloat) {
         bounds.origin.x -= x / scale
         bounds.origin.y += y / scale
-        needsDisplay = true
+        moved(panning:true)
     }
     override func scrollWheel(with event: NSEvent) {
         if event.modifierFlags.contains(.command) {
@@ -720,47 +449,7 @@ final class Board: NSView {
         bounds = NSRect(x: anchor.x + (bounds.minX-anchor.x)*ratio,
                         y: anchor.y + (bounds.minY-anchor.y)*ratio,
                         width: frame.width/scale, height: frame.height/scale)
-        needsDisplay = true
-    }
-    override func draw(_ rect: NSRect) {
-        canvasColor.setFill()
-        rect.fill()
-        rule.setFill()
-        let spacing: CGFloat = scale < 0.6 ? 72 : 24
-        let dots = NSBezierPath()
-        for x in stride(from: floor(rect.minX/spacing)*spacing, through: rect.maxX, by: spacing) {
-            for y in stride(from: floor(rect.minY/spacing)*spacing, through: rect.maxY, by: spacing) {
-                dots.appendOval(in: NSRect(x: x, y: y, width: 1.6/scale, height: 1.6/scale))
-            }
-        }
-        dots.fill()
-        stone.withAlphaComponent(0.43).setStroke()
-        for (edge,link) in zip(edges,links) {
-            let (a,b) = link
-            if a.isHidden || b.isHidden { continue }
-            var start = CGPoint(x:a.frame.midX,y:a.frame.midY)
-            if let quote = edge["mindMapSelection"] as? String, !quote.isEmpty, !a.editing,
-               let layout = a.editor.layoutManager, let container = a.editor.textContainer {
-                let range = (a.editor.string as NSString).range(of:quote)
-                if range.location != NSNotFound {
-                    let glyphs = layout.glyphRange(forCharacterRange:range,actualCharacterRange:nil)
-                    let box = layout.boundingRect(forGlyphRange:glyphs,in:container)
-                    let point = a.editor.convert(CGPoint(x:0,y:box.midY+a.editor.textContainerOrigin.y),to:self)
-                    start.y = min(a.frame.maxY-45,max(a.frame.minY+10,point.y))
-                    start.x = a.frame.maxX-2
-                    blue.setFill()
-                    NSBezierPath(ovalIn:CGRect(x:start.x-3,y:start.y-3,width:6,height:6)).fill()
-                }
-            }
-            let end = CGPoint(x: b.frame.minX > a.frame.maxX ? b.frame.minX+2 : b.frame.midX, y: b.frame.midY)
-            let mid = (start.x+end.x)/2
-            let path = NSBezierPath()
-            path.move(to: start)
-            path.curve(to: end, controlPoint1: CGPoint(x: mid, y: start.y),
-                       controlPoint2: CGPoint(x: mid, y: end.y))
-            path.lineWidth = 1.5
-            path.stroke()
-        }
+        moved()
     }
 }
 
@@ -774,6 +463,8 @@ mapWindow.minSize = NSSize(width:520,height:390)
 mapWindow.contentView!.wantsLayer = true
 mapWindow.contentView!.layer?.backgroundColor = NSColor(srgbRed:0.965,green:0.958,blue:0.936,alpha:1).cgColor
 let board = Board(frame: mapWindow.contentView!.bounds)
+let backdrop = Backdrop(frame: board.frame)
+mapWindow.contentView!.addSubview(backdrop)
 board.autoresizingMask = [.width,.height]
 board.clipsToBounds = true
 mapWindow.contentView!.addSubview(board)
@@ -962,8 +653,8 @@ final class Composer: NSView, NSTextViewDelegate {
     func show(_ card:Card, focus:Bool) {
         if owner !== card { hide() } else { card.draft = input.string }
         owner = card
-        card.board.focus(card,revealCard:false)
-        context.stringValue = card.quote.isEmpty ? card.title.stringValue : "“" + card.quote.replacingOccurrences(of:"\n",with:" ") + "”"
+        board.focus(card,revealCard:false)
+        context.stringValue = card.quote.isEmpty ? card.name : "“" + card.quote.replacingOccurrences(of:"\n",with:" ") + "”"
         context.toolTip = context.stringValue
         hint.stringValue = card.quote.isEmpty ? "Ask a follow-up question" : "Explain this passage"
         input.string = card.draft
@@ -974,7 +665,7 @@ final class Composer: NSView, NSTextViewDelegate {
         if focus { window?.makeFirstResponder(input) }
         guard !library.reading else { return }
         if !card.quote.isEmpty {
-            card.editor.scrollRangeToVisible(card.editor.selectedRange())
+            card.use().editor.scrollRangeToVisible(card.selection)
         }
         board.reveal(card.frame)
     }
@@ -1025,7 +716,7 @@ final class Composer: NSView, NSTextViewDelegate {
         board.frame = rect
         board.bounds = CGRect(x:board.bounds.minX,y:top-rect.height/board.scale,
                               width:rect.width/board.scale,height:rect.height/board.scale)
-        board.needsDisplay = true
+        board.moved()
     }
     func hide() {
         guard !isHidden else { return }
@@ -1143,6 +834,7 @@ mapWindow.contentView!.addSubview(status)
 @MainActor final class Files: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidResize(_ notification:Notification) {
         composer.resize()
+        board.moved()
         if let source = composer.owner { board.reveal(source.frame) }
     }
     var url: URL?
@@ -1242,7 +934,7 @@ mapWindow.contentView!.addSubview(status)
             _ = open(URL(fileURLWithPath:path))
         }
         if url == nil { mapWindow.makeFirstResponder(welcome.input) }
-        board.changed = { [weak self] in self?.changed(); library.refresh() }
+        board.saveChanges = { [weak self] in self?.changed() }
     }
     func windowShouldClose(_ sender:NSWindow) -> Bool { flush() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
@@ -1265,9 +957,10 @@ for type in ["Text","File","Link","Group"] {
     insertMenu.addItem(withTitle:type,action:#selector(Files.insert),keyEquivalent:"").target = files
 }
 final class CardScroll: NSScrollView {
+    weak var card: Card?
     override func scrollWheel(with event: NSEvent) {
-        if (event.modifierFlags.contains(.command) || event.scrollingDeltaX != 0), let card = superview as? Card {
-            card.board.scrollWheel(with: event)
+        if event.modifierFlags.contains(.command) || event.scrollingDeltaX != 0 {
+            board.scrollWheel(with: event)
         } else {
             super.scrollWheel(with: event)
         }
@@ -1278,12 +971,6 @@ let library = Library()
 let transfer = Transfer()
 var provider: String { preferences.string(forKey:"provider") ?? "OpenRouter" }
 var readingSize: CGFloat { CGFloat(preferences.integer(forKey:"readingSize")) / 100 }
-
-func adaptive(_ light:NSColor, _ dark:NSColor) -> NSColor {
-    NSColor(name:nil) { appearance in
-        appearance.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? dark : light
-    }
-}
 
 @MainActor func applyPreferences() {
     switch preferences.string(forKey:"theme") {
@@ -1298,11 +985,10 @@ func adaptive(_ light:NSColor, _ dark:NSColor) -> NSColor {
             view.layer?.borderColor = rule.cgColor
         }
         for card in board.cards {
-            card.layer?.backgroundColor = (card.group ? blue.withAlphaComponent(0.06) : paper).cgColor
-            if !card.editing { card.render() }
-            if card !== board.focused { card.layer?.borderColor = rule.cgColor }
+            card.updateSurface()
+            card.render()
         }
-        board.needsDisplay = true
+        backdrop.recolor()
     }
     welcome.note.stringValue = provider == "OpenRouter" ? Router.model + " via OpenRouter" : provider
     composer.resize()
@@ -1335,12 +1021,14 @@ extension Board {
         let active = Set(focused.map { trail($0).map(\.id) } ?? [])
         let cutoff = now.addingTimeInterval(-60 * Double(max(1,preferences.integer(forKey:"foldMinutes"))))
         let children = Set(links.map { $0.1.id })
+        var changed = false
         for card in cards {
             if active.contains(card.id) { card.lastViewed = now }
             let fold = enabled && children.contains(card.id) && !active.contains(card.id) &&
                 card.lastViewed < cutoff && card.generation == nil && !card.editing
-            if fold != card.isHidden { card.isHidden = fold; needsDisplay = true }
+            if fold != card.isHidden { card.isHidden = fold; changed = true }
         }
+        if changed { moved() }
     }
     @objc func unfold() {
         for card in cards { card.lastViewed = Date() }

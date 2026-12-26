@@ -23,11 +23,7 @@ private final class Destination: NSButton {
     weak var card: Card?
 }
 
-private final class Rows: NSView {
-    override var isFlipped: Bool { true }
-}
-
-@preconcurrency @MainActor final class Library: NSObject {
+@preconcurrency @MainActor final class Library: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private(set) var reading = false
     private var documents = false
     private let page = NSView()
@@ -38,7 +34,8 @@ private final class Rows: NSView {
     private let side = NSView()
     private let heading = NSTextField(labelWithString: "")
     private let list = NSScrollView()
-    private let rows = Rows()
+    private let rows = NSTableView()
+    private var listed: [Card] = []
     private let readItem = NSMenuItem()
     private let sideItem = NSMenuItem()
     private weak var current: Card?
@@ -71,6 +68,16 @@ private final class Rows: NSView {
         heading.font = .systemFont(ofSize: 14, weight: .semibold)
         side.addSubview(heading)
         side.addSubview(list)
+        rows.addTableColumn(NSTableColumn())
+        rows.headerView = nil
+        rows.style = .plain
+        rows.rowHeight = 34
+        rows.intercellSpacing = .zero
+        rows.backgroundColor = .clear
+        rows.selectionHighlightStyle = .none
+        rows.refusesFirstResponder = true
+        rows.dataSource = self
+        rows.delegate = self
         list.documentView = rows
         list.hasVerticalScroller = true
         for scroll in [body, list, path] {
@@ -126,7 +133,7 @@ private final class Rows: NSView {
         board.scale = savedScale
         board.bounds = board.frame.size == savedSize ? savedBounds : CGRect(x: savedBounds.minX, y: savedBounds.maxY - board.frame.height / savedScale,
                               width: board.frame.width / savedScale, height: board.frame.height / savedScale)
-        board.needsDisplay = true
+        board.moved()
         if mapWindow.firstResponder === passage { mapWindow.makeFirstResponder(board) }
         refresh()
     }
@@ -145,7 +152,7 @@ private final class Rows: NSView {
                             width: width, height: max(0, frame.height - (reading ? 0 : 70)))
         heading.frame = CGRect(x: 14, y: side.bounds.height - 38, width: width - 24, height: 24)
         list.frame = CGRect(x: 0, y: 1, width: width, height: max(0, side.bounds.height - 48))
-        rows.frame.size.width = width
+        rows.tableColumns[0].width = width
         guard reading else { return }
         page.frame = frame
         let available = frame.width - width
@@ -172,6 +179,18 @@ private final class Rows: NSView {
         source = ""
         refresh()
     }
+    func textChanged(_ card: Card) {
+        if reading { refresh(); return }
+        guard documents, let row = listed.firstIndex(of: card),
+              let cell = rows.view(atColumn: 0, row: row, makeIfNecessary: false),
+              let button = cell.subviews.first as? Destination else { return }
+        let title = card.name
+        if button.title != title {
+            button.title = title
+            button.toolTip = title
+        }
+    }
+
     func refresh() {
         guard page.superview != nil else { return }
         if reading && board.focused == nil { leave(); return }
@@ -184,16 +203,9 @@ private final class Rows: NSView {
         arrange()
         let focused = board.focused
         heading.stringValue = reading ? "Branches" : "Documents"
-        let cards = reading ? board.links.filter { $0.0 === focused }.map { $0.1 } : board.cards
-        rows.subviews = []
-        rows.frame.size.height = CGFloat(cards.count) * 34
-        for (index, card) in cards.enumerated() {
-            let button = destination(card)
-            button.frame = CGRect(x: 10, y: CGFloat(index) * 34, width: rows.bounds.width - 20, height: 32)
-            button.autoresizingMask = .width
-            rows.addSubview(button)
-            if card === focused { button.scrollToVisible(button.bounds) }
-        }
+        listed = reading ? board.links.filter { $0.0 === focused }.map { $0.1 } : board.cards
+        rows.reloadData()
+        if let index = listed.firstIndex(where: { $0 === focused }) { rows.scrollRowToVisible(index) }
         guard reading, let card = focused else { return }
         crumbs.subviews = []
         var x: CGFloat = 0
@@ -216,25 +228,34 @@ private final class Rows: NSView {
         crumbs.frame.size = CGSize(width: x, height: 40)
         path.contentView.scroll(to: CGPoint(x: max(0, x - path.contentSize.width), y: 0))
         let changed = current !== card
-        if changed || source != card.raw || passage.string != card.editor.string {
+        if changed || (source != card.raw && card.isFormatted) {
             current = nil
             source = card.raw
-            let rendered = Markdown.render(source,factor:CGFloat(card.data["mindMapReadingSize"] as? Int ?? 100)/100)
-            passage.textStorage?.setAttributedString(rendered.string == card.editor.string
-                ? rendered : card.editor.attributedString())
+            passage.textStorage?.setAttributedString(card.formatted)
             fitPassage()
-            passage.setSelectedRange(card.editor.selectedRange())
+            passage.setSelectedRange(card.selection)
             current = card
             if changed {
                 passage.scrollRangeToVisible(passage.selectedRange())
-                rows.scroll(.zero)
+                if !listed.isEmpty { rows.scrollRowToVisible(0) }
             }
         }
         if mapWindow.firstResponder !== composer.input { mapWindow.makeFirstResponder(passage) }
     }
 
+    func numberOfRows(in tableView: NSTableView) -> Int { listed.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let cell = NSView(frame: CGRect(x: 0, y: 0, width: rows.bounds.width, height: 34))
+        let button = destination(listed[row])
+        button.frame = CGRect(x: 10, y: 2, width: cell.bounds.width - 20, height: 32)
+        button.autoresizingMask = .width
+        cell.addSubview(button)
+        return cell
+    }
+
     private func destination(_ card: Card) -> NSButton {
-        let button = Destination(title: card.title.stringValue, target: self, action: #selector(go(_:)))
+        let button = Destination(title: card.name, target: self, action: #selector(go(_:)))
         button.card = card
         button.toolTip = button.title
         button.isBordered = false
@@ -249,8 +270,7 @@ private final class Rows: NSView {
     }
 
     @objc private func syncSelection() {
-        guard let current, current.editor.string == passage.string else { return }
-        current.editor.setSelectedRange(passage.selectedRange())
+        current?.select(passage.selectedRange())
     }
 
     fileprivate func selectPassage() {
