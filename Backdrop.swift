@@ -93,11 +93,9 @@ final class Backdrop: NSView {
                 curve.line.addSublayer(curve.mark)
                 color(curve)
                 curves.append(curve)
-                shape(curves.count-1)
             }
             for (i,link) in board.links.enumerated() where card == nil || link.0 === card || link.1 === card { shape(i) }
         }
-        follow()
     }
 
     private func shape(_ i:Int) {
@@ -115,6 +113,13 @@ final class Backdrop: NSView {
         path.addCurve(to:end,control1:CGPoint(x:middle,y:start.y),control2:CGPoint(x:middle,y:end.y))
         curve.line.path = path
         curve.box = path.boundingBox.insetBy(dx:-4,dy:-4)
+        updateVisibility(curve,(a,b),in:board.bounds)
+    }
+
+    private func updateVisibility(_ curve:Curve,_ link:(Card,Card),in view:CGRect) {
+        let visible = curve.box.intersects(view) && !link.0.isHidden && !link.1.isHidden
+        guard visible != (curve.line.superlayer != nil) else { return }
+        if visible { world.addSublayer(curve.line) } else { curve.line.removeFromSuperlayer() }
     }
 
     /// Matches the board after it moved or zoomed.
@@ -124,9 +129,7 @@ final class Backdrop: NSView {
             let view = board.bounds, scale = board.scale
             world.setAffineTransform(CGAffineTransform(a:scale,b:0,c:0,d:scale,tx:-view.minX*scale,ty:-view.minY*scale))
             for (curve,link) in zip(curves,board.links) {
-                let visible = curve.box.intersects(view) && !link.0.isHidden && !link.1.isHidden
-                guard visible != (curve.line.superlayer != nil) else { continue }
-                if visible { world.addSublayer(curve.line) } else { curve.line.removeFromSuperlayer() }
+                updateVisibility(curve,link,in:view)
             }
             placeDots(view,scale)
         }
