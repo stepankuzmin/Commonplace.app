@@ -105,8 +105,9 @@ struct Result {
         let end = CACurrentMediaTime()
         try await app.settle() // Includes the autosave that follows a change.
         let shown = screen.frames.map(\.time).filter { $0 > start }
-        guard let last = shown.lastIndex(where: { $0 <= end }) else { throw Failure("The canvas did not move.") }
-        let times = shown[...min(last + 1, shown.count - 1)]
+        guard let first = shown.first else { throw Failure("The canvas did not move.") }
+        // If nothing new appeared until the movement was over, all of it was late.
+        let times = (first > end ? [start] : []) + shown.filter { $0 <= end } + shown.filter { $0 > end }.prefix(1)
         let gaps = zip(times, times.dropFirst()).map { $1 - $0 }
         let late = gaps.map { max(0, $0 - interval) }.filter { $0 > interval / 2 }
         let block = try longestBlock(app, start...CACurrentMediaTime())
