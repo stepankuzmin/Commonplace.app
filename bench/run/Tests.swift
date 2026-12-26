@@ -63,7 +63,7 @@ struct Result {
 
     func zoom(_ app: App, _ screen: Screen) async throws -> [Result] {
         CGWarpMouseCursorPosition(app.canvasCenter)
-        return try await smoothness(app, screen, seconds: 1.1) { time in
+        return try await smoothness(app, screen, seconds: 1) { time in
             // In for 0.35 s, then out at half the speed.
             app.scroll(0, time < 0.35 ? 2 : -1, command: true)
         }
