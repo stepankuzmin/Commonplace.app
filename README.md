@@ -92,3 +92,30 @@ Run the command from the project folder after `make`:
 
 MindMap creates the file if it doesn’t exist. If you leave out the provider, it
 uses the one from Settings.
+
+## Measure speed
+
+`make bench` launches MindMap, sends it real scrolls, drags and keys, and records
+when the display shows the result. Run it before and after a change, on the same
+Mac and display, and compare the tables.
+
+```sh
+make bench                      # every test, about 7 minutes
+make bench TESTS="pan type"     # only these tests
+```
+
+| Test | What it does | What it measures | Target |
+| --- | --- | --- | --- |
+| `launch` | Opens the app with a small canvas | Seconds until the canvas is on screen and the app can react | 0.25 |
+| `open` | Opens a large canvas in the running app | Same | 0.32 |
+| `pan`, `zoom`, `drag` | Moves the canvas or a card for about a second | Dropped frames | 0 |
+| | | Late time per second of movement, in ms | 5 |
+| `scroll`, `tab`, `type` | Scrolls once, goes to the next card, types a letter in a card | Milliseconds from the input to the new picture | 33 |
+| `stream` | Asks a question and gets a long answer from a local test server | Longest time the app could not react, in ms | 16.7 |
+
+- Each test runs 5 times. The small canvas has 9 cards, the large one 525, with about 2.4 KB of text each.
+- A target applies to the median. For `scroll`, `tab` and `type` it applies to the slowest 1% of inputs, in the P99 column.
+- The last column is the longest time the main thread could not react during the test, including the autosave. If it is long, look for slow code in MindMap. If it is short but frames still drop, look at what macOS has to draw, such as shadows and large layers.
+- The benchmark takes over the pointer and the keyboard focus, so leave the Mac alone while it runs. It stops with an error if MindMap loses focus.
+- Your terminal app needs permission for Screen & System Audio Recording and for Accessibility, in System Settings > Privacy & Security.
+- The benchmark build has its own settings and test files. It never opens your canvases or contacts an AI provider.

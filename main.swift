@@ -10,6 +10,7 @@ import Security
 @MainActor enum Router {
     static var model:String { UserDefaults.standard.string(forKey:"model") ?? "deepseek/deepseek-v4-flash" }
     static var sessionKey:String?
+    static var endpoint = URL(string:"https://openrouter.ai/api/v1/chat/completions")!
     static func remove() throws {
         let status = SecItemDelete(item as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
@@ -58,7 +59,6 @@ import Security
             return
         }
         let messages = [["role":"system","content":instruction],["role":"user","content":content]]
-        let endpoint = URL(string:"https://openrouter.ai/api/v1/chat/completions")!
         var request = URLRequest(url:endpoint)
         request.httpMethod = "POST"
 
@@ -1401,5 +1401,8 @@ let tidyTimer = Timer.scheduledTimer(withTimeInterval:10,repeats:true) { _ in
 mapWindow.center()
 mapWindow.makeKeyAndOrderFront(nil)
 
+#if BENCH
+BenchHooks.install()
+#endif
 app.activate(ignoringOtherApps: true)
 app.run()
