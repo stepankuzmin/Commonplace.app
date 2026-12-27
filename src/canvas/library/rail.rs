@@ -16,7 +16,7 @@ use jiff::Timestamp;
 actions!(rail, [Search]);
 
 pub(super) fn keys() -> Vec<KeyBinding> {
-    let mut keys = vec![KeyBinding::new("s", super::ToggleRail, Some("Rail")), KeyBinding::new("n", super::NewDocument, Some("Rail")), KeyBinding::new("cmd-f", Search, Some("Rail"))];
+    let mut keys = vec![KeyBinding::new("cmd-f", Search, Some("Rail"))];
     for context in ["Rail", "Rail > Input"] {
         keys.push(KeyBinding::new("escape", controls::Close, Some(context)));
         keys.push(KeyBinding::new("down", controls::Next, Some(context)));
@@ -98,6 +98,22 @@ impl Canvas {
         cx.notify();
     }
 
+    /// The letters that work on the canvas work here too, but in a field they are only letters.
+    fn rail_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let rail = &self.library.rail;
+        let fields = rail.search.iter().map(|(field, _)| field).chain(rail.renaming.iter().map(|(_, field, _)| field));
+        let is_writing = fields.into_iter().any(|field| field.focus_handle(cx).is_focused(window));
+        if is_writing || event.keystroke.modifiers.modified() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "s" => self.toggle_rail(window, cx),
+            "n" => self.new_document(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     /// Reads the list again when it can be seen.
     pub(super) fn refresh_rail(&mut self, cx: &mut Context<Self>) {
         if !self.library.rail.is_open {
@@ -119,7 +135,7 @@ impl Canvas {
         .detach();
     }
 
-    fn start_rename(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_rename(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| InputState::new(window, cx).default_value(title.to_string()));
         field.update(cx, |field, cx| field.select_all(window, cx));
         window.focus(&field.focus_handle(cx), cx);
@@ -161,7 +177,7 @@ impl Canvas {
     }
 
     /// Deletes a Rabbithole at once and keeps its files until nobody can want it back.
-    fn delete_rabbithole(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn delete_rabbithole(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.end_for_deleted(id, cx);
         let is_current = self.hole.as_ref().is_some_and(|hole| hole.id == id);
         if is_current {
@@ -280,6 +296,7 @@ impl Canvas {
             .on_action(move |_: &controls::Next, window, cx| controls::step_focus(&next, false, window, cx))
             .on_action(move |_: &controls::Last, window, cx| controls::step_focus(&last, true, window, cx))
             .on_action(move |_: &Search, window, cx| window.focus(&find, cx))
+            .on_key_down(cx.listener(Self::rail_key))
             .size_full()
             .flex()
             .flex_col()

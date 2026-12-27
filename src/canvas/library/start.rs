@@ -88,6 +88,13 @@ impl Canvas {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(super) fn paste_for_test(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_way(Way::Paste, window, cx);
+        let field = &self.library.entry.as_ref().unwrap().field.as_ref().unwrap().1;
+        field.update(cx, |field, cx| field.set_value(text.to_string(), window, cx));
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // One thing opens at a time.
         if matches!(self.library.status, Some(Status::Busy(_))) {

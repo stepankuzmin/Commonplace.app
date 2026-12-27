@@ -16,7 +16,7 @@ fn example() -> Hole {
     hole
 }
 
-fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
+pub(super) fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
     let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
     cx.update(|cx| {
         cx.set_global(Theme::light());
@@ -37,6 +37,10 @@ fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
     });
     cx.run_until_parked();
     (canvas, cx)
+}
+
+pub(super) fn store_of(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Store {
+    canvas.read_with(cx, |canvas, _| canvas.store.clone())
 }
 
 fn ids(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Vec<String> {

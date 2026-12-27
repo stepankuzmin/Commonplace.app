@@ -52,6 +52,14 @@ impl Canvas {
         old.into_iter().filter_map(|toast| toast.on_end).for_each(|on_end| on_end(self));
     }
 
+    /// Presses the button of the message, as a test cannot find it on the screen.
+    #[cfg(test)]
+    pub(super) fn press_toast(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let action = self.toasts.iter().find_map(|toast| toast.action.clone()).expect("a message with a button").1;
+        self.drop_toast(true);
+        action(self, window, cx);
+    }
+
     /// Takes away the message of a removal, which ends in another way.
     pub(super) fn drop_removal_toast(&mut self) {
         self.toasts.retain(|toast| toast.on_end.is_none());

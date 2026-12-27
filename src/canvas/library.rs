@@ -2,6 +2,8 @@
 
 mod rail;
 mod start;
+#[cfg(test)]
+mod tests;
 
 use super::{
     Canvas,
@@ -230,28 +232,5 @@ impl Canvas {
             Status::Failed(words) => (words, theme.warn, theme.card.blend(theme.warn.opacity(0.1))),
         };
         div().rounded(px(6.)).border_1().border_color(edge).bg(background).px(px(11.)).py(px(9.)).font_family(".SystemUIFont").text_size(px(13.)).text_color(theme.text).child(words.clone())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::hole::ids;
-
-    #[test]
-    fn the_app_starts_with_the_last_rabbithole_or_the_newest_one() {
-        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
-        assert_eq!(first(&store), None);
-        for (id, at) in [("old", "2026-01-01T00:00:00.000Z"), ("new", "2026-02-01T00:00:00.000Z")] {
-            let mut hole = Hole::new("Title", "Text", None);
-            hole.id = id.into();
-            store.save(&hole, &at.into()).unwrap();
-        }
-        assert_eq!(first(&store).as_deref(), Some("new"));
-        store.set_preference(LAST, Some("old")).unwrap();
-        assert_eq!(first(&store).as_deref(), Some("old"));
-        store.set_aside("old").unwrap();
-        assert_eq!(first(&store).as_deref(), Some("new"));
-        std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }

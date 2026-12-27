@@ -1,0 +1,116 @@
+//! The list, the empty canvas and the dialog in a window that exists only in memory.
+
+use super::*;
+use crate::{
+    canvas::tests::{open, store_of},
+    hole::ids,
+};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+
+fn title(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Option<String> {
+    canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().map(|hole| hole.title.clone()))
+}
+
+fn titles(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Vec<String> {
+    store_of(canvas, cx).list().into_iter().map(|row| row.title).collect()
+}
+
+/// Two saved Rabbitholes, of which the newer one is open.
+fn library(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    for (name, at) in [("Older", "2026-01-01T00:00:00.000Z"), ("Newer", "2026-02-01T00:00:00.000Z")] {
+        let mut hole = Hole::new(name, "Text", None);
+        hole.id = name.to_lowercase();
+        store.save(&hole, &at.into()).unwrap();
+    }
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_from_library("newer", window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    (canvas, cx)
+}
+
+#[gpui::test]
+fn deleting_the_open_rabbithole_shows_the_next_one_and_undo_brings_it_back(cx: &mut TestAppContext) {
+    let (canvas, cx) = library(cx);
+    assert_eq!((title(&canvas, cx).as_deref(), titles(&canvas, cx)), (Some("Newer"), vec!["Newer".to_string(), "Older".to_string()]));
+    canvas.update_in(cx, |canvas, window, cx| canvas.delete_rabbithole("newer", "Newer", window, cx));
+    cx.run_until_parked();
+    assert_eq!((title(&canvas, cx).as_deref(), titles(&canvas, cx)), (Some("Older"), vec!["Older".to_string()]));
+    canvas.update_in(cx, |canvas, window, cx| canvas.press_toast(window, cx));
+    cx.run_until_parked();
+    assert_eq!(titles(&canvas, cx), ["Newer", "Older"]);
+    for id in ["newer", "older"] {
+        canvas.update_in(cx, |canvas, window, cx| canvas.delete_rabbithole(id, id, window, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!((title(&canvas, cx), first(&store_of(&canvas, cx))), (None, None));
+}
+
+#[gpui::test]
+fn a_new_name_is_kept_for_the_open_and_for_other_rabbitholes(cx: &mut TestAppContext) {
+    let (canvas, cx) = library(cx);
+    for (id, old) in [("newer", "Newer"), ("older", "Older")] {
+        canvas.update_in(cx, |canvas, window, cx| canvas.start_rename(id, old, window, cx));
+        cx.run_until_parked();
+        cx.simulate_input(&format!("Best {id}"));
+        cx.simulate_keystrokes("enter");
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    canvas.update(cx, |canvas, _| canvas.saver.flush());
+    assert_eq!(titles(&canvas, cx), ["Best newer", "Best older"]);
+    // A name that is only spaces changes nothing.
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_rename("older", "Best older", window, cx));
+    cx.run_until_parked();
+    cx.simulate_input(" ");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(titles(&canvas, cx), ["Best newer", "Best older"]);
+}
+
+#[gpui::test]
+fn pasted_text_and_files_open_as_new_rabbitholes_and_problems_stay_in_the_dialog(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+        canvas.open_path("/nowhere/a.md".into(), window, cx);
+    });
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| assert!(canvas.library.entry.is_some() && matches!(&canvas.library.status, Some(Status::Failed(words)) if words.contains("/nowhere/a.md"))));
+    canvas.update_in(cx, |canvas, window, cx| canvas.paste_for_test("# Mills\n\nWater turns the wheel.", window, cx));
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(title(&canvas, cx).as_deref(), Some("Mills"));
+    canvas.read_with(cx, |canvas, _| assert!(canvas.library.entry.is_none() && canvas.library.status.is_none()));
+    assert_eq!(first(&store_of(&canvas, cx)), canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().map(|hole| hole.id.clone())));
+}
+
+#[gpui::test]
+fn nobody_starts_a_rabbithole_before_somebody_can_answer(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    cx.simulate_keystrokes("n");
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| assert!(canvas.library.entry.is_none() && canvas.setup.is_open()));
+    cx.simulate_keystrokes("escape");
+    canvas.read_with(cx, |canvas, _| assert!(!canvas.setup.is_open()));
+}
+
+#[test]
+fn the_app_starts_with_the_last_rabbithole_or_the_newest_one() {
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    assert_eq!(first(&store), None);
+    for (id, at) in [("old", "2026-01-01T00:00:00.000Z"), ("new", "2026-02-01T00:00:00.000Z")] {
+        let mut hole = Hole::new("Title", "Text", None);
+        hole.id = id.into();
+        store.save(&hole, &at.into()).unwrap();
+    }
+    assert_eq!(first(&store).as_deref(), Some("new"));
+    store.set_preference(LAST, Some("old")).unwrap();
+    assert_eq!(first(&store).as_deref(), Some("old"));
+    store.set_aside("old").unwrap();
+    assert_eq!(first(&store).as_deref(), Some("new"));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
