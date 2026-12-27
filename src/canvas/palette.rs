@@ -118,9 +118,13 @@ impl Canvas {
         if self.reader.is_shown {
             self.open_in_reader(&self.cards[shown].id.clone(), window, cx);
         } else {
-            self.dive_to(shown, is_instant, cx);
+            // A note opens at its dot, so the dot must be there at once.
+            self.dive_to(shown, is_instant || shown != card, cx);
         }
         self.engage(shown, cx);
+        if shown != card {
+            self.open_note(card, true, false, window, cx);
+        }
     }
 
     pub(super) fn palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

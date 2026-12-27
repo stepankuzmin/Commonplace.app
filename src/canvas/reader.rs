@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     composer::Composer,
+    motion::Fade,
     text::{
         layout::{TextLayout, lay_out},
         markdown::{BODY, Document, Face, Ink, Style, Weight},
@@ -37,8 +38,12 @@ const FOOT: (f32, f32) = (48., 36.);
 /// The question is cut after this many lines.
 const STRIP_LINES: usize = 4;
 const GLIDE: Duration = Duration::from_millis(240);
-pub(super) const RISE: Duration = Duration::from_millis(200);
-pub(super) const SETTLE: Duration = Duration::from_millis(160);
+const RISE: Duration = Duration::from_millis(200);
+const SETTLE: Duration = Duration::from_millis(160);
+/// The reader is this much smaller where its movement starts and ends.
+const LIFTED: f32 = 0.965;
+pub(super) const LEAVE: Duration = Duration::from_millis(160);
+const BAR_FADE: Duration = Duration::from_millis(120);
 
 /// One document in the reader.
 pub(super) struct Pane {
@@ -55,6 +60,20 @@ pub(super) struct Pane {
     pub opened_at: Instant,
     pub pdf: Option<super::pdf::Pdf>,
     pub pdf_as_text: bool,
+    /// The ground of the bar, which hides the text that passes below it.
+    pub ground: Fade,
+    /// The title in the bar.
+    pub heading: Fade,
+    /// Whether it is the document the person is in, and whether the pointer is over it. The others are a little pale.
+    pub front: Fade,
+    pub pointed: Fade,
+}
+
+/// The reader rises out of its card, or settles back into it.
+pub(super) struct Flight {
+    /// The middle of the card in the window.
+    from: Point<Pixels>,
+    since: Instant,
 }
 
 /// A text that moves to a place on its own.
@@ -79,13 +98,15 @@ pub(super) struct Reader {
     glide: Option<Glide>,
     /// The passage that the keyboard has reached, by the card that is about it.
     pub mark: Option<usize>,
-    /// When the reader started to appear or to go away.
-    pub changed_at: Option<Instant>,
+    /// The reader is appearing or going away.
+    pub flight: Option<Flight>,
+    /// Panes that were closed and fade away where they were.
+    pub leaving: Vec<(Pane, Frame, Instant)>,
 }
 
 impl Reader {
     pub fn new() -> Reader {
-        Reader { is_shown: false, panes: vec![], stage: Stage::new(1280.), hovered: None, composer: None, places: HashMap::new(), pdf_places: Default::default(), glide: None, mark: None, changed_at: None }
+        Reader { is_shown: false, panes: vec![], stage: Stage::new(1280.), hovered: None, composer: None, places: HashMap::new(), pdf_places: Default::default(), glide: None, mark: None, flight: None, leaving: vec![] }
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -131,15 +152,48 @@ impl Canvas {
 
     pub(super) fn pane_area(&self, frame: &Frame) -> Bounds<Pixels> {
         let area = self.reader_area();
-        bounds(area.origin + point(px(frame.x), px(0.)), size(px(frame.width), area.size.height))
+        let (scale, _) = self.flight();
+        let area = bounds(area.origin + point(px(frame.x), px(0.)), size(px(frame.width), area.size.height));
+        bounds(self.in_flight(area.origin), size(area.size.width * scale, area.size.height * scale))
+    }
+
+    /// How large the reader is and how much of it can be seen while it rises out of its card or settles back into it.
+    pub(super) fn flight(&self) -> (f32, f32) {
+        let Some(flight) = &self.reader.flight else { return (1., if self.reader.is_shown { 1. } else { 0. }) };
+        let share = |time: Duration| crate::motion::flight(flight.since.elapsed().as_secs_f32() / time.as_secs_f32());
+        let seen = if self.reader.is_shown { share(RISE) } else { 1. - share(SETTLE) };
+        (LIFTED + (1. - LIFTED) * seen, seen)
+    }
+
+    /// Where a point of the reader is while the reader moves.
+    pub(super) fn in_flight(&self, at: Point<Pixels>) -> Point<Pixels> {
+        let (scale, _) = self.flight();
+        self.reader.flight.as_ref().map_or(at, |flight| flight.from + (at - flight.from) * scale)
+    }
+
+    fn rise(&mut self, card: Option<Bounds<Pixels>>, cx: &Context<Self>) {
+        let area = self.area;
+        // A card that cannot be seen has no place to rise from. Then it is the middle of the window.
+        let from = card.unwrap_or(area).center();
+        let from = point(from.x.clamp(area.left(), area.right()), from.y.clamp(area.top(), area.bottom()));
+        self.reader.flight = (!cx.reduce_motion()).then(|| Flight { from, since: Instant::now() });
+    }
+
+    fn card_area(&self, card: usize) -> Bounds<Pixels> {
+        self.camera_of(card).place_rect(self.cards[card].live().frame())
     }
 
     /// The text of a document in the reader.
     pub(super) fn pane_view(&self, index: usize) -> TextView<'_> {
         let pane = &self.reader.panes[index];
-        let area = self.pane_area(&self.reader.stage.frames()[index]);
-        let left = (f32::from(area.size.width) - pane.width) / 2.;
-        TextView { layout: &pane.layout, shifts: &pane.shifts, origin: area.origin + point(px(left), px(pane.text_top() - pane.scroll)), scale: 1., clip: area }
+        self.view_of(pane, &self.reader.stage.frames()[index])
+    }
+
+    pub(super) fn view_of<'a>(&self, pane: &'a Pane, frame: &Frame) -> TextView<'a> {
+        let (area, (scale, _)) = (self.pane_area(frame), self.flight());
+        let left = (frame.width - pane.width) / 2.;
+        let origin = area.origin + point(px(left * scale), px((pane.text_top() - pane.scroll) * scale));
+        TextView { layout: &pane.layout, shifts: &pane.shifts, origin, scale, clip: area }
     }
 
     /// Where the column of a pane starts in the window: above the question.
@@ -205,7 +259,8 @@ impl Canvas {
                 }
                 self.scroll_pane(index, 0., cx);
             }
-            self.reader.changed_at = Some(Instant::now());
+            let card = self.index_of(id).map(|card| self.card_area(card));
+            self.rise(card, cx);
         }
         self.save_soon(true, cx);
         cx.notify();
@@ -224,14 +279,29 @@ impl Canvas {
                 card.scroll_by(0.);
             }
         }
-        if let Some(card) = self.index_of(&self.current) {
+        self.reader.leaving.clear();
+        let card = self.index_of(&self.current);
+        if let Some(card) = card {
             self.raise(card);
+            // The person may have moved on to another card. The canvas goes there now, while the reader still covers it.
+            if !self.can_be_seen(card) {
+                (self.camera, self.glide) = (self.camera_for(card), None);
+            }
+            self.flash = Some((card, Instant::now() + if cx.reduce_motion() { Duration::ZERO } else { SETTLE }));
         }
         self.warm(self.current.clone());
-        self.reader.changed_at = Some(Instant::now());
+        self.rise(card.map(|card| self.card_area(card)), cx);
         window.focus(&self.focus, cx);
         self.save_soon(true, cx);
         cx.notify();
+    }
+
+    /// Whether enough of a card is in the window to find it.
+    fn can_be_seen(&self, card: usize) -> bool {
+        let area = self.camera.place_rect(self.cards[card].frame());
+        let seen = area.intersect(&self.area).size;
+        let (all, seen) = (f32::from(area.size.width) * f32::from(area.size.height), f32::from(seen.width).max(0.) * f32::from(seen.height).max(0.));
+        seen / all >= 0.3
     }
 
     /// Shows a new answer beside its source, which stays where it is.
@@ -266,7 +336,7 @@ impl Canvas {
     /// Makes `ids` the trail. Panes that stay keep everything.
     fn set_trail(&mut self, ids: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let shared = ids.iter().zip(&self.reader.panes).take_while(|(id, pane)| **id == pane.id).count();
-        self.drop_panes(shared);
+        self.drop_panes(shared, !cx.reduce_motion());
         self.reader.stage.set_count(ids.len());
         // The width of a pane follows from how many there are.
         let position = self.reader.stage.position();
@@ -280,12 +350,16 @@ impl Canvas {
         cx.notify();
     }
 
-    fn drop_panes(&mut self, from: usize) {
-        for pane in self.reader.panes.drain(from.min(self.reader.panes.len())..) {
+    fn drop_panes(&mut self, from: usize, moves: bool) {
+        let frames = self.reader.stage.frames();
+        for (pane, frame) in self.reader.panes.drain(from.min(self.reader.panes.len())..).zip(frames.into_iter().skip(from)) {
             if let Some(place) = pane.pdf.as_ref().and_then(|pdf| pdf.place()) {
                 self.reader.pdf_places.insert(pane.id.clone(), place);
             }
-            self.reader.places.insert(pane.id, pane.scroll);
+            self.reader.places.insert(pane.id.clone(), pane.scroll);
+            if moves && self.reader.is_shown {
+                self.reader.leaving.push((pane, frame, Instant::now()));
+            }
         }
         self.reader.stage.set_count(self.reader.panes.len());
     }
@@ -307,6 +381,10 @@ impl Canvas {
             opened_at: Instant::now(),
             pdf: None,
             pdf_as_text: false,
+            ground: Fade::new(false, BAR_FADE),
+            heading: Fade::new(false, BAR_FADE),
+            front: Fade::new(id == self.current, BAR_FADE),
+            pointed: Fade::new(false, BAR_FADE),
         })
     }
 
@@ -314,7 +392,7 @@ impl Canvas {
     pub(super) fn prune_trail(&mut self, cx: &mut Context<Self>) {
         let gone = self.reader.panes.iter().position(|pane| !self.cards.iter().any(|card| card.id == pane.id));
         if let Some(gone) = gone {
-            self.drop_panes(gone);
+            self.drop_panes(gone, !cx.reduce_motion());
             let position = self.reader.stage.position();
             self.reader.stage.move_to(position, false);
             cx.notify();
@@ -363,7 +441,7 @@ impl Canvas {
             return;
         }
         let was_current = self.current_pane().is_none_or(|current| current >= index);
-        self.drop_panes(index);
+        self.drop_panes(index, !cx.reduce_motion());
         let position = self.reader.stage.position();
         self.reader.stage.move_to(position, false);
         if was_current {
@@ -470,10 +548,17 @@ impl Canvas {
             }
             is_moving = true;
         }
-        if self.reader.changed_at.is_some_and(|at| at.elapsed() > RISE) {
-            self.reader.changed_at = None;
+        let time = if self.reader.is_shown { RISE } else { SETTLE };
+        self.reader.flight = self.reader.flight.take().filter(|flight| flight.since.elapsed() < time);
+        self.reader.leaving.retain(|(.., since)| since.elapsed() < LEAVE);
+        for (index, pane) in self.reader.panes.iter_mut().enumerate() {
+            let states = [pane.scroll > 4., pane.scroll > 64., pane.id == self.current, self.reader.hovered == Some(index)];
+            for (fade, is_on) in [&mut pane.ground, &mut pane.heading, &mut pane.front, &mut pane.pointed].into_iter().zip(states) {
+                fade.set(is_on, !cx.reduce_motion());
+                is_moving |= fade.is_moving();
+            }
         }
-        is_moving || self.reader.changed_at.is_some()
+        is_moving || self.reader.flight.is_some() || !self.reader.leaving.is_empty()
     }
 
     /// A swipe may have moved the current document out of view. Then the closest open one becomes current.
@@ -500,20 +585,6 @@ impl Canvas {
         Some(bounds(view.origin + point(px(x), px(top + y)), size(px(w), px(h))))
     }
 
-    /// The question at the top of a pane, in the window.
-    fn strip_area(&self, index: usize) -> Option<Bounds<Pixels>> {
-        let pane = &self.reader.panes[index];
-        let strip = pane.strip.as_ref()?;
-        let view = self.pane_view(index);
-        Some(bounds(view.origin + point(px(0.), px(12. - pane.strip_height())), size(px(pane.width), px(pane.strip_shown(strip)))))
-    }
-
-    /// Where the question's text starts, and where the word is that shows all of it.
-    pub(super) fn strip_place(&self, index: usize) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
-        let area = self.strip_area(index)?;
-        Some((area, bounds(point(area.left() + px(12.), area.bottom()), size(px(60.), px(18.)))))
-    }
-
     pub(super) fn pane_pressed(&mut self, index: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
         (self.popup, self.reader.glide) = (None, None);
@@ -524,7 +595,7 @@ impl Canvas {
         if self.tail_button(index).is_some_and(|button| button.contains(&event.position)) {
             return if matches!(self.cards[card].tail, Tail::Writing(_)) { self.running.get(&id).into_iter().for_each(answers::Running::stop) } else { self.start_answer(&id, cx) };
         }
-        if let Some((strip, more)) = self.strip_place(index) {
+        if let Some((strip, more)) = strip_place(&self.reader.panes[index], &self.pane_view(index)) {
             let pane = &mut self.reader.panes[index];
             if pane.is_cut() && more.contains(&event.position) {
                 pane.is_strip_open = !pane.is_strip_open;
@@ -582,7 +653,7 @@ impl Canvas {
     /// Whether a point of a pane can be clicked.
     pub(super) fn is_pane_button(&self, index: usize, at: Point<Pixels>) -> bool {
         self.tail_button(index).is_some_and(|button| button.contains(&at))
-            || self.strip_place(index).is_some_and(|(strip, more)| strip.contains(&at) || (self.reader.panes[index].is_cut() && more.contains(&at)))
+            || strip_place(&self.reader.panes[index], &self.pane_view(index)).is_some_and(|(strip, more)| strip.contains(&at) || (self.reader.panes[index].is_cut() && more.contains(&at)))
     }
 
     /// The reader's part of where the person was.
@@ -626,6 +697,14 @@ impl Canvas {
         self.reader.stage.move_to(state["reader"]["position"].as_f64().unwrap_or(0.) as f32, true);
         self.reader.is_shown = state["mode"] == "reader";
     }
+}
+
+/// Where the question's text is in the window, and the word that shows all of it.
+pub(super) fn strip_place(pane: &Pane, view: &TextView) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+    let shown = pane.strip_shown(pane.strip.as_ref()?);
+    let place = |x: f32, y: f32, w: f32, h: f32| bounds(view.origin + point(px(x * view.scale), px(y * view.scale)), size(px(w * view.scale), px(h * view.scale)));
+    let top = 12. - pane.strip_height();
+    Some((place(0., top, pane.width, shown), place(12., top + shown, 60., 18.)))
 }
 
 impl Pane {

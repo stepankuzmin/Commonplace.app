@@ -4,16 +4,17 @@ use super::{
     Canvas, Drag,
     letters::level_for,
     paint::TextPainter,
-    reader::{BAR, RISE, SETTLE, TOP},
+    reader::{BAR, LEAVE, TOP, strip_place},
     tail::{TailPainter, paint_caret},
 };
 use crate::{
-    motion::ease_in_out,
+    controls::{press, tip},
+    motion::ease_out,
     theme::Theme,
     trail::{Frame, has_title},
 };
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Context, Element, ElementId, Entity, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement,
+    AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Element, ElementId, Entity, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderImage, ScrollEvent, StatefulInteractiveElement, Style, Styled, Window, bounds, div,
     fill, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, relative, size, svg,
 };
@@ -28,14 +29,7 @@ pub(super) struct TabTitles(HashMap<(String, u32, bool, bool), Option<Arc<Render
 impl Canvas {
     /// The reader, and how much of it can be seen while it appears or goes away.
     pub(super) fn reader(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let moves = !cx.reduce_motion();
-        let since = self.reader.changed_at.filter(|_| moves).map(|at| at.elapsed().as_secs_f32());
-        let opacity = match (self.reader.is_shown, since) {
-            (true, None) => 1.,
-            (true, Some(since)) => ease_in_out(since / RISE.as_secs_f32()),
-            (false, Some(since)) => 1. - ease_in_out(since / SETTLE.as_secs_f32()),
-            (false, None) => return None,
-        };
+        let (scale, opacity) = self.flight();
         if opacity <= 0. {
             return None;
         }
@@ -45,19 +39,29 @@ impl Canvas {
         let mut order: Vec<usize> = (0..frames.len()).filter(|index| frames[*index].exposed > 0.5).collect();
         order.sort_by_key(|index| frames[*index].z);
         let panes: Vec<AnyElement> = order.into_iter().map(|index| self.pane(index, &frames[index], &theme, window, cx)).collect();
-        let reader = div().absolute().size_full().occlude().bg(theme.background).opacity(opacity);
-        let line = div().absolute().left_0().right_0().top(px(TOP - 1.)).h(px(1.)).bg(theme.border);
-        Some(reader.child(div().absolute().left_0().right_0().top(px(TOP)).bottom_0().overflow_hidden().children(panes)).child(line).into_any_element())
+        let mut leaving = vec![];
+        for (index, (_, frame, since)) in self.reader.leaving.iter().enumerate() {
+            let left = 1. - ease_out(since.elapsed().as_secs_f32() / LEAVE.as_secs_f32());
+            leaving.push(div().absolute().left(px(frame.x)).top_0().w(px(frame.width)).h_full().bg(theme.background).opacity(left).child(PaneText { canvas: cx.entity(), place: Place::Leaving(index) }));
+        }
+        let (from, to) = (self.in_flight(self.area.origin), self.in_flight(self.area.bottom_right()));
+        let reader = div().absolute().left(from.x).top(from.y).w(to.x - from.x).h(to.y - from.y).occlude().bg(theme.background).opacity(opacity);
+        let line = div().absolute().left_0().right_0().top(px((TOP - 1.) * scale)).h(px(1.)).bg(theme.border);
+        let trail = div().absolute().left_0().right_0().top(px(TOP * scale)).bottom_0().overflow_hidden().children(panes).children(leaving);
+        Some(reader.child(trail).child(line).into_any_element())
     }
 
     fn pane(&mut self, index: usize, frame: &Frame, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let fold = frame.fold();
+        let (scale, _) = self.flight();
         let is_current = self.reader.panes[index].id == self.current;
         let entering = if cx.reduce_motion() { 1. } else { (self.reader.panes[index].opened_at.elapsed().as_secs_f32() / ENTER.as_secs_f32()).min(1.) };
         if entering < 1. {
             window.request_animation_frame();
         }
-        let veil = if is_current || fold > 0.5 { 0. } else if self.reader.hovered == Some(index) { 0.22 } else { 0.45 };
+        let entering = ease_out(entering);
+        let (front, pointed) = (self.reader.panes[index].front.amount(), self.reader.panes[index].pointed.amount());
+        let veil = if fold > 0.5 { 0. } else { (0.45 - 0.23 * pointed) * (1. - front) };
         let opacity = (1. - (fold * 1.15).min(1.)) * entering;
         // The text under a tab cannot be seen, so it is not drawn.
         let pdf = (opacity >= 0.99 && self.reader.is_shown && !self.reader.panes[index].pdf_as_text).then(|| self.pdf_pane(index, window, cx)).flatten();
@@ -66,20 +70,21 @@ impl Canvas {
             .absolute()
             .size_full()
             .opacity(opacity)
-            .when(shows_text, |pane| pane.child(PaneText { canvas: cx.entity(), index }))
+            .when(shows_text, |pane| pane.child(PaneText { canvas: cx.entity(), place: Place::Open(index) }))
             .children(pdf)
             .child(self.bar(index, theme, cx))
-            .children((is_current && shows_text).then(|| self.foot(index, frame, cx)).flatten()));
+            .children((is_current && shows_text).then(|| self.foot(index, frame)).flatten()));
         div()
             .absolute()
-            .left(px(frame.x))
+            .left(px(frame.x * scale))
             .top_0()
-            .w(px(frame.width))
+            .w(px(frame.width * scale))
             .h_full()
             .occlude()
             .overflow_hidden()
             .bg(theme.background)
-            .when(index > 0, |pane| pane.border_l_1().border_color(theme.border))
+            // A pane over the one before it is a sheet on a sheet.
+            .when(index > 0, |pane| pane.border_l_1().border_color(theme.border).shadow(vec![BoxShadow { color: gpui::black().opacity(0.45), offset: point(px(-18.), px(0.)), blur_radius: px(15.), spread_radius: px(-26.), inset: false }]))
             .children(content)
             .when(veil > 0., |pane| pane.child(div().absolute().size_full().bg(theme.background.opacity(veil))))
             .children(self.index_of(&self.reader.panes[index].id).filter(|_| fold < 0.01).and_then(|card| self.dot_tip(card, self.pane_area(frame), cx)))
@@ -93,20 +98,17 @@ impl Canvas {
         let title = self.title_of(&pane.id);
         let is_alone = self.reader.stage.is_alone;
         let is_current = pane.id == self.current;
-        let button = |id: &'static str, icon: &'static str, label: String| {
-            let (hover, bold) = (theme.text.opacity(0.07), theme.heading);
-            div()
-                .id((id, index))
-                .role(gpui::Role::Button)
-                .aria_label(label)
-                .flex()
-                .items_center()
+        let pointed = pane.pointed.amount();
+        let button = |id: &'static str, icon: &'static str, label: String, hint: &'static str, is_on: bool| {
+            let hover = theme.text.opacity(0.07);
+            press((id, index), label, theme)
                 .justify_center()
+                .tooltip(tip(hint))
+                .opacity(if is_on { 1. } else { 0.6 + 0.4 * pointed })
                 .size(px(28.))
                 .rounded(px(8.))
-                .cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .child(svg().path(icon).size(px(if icon == "close" { 16. } else { 14. })).text_color(if is_current { bold.opacity(0.6) } else { theme.faint }))
+                .child(svg().path(icon).size(px(if icon == "close" { 16. } else { 14. })).text_color(if is_on { theme.dim } else { theme.faint }))
         };
         let (solid, clear) = (theme.background, theme.background.opacity(0.));
         div()
@@ -114,9 +116,9 @@ impl Canvas {
             .top_0()
             .left_0()
             .right_0()
-            .when(pane.scroll > 4., |bar| {
-                bar.child(div().absolute().top_0().left_0().right_0().h(px(36.)).bg(solid))
-                    .child(div().absolute().top(px(36.)).left_0().right_0().h(px(26.)).bg(linear_gradient(180., linear_color_stop(solid, 0.), linear_color_stop(clear, 1.))))
+            .when(!pane.ground.is_gone(), |bar| {
+                let ground = div().absolute().size_full().opacity(pane.ground.amount());
+                bar.child(ground.child(div().absolute().top_0().left_0().right_0().h(px(36.)).bg(solid)).child(div().absolute().top(px(36.)).left_0().right_0().h(px(26.)).bg(linear_gradient(180., linear_color_stop(solid, 0.), linear_color_stop(clear, 1.)))))
             })
             .child(
                 div()
@@ -131,12 +133,12 @@ impl Canvas {
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if is_current { theme.heading } else { theme.dim })
-                    .child(div().flex_1().min_w_0().px(px(6.)).overflow_hidden().whitespace_nowrap().text_ellipsis().when(pane.scroll > 64., |bar| bar.child(title.clone())))
+                    .child(div().flex_1().min_w_0().px(px(6.)).overflow_hidden().whitespace_nowrap().text_ellipsis().when(!pane.heading.is_gone(), |bar| bar.child(div().relative().top(px(3. * (1. - pane.heading.amount()))).opacity(pane.heading.amount()).overflow_hidden().text_ellipsis().child(title.clone()))))
                     .when(is_alone || self.reader.panes.len() > 1, |bar| {
-                        let (icon, label) = if is_alone { ("contract", "Show the whole trail".to_string()) } else { ("expand", format!("Read {title} alone")) };
-                        bar.child(button("alone", icon, label).on_click(cx.listener(move |canvas, _, window, cx| canvas.toggle_alone(index, window, cx))))
+                        let (icon, label, hint) = if is_alone { ("contract", "Show the whole trail".to_string(), "Show the trail · F") } else { ("expand", format!("Read {title} alone"), "Read alone · F") };
+                        bar.child(button("alone", icon, label, hint, is_alone).on_click(cx.listener(move |canvas, _, window, cx| canvas.toggle_alone(index, window, cx))))
                     })
-                    .when(index > 0, |bar| bar.child(button("close", "close", format!("Close {title}")).on_click(cx.listener(move |canvas, _, window, cx| canvas.close_pane(index, window, cx))))),
+                    .when(index > 0, |bar| bar.child(button("close", "close", format!("Close {title}"), "Close · Esc", false).on_click(cx.listener(move |canvas, _, window, cx| canvas.close_pane(index, window, cx))))),
             )
     }
 
@@ -146,13 +148,13 @@ impl Canvas {
     }
 
     /// The field at the end of the current document. It waits unseen until the document is complete.
-    fn foot(&self, index: usize, frame: &Frame, cx: &Context<Self>) -> Option<AnyElement> {
+    fn foot(&self, index: usize, frame: &Frame) -> Option<AnyElement> {
         let (composer, _) = self.reader.composer.as_ref()?;
         let card = self.index_of(&self.reader.panes[index].id)?;
-        let width = self.pane_view(index).clip.size.width.min(px(self.reader.panes[index].layout_width()));
-        let left = (px(frame.width) - width) / 2.;
-        let _ = cx;
-        Some(div().absolute().left(left).top(px(self.foot_top(index))).w(width).when(self.cards[card].is_pending, |field| field.invisible()).child(composer.clone()).into_any_element())
+        let (scale, _) = self.flight();
+        let width = px(frame.width.min(self.reader.panes[index].layout_width()) * scale);
+        let left = (px(frame.width * scale) - width) / 2.;
+        Some(div().absolute().left(left).top(px(self.foot_top(index) * scale)).w(width).when(self.cards[card].is_pending, |field| field.invisible()).child(composer.clone()).into_any_element())
     }
 
     fn tab(&mut self, index: usize, frame: &Frame, fold: f32, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -189,30 +191,39 @@ impl Canvas {
             .into_any_element()
     }
 
-    fn paint_pane(&mut self, index: usize, theme: &Theme, window: &mut Window, cx: &mut App) {
-        let Some(card) = self.index_of(&self.reader.panes[index].id) else { return };
+    fn paint_pane(&mut self, place: Place, theme: &Theme, window: &mut Window, cx: &mut App) {
         // Letters at this one size are drawn as they are needed.
         let level = level_for(1., false);
-        let pane = &mut self.reader.panes[index];
+        let pane = match place {
+            Place::Open(index) => &mut self.reader.panes[index],
+            Place::Leaving(index) => &mut self.reader.leaving[index].0,
+        };
         self.letters.drew(level, &pane.layout, &mut pane.ready[0]);
-        let (pane, view) = (&self.reader.panes[index], self.pane_view(index));
-        let painter = TextPainter { layout: view.layout, origin: view.origin, scale: 1., letters: Some(1.), shifts: view.shifts, theme };
-        let open = self.reader.panes.get(index + 1).map(|pane| pane.id.as_str());
+        let (pane, frame, open) = match place {
+            Place::Open(index) => (&self.reader.panes[index], self.reader.stage.frames()[index], self.reader.panes.get(index + 1).map(|pane| pane.id.as_str())),
+            Place::Leaving(index) => (&self.reader.leaving[index].0, self.reader.leaving[index].1, None),
+        };
+        let Some(card) = self.index_of(&pane.id) else { return };
+        let view = self.view_of(pane, &frame);
+        // While the reader rises, its lines move apart a little, and the letters stay as large as they are.
+        let scale = view.scale;
+        let painter = TextPainter { layout: view.layout, origin: view.origin, scale, letters: Some(1.), shifts: view.shifts, theme };
         painter.paint_shapes(view.clip, window);
         for &child in &self.children[card] {
-            let is_active = self.reader.mark == Some(child) || Some(self.cards[child].id.as_str()) == open || self.is_flashing(child) || self.is_pointed(child);
+            let is_lit = self.reader.mark == Some(child) || Some(self.cards[child].id.as_str()) == open;
+            let glow = if is_lit { 1. } else { self.mark_glow(child) };
             if let Some(anchor) = &self.cards[child].anchor {
-                painter.paint_highlight(&anchor.range, view.clip, self.wash_of(child), is_active, window);
+                painter.paint_highlight(&anchor.range, view.clip, self.wash_of(child), glow, window);
             }
         }
         if let Some(selection) = self.selection.as_ref().filter(|selection| selection.card == card) {
             painter.fill(&selection.range, view.clip, theme.highlight_strong, window);
         }
         painter.paint(view.clip, window);
-        if let (Some(strip), Some((area, more))) = (&pane.strip, self.strip_place(index)) {
+        if let (Some(strip), Some((area, more))) = (&pane.strip, strip_place(pane, &view)) {
             window.paint_quad(fill(Bounds { size: size(px(2.), area.size.height + if pane.is_cut() { px(18.) } else { px(0.) }), ..area }, theme.border_strong));
             window.with_content_mask(Some(ContentMask { bounds: area.intersect(&view.clip) }), |window| {
-                TextPainter { layout: strip, origin: area.origin + point(px(14.), px(0.)), scale: 1., letters: Some(1.), shifts: &[], theme }.paint(area, window);
+                TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], theme }.paint(area, window);
             });
             if pane.is_cut() {
                 let label = if pane.is_strip_open { "LESS" } else { "MORE" };
@@ -224,10 +235,12 @@ impl Canvas {
         if let Some((since, moves)) = tail.caret().filter(|_| !is_empty) {
             paint_caret(&view, since, pane.em, moves && !cx.reduce_motion(), theme, window);
         }
-        let origin = view.origin + point(px(0.), px(view.layout.height + tail.above(is_empty)));
-        TailPainter { origin, width: pane.layout_width(), scale: 1., theme: *theme }.paint(tail, is_empty, window, cx);
-        self.paint_margin(card, theme.background, theme, window, cx);
-        self.paint_pane_bar(index, view.clip, theme, window);
+        let origin = view.origin + point(px(0.), px((view.layout.height + tail.above(is_empty)) * scale));
+        TailPainter { origin, width: pane.layout_width(), scale, theme: *theme }.paint(tail, is_empty, window, cx);
+        if let Place::Open(index) = place {
+            self.paint_margin(card, theme.background, theme, window, cx);
+            self.paint_pane_bar(index, view.clip, theme, window);
+        }
     }
 
     fn paint_pane_bar(&self, index: usize, clip: Bounds<Pixels>, theme: &Theme, window: &mut Window) {
@@ -247,7 +260,14 @@ impl Canvas {
 /// The text of one pane. It takes the mouse as the canvas does for cards.
 struct PaneText {
     canvas: Entity<Canvas>,
-    index: usize,
+    place: Place,
+}
+
+/// A pane of the trail, or one that was closed and fades away.
+#[derive(Clone, Copy)]
+enum Place {
+    Open(usize),
+    Leaving(usize),
 }
 
 impl Element for PaneText {
@@ -255,7 +275,10 @@ impl Element for PaneText {
     type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
-        Some(("pane", self.index).into())
+        Some(match self.place {
+            Place::Open(index) => ("pane", index).into(),
+            Place::Leaving(index) => ("leaving-pane", index).into(),
+        })
     }
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
         None
@@ -270,8 +293,9 @@ impl Element for PaneText {
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, area: Bounds<Pixels>, _: &mut (), hitbox: &mut Hitbox, window: &mut Window, cx: &mut App) {
         let theme = *cx.global::<Theme>();
-        let index = self.index;
-        self.canvas.update(cx, |canvas, cx| window.with_content_mask(Some(ContentMask { bounds: area }), |window| canvas.paint_pane(index, &theme, window, cx)));
+        let place = self.place;
+        self.canvas.update(cx, |canvas, cx| window.with_content_mask(Some(ContentMask { bounds: area }), |window| canvas.paint_pane(place, &theme, window, cx)));
+        let Place::Open(index) = place else { return };
         if hitbox.is_hovered(window) || matches!(self.canvas.read(cx).drag, Drag::Select) {
             window.set_cursor_style(self.canvas.read(cx).pane_cursor(index, window.mouse_position()), hitbox);
         }

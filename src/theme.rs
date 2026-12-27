@@ -27,6 +27,7 @@ pub struct Theme {
     pub edge: Hsla,
     pub edge_anchor: Hsla,
     pub edge_active: Hsla,
+    pub edge_dot_active: Hsla,
     pub highlight: Hsla,
     pub highlight_strong: Hsla,
     pub mark_line: Hsla,
@@ -55,6 +56,11 @@ impl Global for Theme {}
 fn mix(a: Rgba, share: f32, b: Rgba) -> Rgba {
     let blend = |a: f32, b: f32| a * share + b * (1. - share);
     Rgba { r: blend(a.r, b.r), g: blend(a.g, b.g), b: blend(a.b, b.b), a: blend(a.a, b.a) }
+}
+
+/// A color between two others.
+pub fn between(from: Hsla, to: Hsla, share: f32) -> Hsla {
+    if share <= 0. { from } else { mix(to.to_rgb(), share.min(1.), from.to_rgb()).into() }
 }
 
 impl Theme {
@@ -122,6 +128,7 @@ impl Theme {
             edge: edge.into(),
             edge_anchor: mix(accent, 0.65, edge).into(),
             edge_active: mix(accent, 0.45, edge).into(),
+            edge_dot_active: mix(accent, 0.6, edge).into(),
             highlight: Hsla::from(accent).opacity(highlight),
             highlight_strong: Hsla::from(accent).opacity(highlight_strong),
             mark_line: Hsla::from(accent).opacity(0.6),

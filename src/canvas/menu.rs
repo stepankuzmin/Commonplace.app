@@ -35,6 +35,7 @@ enum Item {
 impl Canvas {
     /// Opens the menu of a card, or closes it when it is open.
     pub(super) fn toggle_card_menu(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.glide = None;
         let id = self.cards[card].id.clone();
         if self.card_menu.take().is_some_and(|menu| menu.card == id) {
             return window.focus(&self.focus, cx);

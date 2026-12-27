@@ -39,6 +39,7 @@ mod wake;
 use crate::{
     composer::Composer,
     hole::{Hole, Update},
+    motion::Fade,
     store::{Saver, Store},
     text::{layout::TextLayout, markdown::Document},
     theme::Theme,
@@ -121,6 +122,12 @@ pub struct Selection {
     pub range: Range<usize>,
     /// 1 selects letters, 2 words and 3 paragraphs.
     clicks: usize,
+}
+
+/// How much the edge to a card and the passage it is about stand out.
+struct Glow {
+    edge: Fade,
+    mark: Fade,
 }
 
 #[derive(Clone, Debug)]
@@ -236,6 +243,7 @@ pub struct Canvas {
     glide: Option<(Camera, Camera, Instant)>,
     /// The card or passage that stands out since then.
     flash: Option<(usize, Instant)>,
+    glows: HashMap<usize, Glow>,
     drawers: HashMap<String, asking::Drawer>,
     /// Cards slide or appear until then.
     moves_until: Option<Instant>,
@@ -297,6 +305,7 @@ impl Canvas {
             current: String::new(),
             glide: None,
             flash: None,
+            glows: HashMap::new(),
             drawers: HashMap::new(),
             moves_until: None,
             auto_tidy: Default::default(),
@@ -537,8 +546,32 @@ impl Canvas {
         self.moves_until = self.moves_until.max(Some(Instant::now() + time));
     }
 
-    fn is_flashing(&self, card: usize) -> bool {
-        self.flash.is_some_and(|(flashing, at)| flashing == card && at.elapsed() < FLASH)
+    /// How much a card stands out after a jump to it. It fades at the end.
+    fn flash_of(&self, card: usize) -> f32 {
+        const FADE: f32 = 0.16;
+        let left = |at: Instant| (FLASH.as_secs_f32() - at.elapsed().as_secs_f32()) / FADE;
+        self.flash.filter(|(flashing, _)| *flashing == card).map_or(0., |(_, at)| 1. - crate::motion::ease_out(1. - left(at).clamp(0., 1.)))
+    }
+
+    /// Lights the edge of the card under the pointer and the passage it is about, or those of the passage under the pointer.
+    fn light_up(&mut self, card: Option<usize>, cx: &Context<Self>) {
+        let lit = [card, self.pointed.map(|pointed| pointed.child)];
+        for card in lit.into_iter().flatten() {
+            self.glows.entry(card).or_insert_with(|| Glow { edge: Fade::new(false, Duration::from_millis(220)), mark: Fade::new(false, Duration::from_millis(120)) });
+        }
+        for (card, glow) in &mut self.glows {
+            let is_lit = lit.contains(&Some(*card));
+            glow.edge.set(is_lit, !cx.reduce_motion());
+            glow.mark.set(is_lit, !cx.reduce_motion());
+        }
+    }
+
+    fn edge_glow(&self, card: usize) -> f32 {
+        self.glows.get(&card).map_or(0., |glow| glow.edge.amount())
+    }
+
+    fn mark_glow(&self, card: usize) -> f32 {
+        self.glows.get(&card).map_or(0., |glow| glow.mark.amount()).max(self.flash_of(card))
     }
 
     /// Moves everything that moves on its own. Returns whether another frame is needed.
@@ -555,10 +588,12 @@ impl Canvas {
         if self.flash.is_some_and(|(_, at)| at.elapsed() > FLASH) {
             self.flash = None;
         }
-        self.flight = self.flight.take().filter(|flight| flight.since.elapsed() < paint::FLIGHT);
+        self.glows.retain(|_, glow| !glow.edge.is_gone());
+        let is_glowing = self.glows.values().any(|glow| glow.edge.is_moving());
         self.moves_until = self.moves_until.filter(|until| *until > Instant::now());
         self.pause_auto_tidy(window);
-        self.step_reader(window, cx) | self.flight.is_some() | self.step_edge_scroll(window, cx) | self.moves_until.is_some() | self.glide.is_some() | self.flash.is_some() | (!cx.reduce_motion() && self.shows_writing())
+        self.flight = self.flight.take().filter(|flight| flight.since.elapsed() < paint::FLIGHT);
+        self.step_reader(window, cx) | self.flight.is_some() | self.step_edge_scroll(window, cx) | is_glowing | self.moves_until.is_some() | self.glide.is_some() | self.flash.is_some() | (!cx.reduce_motion() && self.shows_writing())
     }
 
     /// Whether an answer is arriving on the screen. Its caret moves, so every frame is new.
@@ -664,6 +699,7 @@ impl Canvas {
             let hovered = below.or_else(|| self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card));
             let before = std::mem::replace(&mut self.hovered, hovered);
             self.point_at(hovered.filter(|card| !self.cards[*card].is_collapsed), event.position, cx);
+            self.light_up(hovered, cx);
             if before != hovered {
                 if let Some(card) = before {
                     self.left_card(card, window, cx);
@@ -900,6 +936,7 @@ impl Canvas {
             self.drag = Drag::None;
             if is_over {
                 self.point_at(self.index_of(&self.reader.panes[pane].id.clone()), event.position, cx);
+                self.light_up(None, cx);
             }
         }
         let is_selected = self.selection.as_ref().is_some_and(|selection| self.cards[selection.card].id == self.reader.panes[pane].id);
@@ -967,7 +1004,7 @@ impl Render for Canvas {
         self.close_moved_note(window, cx);
         let reader = self.reader(window, cx);
         // The canvas is not drawn behind the reader.
-        let shows_canvas = !self.reader.is_shown || self.reader.changed_at.is_some();
+        let shows_canvas = !self.reader.is_shown || self.reader.flight.is_some();
         let (fields, pinned_fields) = self.fields(cx);
         let popup = self.popup_field(window, cx);
         // The controls of a text stand right above its surface.

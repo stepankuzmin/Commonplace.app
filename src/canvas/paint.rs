@@ -13,7 +13,7 @@ use super::{
 use crate::{
     motion::ease_out,
     text::layout::{Line, MarkKind, Paint, Span, TextLayout},
-    theme::Theme,
+    theme::{Theme, between},
 };
 use gpui::{
     App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
@@ -169,16 +169,16 @@ impl Canvas {
             }
             let mark = self.cards[child].anchor.as_ref().and_then(|anchor| self.cards[parent].mark(&anchor.range));
             let edge = edges::route(&from, &to, mark, self.cards[child].is_followup);
-            let is_active = self.hovered == Some(child) || self.is_pointed(child);
+            let glow = self.edge_glow(child);
             let place = |(x, y): (f32, f32)| self.place(x, y);
             let mut path = PathBuilder::stroke(px((1.5 * scale).max(0.4)));
             path.move_to(place(edge.start));
             path.cubic_bezier_to(place(edge.end), place(edge.start_control), place(edge.end_control));
             if let Ok(path) = path.build() {
-                window.paint_path(path, if is_active { theme.edge_active } else { theme.edge });
+                window.paint_path(path, between(theme.edge, theme.edge_active, glow));
             }
             let radius = px(3. * scale);
-            let color = if edge.is_anchored { theme.edge_anchor } else { theme.edge };
+            let color = between(if edge.is_anchored { theme.edge_anchor } else { theme.edge }, theme.edge_dot_active, glow);
             let dot = bounds(place(edge.start) - point(radius, radius), size(radius * 2., radius * 2.));
             window.paint_quad(quad(dot, radius, color, px(0.), color, BorderStyle::Solid));
         }
@@ -285,8 +285,9 @@ impl Canvas {
         let title = TextPainter { layout: &card.title, origin: camera.place(card.x + card.title_left(), card.y + 9.), scale, letters: levels[0].map(scale_of), shifts: &[], theme };
         title.paint(frame, window);
         self.paint_head(card, look, window, cx);
-        if self.is_flashing(index) {
-            window.paint_quad(quad(frame, radius, theme.accent.opacity(0.), px(2. * scale), theme.accent, BorderStyle::Solid));
+        let flash = theme.accent.opacity(0.16 * self.flash_of(index));
+        if flash.a > 0. {
+            window.paint_quad(quad(frame, radius, flash, px(0.), flash, BorderStyle::Solid));
         }
         if card.is_collapsed {
             return;
@@ -299,8 +300,7 @@ impl Canvas {
             text.paint_shapes(body, window);
             for &child in &self.children[index] {
                 if let Some(anchor) = &self.cards[child].anchor {
-                    let is_active = self.hovered == Some(child) || self.is_flashing(child) || self.is_pointed(child);
-                    text.paint_highlight(&anchor.range, body, self.wash_of(child), is_active, window);
+                    text.paint_highlight(&anchor.range, body, self.wash_of(child), self.mark_glow(child), window);
                 }
             }
             if let Some(selection) = self.selection.as_ref().filter(|selection| selection.card == index && card.pin.is_none()) {
@@ -550,14 +550,12 @@ impl TextPainter<'_> {
     }
 
     /// The text a branch or a note is about.
-    pub fn paint_highlight(&self, range: &Range<usize>, clip: Bounds<Pixels>, kind: Wash, is_active: bool, window: &mut Window) {
+    pub fn paint_highlight(&self, range: &Range<usize>, clip: Bounds<Pixels>, kind: Wash, glow: f32, window: &mut Window) {
         let theme = self.theme;
         let is_note = matches!(kind, Wash::Note | Wash::Reaction);
-        let (mut wash, mut line_color) = if is_note { (theme.note_highlight, theme.note_line) } else { (theme.highlight, theme.mark_line) };
-        if is_active {
-            wash = if is_note { wash.opacity(1.9) } else { theme.highlight_strong };
-            line_color = if is_note { theme.note_ink } else { theme.accent };
-        }
+        let (wash, line) = if is_note { (theme.note_highlight, theme.note_line) } else { (theme.highlight, theme.mark_line) };
+        let (strong_wash, strong_line) = if is_note { (wash.opacity(1.9), theme.note_ink) } else { (theme.highlight_strong, theme.accent) };
+        let (wash, line_color) = (between(wash, strong_wash, glow), between(line, strong_line, glow));
         self.parts(range, clip, |line, x, w| {
             let size = self.layout.spans[line.spans.clone()].iter().filter(|span| !span.is_emoji).map(|span| span.size).fold(0., f32::max);
             let baseline = self.layout.spans[line.spans.clone()].first().map_or(line.height, |span| span.baseline);

@@ -1,4 +1,6 @@
-//! The two curves of the original's movements.
+//! How things move and fade, as in the original.
+
+use std::time::{Duration, Instant};
 
 /// CSS `cubic-bezier(x1, y1, x2, y2)` at `x`.
 fn bezier((x1, y1, x2, y2): (f32, f32, f32, f32), x: f32) -> f32 {
@@ -21,15 +23,74 @@ pub fn ease_in_out(share: f32) -> f32 {
     bezier((0.77, 0., 0.175, 1.), share.clamp(0., 1.))
 }
 
+/// The movement of the reader out of its card and back into it.
+pub fn flight(share: f32) -> f32 {
+    bezier((0.4, 0., 0.2, 1.), share.clamp(0., 1.))
+}
+
+/// The usual curve of a web page, for colors and for what appears and goes away.
+fn ease(share: f32) -> f32 {
+    bezier((0.25, 0.1, 0.25, 1.), share.clamp(0., 1.))
+}
+
+/// Something that appears or goes away. If it turns round half way, it goes back from there.
+#[derive(Clone, Copy, Debug)]
+pub struct Fade {
+    is_on: bool,
+    since: Option<Instant>,
+    time: Duration,
+}
+
+impl Fade {
+    pub fn new(is_on: bool, time: Duration) -> Fade {
+        Fade { is_on, since: None, time }
+    }
+
+    fn share(&self) -> f32 {
+        self.since.map_or(1., |since| (since.elapsed().as_secs_f32() / self.time.as_secs_f32()).min(1.))
+    }
+
+    pub fn set(&mut self, is_on: bool, moves: bool) {
+        if self.is_on != is_on {
+            self.since = moves.then(|| Instant::now() - self.time.mul_f32(1. - self.share()));
+            self.is_on = is_on;
+        }
+    }
+
+    /// 0 when nothing can be seen, and 1 when all of it can.
+    pub fn amount(&self) -> f32 {
+        if self.is_on { ease(self.share()) } else { 1. - ease(self.share()) }
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.share() < 1.
+    }
+
+    pub fn is_gone(&self) -> bool {
+        !self.is_on && !self.is_moving()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn curves_start_at_zero_and_end_at_one() {
-        for curve in [ease_out, ease_in_out] {
+        for curve in [ease_out, ease_in_out, flight, ease] {
             assert!(curve(0.) < 0.001 && curve(1.) > 0.999);
         }
         assert!(ease_out(0.3) > 0.8 && ease_in_out(0.3) < 0.2);
+    }
+
+    #[test]
+    fn a_fade_that_turns_round_goes_back_from_where_it_was() {
+        let mut fade = Fade::new(false, Duration::from_secs(100));
+        fade.set(true, true);
+        assert!(fade.amount() < 0.01 && fade.is_moving());
+        fade.set(false, true);
+        assert!(fade.amount() < 0.01, "it had hardly begun");
+        fade.set(true, false);
+        assert!(fade.amount() == 1. && !fade.is_moving(), "without movement it is there at once");
     }
 }
