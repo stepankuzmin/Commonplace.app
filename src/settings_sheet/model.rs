@@ -274,7 +274,7 @@ impl Sheet {
                 (Look::Failed(failure), Some(_)) => Some(Duration::from_secs(if failure.kind == Kind::Missing { 3 } else { 10 })),
                 _ => None,
             };
-            let _ = sheet.update(cx, |sheet, cx| sheet.has_looked(look, has_key, is_ready, words, cx));
+            let _ = sheet.update_in(cx, |sheet, window, cx| sheet.has_looked(look, has_key, is_ready, words, window, cx));
             if let Some(pause) = again {
                 cx.background_executor().timer(pause).await;
                 let _ = sheet.update_in(cx, |sheet, window, cx| sheet.look_up(window, cx));
@@ -283,8 +283,12 @@ impl Sheet {
         cx.notify();
     }
 
-    fn has_looked(&mut self, look: Look, has_key: bool, is_ready: bool, words: Option<anyhow::Result<String>>, cx: &mut Context<Self>) {
+    fn has_looked(&mut self, look: Look, has_key: bool, is_ready: bool, words: Option<anyhow::Result<String>>, window: &mut Window, cx: &mut Context<Self>) {
         let choice = self.model.choice;
+        // An endpoint that wants a key gets one next.
+        if !has_key && choice == Choice::Custom && matches!(&look, Look::Failed(failure) if failure.kind == Kind::Key) {
+            self.focus_key(window, cx);
+        }
         (self.model.look, self.model.has_key, self.model.is_ready) = (look, has_key, is_ready);
         if has_key && self.model.key_status.1 == Tone::Idle {
             self.model.key_status = match words {
@@ -560,6 +564,8 @@ impl Sheet {
         let mut parts: Vec<AnyElement> = vec![];
         if let Purpose::Recovery(reason) = &self.model.purpose
             && !reason.is_empty()
+            // A tool says below itself what it needs.
+            && choice.agent().is_none()
         {
             parts.push(div().p(px(10.)).rounded(px(8.)).border_1().border_color(theme.warn.opacity(0.3)).bg(theme.warn.opacity(0.08)).text_size(px(12.)).text_color(theme.warn).child(reason.clone()).into_any_element());
         }

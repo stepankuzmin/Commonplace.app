@@ -114,3 +114,43 @@ fn the_app_starts_with_the_last_rabbithole_or_the_newest_one() {
     assert_eq!(first(&store).as_deref(), Some("new"));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[gpui::test]
+fn an_exported_file_and_a_snapshot_open_again_as_copies(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    store.save(&canvas.read_with(cx, |canvas, _| canvas.hole.clone().unwrap()), &ids::now().into()).unwrap();
+    let before = canvas.read_with(cx, |canvas, _| canvas.hole.clone().unwrap());
+    for (is_snapshot, name) in [(false, "root.rabbithole"), (true, "root.html")] {
+        let path = store.folder().join(name);
+        let expected = path.clone();
+        canvas.update(cx, |canvas, cx| canvas.export_file(is_snapshot, cx));
+        cx.simulate_new_path_selection(move |_| Some(expected));
+        cx.run_until_parked();
+        canvas.read_with(cx, |canvas, _| assert!(canvas.toasts.iter().any(|toast| toast.says(&format!("Saved {name}.")))));
+        canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
+        cx.run_until_parked();
+        let after = canvas.read_with(cx, |canvas, _| canvas.hole.clone().unwrap());
+        assert_ne!(after.id, before.id);
+        assert_eq!(after.nodes.keys().collect::<Vec<_>>(), before.nodes.keys().collect::<Vec<_>>());
+        assert_eq!(after.nodes["answer"].markdown, before.nodes["answer"].markdown);
+    }
+}
+
+#[gpui::test]
+fn a_file_that_nobody_can_read_says_what_can_be_opened(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    std::fs::create_dir_all(store.folder()).unwrap();
+    for (name, words) in [("a.docx", "Choose a Markdown, PDF, .rabbithole, or snapshot HTML file."), ("a.html", "Snapshot import failed: portable payload is missing."), ("a.rabbithole", "Import failed: .rabbithole must be valid JSON.")] {
+        let path = store.folder().join(name);
+        std::fs::write(&path, "hello").unwrap();
+        if name == "a.html" {
+            std::fs::write(&path, "<p>hello</p>").unwrap();
+        }
+        canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
+        cx.run_until_parked();
+        canvas.read_with(cx, |canvas, _| assert_eq!(canvas.library.status, Some(Status::Failed(words.into()))));
+    }
+    assert_eq!(title(&canvas, cx).as_deref(), Some("Root"));
+}
