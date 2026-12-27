@@ -164,7 +164,8 @@ impl Canvas {
         let parent = node.parent_id.as_deref().and_then(|parent| self.index_of(parent));
         card.find_anchor(node, parent.map(|parent| &*self.cards[parent].document));
         let index = self.cards.len();
-        if !card.is_docked && !cx.reduce_motion() {
+        // A note on the empty canvas was written there and is in its place already.
+        if !card.is_docked && card.parent.is_some() && !cx.reduce_motion() {
             card.entered_at = Some(Instant::now());
             self.cards_move_for(paint::ENTER);
         }
