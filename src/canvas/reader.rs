@@ -11,6 +11,7 @@ use super::{
 use crate::{
     composer::Composer,
     hole::Node,
+    settings::questions,
     motion::Fade,
     text::{
         layout::{TextLayout, lay_out},
@@ -253,6 +254,9 @@ impl Canvas {
             self.engage(card, cx);
         }
         if !was_shown {
+            if let Some(card) = self.index_of(id) {
+                self.engage(card, cx);
+            }
             // Every document opens where its card was read to.
             for index in 0..self.reader.panes.len() {
                 if let Some(card) = self.index_of(&self.reader.panes[index].id) {
@@ -378,7 +382,7 @@ impl Canvas {
             layout,
             width,
             em,
-            strip: strip(&node.origin, asked(node), width, system),
+            strip: strip(&node.origin, asked(node).as_deref(), width, system),
             attached: card::attached(node),
             is_strip_open: false,
             scroll: self.reader.places.get(id).copied().unwrap_or(0.),
@@ -418,7 +422,7 @@ impl Canvas {
             let layout = Arc::new(lay_out(document.clone(), column, em, &system));
             let node = self.hole.as_ref().and_then(|hole| hole.node(&pane.id));
             if pane.width != column {
-                pane.strip = node.and_then(|node| strip(&node.origin, asked(node), column, &system));
+                pane.strip = node.and_then(|node| strip(&node.origin, asked(node).as_deref(), column, &system));
             }
             pane.set_layout(layout, column, em);
         }
@@ -725,8 +729,8 @@ impl Pane {
     }
 }
 
-fn asked(node: &Node) -> Option<&str> {
-    node.question().or_else(|| (!card::attached(node).is_empty()).then_some("Pasted image"))
+fn asked(node: &Node) -> Option<String> {
+    questions::asked(node).or_else(|| (!card::attached(node).is_empty()).then(|| "Pasted image".into()))
 }
 
 /// `From “passage” — question` or `Follow-up question`, in one paragraph.

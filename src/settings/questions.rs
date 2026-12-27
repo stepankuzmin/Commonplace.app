@@ -1,6 +1,10 @@
 //! A linked follow-up row reads the selection row but keeps its own edits.
-use crate::{hole::LENSES, store::Store};
+use crate::{
+    hole::{LENSES, Node},
+    store::Store,
+};
 use serde_json::{Value, json};
+use std::sync::RwLock;
 
 const PRESETS: &str = "rh-ask-presets-v1";
 const REACTIONS: &str = "rh-reaction-prompts-v1";
@@ -45,6 +49,20 @@ pub struct Questions {
 
 impl gpui::Global for Questions {}
 
+/// What the quick questions are called now. Cards are laid out on threads that cannot see the global.
+static NAMES: RwLock<Vec<(bool, &str, String)>> = RwLock::new(vec![]);
+
+/// What was asked, as the person sees it: their own words, or the name of the quick question.
+pub fn asked(node: &Node) -> Option<String> {
+    let own = node.origin["question"].as_str().map(str::trim).filter(|question| !question.is_empty());
+    let named = || {
+        let (is_selection, key) = (!node.is_followup(), node.origin["lens"].as_str()?);
+        let names = NAMES.read().expect("no thread panics with it");
+        names.iter().find(|(selection, known, _)| *selection == is_selection && *known == key).map(|(.., name)| name.clone())
+    };
+    own.map(str::to_string).or_else(named).or_else(|| node.question().map(str::to_string))
+}
+
 impl Default for Questions {
     fn default() -> Self {
         let followup: Vec<_> = LENSES.into_iter().filter_map(|(key, ..)| Question::built_in(key)).collect();
@@ -81,10 +99,17 @@ impl Questions {
                 questions.edit(true, key, glyph, text);
             }
         }
+        questions.name();
         questions
     }
 
+    fn name(&self) {
+        let names = [true, false].into_iter().flat_map(|selection| self.set(selection).iter().map(move |question| (selection, question.key, question.label.clone())));
+        *NAMES.write().expect("no thread panics with it") = names.collect();
+    }
+
     pub fn save(&self, store: &Store) -> anyhow::Result<()> {
+        self.name();
         let mut sets = json!({"version":1,"linked":self.linked,"selection":{},"followup":{}});
         let mut reactions = json!({"version":1});
         for (items, name) in [(&self.selection, "selection"), (&self.followup, "followup")] {
@@ -177,6 +202,11 @@ mod tests {
         assert_eq!(questions.find(true, "up").unwrap().instruction, "Repeat this.");
         assert_eq!(questions.find(true, "deeper").unwrap().instruction.len(), 4000);
         assert_eq!(questions.visible(false).count(), 2);
+        let mut hole = crate::hole::Hole::new("t", "text", None);
+        let ask = |id: &str, question: &str| crate::hole::Ask { node_id: id.into(), parent_id: Some(hole.root_id.clone()), lens: Some("deeper".into()), question: question.into(), ..Default::default() };
+        let asks = [ask("named", ""), ask("own", "Why?")];
+        asks.into_iter().for_each(|ask| hole.ask(ask, "now").unwrap());
+        assert_eq!((asked(hole.node("named").unwrap()).as_deref(), asked(hole.node("own").unwrap()).as_deref()), (Some("X"), Some("Why?")));
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }

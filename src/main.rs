@@ -9,7 +9,7 @@ use rabbithole::{
     composer, controls,
     hole::Hole,
     icons::Icons,
-    settings, settings_sheet,
+    settings::{self, questions::Questions}, settings_sheet,
     store::{Saver, Store},
     theme::Theme,
 };
@@ -138,6 +138,8 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Reading {
             Source::Saved(id) => store.load(&id)?.context("It is not in the app's folder any more.")?,
         };
         store.set_preference(LAST, Some(&hole.id))?;
+        // The cards show what the quick questions are called now.
+        Questions::load(&store);
         let cards = read_cards(&hole, &text_system);
         Ok((hole, cards))
     })

@@ -323,13 +323,15 @@ impl Render for Composer {
             buttons.flex_wrap().justify_between().children(presets.visible(self.selection).enumerate().map(|(index, preset)| {
                 let key = preset.key;
                 self.button(key, preset.label.clone(), ["1", "2", "3"][index], self.can_ask, &theme)
-                    .max_w_full().overflow_hidden().on_click(cx.listener(move |composer, _, _, cx| composer.quick(index, cx)))
+                    .max_w_full().overflow_hidden().tooltip(crate::controls::tip(preset.instruction.clone())).on_click(cx.listener(move |composer, _, _, cx| composer.quick(index, cx)))
             })).when(self.selection, |buttons| buttons.children(THUMBS.map(|(key,glyph,_)| {
                 self.button(key, glyph, if key=="up" {"↑"} else {"↓"}, true, &theme)
                     .aria_label(if key=="up" {"Thumbs up"} else {"Thumbs down"})
                     .on_click(cx.listener(move |composer, _, _, cx| composer.react(key, cx)))
             })))
         };
+        // Without quick questions there is nothing to press until something is written.
+        let has_buttons = has_draft || self.is_note || self.selection || cx.global::<Questions>().visible(false).next().is_some();
         let this = cx.entity();
         let text = div().flex_1().text_color(theme.text).child(Textarea::new(&self.text));
         // A note is written in the letters in which it is read.
@@ -371,7 +373,7 @@ impl Render for Composer {
             .flex_col()
             .child(text)
             .children(self.strip(&theme, cx))
-            .child(buttons)
+            .when(has_buttons, |field| field.child(buttons))
             .child(canvas(move |area, _, cx| this.update(cx, |composer, _| composer.height = area.size.height), |_, _, _, _| {}).absolute().size_full())
     }
 }

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     ai::{self, Failure, Kind, Part, Stop, prompts, title::first_heading},
-    hole::{Ask, New, Run, assets, ids},
+    hole::{Ask, New, Run, Update, assets, ids},
     pictures,
     settings::{self, questions::Questions},
     text::{layout::lay_out, markdown},
@@ -97,6 +97,9 @@ impl Canvas {
         let id = ask.node_id.clone();
         let Some(hole) = &mut self.hole else { return };
         hole.ask(ask, &ids::now()).expect("the parent is in the document");
+        if let Some(preset) = quick.and_then(|key| cx.global::<Questions>().find(!is_followup, key)) {
+            hole.update(&id, Update { title: Some(preset.label.clone()), ..Default::default() });
+        }
         self.add_card(&id, cx);
         self.start_answer(&id, cx);
         self.open_beside(&id, window, cx);

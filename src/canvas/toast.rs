@@ -17,6 +17,13 @@ pub(super) struct Toast {
     _end: Option<Task<()>>,
 }
 
+#[cfg(test)]
+impl Toast {
+    pub fn says(&self, message: &str) -> bool {
+        self.message == message
+    }
+}
+
 impl Canvas {
     pub(super) fn show_toast(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.add_toast(message.into(), None, Duration::from_secs(4), None, cx);

@@ -45,5 +45,9 @@ url = "2"
 objc2-core-foundation = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
 
+[dev-dependencies]
+# Tests open the canvas in a window that exists only in memory, with a clipboard of its own.
+gpui = { version = "=0.3.0", features = ["test-support"] }
+
 [profile.release]
 debug = "line-tables-only"

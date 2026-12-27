@@ -113,7 +113,9 @@ impl Canvas {
             Drawer { composer, is_open: true, _events: events }
         });
         drawer.is_open = true;
-        window.focus(&drawer.composer.focus_handle(cx), cx);
+        let field = drawer.composer.clone();
+        self.engage(card, cx);
+        window.focus(&field.focus_handle(cx), cx);
         cx.notify();
     }
 

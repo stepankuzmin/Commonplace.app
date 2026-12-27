@@ -907,9 +907,9 @@ impl Canvas {
     fn help(&mut self, cx: &mut Context<Self>) {
         self.show_toast(
             if self.reader.is_shown {
-                "j / k — walk the highlights · ↵ open · ← / → move along the trail · f — read alone · esc — close"
+                "j / k — walk the highlights · ↵ open · ← / → move along the trail · f — read alone · esc — close · ⌘K search"
             } else {
-                "space — open the current card · t tidy"
+                "space — open the current card · t tidy · ⌘K search and commands"
             },
             cx,
         );
@@ -1101,21 +1101,4 @@ impl Render for Canvas {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::text::markdown::parse;
-
-    #[test]
-    fn a_double_click_takes_a_word_and_a_triple_click_a_paragraph() {
-        let document = parse("One two, three\n\nfour");
-        assert_eq!(&document.text[unit_at(&document, 5, 2)], "two");
-        assert_eq!(&document.text[unit_at(&document, 5, 3)], "One two, three");
-        assert_eq!(unit_at(&document, 5, 1), 5..5);
-    }
-
-    #[test]
-    fn copied_blocks_are_separated() {
-        let document = parse("# Title\n\ntext\n\n- a\n- b");
-        assert_eq!(selected_text(&document, &(2..document.text.len())), "tle\n\ntext\n\na\n\nb");
-    }
-}
+mod tests;

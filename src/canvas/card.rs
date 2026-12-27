@@ -3,6 +3,7 @@
 use super::{Part, attached::ROW, camera::Rect, letters::ReadyLevels, pins::Pin};
 use crate::{
     hole::{Hole, Node, assets},
+    settings::questions::asked,
     text::{
         layout::{TextLayout, lay_out},
         markdown::{self, BODY, Block, Document, Face, Ink, Kind, Style, Weight},
@@ -144,7 +145,7 @@ pub fn attached(node: &Node) -> Vec<String> {
 }
 
 fn question_layout(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
-    let question = match node.question().filter(|_| !node.is_note()) {
+    let question = match asked(node).filter(|_| !node.is_note()) {
         Some(question) => format!("“{question}”"),
         None if attached(node).is_empty() => return None,
         None => "Pasted image".to_string(),
