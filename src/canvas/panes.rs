@@ -61,13 +61,16 @@ impl Canvas {
         let veil = if is_current || fold > 0.5 { 0. } else if self.reader.hovered == Some(index) { 0.22 } else { 0.45 };
         let opacity = (1. - (fold * 1.15).min(1.)) * entering;
         // The text under a tab cannot be seen, so it is not drawn.
+        let pdf = (opacity >= 0.99 && self.reader.is_shown && !self.reader.panes[index].pdf_as_text).then(|| self.pdf_pane(index, window, cx)).flatten();
+        let shows_text = pdf.is_none();
         let content = (fold * 1.15 < 1.).then(|| div()
             .absolute()
             .size_full()
             .opacity(opacity)
-            .child(PaneText { canvas: cx.entity(), index })
+            .when(shows_text, |pane| pane.child(PaneText { canvas: cx.entity(), index }))
+            .children(pdf)
             .child(self.bar(index, theme, cx))
-            .children(is_current.then(|| self.foot(index, frame, cx)).flatten()));
+            .children((is_current && shows_text).then(|| self.foot(index, frame, cx)).flatten()));
         div()
             .absolute()
             .left(px(frame.x))

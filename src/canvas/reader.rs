@@ -53,6 +53,8 @@ pub(super) struct Pane {
     pub shifts: Vec<f32>,
     pub ready: [ReadyLevels; 2],
     pub opened_at: Instant,
+    pub pdf: Option<super::pdf::Pdf>,
+    pub pdf_as_text: bool,
 }
 
 /// A text that moves to a place on its own.
@@ -73,6 +75,7 @@ pub(super) struct Reader {
     pub composer: Option<(Entity<Composer>, Subscription)>,
     /// How far documents that are not open were read, by their id.
     places: HashMap<String, f32>,
+    pub pdf_places: serde_json::Map<String, Value>,
     glide: Option<Glide>,
     /// The passage that the keyboard has reached, by the card that is about it.
     pub mark: Option<usize>,
@@ -82,7 +85,7 @@ pub(super) struct Reader {
 
 impl Reader {
     pub fn new() -> Reader {
-        Reader { is_shown: false, panes: vec![], stage: Stage::new(1280.), hovered: None, composer: None, places: HashMap::new(), glide: None, mark: None, changed_at: None }
+        Reader { is_shown: false, panes: vec![], stage: Stage::new(1280.), hovered: None, composer: None, places: HashMap::new(), pdf_places: Default::default(), glide: None, mark: None, changed_at: None }
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -270,6 +273,9 @@ impl Canvas {
 
     fn drop_panes(&mut self, from: usize) {
         for pane in self.reader.panes.drain(from.min(self.reader.panes.len())..) {
+            if let Some(place) = pane.pdf.as_ref().and_then(|pdf| pdf.place()) {
+                self.reader.pdf_places.insert(pane.id.clone(), place);
+            }
             self.reader.places.insert(pane.id, pane.scroll);
         }
         self.reader.stage.set_count(self.reader.panes.len());
@@ -290,6 +296,8 @@ impl Canvas {
             scroll: self.reader.places.get(id).copied().unwrap_or(0.),
             ready: Default::default(),
             opened_at: Instant::now(),
+            pdf: None,
+            pdf_as_text: false,
         })
     }
 
@@ -577,6 +585,11 @@ impl Canvas {
             let trail: Vec<&str> = self.reader.panes.iter().map(|pane| pane.id.as_str()).collect();
             state["reader"] = json!({ "trail": trail, "position": self.reader.stage.position(), "focused": self.reader.stage.is_alone });
         }
+        let mut pdf_places = self.reader.pdf_places.clone();
+        pdf_places.extend(self.reader.panes.iter().filter_map(|pane| Some((pane.id.clone(), pane.pdf.as_ref()?.place()?))));
+        if !pdf_places.is_empty() {
+            state["pdf"] = Value::Object(pdf_places);
+        }
         if !places.is_empty() {
             state["scrolls"] = json!(places);
         }
@@ -585,6 +598,7 @@ impl Canvas {
     /// Puts the reader back as it was. What no longer exists ends the trail.
     pub(super) fn restore_reader(&mut self, state: &Value, window: &mut Window, cx: &mut Context<Self>) {
         self.reader = Reader::new();
+        self.reader.pdf_places = state["pdf"].as_object().cloned().unwrap_or_default();
         self.reader.places = state["scrolls"].as_object().into_iter().flatten().filter_map(|(id, place)| Some((id.clone(), place.as_f64()? as f32))).collect();
         self.reader.stage = Stage::new(window.viewport_size().width.into());
         let mut trail: Vec<String> = vec![];

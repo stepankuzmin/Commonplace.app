@@ -12,6 +12,7 @@ pub mod gesture;
 pub mod letters;
 mod paint;
 mod panes;
+mod pdf;
 mod place;
 mod reader;
 mod tail;
@@ -284,7 +285,7 @@ impl Canvas {
 
     /// Hands every change to the thread that writes files.
     fn save(&mut self) {
-        if self.saving.take().is_none() {
+        if self.saving.take().is_none() && !self.reader.panes.iter().any(|pane| pane.pdf.is_some()) {
             return;
         }
         let state = self.view_state();
