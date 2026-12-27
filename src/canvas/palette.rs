@@ -80,7 +80,7 @@ impl Canvas {
     fn search(&mut self, cx: &mut Context<Self>) {
         let (Some(palette), Some(hole)) = (&mut self.palette, &self.hole) else { return };
         palette.words = search::words(palette.field.read(cx).value().as_ref());
-        let documents = self.cards.iter().filter_map(|card| Some((hole.node(&card.id)?, card.document.text.as_str())));
+        let documents = self.cards.iter().filter_map(|card| hole.node(&card.id).map(|node| (node, card.words(node))));
         palette.found = search::find(&palette.words, documents).into_iter().map(|id| Found::Card(id.to_string())).collect();
         let canvas = [(Command::Note, "New note", None), (Command::Fit, "Zoom to fit", None), (Command::Tidy, "Tidy up layout", Some("T"))];
         let commands = canvas.into_iter().filter(|_| !self.reader.is_shown).chain([(Command::Settings, "Open settings", None)]);
@@ -88,6 +88,12 @@ impl Canvas {
         palette.chosen = 0;
         palette.rows.set_offset(point(px(0.), px(0.)));
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn found_cards(&self) -> Vec<&str> {
+        let found = self.palette.as_ref().map_or(&[][..], |palette| &palette.found);
+        found.iter().filter_map(|found| if let Found::Card(id) = found { Some(id.as_str()) } else { None }).collect()
     }
 
     fn step_palette(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -220,7 +226,7 @@ impl Canvas {
     }
 
     fn snippet(&self, card: &Card, words: &[String], theme: &Theme) -> gpui::Div {
-        let parts = self.hole.as_ref().and_then(|hole| hole.node(&card.id)).map(|node| search::snippet(words, node, &card.document.text)).unwrap_or_default();
+        let parts = self.hole.as_ref().and_then(|hole| hole.node(&card.id)).map(|node| search::snippet(words, node, card.words(node))).unwrap_or_default();
         let (mut text, mut marks) = (String::new(), vec![]);
         for (part, is_match) in parts {
             let start = text.len();

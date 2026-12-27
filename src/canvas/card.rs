@@ -394,6 +394,11 @@ impl Card {
         self.question.as_ref().map_or(0., |question| question.height + GAP) + if self.attached.is_empty() { 0. } else { ROW }
     }
 
+    /// The words of the document for the search. A card that shows the pages of a PDF does not have them.
+    pub fn words<'a>(&'a self, node: &'a Node) -> &'a str {
+        if self.is_pdf { &node.markdown } else { &self.document.text }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.document.text.is_empty()
     }

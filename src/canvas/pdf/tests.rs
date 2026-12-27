@@ -84,6 +84,9 @@ fn a_note_on_selected_text_and_a_note_on_an_area_keep_their_places(cx: &mut Test
     // The marks are in the order of the page, and each can be found at its place.
     let place = at(&canvas, cx, [150., 725.]);
     canvas.read_with(cx, |canvas, _| assert_eq!((canvas.pdf_marks(0), canvas.pdf_mark_at(0, place)), (vec![1, 2], Some(1))));
+    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_input("columns");
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.found_cards(), [note.id.as_str(), canvas.cards[0].id.as_str()], "the words of a PDF can be found"));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
 

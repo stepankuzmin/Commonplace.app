@@ -231,7 +231,7 @@ impl Canvas {
             if let Some(question) = &card.question {
                 element = element.child(words("question", question.document.text.clone(), body));
             }
-            element = element.child(words("text", super::selected_text(&card.document, &(0..card.document.text.len())), body));
+            element = element.child(words("text", self.text_to_read(index), body));
         }
         if reads || self.is_keyed(index) {
             element = element.children(self.passages(index, &theme, area.origin, is_tab_stop, cx));
@@ -246,6 +246,15 @@ impl Canvas {
             }
         }
         element.into_any_element()
+    }
+
+    /// All words of a document for a screen reader. Those of a PDF are not on its card.
+    fn text_to_read(&self, card: usize) -> String {
+        let card = &self.cards[card];
+        match self.hole.as_ref().and_then(|hole| hole.node(&card.id)).filter(|_| card.is_pdf) {
+            Some(node) => node.markdown.clone(),
+            None => super::selected_text(&card.document, &(0..card.document.text.len())),
+        }
     }
 
     /// The passages of a text that have an answer or a note, as far as they can be seen.
@@ -320,7 +329,7 @@ impl Canvas {
         // The pages of a PDF have their own places and marks. A screen reader gets their text.
         if self.cards[card].is_pdf {
             let area = Bounds { origin: gpui::point(px(0.), px(0.)), size: self.pane_area(&self.reader.stage.frames()[index]).size };
-            return reads.then(|| words("text", super::selected_text(&self.cards[card].document, &(0..self.cards[card].document.text.len())), area).into_any_element()).into_iter().collect();
+            return reads.then(|| words("text", self.text_to_read(card), area).into_any_element()).into_iter().collect();
         }
         let view = self.pane_view(index);
         let place = |area: Bounds<Pixels>| Bounds { origin: area.origin - corner, ..area };
