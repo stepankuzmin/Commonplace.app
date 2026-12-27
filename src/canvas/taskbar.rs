@@ -1,54 +1,76 @@
 //! The buttons at the top of the window.
 
-use super::Canvas;
-use crate::{hole::Update, theme::Theme};
-use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, point, px, svg};
+use super::{Canvas, library::Menu};
+use crate::{controls, hole::Update, theme::Theme};
+use gpui::{AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px, svg};
 
-pub(super) fn pill(theme: &Theme) -> gpui::Div {
+pub(super) fn pill(theme: &Theme) -> Div {
     div().flex().items_center().gap(px(6.)).bg(theme.bar).border_1().border_color(theme.border).rounded(px(10.)).py(px(7.)).px(px(10.)).shadow_md().occlude()
 }
 
-pub(super) fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    let (hover, bold) = (theme.text.opacity(0.08), theme.heading);
-    div()
-        .id(id)
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .flex()
-        .items_center()
+pub(super) fn button(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+    let (label, hover, bold) = (label.into(), theme.text.opacity(0.08), theme.heading);
+    controls::press(id, label.clone(), theme)
         .justify_center()
         .gap(px(6.))
         .h(px(24.))
         .min_w(px(24.))
         .rounded(px(6.))
-        .cursor_pointer()
         .hover(move |style| style.bg(hover).text_color(bold))
+        .tooltip(controls::tip(label))
 }
 
 pub(super) fn icon(name: &'static str, theme: &Theme) -> impl IntoElement {
     svg().path(name).size(px(16.)).text_color(theme.dim)
 }
 
+fn gap(theme: &Theme) -> Div {
+    div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(theme.border)
+}
+
 impl Canvas {
     pub(super) fn taskbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
         let middle = self.area.origin + point(self.area.size.width / 2., self.area.size.height / 2.);
-        let bar = div().child(self.library_buttons(cx)).absolute().top(px(14.)).left(px(14.)).right(px(14.)).flex().justify_between().font_family(".SystemUIFont").text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.dim);
-        let settings = button("settings", "Settings", &theme).child(icon("settings", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.open_settings(window, cx)));
-        if self.reader.is_shown {
-            let sizes = pill(&theme).child(settings)
+        let tools = pill(&theme)
+            .child(button("project", "About Rabbithole and project links", &theme).child(controls::icon("bunny", 16., theme.accent)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Project, window, cx))))
+            .child(gap(&theme))
+            .children(self.library_buttons(cx))
+            .child(gap(&theme));
+        let tools = if self.reader.is_shown {
+            tools
                 .child(button("smaller", "Decrease text size", &theme).child("A−").on_click(cx.listener(|canvas, _, window, cx| canvas.change_text_size(-0.1, window, cx))))
-                .child(button("larger", "Increase text size", &theme).child("A+").on_click(cx.listener(|canvas, _, window, cx| canvas.change_text_size(0.1, window, cx))));
-            let back = pill(&theme).child(button("back", "Back to canvas", &theme).px(px(4.)).child(icon("contract", &theme)).child("Back to canvas").on_click(cx.listener(|canvas, _, window, cx| canvas.close_reader(window, cx))));
-            return bar.child(sizes).child(back).into_any_element();
-        }
-        let zoom = format!("{:.0}%", self.camera.scale * 100.);
-        let zooms = pill(&theme).child(settings)
-            .child(button("tidy", "Tidy up layout · T", &theme).child(icon("tidy", &theme)).on_click(cx.listener(|canvas, event: &gpui::ClickEvent, _, cx| canvas.tidy(event.is_keyboard(), cx))))
-            .child(button("zoom-out", "Zoom out", &theme).child(icon("zoom-out", &theme)).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 0.87, cx))))
-            .child(button("zoom", "Zoom to 100%", &theme).w(px(44.)).child(zoom).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 1. / canvas.camera.scale, cx))))
-            .child(button("zoom-in", "Zoom in", &theme).child(icon("zoom-in", &theme)).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 1.15, cx))));
-        bar.child(zooms).into_any_element()
+                .child(button("larger", "Increase text size", &theme).child("A+").on_click(cx.listener(|canvas, _, window, cx| canvas.change_text_size(0.1, window, cx))))
+        } else {
+            let zoom = format!("{:.0}%", self.camera.scale * 100.);
+            tools
+                .child(button("zoom-out", "Zoom out", &theme).child(icon("zoom-out", &theme)).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 0.87, cx))))
+                .child(button("zoom", "Zoom to 100%", &theme).w(px(44.)).child(zoom).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 1. / canvas.camera.scale, cx))))
+                .child(button("zoom-in", "Zoom in", &theme).child(icon("zoom-in", &theme)).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 1.15, cx))))
+                .child(button("tidy", "Tidy up layout · T", &theme).child(icon("tidy", &theme)).on_click(cx.listener(|canvas, event: &gpui::ClickEvent, _, cx| canvas.tidy(event.is_keyboard(), cx))))
+        };
+        let back = self.reader.is_shown.then(|| {
+            pill(&theme).child(button("back", "Back to canvas · Esc", &theme).px(px(4.)).child(icon("contract", &theme)).child("Back to canvas").on_click(cx.listener(|canvas, _, window, cx| canvas.close_reader(window, cx))))
+        });
+        let share = self.hole.is_some().then(|| button("share", "Share and export", &theme).child(icon("share", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Share, window, cx))));
+        let session = pill(&theme)
+            .children(share)
+            .child(button("theme", "Toggle theme", &theme).child(icon("theme", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_theme(window, cx))))
+            .child(button("settings", "Settings", &theme).child(icon("settings", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.open_settings(window, cx))));
+        div()
+            .absolute()
+            .top(px(14.))
+            .left(px(14.))
+            .right(px(14.))
+            .flex()
+            .justify_between()
+            .font_family(".SystemUIFont")
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.dim)
+            .child(tools)
+            .child(div().flex().gap(px(8.)).children(back).child(session))
+            .into_any_element()
     }
 
     /// Changes the size of the current document's text, on its card too.

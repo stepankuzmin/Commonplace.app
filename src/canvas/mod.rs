@@ -18,8 +18,10 @@ mod place;
 mod reader;
 mod tail;
 mod settings_sheet;
+mod share;
 mod taskbar;
 mod tidy;
+mod toast;
 mod view;
 mod wake;
 
@@ -143,6 +145,9 @@ pub enum Part {
 
 pub struct Canvas {
     library: library::Library,
+    /// The open menu of the taskbar, with the keyboard.
+    menu: Option<(library::Menu, FocusHandle)>,
+    toast: Option<toast::Toast>,
     hole: Option<Hole>,
     settings: settings_sheet::Sheet,
     store: Store,
@@ -201,6 +206,8 @@ impl Canvas {
         Self {
             hole: None,
             library: Default::default(),
+            menu: None,
+            toast: None,
             settings: Default::default(),
             store,
             saver,
@@ -890,7 +897,9 @@ impl Render for Canvas {
             .child(self.taskbar(cx))
             .map(|view| self.library_events(view, cx))
             .children(self.library_overlay(cx))
+            .children(self.open_menu(cx))
             .children(self.settings_sheet(cx))
+            .children(self.toast(cx))
     }
 }
 

@@ -168,7 +168,7 @@ pub(crate) fn key_for(store: &Store, choice: Choice, address: &str) -> Option<St
     String::from_utf8(bytes).ok()
 }
 
-pub(crate) fn reading_scale(store: &Store) -> f32 {
+pub fn reading_scale(store: &Store) -> f32 {
     let value = store
         .preferences()
         .get("rh-reading-scale")

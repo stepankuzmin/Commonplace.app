@@ -1,5 +1,4 @@
 //! Starting and switching documents, including on an empty canvas.
-mod share;
 use super::{
     Canvas,
     card::read_cards,
@@ -26,13 +25,19 @@ pub(super) fn keys() -> Vec<KeyBinding> {
     keys
 }
 
+/// The menus of the taskbar.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Menu {
+    Project,
+    Share,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Start,
     Ask,
     Paste,
     Link,
-    Share,
 }
 
 #[derive(Default)]
@@ -65,7 +70,7 @@ impl Canvas {
         let focus = cx.focus_handle();
         self.library.focus = Some(focus.clone());
         self.library.field = None;
-        if matches!(page, Page::Start | Page::Share) {
+        if page == Page::Start {
             window.focus(&focus, cx);
         } else {
             let placeholder = if page == Page::Link {
@@ -173,26 +178,9 @@ impl Canvas {
         .on_action(cx.listener(|canvas, _: &Dismiss, window, cx| canvas.dismiss_library(window, cx)))
     }
 
-    pub(super) fn library_buttons(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn library_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 1] {
         let theme = *cx.global::<Theme>();
-        pill(&theme)
-            .when(self.hole.is_some(), |bar| {
-                bar.child(
-                    button("share", "Share", &theme)
-                        .child(icon("share", &theme))
-                        .on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Share, window, cx))),
-                )
-            })
-            .child(
-                button("new", "New Rabbithole (N)", &theme)
-                    .child(icon("new", &theme))
-                    .on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Start, window, cx))),
-            )
-            .child(
-                button("open", "Open a document (⌘O)", &theme)
-                    .child(icon("file", &theme))
-                    .on_click(cx.listener(|canvas, _, window, cx| canvas.choose_file(window, cx))),
-            )
+        [button("new", "New Rabbithole · N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Start, window, cx))).into_any_element()]
     }
 
     pub(super) fn library_overlay(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -224,9 +212,7 @@ impl Canvas {
                     .on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| canvas.dismiss_library(window, cx)))
             });
             let panel = panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-            let panel = if page == Page::Share {
-                self.share_options(panel.child(heading("Share")), cx)
-            } else if let Some((field, _)) = &self.library.field {
+            let panel = if let Some((field, _)) = &self.library.field {
                 let paste = page == Page::Paste;
                 field.update(cx, |field, _| {
                     field.set_editor_style(InputEditorStyle {

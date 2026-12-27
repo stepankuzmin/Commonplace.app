@@ -3,7 +3,7 @@
 mod provider;
 mod questions;
 
-use super::Canvas;
+use super::{Canvas, card};
 use crate::{settings, theme::Theme};
 use gpui::{
     AnyElement, Context, Div, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement,
@@ -16,7 +16,6 @@ pub(super) struct Sheet {
     profile: Option<provider::Profile>,
     editor: Option<questions::Editor>,
     theme: String,
-    pub scale: f32,
     status: String,
 }
 
@@ -48,7 +47,6 @@ impl Canvas {
         let preferences = self.store.preferences();
         let text = |key| preferences.get(key).and_then(|v| v.as_str()).unwrap_or_default();
         self.settings.theme = text("rh-theme").to_string();
-        self.settings.scale = settings::reading_scale(&self.store);
         self.settings.appearance = Some(cx.observe_window_appearance(window, |canvas, window, cx| canvas.apply_theme(window, cx)));
         self.apply_theme(window, cx);
     }
@@ -63,6 +61,22 @@ impl Canvas {
             cx.set_global(theme);
             cx.notify();
         }
+    }
+
+    /// Commits to light or dark, also when the app followed the system until now.
+    pub(super) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if cx.global::<Theme>().is_dark { "light" } else { "dark" };
+        self.settings.theme = next.to_string();
+        self.preference("rh-theme", Some(next), cx);
+        self.apply_theme(window, cx);
+    }
+
+    /// Lays out every document again in another size.
+    fn set_reading_scale(&mut self, scale: f32, window: &mut Window, cx: &mut Context<Self>) {
+        card::set_reading_scale(scale);
+        self.fit_panes(window);
+        let ids: Vec<String> = self.cards.iter().map(|card| card.id.clone()).collect();
+        ids.iter().for_each(|id| self.lay_out_soon(id, cx));
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -101,14 +115,13 @@ impl Canvas {
                     canvas.apply_theme(window, cx);
                 }))
             }));
-        let scale = self.settings.scale;
+        let scale = card::reading_scale();
         let size = row().child("Reading size").children(
             [("A−".into(), scale - 0.1), (format!("{:.0}%", scale * 100.), 1.), ("A+".into(), scale + 0.1)].map(|(label, value)| {
                 button(label, false, theme).on_click(cx.listener(move |canvas, _, window, cx| {
                     let next = (value.clamp(0.8, 1.4) * 100.).round() / 100.;
-                    canvas.settings.scale = next;
                     canvas.preference("rh-reading-scale", Some(&next.to_string()), cx);
-                    canvas.fit_panes(window);
+                    canvas.set_reading_scale(next, window, cx);
                 }))
             }),
         );

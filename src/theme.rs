@@ -38,6 +38,12 @@ pub struct Theme {
     pub tab_active: Hsla,
     /// Lines that stand for text that is still to come.
     pub skeleton: Hsla,
+    pub warn: Hsla,
+    pub success: Hsla,
+    /// Text on the accent color.
+    pub on_accent: Hsla,
+    /// Lies over the window behind a dialog.
+    pub scrim: Hsla,
 }
 
 impl Global for Theme {}
@@ -109,6 +115,10 @@ impl Theme {
             tab_active: mix(text, 0.06, bar).into(),
             focus: mix(accent, 0.35, border).into(),
             skeleton: if is_dark { rgba(0xffffff0f) } else { rgba(0x3b372d14) }.into(),
+            warn: rgb(if is_dark { 0xd9a866 } else { 0xa3690e }).into(),
+            success: rgb(if is_dark { 0x5fbd8d } else { 0x268c60 }).into(),
+            on_accent: rgb(if is_dark { 0x12141c } else { 0xffffff }).into(),
+            scrim: Hsla::from(background).opacity(0.62),
         }
     }
 }

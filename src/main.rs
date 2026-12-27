@@ -6,9 +6,10 @@ use rabbithole::{
         self, Canvas,
         card::{Card, read_cards},
     },
-    composer,
+    composer, controls,
     hole::Hole,
     icons::Icons,
+    settings,
     store::{Saver, Store},
     theme::Theme,
 };
@@ -51,6 +52,7 @@ fn main() {
         gpui_base::init(cx);
         cx.bind_keys(composer::keys());
         cx.bind_keys(canvas::keys());
+        cx.bind_keys(controls::keys());
         let window_size = size(px(1280.), px(800.));
         // The benchmark can also measure a window that fills the display.
         #[cfg(feature = "bench")]
@@ -64,6 +66,7 @@ fn main() {
         // Reading starts before the window opens, so that the first frame already shows the document.
         let first = first.or_else(|| received.try_recv().ok().and_then(|list| last_file(&list)));
         let store = Store::standard();
+        canvas::card::set_reading_scale(settings::reading_scale(&store));
         let last = store.preferences().get(LAST).and_then(|id| id.as_str()).map(str::to_string);
         let source = first.map(Source::File).or(last.map(Source::Saved));
         let reading = source.map(|source| start_reading(source, &store, cx));

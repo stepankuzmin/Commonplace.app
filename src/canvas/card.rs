@@ -9,7 +9,15 @@ use crate::{
     },
 };
 use gpui::WindowTextSystem;
-use std::{collections::HashMap, ops::Range, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Instant,
+};
 
 /// The size of a document's text on the canvas.
 pub const EM: f32 = 14.;
@@ -345,9 +353,20 @@ pub fn unanswered(reason: &str, card_width: f32, system: &WindowTextSystem) -> T
     Tail::Unanswered(Arc::new(plain(in_style(reason.to_string(), Style { face: Face::Ui, ink: Ink::Dim, ..BODY }), 12., text_width(card_width), system)))
 }
 
+/// The person's own reading size, which applies to every document. Every thread that lays out text needs it.
+static READING_SCALE: AtomicU32 = AtomicU32::new(100);
+
+pub fn reading_scale() -> f32 {
+    READING_SCALE.load(Ordering::Relaxed) as f32 / 100.
+}
+
+pub fn set_reading_scale(scale: f32) {
+    READING_SCALE.store((scale * 100.).round() as u32, Ordering::Relaxed);
+}
+
 /// The size of a text whose usual size is `base`, in whole pixels as in the original.
 pub fn em_for(base: f32, text_scale: f64) -> f32 {
-    (f64::from(base) * text_scale).round() as f32
+    (f64::from(base) * f64::from(reading_scale()) * text_scale).round() as f32
 }
 
 pub fn text_width(card_width: f32) -> f32 {
