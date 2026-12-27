@@ -14,7 +14,7 @@ use crate::{
     settings::questions,
     motion::Fade,
     text::{
-        layout::{Room, TextLayout, lay_out},
+        layout::{TextLayout, lay_out},
         markdown::{BODY, Document, Face, Ink, Style, Weight},
     },
     trail::{Frame, Stage},
@@ -52,7 +52,7 @@ const BAR_FADE: Duration = Duration::from_millis(120);
 pub(super) struct Pane {
     pub id: String,
     pub layout: Arc<TextLayout>,
-    pub width: f32,
+    width: f32,
     pub em: f32,
     /// Where the document came from: the passage and the question.
     pub strip: Option<Arc<TextLayout>>,
@@ -61,12 +61,8 @@ pub(super) struct Pane {
     pub is_strip_open: bool,
     pub scroll: f32,
     pub shifts: Vec<f32>,
-    /// The widths that the person gave to images.
-    pub resized: HashMap<usize, f32>,
     pub ready: [ReadyLevels; 2],
     pub opened_at: Instant,
-    pub pdf: Option<super::pdf::Pdf>,
-    pub pdf_as_text: bool,
     /// The ground of the bar, which hides the text that passes below it.
     pub ground: Fade,
     /// The title in the bar.
@@ -101,10 +97,11 @@ pub(super) struct Reader {
     pub composer: Option<(Entity<Composer>, Subscription)>,
     /// How far documents that are not open were read, by their id.
     places: HashMap<String, f32>,
-    pub pdf_places: serde_json::Map<String, Value>,
     glide: Option<Glide>,
     /// The passage that the keyboard has reached, by the card that is about it.
     pub mark: Option<usize>,
+    /// How tall the field for questions is now.
+    pub field_height: f32,
     /// The reader is appearing or going away.
     pub flight: Option<Flight>,
     /// Panes that were closed and fade away where they were.
@@ -113,7 +110,7 @@ pub(super) struct Reader {
 
 impl Reader {
     pub fn new() -> Reader {
-        Reader { is_shown: false, panes: vec![], stage: Stage::new(1280.), hovered: None, composer: None, places: HashMap::new(), pdf_places: Default::default(), glide: None, mark: None, flight: None, leaving: vec![] }
+        Reader { is_shown: false, panes: vec![], stage: Stage::new(1280.), hovered: None, composer: None, places: HashMap::new(), glide: None, mark: None, field_height: 80., flight: None, leaving: vec![] }
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -212,9 +209,29 @@ impl Canvas {
         self.index_of(id).map_or(0., |card| self.cards[card].tail.height(self.cards[card].is_empty()))
     }
 
-    /// Where the field for questions stands in a pane that is scrolled.
+    fn is_pdf_pane(&self, index: usize) -> bool {
+        self.index_of(&self.reader.panes[index].id).is_some_and(|card| self.cards[card].is_pdf)
+    }
+
+    /// Whether a PDF takes the whole pane. Under the question it was opened for, it has only the rest.
+    pub(super) fn fills_pane(&self, index: usize) -> bool {
+        self.is_pdf_pane(index) && self.reader.panes[index].strip.is_none()
+    }
+
+    /// The part of a pane that shows the pages of a PDF, above the field for questions.
+    pub(super) fn pdf_pane(&self, index: usize) -> Bounds<Pixels> {
+        let area = self.pane_area(&self.reader.stage.frames()[index]);
+        let above = if self.fills_pane(index) { px(0.) } else { px(self.reader.panes[index].text_top()) };
+        let height = (px(self.foot_top(index)) - px(10.) - above).max(px(0.));
+        bounds(area.origin + point(px(0.), above), size(area.size.width, height))
+    }
+
+    /// Where the field for questions stands in a pane that is scrolled. Below a PDF it stays at the bottom.
     pub(super) fn foot_top(&self, index: usize) -> f32 {
         let pane = &self.reader.panes[index];
+        if self.is_pdf_pane(index) {
+            return f32::from(self.reader_area().size.height) - self.reader.field_height - 14.;
+        }
         pane.text_top() + pane.layout.height + self.tail_height(&pane.id) + FOOT.0 - pane.scroll
     }
 
@@ -363,9 +380,6 @@ impl Canvas {
     fn drop_panes(&mut self, from: usize, moves: bool) {
         let frames = self.reader.stage.frames();
         for (pane, frame) in self.reader.panes.drain(from.min(self.reader.panes.len())..).zip(frames.into_iter().skip(from)) {
-            if let Some(place) = pane.pdf.as_ref().and_then(|pdf| pdf.place()) {
-                self.reader.pdf_places.insert(pane.id.clone(), place);
-            }
             self.reader.places.insert(pane.id.clone(), pane.scroll);
             if moves && self.reader.is_shown {
                 self.reader.leaving.push((pane, frame, Instant::now()));
@@ -377,11 +391,10 @@ impl Canvas {
     fn make_pane(&self, id: &str, system: &WindowTextSystem) -> Option<Pane> {
         let node = self.hole.as_ref()?.node(id)?;
         let (width, em) = (self.reader.column(), em_for(EM, node.font_scale));
-        let layout = Arc::new(lay_out(self.cards[self.index_of(id)?].document.clone(), Room { width, em, sizes: Some(&self.content.pictures.sizes), resized: None }, system));
+        let layout = Arc::new(lay_out(self.cards[self.index_of(id)?].document.clone(), width, em, system));
         Some(Pane {
             id: id.to_string(),
             shifts: vec![0.; layout.wides.len()],
-            resized: HashMap::new(),
             layout,
             width,
             em,
@@ -391,8 +404,6 @@ impl Canvas {
             scroll: self.reader.places.get(id).copied().unwrap_or(0.),
             ready: Default::default(),
             opened_at: Instant::now(),
-            pdf: None,
-            pdf_as_text: false,
             ground: Fade::new(false, BAR_FADE),
             heading: Fade::new(false, BAR_FADE),
             front: Fade::new(id == self.current, BAR_FADE),
@@ -422,13 +433,18 @@ impl Canvas {
             if pane.width == column && pane.em == em && Arc::ptr_eq(&pane.layout.document, document) {
                 continue;
             }
-            let layout = Arc::new(lay_out(document.clone(), Room { width: column, em, sizes: Some(&self.content.pictures.sizes), resized: Some(&pane.resized) }, &system));
+            let layout = Arc::new(lay_out(document.clone(), column, em, &system));
             let node = self.hole.as_ref().and_then(|hole| hole.node(&pane.id));
             if pane.width != column {
                 pane.strip = node.and_then(|node| strip(&node.origin, asked(node).as_deref(), column, &system));
             }
             pane.set_layout(layout, column, em);
         }
+    }
+
+    /// What a pane would have to be laid out for, so that it can be done on another thread.
+    pub(super) fn pane_measure(&self, id: &str) -> Option<(f32, f32)> {
+        self.reader.index_of(id).map(|pane| (self.reader.panes[pane].width, self.reader.panes[pane].em))
     }
 
     pub(super) fn set_current(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -480,6 +496,9 @@ impl Canvas {
 
     /// Escape takes back one step at a time: reading alone, then the last pane, then the reader.
     pub(super) fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stop_area(cx) || !self.reader.is_shown {
+            return;
+        }
         match self.current_pane() {
             Some(current) if self.reader.stage.is_alone => self.toggle_alone(current, window, cx),
             _ if self.reader.panes.len() > 1 => self.close_pane(self.reader.panes.len() - 1, window, cx),
@@ -496,6 +515,9 @@ impl Canvas {
 
     /// The branches of a card that are about a passage, in the order of the text.
     fn marks_of(&self, card: usize) -> Vec<(usize, usize)> {
+        if self.cards[card].is_pdf {
+            return self.pdf_marks(card).into_iter().enumerate().collect();
+        }
         let mut marks: Vec<(usize, usize)> = self.children[card].iter().filter_map(|child| Some((self.cards[*child].anchor.as_ref()?.range.start, *child))).collect();
         marks.sort();
         marks
@@ -515,6 +537,9 @@ impl Canvas {
     /// Scrolls the pane of a card's parent until the passage the card is about stands at a share of its height.
     fn scroll_to_mark(&mut self, card: usize, share: f32, is_instant: bool, cx: &mut Context<Self>) {
         let Some(index) = self.cards[card].parent.as_deref().and_then(|parent| self.reader.index_of(parent)) else { return };
+        if self.is_pdf_pane(index) {
+            return self.show_pdf_mark(card, share.into(), is_instant || self.reader.stage.reduces_motion, cx);
+        }
         let Some((_, y, ..)) = self.cards[card].anchor.as_ref().and_then(|anchor| self.reader.panes[index].layout.area(&anchor.range)) else { return };
         let pane = &self.reader.panes[index];
         let to = (pane.text_top() + y - f32::from(self.reader_area().size.height) * share).clamp(0., self.overflow_of(index, cx));
@@ -612,17 +637,40 @@ impl Canvas {
                 return self.jump_to_source(&id, false, window, cx);
             }
         }
-        if !self.press_margin(card, event, window, cx) && !self.press_figure(card, event, window, cx) {
-            self.start_selection(card, event);
-            self.drag = Drag::Select;
+        if self.press_margin(card, event, window, cx) {
+            return cx.notify();
         }
+        if self.cards[card].is_pdf {
+            return self.pdf_pressed(card, event, window, cx);
+        }
+        self.start_selection(card, event);
+        self.drag = Drag::Select;
         cx.notify();
+    }
+
+    /// Two fingers zoom the pages of a PDF. Text has a size of its own.
+    pub(super) fn pane_pinched(&mut self, index: usize, at: Point<Pixels>, factor: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.stay_awake(window, cx);
+        if let Some(card) = self.index_of(&self.reader.panes[index].id).filter(|card| self.cards[*card].is_pdf) {
+            self.pdf_pinched(card, at, factor, cx);
+        }
     }
 
     pub(super) fn pane_scrolled(&mut self, index: usize, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
         self.reader.glide = None;
         let (dx, dy) = super::distance(event);
+        if self.is_pdf_pane(index) {
+            let Some(card) = self.index_of(&self.reader.panes[index].id) else { return };
+            if event.modifiers.control {
+                return self.pane_pinched(index, event.position, (dy * 0.01).exp(), window, cx);
+            }
+            if self.reader.stage.swiped(-dx, -dy, Instant::now(), self.pdf_has_room(card, -dx)) {
+                return cx.notify();
+            }
+            self.pdf_scrolled(card, super::pdf::Surface::Reader, (dx, dy), cx);
+            return;
+        }
         let wide = self.pane_view(index).wide_at(event.position);
         let has_room = |wide: usize| {
             let pane = &self.reader.panes[index];
@@ -649,7 +697,9 @@ impl Canvas {
     /// Scrolls the current document with the keyboard.
     pub(super) fn scroll_current(&mut self, by: f32, cx: &mut Context<Self>) {
         self.reader.glide = None;
-        if let Some(index) = self.current_pane()
+        if let Some(card) = self.index_of(&self.current).filter(|card| self.cards[*card].is_pdf) {
+            self.pdf_scrolled(card, super::pdf::Surface::Reader, (0., -by), cx);
+        } else if let Some(index) = self.current_pane()
             && self.scroll_pane(index, by, cx)
         {
             self.save_soon(true, cx);
@@ -674,8 +724,7 @@ impl Canvas {
             let trail: Vec<&str> = self.reader.panes.iter().map(|pane| pane.id.as_str()).collect();
             state["reader"] = json!({ "trail": trail, "position": self.reader.stage.position(), "focused": self.reader.stage.is_alone });
         }
-        let mut pdf_places = self.reader.pdf_places.clone();
-        pdf_places.extend(self.reader.panes.iter().filter_map(|pane| Some((pane.id.clone(), pane.pdf.as_ref()?.place()?))));
+        let pdf_places = self.pdf_places();
         if !pdf_places.is_empty() {
             state["pdf"] = Value::Object(pdf_places);
         }
@@ -687,7 +736,7 @@ impl Canvas {
     /// Puts the reader back as it was. What no longer exists ends the trail.
     pub(super) fn restore_reader(&mut self, state: &Value, window: &mut Window, cx: &mut Context<Self>) {
         self.reader = Reader::new();
-        self.reader.pdf_places = state["pdf"].as_object().cloned().unwrap_or_default();
+        self.restore_pdfs(&state["pdf"]);
         self.reader.places = state["scrolls"].as_object().into_iter().flatten().filter_map(|(id, place)| Some((id.clone(), place.as_f64()? as f32))).collect();
         self.reader.stage = Stage::new(window.viewport_size().width.into());
         let mut trail: Vec<String> = vec![];

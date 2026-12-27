@@ -1,33 +1,9 @@
 //! Breaks a document into lines once, at 100% zoom. The canvas paints the same lines at every zoom,
 //! so a line never breaks differently while the canvas zooms.
 
-use super::{
-    figure::{self, Key, Measure, Piece, Size, Sizes},
-    highlight,
-    markdown::{BODY, Block, Document, Face, Ink, Kind, Marker, Style, Weight},
-};
-use crate::hole::blocks::Check;
+use super::markdown::{BODY, Block, Document, Face, Ink, Kind, Marker, Style, Weight};
 use gpui::{Font, FontId, FontStyle, FontWeight, GlyphId, Hsla, TextRun, WindowTextSystem, font, px};
-use serde_json::Value;
-use std::{collections::HashMap, ops::Range, sync::Arc};
-
-/// The space a document is laid out in, and what is known about the figures in it.
-#[derive(Clone, Copy)]
-pub struct Room<'a> {
-    pub width: f32,
-    /// The size of the document's text.
-    pub em: f32,
-    pub sizes: Option<&'a Sizes>,
-    /// The widths that a person gave to images, by the index of the figure.
-    pub resized: Option<&'a HashMap<usize, f32>>,
-}
-
-impl Room<'_> {
-    /// Room for words without figures.
-    pub fn plain(width: f32, em: f32) -> Room<'static> {
-        Room { width, em, sizes: None, resized: None }
-    }
-}
+use std::{ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Glyph {
@@ -82,20 +58,9 @@ pub struct Wide {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
     CodeBox,
-    /// The box around a diagram, a page, a quiz or the source of a broken block.
-    Frame,
-    /// The box of a block that is still arriving.
-    Pending,
-    /// The box behind an image in the dark theme.
-    Matte,
-    /// An option of a quiz: the index of its block, its own number, and whether it was right or wrong.
-    Choice(usize, usize, Option<bool>),
-    Explanation,
-    /// The button that starts a quiz again, by the index of its block.
-    Again(usize),
+    Choice(Option<bool>),
+    Image(usize),
     InlineCode,
-    /// Behind added and removed code, in the light and the dark theme.
-    Wash(u32, u32),
     QuoteBar,
     Rule,
     HeadRule,
@@ -113,32 +78,6 @@ pub struct Shape {
 }
 
 /// A bullet, a number or a check box, which is not part of the text.
-/// A piece of a figure, or the whole of it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Placed {
-    /// An index into `Document::figures`.
-    pub figure: usize,
-    pub piece: usize,
-    pub key: Key,
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    pub wide: Option<u32>,
-    /// Whether its size is only a guess.
-    pub is_unknown: bool,
-}
-
-/// Words that are not part of the document's text, such as those of a quiz.
-#[derive(Clone, Debug)]
-pub struct Inset {
-    pub x: f32,
-    pub y: f32,
-    pub layout: Arc<TextLayout>,
-    /// The first of its wide boxes in the layout around it.
-    pub wide: usize,
-}
-
 #[derive(Clone, Debug)]
 pub struct Mark {
     pub x: f32,
@@ -163,8 +102,6 @@ pub struct TextLayout {
     pub shapes: Vec<Shape>,
     pub marks: Vec<Mark>,
     pub wides: Vec<Wide>,
-    pub figures: Vec<Placed>,
-    pub insets: Vec<Inset>,
     /// Every different letter in the text, for drawing them ahead of time.
     pub letters: Vec<Letter>,
     pub height: f32,
@@ -197,47 +134,23 @@ pub fn font_for(face: Face, weight: Weight, italic: bool) -> Font {
 }
 
 /// A paragraph on one endless line.
-#[derive(Default)]
 struct Shaped {
     glyphs: Vec<Glyph>,
     /// For each glyph, its font, size, whether it is an emoji and the index of its style.
     looks: Vec<(FontId, f32, bool, usize)>,
-    /// The glyphs that stand for figures.
-    figures: Vec<Stand>,
     width: f32,
-}
-
-/// A piece of a figure in a line of text.
-#[derive(Clone)]
-struct Stand {
-    glyph: usize,
-    figure: usize,
-    piece: usize,
-    size: Piece,
-    /// An image hangs from the top of its line. Everything else stands on it.
-    hangs: bool,
-    is_unknown: bool,
-}
-
-/// A place where a line may end: the first character and the first glyph after it.
-#[derive(Clone, Copy, PartialEq)]
-struct Cut {
-    text: usize,
-    glyph: usize,
 }
 
 struct Builder<'a> {
     layout: TextLayout,
     system: &'a WindowTextSystem,
-    room: Room<'a>,
     /// The size of the document's text.
     em: f32,
     width: f32,
 }
 
-pub fn lay_out(document: Arc<Document>, room: Room, system: &WindowTextSystem) -> TextLayout {
-    let em = room.em;
-    let mut builder = Builder { layout: TextLayout { document: document.clone(), ..Default::default() }, system, room, em, width: room.width };
+pub fn lay_out(document: Arc<Document>, width: f32, em: f32, system: &WindowTextSystem) -> TextLayout {
+    let mut builder = Builder { layout: TextLayout { document: document.clone(), ..Default::default() }, system, em, width };
     let mut y = 0.;
     let mut tops = Vec::with_capacity(document.blocks.len() + 1);
     let mut index = 0;
@@ -279,13 +192,20 @@ impl Builder<'_> {
                 y + 1.
             }
             Kind::Code { .. } => self.code(block, column, y),
-            Kind::Figure => self.figure(block, column, y),
-            Kind::Check { check, state, .. } => self.check(check, state, index, column, y),
-            Kind::Broken { source, reason } => self.broken(source, reason, column, y),
-            Kind::Pending => {
-                let em = self.em * 0.86;
-                let bottom = self.paragraph(block, column.start + 0.9 * em..column.end - 0.9 * em, y + 0.7 * em, None) + 0.7 * em;
-                self.shape_behind(column.start, y, column.end - column.start, bottom - y, Paint::Pending);
+            Kind::Image { picture: Some(image), .. } => {
+                let dimensions = image.size(0);
+                let actual = dimensions.width.0 as f32;
+                let width = actual.min(column.end - left);
+                let height = dimensions.height.0 as f32 * width / actual;
+                let x = left + (column.end - left - width) / 2.;
+                self.layout.shapes.push(Shape { x, y, w: width, h: height, paint: Paint::Image(index), wide: None });
+                y + height
+            }
+            Kind::Image { picture: None, .. } => self.paragraph(block, column, y, None),
+            Kind::Choice { result, .. } => {
+                let inside = column.start + 0.75 * self.em..column.end - 0.75 * self.em;
+                let bottom = self.paragraph(block, inside, y + 0.45 * self.em, None) + 0.45 * self.em;
+                self.layout.shapes.push(Shape { x: left, y, w: column.end - left, h: bottom - y, paint: Paint::Choice(*result), wide: None });
                 bottom
             }
             Kind::Text | Kind::Cell { .. } => {
@@ -299,187 +219,6 @@ impl Builder<'_> {
         }
     }
 
-    fn shape_behind(&mut self, x: f32, y: f32, w: f32, h: f32, paint: Paint) {
-        self.layout.shapes.push(Shape { x, y, w, h, paint, wide: None });
-    }
-
-    /// A formula, a diagram or a page on lines of its own.
-    fn figure(&mut self, block: &Block, column: Range<f32>, y: f32) -> f32 {
-        let index = block.figures.start;
-        let document = self.layout.document.clone();
-        let figure = &document.figures[index];
-        if figure.is_boxed() { self.boxed(index, column, y) } else { self.formula(block, index, column, y) }
-    }
-
-    /// The measure of a figure, if it is known.
-    fn size(&self, key: &Key) -> Size {
-        self.room.sizes.map_or(Size::Unknown, |sizes| sizes.get(key))
-    }
-
-    /// A formula in the middle of the page. A formula that is too wide scrolls sideways.
-    fn formula(&mut self, block: &Block, index: usize, column: Range<f32>, y: f32) -> f32 {
-        let document = self.layout.document.clone();
-        let figure = &document.figures[index];
-        let key = figure.key(0., 0.);
-        let em = self.em * figure.size;
-        let measure = match self.size(&key) {
-            Size::Known(measure) => measure,
-            // Until it is drawn, it takes about as much room as most formulas.
-            _ => Measure { pieces: vec![Piece { width: (figure.source.len() as f32 * 0.4).min((column.end - column.start) / em), above: 1.3, below: 0.9 }], has_tag: false },
-        };
-        let is_unknown = !matches!(self.size(&key), Size::Known(_));
-        let (body, tag) = measure.pieces.split_at(measure.pieces.len() - measure.has_tag as usize);
-        let room = column.end - column.start;
-        let width = body.iter().map(|piece| piece.width * em).sum::<f32>();
-        let above = measure.pieces.iter().map(|piece| piece.above * em).fold(0., f32::max);
-        let height = above + measure.pieces.iter().map(|piece| piece.below * em).fold(0., f32::max);
-        let wide = (width > room).then(|| {
-            self.layout.wides.push(Wide { x: column.start, y, width: room, height, overflow: width - room, code: None });
-            self.layout.wides.len() as u32 - 1
-        });
-        let left = column.start + ((room - width) / 2.).max(0.);
-        let mut x = left;
-        for (at, piece) in body.iter().chain(tag).enumerate() {
-            let is_tag = at >= body.len();
-            let from = if is_tag { column.end - piece.width * em } else { x };
-            let (w, top) = (piece.width * em, y + above - piece.above * em);
-            self.layout.figures.push(Placed { figure: index, piece: at, key, x: from, y: top, w, h: (piece.above + piece.below) * em, wide: wide.filter(|_| !is_tag), is_unknown });
-            x += w;
-        }
-        let glyphs = self.layout.glyphs.len();
-        self.layout.glyphs.push(Glyph { index: block.range.start as u32, x: 0., id: GlyphId(0) });
-        let spans = self.layout.spans.len()..self.layout.spans.len();
-        self.layout.lines.push(Line { range: block.range.clone(), x: left, y, width, height, glyphs: glyphs..glyphs + 1, spans, column, wide });
-        y + height
-    }
-
-    /// A diagram or a page in a box.
-    fn boxed(&mut self, index: usize, column: Range<f32>, y: f32) -> f32 {
-        let document = self.layout.document.clone();
-        let figure = &document.figures[index];
-        let em = self.em;
-        let is_diagram = figure.kind == figure::Kind::Mermaid;
-        // A diagram keeps room at its corner for the button that enlarges it.
-        let (right, y) = if is_diagram { (column.end - 15., y + 10.) } else { (column.end, y) };
-        let (pad_x, pad_y) = (em + 1., 0.85 * em + 1.);
-        let room = (right - column.start - 2. * pad_x).max(20.);
-        let key = figure.key(room, em);
-        let frame = self.layout.shapes.len();
-        self.shape_behind(column.start, y, right - column.start, 0., Paint::Frame);
-        let least = if is_diagram { 3.5 * em } else { 0. };
-        let place = |builder: &mut Self, w: f32, h: f32, is_unknown: bool| {
-            let top = y + pad_y + (least - h).max(0.) / 2.;
-            let wide = (w > room + 0.5).then(|| {
-                builder.layout.wides.push(Wide { x: column.start + 1., y: y + 1., width: right - column.start - 2., height: h + 2. * pad_y - 2., overflow: w - room, code: None });
-                builder.layout.wides.len() as u32 - 1
-            });
-            builder.layout.figures.push(Placed { figure: index, piece: 0, key, x: column.start + pad_x, y: top, w, h, wide, is_unknown });
-        };
-        let height = match self.size(&key) {
-            Size::Known(measure) => {
-                let piece = measure.pieces[0];
-                // A diagram is as wide as its box, whatever size it was drawn at.
-                let scale = if is_diagram { room / piece.width } else { 1. };
-                place(self, piece.width * scale, piece.above * scale, false);
-                (piece.above * scale).max(least)
-            }
-            Size::Failed => {
-                let reason = if is_diagram { "Mermaid could not render this diagram. Showing source." } else { "Unable to render visual. Showing source." };
-                self.broken(&figure.source, reason, column.start + pad_x..right - pad_x, y + pad_y) - y - pad_y
-            }
-            Size::Unknown => {
-                // A page at another width keeps its last height until it is drawn again.
-                let last = self.room.sizes.and_then(|sizes| sizes.last(&key)).filter(|_| !is_diagram);
-                let height = last.unwrap_or(3.5 * em).max(3.5 * em);
-                place(self, room, height, true);
-                let words = if is_diagram { "Drawing diagram…" } else { "Drawing…" };
-                let style = Style { face: Face::Ui, size: 0.85, weight: Weight::Semibold, ink: Ink::Dim, ..BODY };
-                let layout = self.words(words, style, 1.72 * 0.85, room);
-                let width = layout.lines[0].width;
-                self.inset(layout, column.start + pad_x + (room - width) / 2., y + pad_y + (height - 1.72 * 0.85 * em) / 2.);
-                height
-            }
-        };
-        let bottom = y + height + 2. * pad_y;
-        self.layout.shapes[frame].h = bottom - y;
-        bottom
-    }
-
-    /// Lays out words that are not in the text.
-    fn words(&self, text: &str, style: Style, line: f32, width: f32) -> Arc<TextLayout> {
-        let block = Block { range: 0..text.len(), figures: 0..0, kind: Kind::Text, above: 0., left: 0., line, marker: None, is_upper: false };
-        let document = Document { text: text.to_string(), runs: vec![(0..text.len(), style)], blocks: vec![block], ..Default::default() };
-        Arc::new(lay_out(Arc::new(document), Room::plain(width, self.em), self.system))
-    }
-
-    /// Puts words at a place and returns where they end.
-    fn inset(&mut self, layout: Arc<TextLayout>, x: f32, y: f32) -> f32 {
-        let bottom = y + layout.height;
-        let wide = self.layout.wides.len();
-        self.layout.wides.extend(layout.wides.iter().map(|wide| Wide { x: x + wide.x, y: y + wide.y, code: None, ..wide.clone() }));
-        self.layout.insets.push(Inset { x, y, layout, wide });
-        bottom
-    }
-
-    fn broken(&mut self, source: &str, reason: &str, column: Range<f32>, y: f32) -> f32 {
-        let em = self.em;
-        let (pad_x, pad_y) = (0.9 * em + 1., 0.75 * em + 1.);
-        let width = column.end - column.start - 2. * pad_x;
-        let note = Style { face: Face::Ui, size: 0.82, weight: Weight::Semibold, ink: Ink::Warning, ..BODY };
-        let code = Style { face: Face::Mono, size: 0.8, ..BODY };
-        let text = format!("{reason}{source}");
-        let block = |range: Range<usize>, kind, above, line| Block { range, figures: 0..0, kind, above, left: 0., line, marker: None, is_upper: false };
-        let blocks = vec![block(0..reason.len(), Kind::Text, 0., 1.72 * 0.82), block(reason.len()..text.len(), Kind::Code { language: String::new() }, 0.55, 1.24)];
-        let runs = vec![(0..reason.len(), note), (reason.len()..text.len(), code)];
-        let document = Document { text, runs, blocks, ..Default::default() };
-        let frame = self.layout.shapes.len();
-        self.shape_behind(column.start, y, column.end - column.start, 0., Paint::Frame);
-        let layout = Arc::new(lay_out(Arc::new(document), Room::plain(width, em), self.system));
-        let bottom = self.inset(layout, column.start + pad_x, y + pad_y) + pad_y;
-        self.layout.shapes[frame].h = bottom - y;
-        bottom
-    }
-
-    fn check(&mut self, check: &Check, state: &Value, index: usize, column: Range<f32>, y: f32) -> f32 {
-        let em = self.em;
-        let (pad_x, pad_y) = (em + 1., 0.85 * em + 1.);
-        let (left, right) = (column.start + pad_x, column.end - pad_x);
-        let frame = self.layout.shapes.len();
-        self.shape_behind(column.start, y, column.end - column.start, 0., Paint::Frame);
-        let question = self.words(&check.question, Style { weight: Weight::Bold, ..BODY }, 1.4, right - left);
-        let mut y = self.inset(question, left, y + pad_y) + 0.25 * em;
-        let is_revealed = state["revealed"] == true;
-        for (option, text) in check.options.iter().enumerate() {
-            y += 0.5 * em;
-            let is_chosen = state["last"]["option"].as_u64() == Some(option as u64);
-            let result = (is_revealed && (option == check.answer || is_chosen)).then_some(option == check.answer);
-            let text = self.words(text, BODY, 1.72, right - left - 1.5 * em - 2.);
-            let shape = self.layout.shapes.len();
-            self.shape_behind(left, y, right - left, 0., Paint::Choice(index, option, result));
-            let bottom = self.inset(text, left + 0.75 * em + 1., y + 0.62 * em + 1.) + 0.62 * em + 1.;
-            self.layout.shapes[shape].h = bottom - y;
-            y = bottom;
-        }
-        if is_revealed {
-            y += 0.75 * em;
-            // The original shows the box even without an explanation in it.
-            let text = self.words(check.explanation.as_deref().unwrap_or_default(), BODY, 1.45, right - left - 1.6 * em - 3.);
-            let height = text.height + 1.4 * em;
-            self.shape_behind(left, y, right - left, height, Paint::Explanation);
-            self.inset(text, left + 0.8 * em + 3., y + 0.7 * em);
-            y += height + 0.75 * em;
-            let again = self.words("Try again", BODY, 1.72, 1e4);
-            let (w, h) = (again.lines[0].width + 1.4 * em + 2., again.height + 0.9 * em + 2.);
-            self.shape_behind(right - w, y, w, h, Paint::Again(index));
-            self.inset(again, right - w + 0.7 * em + 1., y + 0.45 * em + 1.);
-            y += h;
-        }
-        let bottom = y + pad_y;
-        let shape = &mut self.layout.shapes[frame];
-        shape.h = bottom - shape.y;
-        bottom
-    }
-
     /// A box of lines that never wrap.
     fn code(&mut self, block: &Block, column: Range<f32>, y: f32) -> f32 {
         let (inset_x, inset_y) = (self.em + 1., 0.85 * self.em + 1.);
@@ -491,7 +230,7 @@ impl Builder<'_> {
         for text in document.text[block.range.clone()].split('\n') {
             let range = start..start + text.len();
             start = range.end + 1;
-            let shaped = self.shape(range.clone(), 0..0, false, None);
+            let shaped = self.shape(range.clone(), false);
             widest = widest.max(shaped.width);
             let inner = column.start + inset_x..column.end - inset_x;
             bottom = self.line(shaped, range, column.start + inset_x, bottom, block.line * self.em, inner, Some(wide));
@@ -513,8 +252,8 @@ impl Builder<'_> {
         let (mut wanted, mut needed) = (vec![0f32; columns as usize], vec![0f32; columns as usize]);
         for cell in cells {
             let Kind::Cell { column, .. } = cell.kind else { continue };
-            let shaped = self.shape(cell.range.clone(), cell.figures.clone(), false, Some(available - pad_x));
-            let word = if shaped.figures.is_empty() { self.longest_word(&shaped, cell.range.clone()) } else { shaped.longest_part(&self.layout.document.text, &self.cuts(&shaped, cell.range.clone())) };
+            let shaped = self.shape(cell.range.clone(), false);
+            let word = self.longest_word(&shaped, cell.range.clone());
             let column = column as usize;
             wanted[column] = wanted[column].max(shaped.width + pad_x + 0.5);
             needed[column] = needed[column].max(word + pad_x + 0.5);
@@ -565,33 +304,19 @@ impl Builder<'_> {
     fn paragraph(&mut self, block: &Block, column: Range<f32>, mut y: f32, wide: Option<u32>) -> f32 {
         let document = self.layout.document.clone();
         let height = block.line * self.em;
-        let first_break = document.breaks.partition_point(|(at, figures)| (*at, *figures) < (block.range.start, block.figures.start));
-        let (mut start, mut first_figure) = (block.range.start, block.figures.start);
-        let last = (block.range.end, block.figures.end);
-        let stops = document.breaks[first_break..].iter().copied().take_while(|stop| *stop < last).chain([last]);
-        for (stop, figures) in stops {
-            let mut shaped = self.shape(start..stop, first_figure..figures, block.is_upper, Some(column.end - column.start));
-            first_figure = figures;
-            if !shaped.figures.is_empty() {
-                let cuts = self.cuts(&shaped, start..stop);
-                let mut taken = 0;
-                for end in shaped.ends(&document.text, &cuts, column.end - column.start) {
-                    let line = shaped.take(end.glyph - taken);
-                    taken = end.glyph;
-                    y = self.line(line, start..end.text, column.start, y, height, column.clone(), wide);
-                    start = end.text;
-                }
-                start = stop;
-                continue;
-            }
+        let first_break = document.breaks.partition_point(|at| *at < block.range.start);
+        let mut start = block.range.start;
+        let stops = document.breaks[first_break..].iter().copied().take_while(|at| *at < block.range.end).chain([block.range.end]);
+        for stop in stops {
+            let mut shaped = self.shape(start..stop, block.is_upper);
             let ends = line_ends(&document.text, start..stop, &shaped, column.end - column.start);
             let is_right_to_left = document.text[start..stop].chars().any(is_right_to_left);
             let count = ends.len();
             for end in ends {
                 let range = start..end;
                 let line = match count {
-                    1 => std::mem::take(&mut shaped),
-                    _ if is_right_to_left => self.shape(range.clone(), 0..0, block.is_upper, None),
+                    1 => std::mem::replace(&mut shaped, Shaped { glyphs: vec![], looks: vec![], width: 0. }),
+                    _ if is_right_to_left => self.shape(range.clone(), block.is_upper),
                     _ => shaped.take_until(end),
                 };
                 // Right-to-left paragraphs start at the right edge.
@@ -604,43 +329,6 @@ impl Builder<'_> {
         y
     }
 
-    /// Where a paragraph with figures may be broken. A figure counts as one letter that can stand at the end or the start of a line.
-    fn cuts(&self, shaped: &Shaped, range: Range<usize>) -> Vec<Cut> {
-        const FIGURE: char = '\u{FFFC}';
-        let text = &self.layout.document.text;
-        let mut plain = String::with_capacity(range.len());
-        // Where each stretch of the text starts in `plain`, in the text and among the glyphs.
-        let mut starts = vec![];
-        let mut at = range.start;
-        for stand in &shaped.figures {
-            let index = shaped.glyphs[stand.glyph].index as usize;
-            let figure = &self.layout.document.figures[stand.figure];
-            if index > at {
-                starts.push((plain.len(), at, shaped.glyphs.partition_point(|glyph| (glyph.index as usize) < at)));
-                plain += &text[at..index];
-            }
-            starts.push((plain.len(), index, stand.glyph));
-            plain.push(FIGURE);
-            at = at.max(figure.range.end);
-            starts.push((plain.len(), at, stand.glyph + 1));
-        }
-        plain += &text[at..range.end.max(at)];
-        let cuts = unicode_linebreak::linebreaks(&plain).map(|(offset, _)| {
-            let (from, index, glyph) = starts[starts.partition_point(|start| start.0 <= offset).saturating_sub(1)];
-            if offset < from {
-                return Cut { text: range.start + offset, glyph: offset };
-            }
-            let index = index + offset - from;
-            let after = shaped.glyphs[glyph..].partition_point(|other| (other.index as usize) < index);
-            Cut { text: index, glyph: glyph + after }
-        });
-        let mut cuts: Vec<Cut> = cuts.collect();
-        if let Some(last) = cuts.last_mut() {
-            *last = Cut { text: range.end, glyph: shaped.glyphs.len() };
-        }
-        cuts
-    }
-
     fn line(&mut self, shaped: Shaped, range: Range<usize>, x: f32, y: f32, height: f32, column: Range<f32>, wide: Option<u32>) -> f32 {
         let document = self.layout.document.clone();
         let (first_glyph, first_span) = (self.layout.glyphs.len(), self.layout.spans.len());
@@ -648,21 +336,8 @@ impl Builder<'_> {
         let base = document.runs.get(style_at(&document, range.start)).map_or(BODY, |run| run.1);
         let main = Style { size: if base.code || base.raise != 0. { base.size / 0.82 } else { base.size }, face: if base.code { Face::Doc } else { base.face }, ..base };
         let baseline = self.baseline(&main, height);
-        let reach = |of: fn(&Piece) -> f32| shaped.figures.iter().filter(|stand| !stand.hangs).map(|stand| of(&stand.size)).fold(0., f32::max);
-        let raised = (reach(|size| size.above) - baseline).max(0.);
-        let hanging = shaped.figures.iter().filter(|stand| stand.hangs).map(|stand| stand.size.above).fold(0., f32::max);
-        // A line grows with the figures in it.
-        let height = (raised + height.max(baseline + reach(|size| size.below))).max(hanging);
-        let baseline = baseline + raised;
-        for stand in &shaped.figures {
-            self.stand(stand, x + shaped.glyphs[stand.glyph].x, y, baseline, column.end - column.start, wide);
-        }
-        let is_figure = |at: usize| shaped.figures.iter().any(|stand| stand.glyph == at);
         for (at, look) in shaped.looks.iter().enumerate() {
-            if !shaped.figures.is_empty() && is_figure(at) {
-                continue;
-            }
-            let is_same = at > 0 && *look == shaped.looks[at - 1] && (shaped.figures.is_empty() || !is_figure(at - 1));
+            let is_same = at > 0 && *look == shaped.looks[at - 1];
             let glyph = (first_glyph + at) as u32;
             if is_same {
                 self.layout.spans.last_mut().expect("a span was started").glyphs.1 = glyph + 1;
@@ -680,17 +355,13 @@ impl Builder<'_> {
                 baseline: baseline - style.raise * look.1,
             });
         }
-        // The shaded background of inline code and of changed lines.
+        // The shaded background of inline code.
         for (run, style) in document.runs[style_at(&document, range.start)..].iter().take_while(|run| run.0.start < range.end) {
             if style.code && run.end > range.start {
                 let (from, to) = (shaped.x(run.start.max(range.start)), if run.end >= range.end { shaped.width } else { shaped.x(run.end) });
                 let size = style.size * self.em;
                 let h = size * 1.4;
                 self.layout.shapes.push(Shape { x: x + from - 2., y: y + baseline - size * 1.02, w: to - from + 4., h, paint: Paint::InlineCode, wide });
-            } else if let Some((light, dark)) = highlight::wash(style.ink) {
-                let (from, to) = (shaped.x(run.start.max(range.start)), if run.end >= range.end { shaped.width } else { shaped.x(run.end) });
-                let size = style.size * self.em;
-                self.layout.shapes.push(Shape { x: x + from, y: y + baseline - size * 0.93, w: to - from, h: size * 1.16, paint: Paint::Wash(light, dark), wide });
             }
         }
         self.layout.lines.push(Line {
@@ -746,152 +417,56 @@ impl Builder<'_> {
         self.layout.marks.push(Mark { x, y, kind });
     }
 
-    /// Puts a piece of a figure into a line, or the words of an image that cannot be shown.
-    fn stand(&mut self, stand: &Stand, x: f32, y: f32, baseline: f32, room: f32, wide: Option<u32>) {
-        let document = self.layout.document.clone();
-        let figure = &document.figures[stand.figure];
-        let key = figure.key(0., 0.);
-        let Piece { width: w, above, below } = stand.size;
-        let figure::Kind::Image { alt, is_pasted, .. } = &figure.kind else {
-            let placed = Placed { figure: stand.figure, piece: stand.piece, key, x, y: y + baseline - above, w, h: above + below, wide, is_unknown: stand.is_unknown };
-            return self.layout.figures.push(placed);
-        };
-        let top = y + 0.15 * self.em;
-        if matches!(self.size(&key), Size::Failed) {
-            self.shape_behind(x, top, w, above - self.em, Paint::Frame);
-            let words = self.words(alt, Style { face: Face::Ui, size: 0.82, ink: Ink::Dim, ..BODY }, 1.4, w - 1.2 * self.em);
-            self.inset(words, x + 0.6 * self.em, top + 0.4 * self.em);
-            return;
-        }
-        // An image whose width a person chose stands in the middle.
-        let x = if self.room.resized.is_some_and(|widths| widths.contains_key(&stand.figure)) { x + (room - w).max(0.) / 2. } else { x };
-        if !is_pasted && !stand.is_unknown {
-            self.layout.shapes.push(Shape { x, y: top, w, h: above - self.em, paint: Paint::Matte, wide });
-        }
-        self.layout.figures.push(Placed { figure: stand.figure, piece: 0, key, x, y: top, w, h: above - self.em, wide, is_unknown: stand.is_unknown });
-    }
-
-    /// The pieces of a figure in a line of text, in points.
-    fn pieces(&self, index: usize, room: f32) -> (Vec<Piece>, bool) {
-        let figure = &self.layout.document.figures[index];
-        let size = self.size(&figure.key(0., 0.));
-        let is_unknown = matches!(size, Size::Unknown);
-        let pieces = match (&figure.kind, size) {
-            (figure::Kind::Image { .. }, Size::Known(measure)) => {
-                let Piece { width, above, .. } = measure.pieces[0];
-                let chosen = self.room.resized.and_then(|widths| widths.get(&index)).copied();
-                let w = chosen.unwrap_or(width).min(room).max(1.);
-                // The space above and below it is part of its line.
-                vec![Piece { width: w, above: above * w / width + self.em, below: 0. }]
-            }
-            (figure::Kind::Image { alt, .. }, Size::Failed) => {
-                let words = self.words(if alt.is_empty() { " " } else { alt }, Style { face: Face::Ui, size: 0.82, ..BODY }, 1.4, room - 1.2 * self.em);
-                let width = words.lines.iter().map(|line| line.width).fold(0., f32::max);
-                vec![Piece { width: width + 1.2 * self.em + 1., above: words.height + 1.8 * self.em, below: 0. }]
-            }
-            (figure::Kind::Image { .. }, Size::Unknown) => vec![Piece { width: 0., above: 0., below: 0. }],
-            (_, Size::Known(measure)) => {
-                let em = figure.size * self.em;
-                measure.pieces.iter().map(|piece| Piece { width: piece.width * em, above: piece.above * em, below: piece.below * em }).collect()
-            }
-            _ => {
-                let letters = figure.source.chars().filter(|c| c.is_alphanumeric()).count().clamp(1, 24);
-                vec![Piece { width: letters as f32 * 0.5 * figure.size * self.em, above: 0., below: 0. }]
-            }
-        };
-        (pieces, is_unknown)
-    }
-
-    /// Puts the pieces of a figure after the letters so far.
-    fn push_figure(&self, shaped: &mut Shaped, index: usize, room: f32) {
-        let figure = &self.layout.document.figures[index];
-        let (pieces, is_unknown) = self.pieces(index, room);
-        let hangs = matches!(figure.kind, figure::Kind::Image { .. });
-        // Each piece stands for one letter of the formula's text, so that a line can end after it.
-        let mut letters = self.layout.document.text[figure.range.clone()].char_indices().map(|(at, _)| figure.range.start + at);
-        let mut letter = figure.range.start;
-        for (piece, size) in pieces.into_iter().enumerate() {
-            letter = letters.next().unwrap_or(letter);
-            shaped.figures.push(Stand { glyph: shaped.glyphs.len(), figure: index, piece, size, hangs, is_unknown });
-            shaped.glyphs.push(Glyph { index: letter as u32, x: shaped.width, id: GlyphId(0) });
-            shaped.looks.push((FontId(0), 0., false, 0));
-            shaped.width += size.width;
-        }
-    }
-
-    /// Puts text on one endless line. Images are no wider than `room`.
-    fn shape(&self, range: Range<usize>, mut figures: Range<usize>, is_upper: bool, room: Option<f32>) -> Shaped {
+    fn shape(&self, range: Range<usize>, is_upper: bool) -> Shaped {
         let document = &self.layout.document;
-        let mut shaped = Shaped { glyphs: Vec::with_capacity(range.len()), looks: Vec::with_capacity(range.len()), ..Default::default() };
-        let room = room.unwrap_or(f32::MAX);
+        let mut shaped = Shaped { glyphs: Vec::with_capacity(range.len()), looks: Vec::with_capacity(range.len()), width: 0. };
         for (at, (run, style)) in document.runs.iter().enumerate().skip(style_at(document, range.start)) {
             let part = run.start.max(range.start)..run.end.min(range.end);
             if run.start >= range.end {
                 break;
             }
-            // Images stand between letters, and formulas in place of them.
-            let mut start = part.start;
-            while let Some(index) = figures.clone().next().filter(|index| document.figures[*index].range.start < part.end) {
-                let figure = &document.figures[index].range;
-                self.shape_letters(&mut shaped, start..figure.start, &range, at, is_upper);
-                self.push_figure(&mut shaped, index, room);
-                start = start.max(figure.end);
-                figures.next();
+            if part.is_empty() {
+                continue;
             }
-            if !style.is_hidden {
-                self.shape_letters(&mut shaped, start..part.end, &range, at, is_upper);
+            let mut text = document.text[part.clone()].replace(['\n', '\r'], " ");
+            if text.contains('\t') {
+                text = text.replace('\t', " "); // A tab has no width of its own. Code keeps its columns below.
             }
-        }
-        for index in figures {
-            self.push_figure(&mut shaped, index, room);
-        }
-        shaped
-    }
-
-    /// Puts a part of the run with the number `at` after the letters so far.
-    fn shape_letters(&self, shaped: &mut Shaped, part: Range<usize>, range: &Range<usize>, at: usize, is_upper: bool) {
-        if part.is_empty() {
-            return;
-        }
-        let document = &self.layout.document;
-        let style = &document.runs[at].1;
-        let mut text = document.text[part.clone()].replace(['\n', '\r'], " ");
-        if text.contains('\t') {
-            text = text.replace('\t', " "); // A tab has no width of its own. Code keeps its columns below.
-        }
-        if is_upper {
-            text = upper(&text);
-        }
-        // Each run is shaped alone, so an invisible letter tells it which way the whole paragraph goes.
-        let has_direction = text.chars().any(is_right_to_left);
-        if has_direction {
-            text.insert(0, if starts_right_to_left(&document.text[range.clone()]) { '\u{200F}' } else { '\u{200E}' });
-        }
-        let added_bytes = if has_direction { 3 } else { 0 };
-        let font = font_for(style.face, style.weight, style.italic);
-        let size = style.size * self.em;
-        let look = TextRun { len: text.len(), font, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
-        let line = self.system.layout_line(text, px(size), &[look], None);
-        let tracking = style.tracking * size;
-        let tab = style.face == Face::Mono && !style.code && document.text[part.clone()].contains('\t');
-        let (mut added, mut before) = (0., shaped.width);
-        for run in &line.runs {
-            for glyph in run.glyphs.iter().filter(|glyph| glyph.index >= added_bytes) {
-                let index = part.start + glyph.index - added_bytes;
-                let x = before + f32::from(glyph.position.x) + added;
-                shaped.glyphs.push(Glyph { index: index as u32, x, id: glyph.id });
-                shaped.looks.push((run.font_id, size, glyph.is_emoji, at));
-                added += tracking;
-                if tab && document.text.as_bytes()[index] == b'\t' {
-                    // Tabs stop at every eighth column.
-                    let step = f32::from(self.system.layout_width(run.font_id, px(size), ' '));
-                    let column = (x / step).round();
-                    added += step * (7. - column % 8.);
+            if is_upper {
+                text = upper(&text);
+            }
+            // Each run is shaped alone, so an invisible letter tells it which way the whole paragraph goes.
+            let has_direction = text.chars().any(is_right_to_left);
+            if has_direction {
+                text.insert(0, if starts_right_to_left(&document.text[range.clone()]) { '\u{200F}' } else { '\u{200E}' });
+            }
+            let added_bytes = if has_direction { 3 } else { 0 };
+            let font = font_for(style.face, style.weight, style.italic);
+            let size = style.size * self.em;
+            let look = TextRun { len: text.len(), font, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+            let line = self.system.layout_line(text, px(size), &[look], None);
+            let tracking = style.tracking * size;
+            let tab = style.face == Face::Mono && !style.code && document.text[part.clone()].contains('\t');
+            let (mut added, mut before) = (0., shaped.width);
+            for run in &line.runs {
+                for glyph in run.glyphs.iter().filter(|glyph| glyph.index >= added_bytes) {
+                    let index = part.start + glyph.index - added_bytes;
+                    let x = before + f32::from(glyph.position.x) + added;
+                    shaped.glyphs.push(Glyph { index: index as u32, x, id: glyph.id });
+                    shaped.looks.push((run.font_id, size, glyph.is_emoji, at));
+                    added += tracking;
+                    if tab && document.text.as_bytes()[index] == b'\t' {
+                        // Tabs stop at every eighth column.
+                        let step = f32::from(self.system.layout_width(run.font_id, px(size), ' '));
+                        let column = (x / step).round();
+                        added += step * (7. - column % 8.);
+                    }
                 }
             }
+            before += f32::from(line.width) + added;
+            shaped.width = before;
         }
-        before += f32::from(line.width) + added;
-        shaped.width = before;
+        shaped
     }
 
     fn collect_letters(&mut self) {
@@ -899,7 +474,6 @@ impl Builder<'_> {
         let mut letters: Vec<_> = (layout.spans.iter())
             .filter(|span| !span.is_emoji)
             .flat_map(|span| layout.glyphs[span.glyphs.0 as usize..span.glyphs.1 as usize].iter().map(|glyph| Letter { font: span.font, id: glyph.id, size: span.size.to_bits(), ink: span.ink }))
-            .chain(layout.insets.iter().flat_map(|inset| inset.layout.letters.iter().copied()))
             .collect();
         letters.sort_unstable_by_key(|letter| (letter.font.0, letter.size, letter.id.0, letter.ink));
         letters.dedup();
@@ -939,56 +513,14 @@ impl Shaped {
 
     /// Splits off the glyphs before `end` as a line that starts at zero.
     fn take_until(&mut self, end: usize) -> Shaped {
-        self.take(self.glyphs.partition_point(|glyph| (glyph.index as usize) < end))
-    }
-
-    fn take(&mut self, count: usize) -> Shaped {
+        let count = self.glyphs.partition_point(|glyph| (glyph.index as usize) < end);
         let from = self.glyphs.first().map_or(0., |glyph| glyph.x);
         let to = self.glyphs.get(count).map_or(self.width, |glyph| glyph.x);
         let rest = self.glyphs.split_off(count);
         let looks = self.looks.split_off(count);
-        let mut figures = self.figures.split_off(self.figures.partition_point(|stand| stand.glyph < count));
-        figures.iter_mut().for_each(|stand| stand.glyph -= count);
-        let mut line = Shaped {
-            glyphs: std::mem::replace(&mut self.glyphs, rest),
-            looks: std::mem::replace(&mut self.looks, looks),
-            figures: std::mem::replace(&mut self.figures, figures),
-            width: to - from,
-        };
+        let mut line = Shaped { glyphs: std::mem::replace(&mut self.glyphs, rest), looks: std::mem::replace(&mut self.looks, looks), width: to - from };
         line.glyphs.iter_mut().for_each(|glyph| glyph.x -= from);
         line
-    }
-
-    fn glyph_x(&self, glyph: usize) -> f32 {
-        self.glyphs.get(glyph).map_or(self.width, |glyph| glyph.x)
-    }
-
-    /// How wide the glyphs between two cuts are, without the spaces at their end.
-    fn width_between(&self, text: &str, from: usize, to: usize) -> f32 {
-        let is_space = |glyph: usize| !self.figures.iter().any(|stand| stand.glyph == glyph) && text[self.glyphs[glyph].index as usize..].starts_with([' ', '\n', '\t']);
-        let end = (from..to).rev().find(|glyph| !is_space(*glyph)).map_or(from, |glyph| glyph + 1);
-        self.glyph_x(end) - self.glyph_x(from)
-    }
-
-    /// Where the lines of a paragraph with figures end.
-    fn ends(&self, text: &str, cuts: &[Cut], width: f32) -> Vec<Cut> {
-        let mut ends: Vec<Cut> = vec![];
-        let mut last: Option<Cut> = None;
-        for &cut in cuts {
-            let start = ends.last().map_or(0, |end| end.glyph);
-            if let Some(last) = last.filter(|last| last.glyph > start && self.width_between(text, start, cut.glyph) > width) {
-                ends.push(last);
-            }
-            last = Some(cut);
-        }
-        ends.extend(last);
-        ends
-    }
-
-    /// The widest part that no line can break.
-    fn longest_part(&self, text: &str, cuts: &[Cut]) -> f32 {
-        let starts = std::iter::once(0).chain(cuts.iter().map(|cut| cut.glyph));
-        starts.zip(cuts).map(|(start, cut)| self.width_between(text, start, cut.glyph)).fold(0., f32::max)
     }
 }
 
@@ -1117,7 +649,7 @@ impl TextLayout {
 
     /// The character at a height of the text, and how far its line is above that height.
     pub fn place_at(&self, y: f32) -> (usize, f32) {
-        let line = self.lines.iter().find(|line| line.y + line.height > y).or(self.lines.last());
+        let line = self.lines.iter().find(|line| line.y + line.height > y);
         line.map_or((0, 0.), |line| (line.range.start, (y - line.y) / line.height))
     }
 

@@ -72,6 +72,7 @@ pub fn keys() -> Vec<KeyBinding> {
     let mut keys = vec![
         KeyBinding::new("t", Tidy, CANVAS),
         KeyBinding::new("space", Read, CANVAS),
+        KeyBinding::new("escape", Back, CANVAS),
         KeyBinding::new("escape", Back, READER),
         KeyBinding::new("f", Alone, READER),
         KeyBinding::new("j", NextMark, READER),
@@ -143,8 +144,8 @@ enum Drag {
     /// A pinned window keeps its distance to the pointer in the window of the app.
     Window { card: usize, grab: (f32, f32) },
     Select,
-    /// The pointer went down on an image, a diagram or a page.
-    Figure(content::visual::Press),
+    /// Something on the pages of a PDF.
+    Page { card: usize, surface: pdf::Surface, act: pdf::Act },
 }
 
 /// The part of a card at a point.
@@ -222,6 +223,7 @@ pub struct Canvas {
     /// Texts that another thread is laying out, by the id of their card.
     layouts: HashMap<String, Task<()>>,
     content: content::Content,
+    pdfs: pdf::Pdfs,
     attached: attached::Attached,
     popup: Option<asking::Popup>,
     card_menu: Option<menu::Menu>,
@@ -294,6 +296,7 @@ impl Canvas {
             running: HashMap::new(),
             layouts: HashMap::new(),
             content: Default::default(),
+            pdfs: Default::default(),
             attached: Default::default(),
             popup: None,
             card_menu: None,
@@ -337,7 +340,7 @@ impl Canvas {
         self.conversions.clear();
         self.writing = None;
         self.palette = None;
-        self.content.clear();
+        self.content = Default::default();
         self.attached.clear();
         self.layouts.clear();
         self.drawers.clear();
@@ -352,7 +355,6 @@ impl Canvas {
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
         self.pins = self.order.iter().copied().filter(|i| cards[*i].pin.is_some()).collect();
         self.cards = cards;
-        self.cards.iter_mut().for_each(|card| card.share_sizes(&self.content.pictures.sizes));
         self.link_cards();
         let view = &hole.view_state["view"];
         let part = |name: &str| view[name].as_f64().map(|part| part as f32);
@@ -396,7 +398,7 @@ impl Canvas {
 
     /// Hands every change to the thread that writes files.
     fn save(&mut self) {
-        if self.saving.take().is_none() && !self.reader.panes.iter().any(|pane| pane.pdf.is_some()) {
+        if self.saving.take().is_none() {
             return;
         }
         let state = self.view_state();
@@ -536,6 +538,7 @@ impl Canvas {
 
     /// Selects the letter, word or paragraph under the pointer, or extends the selection to it.
     fn start_selection(&mut self, card: usize, event: &MouseDownEvent) {
+        self.clear_page_selection();
         let unit = self.unit_at(card, event.position, event.click_count);
         self.selection = match self.selection.take().filter(|selection| event.modifiers.shift && selection.card == card) {
             Some(selection) => Some(Selection { range: selection.anchor.start.min(unit.start)..selection.anchor.end.max(unit.end), ..selection }),
@@ -627,11 +630,15 @@ impl Canvas {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
+        if self.press_pdf_button(event.position, cx) {
+            return;
+        }
         window.focus(&self.focus, cx);
         (self.popup, self.glide) = (None, None);
         self.active_at = Instant::now();
         let Some((card, part)) = self.hit(event.position) else {
             self.selection = None;
+            self.clear_page_selection();
             if event.click_count == 2 {
                 return self.start_note(event.position, window, cx);
             }
@@ -678,10 +685,11 @@ impl Canvas {
                     None => self.start_answer(&id, cx),
                 }
             }
-            Part::Body if self.press_margin(card, event, window, cx) || self.press_figure(card, event, window, cx) => {}
+            Part::Body if self.press_margin(card, event, window, cx) => {}
             Part::Body if event.click_count == 2 && self.cards[card].is_note && self.passage_at(card, event.position).is_none() && self.text_view(card).link_at(event.position).is_none() => {
                 self.write_on_card(card, window, cx);
             }
+            Part::Body if self.cards[card].is_pdf => self.pdf_pressed(card, event, window, cx),
             Part::Body => {
                 self.start_selection(card, event);
                 self.drag = Drag::Select;
@@ -722,9 +730,7 @@ impl Canvas {
             });
             let hovered = below.or_else(|| self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card));
             let before = std::mem::replace(&mut self.hovered, hovered);
-            let pointed = hovered.filter(|card| !self.cards[*card].is_collapsed);
-            self.point_at(pointed, event.position, cx);
-            self.point_at_block(pointed, event.position, cx);
+            self.point_at(hovered.filter(|card| !self.cards[*card].is_collapsed), event.position, cx);
             self.light_up(hovered, cx);
             if before != hovered {
                 if let Some(card) = before {
@@ -759,7 +765,7 @@ impl Canvas {
             }
             Drag::Window { card, grab } => self.move_window(*card, f32::from(at.x) - grab.0, f32::from(at.y) - grab.1),
             Drag::Select => self.select_to(at, cx),
-            Drag::Figure(_) => self.drag_figure(at, window, cx),
+            Drag::Page { card, surface, act } => self.pdf_dragged(*card, *surface, *act, at, cx),
         }
         self.active_at = Instant::now();
         cx.notify();
@@ -798,10 +804,6 @@ impl Canvas {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
-        if let Drag::Figure(press) = drag {
-            self.release_figure(press, event.position, window, cx);
-            return cx.notify();
-        }
         match &drag {
             Drag::Cards { origins, .. } => self.keep_positions(origins, cx),
             Drag::Window { card, .. } | Drag::Corner { card, .. } if self.cards[*card].pin.is_some() => self.keep_window(*card, cx),
@@ -813,6 +815,10 @@ impl Canvas {
                 self.save_soon(false, cx);
             }
             _ => {}
+        }
+        if let Drag::Page { card, surface, act } = drag {
+            self.pdf_released(card, surface, act, event.position, window, cx);
+            return cx.notify();
         }
         let is_click = self.selection.as_ref().is_some_and(|selection| selection.range.is_empty());
         if matches!(drag, Drag::Select) && is_click {
@@ -841,6 +847,9 @@ impl Canvas {
         let delta = distance(event);
         if event.modifiers.control {
             self.scroll.end();
+            if self.pdf_zoomed(event.position, (delta.1 * 0.01).exp(), cx) {
+                return;
+            }
             return self.zoom(event.position, (delta.1 * 0.01).exp(), cx);
         }
         self.card_menu = None;
@@ -857,7 +866,7 @@ impl Canvas {
                 delta != (0., 0.)
             }
             Target::Card(card) => {
-                let has_moved = self.scroll_card(card, event.position, delta);
+                let has_moved = self.scroll_card(card, event.position, delta, cx);
                 if has_moved {
                     self.engage(card, cx);
                 }
@@ -870,7 +879,10 @@ impl Canvas {
         }
     }
 
-    fn scroll_card(&mut self, card: usize, at: Point<Pixels>, delta: (f32, f32)) -> bool {
+    fn scroll_card(&mut self, card: usize, at: Point<Pixels>, delta: (f32, f32), cx: &mut Context<Self>) -> bool {
+        if self.cards[card].is_pdf {
+            return self.pdf_scrolled(card, self.pdf_surface(card), delta, cx);
+        }
         let scale = self.camera_of(card).scale;
         // A swipe that is mostly sideways moves the code block or the table under the pointer.
         let wide = self.text_view(card).wide_at(at);
@@ -886,7 +898,9 @@ impl Canvas {
     fn pinched(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
         self.scroll.end();
-        self.zoom(event.position, 1. + event.delta, cx);
+        if !self.pdf_zoomed(event.position, 1. + event.delta, cx) {
+            self.zoom(event.position, 1. + event.delta, cx);
+        }
     }
 
     fn zoom(&mut self, at: Point<Pixels>, factor: f32, cx: &mut Context<Self>) {
@@ -902,10 +916,10 @@ impl Canvas {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some((words, _)) = self.picked_words(cx.global::<Theme>()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(words));
-        } else if let Some(selection) = self.selection.as_ref().filter(|selection| !selection.range.is_empty()) {
+        if let Some(selection) = self.selection.as_ref().filter(|selection| !selection.range.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(selected_text(&self.cards[selection.card].document, &selection.range)));
+        } else if let Some(text) = self.selected_page_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
@@ -939,6 +953,8 @@ impl Canvas {
             (Drag::Pan { .. } | Drag::Cards { .. } | Drag::Window { .. }, _) => CursorStyle::ClosedHand,
             (Drag::Corner { .. }, _) | (Drag::None, Some((_, Part::Corner))) => CursorStyle::ResizeUpLeftDownRight,
             (Drag::Select, _) => CursorStyle::IBeam,
+            (Drag::Page { card, surface, .. }, _) => self.pdf_cursor(*card, *surface, position),
+            (Drag::None, Some((card, Part::Body))) if self.cards[card].is_pdf => self.pdf_cursor(card, self.pdf_surface(card), position),
             (Drag::None, Some((card, Part::Body))) => {
                 self.text_cursor(card, position)
             }
@@ -954,6 +970,7 @@ impl Canvas {
 
     fn pane_cursor(&self, pane: usize, at: Point<Pixels>) -> CursorStyle {
         match self.index_of(&self.reader.panes[pane].id) {
+            Some(card) if self.cards[card].is_pdf && self.pdf_pane(pane).contains(&at) => self.pdf_cursor(card, pdf::Surface::Reader, at),
             Some(card) if matches!(self.drag, Drag::None) && !self.is_pane_button(pane, at) => self.text_cursor(card, at),
             Some(_) if !matches!(self.drag, Drag::None) => CursorStyle::IBeam,
             _ => CursorStyle::PointingHand,
@@ -968,13 +985,16 @@ impl Canvas {
         if !event.dragging() {
             self.drag = Drag::None;
             if is_over {
-                let card = self.index_of(&self.reader.panes[pane].id.clone());
-                self.point_at(card, event.position, cx);
-                self.point_at_block(card, event.position, cx);
+                self.point_at(self.index_of(&self.reader.panes[pane].id.clone()), event.position, cx);
                 self.light_up(None, cx);
             }
         }
-        self.drag_figure(event.position, window, cx);
+        let card = self.index_of(&self.reader.panes[pane].id);
+        if let Drag::Page { card: pressed, surface, act } = self.drag
+            && card == Some(pressed)
+        {
+            self.pdf_dragged(pressed, surface, act, event.position, cx);
+        }
         let is_selected = self.selection.as_ref().is_some_and(|selection| self.cards[selection.card].id == self.reader.panes[pane].id);
         if matches!(self.drag, Drag::Select) && is_selected {
             self.select_to(event.position, cx);
@@ -1039,15 +1059,13 @@ impl Render for Canvas {
         }
         self.close_moved_note(window, cx);
         self.load_attached(cx);
-        self.prepare_pictures(window, cx);
+        self.reader.field_height = self.reader.composer.as_ref().map_or(80., |(composer, _)| f32::from(composer.read(cx).height).max(72.));
+        self.prepare_pdfs(window, cx);
         let reader = self.reader(window, cx);
         // The canvas is not drawn behind the reader.
         let shows_canvas = !self.reader.is_shown || self.reader.flight.is_some();
         let (fields, pinned_fields) = self.fields(window, cx);
         let popup = self.popup_field(window, cx);
-        let lightbox = self.lightbox(window, cx);
-        // A question about words in the lightbox stands over it.
-        let (popup, popup_above) = if lightbox.is_some() { (None, popup) } else { (popup, None) };
         // The controls of a text stand right above its surface.
         let mut content = [vec![], vec![], vec![]];
         let surface = if self.reader.is_shown { 2 } else { usize::from(self.hovered.is_some_and(|card| self.cards[card].pin.is_some())) };
@@ -1123,8 +1141,6 @@ impl Render for Canvas {
             .children(self.toasts(cx))
             .children(self.palette(cx))
             .children(self.agent_banner(cx))
-            .children(lightbox)
-            .children(popup_above)
     }
 }
 

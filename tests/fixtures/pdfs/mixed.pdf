@@ -1,0 +1,108 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 4 /Kids [3 0 R 5 0 R 7 0 R 9 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 11 0 R /F2 12 0 R /F3 13 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 1419 >>
+stream
+BT /F1 20 Tf 72 720 Td (Two columns & a # title) Tj ET
+BT /F1 11 Tf 72 680 Td (Left column line 1 of the text) Tj ET
+BT /F1 11 Tf 72 665 Td (Left column line 2 of the text) Tj ET
+BT /F1 11 Tf 72 650 Td (Left column line 3 of the text) Tj ET
+BT /F1 11 Tf 72 635 Td (Left column line 4 of the text) Tj ET
+BT /F1 11 Tf 72 620 Td (Left column line 5 of the text) Tj ET
+BT /F1 11 Tf 72 605 Td (Left column line 6 of the text) Tj ET
+BT /F1 11 Tf 72 590 Td (Left column line 7 of the text) Tj ET
+BT /F1 11 Tf 72 575 Td (Left column line 8 of the text) Tj ET
+BT /F1 11 Tf 72 560 Td (Left column line 9 of the text) Tj ET
+BT /F1 11 Tf 72 545 Td (Left column line 10 of the text) Tj ET
+BT /F1 11 Tf 330 680 Td (Right column line 1 goes on) Tj ET
+BT /F1 11 Tf 330 665 Td (Right column line 2 goes on) Tj ET
+BT /F1 11 Tf 330 650 Td (Right column line 3 goes on) Tj ET
+BT /F1 11 Tf 330 635 Td (Right column line 4 goes on) Tj ET
+BT /F1 11 Tf 330 620 Td (Right column line 5 goes on) Tj ET
+BT /F1 11 Tf 330 605 Td (Right column line 6 goes on) Tj ET
+BT /F1 11 Tf 330 590 Td (Right column line 7 goes on) Tj ET
+BT /F1 11 Tf 330 575 Td (Right column line 8 goes on) Tj ET
+BT /F1 11 Tf 330 560 Td (Right column line 9 goes on) Tj ET
+BT /F1 11 Tf 330 545 Td (Right column line 10 goes on) Tj ET
+q 0.8 0.1 0.1 rg 200 200 220 140 re f Q
+BT /F2 10 Tf 230 185 Td [(F)30(igure 1: )-300(A red b)10(ox)] TJ ET
+BT /F3 14 Tf 72 150 Td (abg) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Rotate 90 /Resources << /Font << /F1 11 0 R /F2 12 0 R /F3 13 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 256 >>
+stream
+BT /F1 11 Tf 40 250 Td (This page is turned to the right.) Tj ET
+BT /F1 11 Tf 40 235 Td (1. It looks like a list) Tj ET
+BT /F1 11 Tf 40 220 Td (# and like a heading) Tj ET
+q 0 0 1 rg 20 30 8 8 re f Q
+q 0 0 1 rg 30 40 8 8 re f Q
+q 0 0 1 rg 40 50 8 8 re f Q
+
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 500] /CropBox [50 100 450 480] /UserUnit 2 /Resources << /Font << /F1 11 0 R /F2 12 0 R /F3 13 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 107 >>
+stream
+BT /F1 11 Tf 80 440 Td (A cropped page) Tj ET
+BT /F1 11 Tf 80 425 Td (with **stars** and ```code```) Tj ET
+
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 11 0 R /F2 12 0 R /F3 13 0 R >> >> /Contents 10 0 R >>
+endobj
+10 0 obj
+<< /Length 37 >>
+stream
+q 0.2 0.5 0.9 rg 20 20 260 160 re f Q
+endstream
+endobj
+11 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+12 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>
+endobj
+13 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>
+endobj
+14 0 obj
+<< /Title (Mixed   pages\nof a test) >>
+endobj
+xref
+0 15
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000133 00000 n 
+0000000282 00000 n 
+0000001753 00000 n 
+0000001913 00000 n 
+0000002220 00000 n 
+0000002407 00000 n 
+0000002565 00000 n 
+0000002715 00000 n 
+0000002803 00000 n 
+0000002874 00000 n 
+0000002948 00000 n 
+0000003016 00000 n 
+trailer
+<< /Size 15 /Root 1 0 R /Info 14 0 R >>
+startxref
+3072
+%%EOF

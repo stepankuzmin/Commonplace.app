@@ -70,6 +70,7 @@ impl Canvas {
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.dim)
             .child(tools)
+            .child(self.pdf_bar_room(cx))
             .child(div().flex().gap(px(8.)).children(back).child(session).children(self.done_button(cx)))
             .into_any_element()
     }

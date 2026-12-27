@@ -1,158 +1,148 @@
-//! Native PDF import and the portable source and text provenance.
+//! PDFs: the text and the source that a document keeps, the places on its pages, and pictures of them.
 
-use anyhow::{Context, Result, ensure};
-use objc2::AnyThread;
-use objc2_foundation::{NSData, NSString};
-use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFDocumentTitleAttribute};
-use serde_json::json;
-use sha2::{Digest, Sha256};
+pub mod draw;
+pub mod page;
+pub mod script;
+pub mod select;
+pub mod view;
 
 use crate::{
-    hole::{Hole, blocks, portable},
+    hole::{Hole, Node, assets, portable},
     store::Store,
 };
+use anyhow::{Result, ensure};
+use page::Page;
+use script::Script;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 pub const MAX_BYTES: usize = 100 * 1024 * 1024;
 
-pub fn import_pdf(store: &Store, bytes: Vec<u8>, fallback_title: &str, base_url: Option<&str>) -> Result<Hole> {
-    ensure!(bytes.len() <= MAX_BYTES, "PDF file exceeds the 100 MB limit.");
-    ensure!(bytes.starts_with(b"%PDF"), "This file does not start with a PDF header.");
-    let sha256 = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+/// The PDF that a document was made from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub asset: String,
+    pub sha256: String,
+    pub pages: Vec<Page>,
+    /// Whether the PDF has no text of its own, because its pages are pictures.
+    pub is_scan: bool,
+}
+
+impl Source {
+    /// The PDF that a document shows. A document whose text was made by the model shows that text.
+    pub fn shown(node: &Node) -> Option<Source> {
+        let pdf = node.extension("pdf");
+        if pdf["converted"] == true || pdf["converting"] == true { None } else { Source::of(node).filter(|source| !source.pages.is_empty()) }
+    }
+
+    /// Reads and checks what a file says about the PDF. With an error in it, the document is only text.
+    pub fn of(node: &Node) -> Option<Source> {
+        let pdf = node.extension("pdf");
+        let (pages, lines) = (pdf["pages"].as_array()?, pdf["lines"].as_array()?);
+        if pdf["version"].as_f64()? != 2. || pages.len() > 100 || lines.len() > 25_000 || pdf["page_count"].as_f64()? < pages.len() as f64 {
+            return None;
+        }
+        let source = &pdf["source"];
+        let (asset, sha256) = (source["asset"].as_str()?, source["sha256"].as_str()?);
+        let is_hash = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        let has_size = source["byte_length"].as_f64().is_some_and(|size| size > 0. && size <= MAX_BYTES as f64);
+        if !asset.ends_with(".pdf") || assets::check_name(asset, "").is_err() || !is_hash || !has_size {
+            return None;
+        }
+        let length = node.markdown.encode_utf16().count() as f64;
+        let mut last = 0.;
+        for line in lines {
+            let (_, start, end) = (line["p"].as_f64()?, line["s"].as_f64()?, line["e"].as_f64()?);
+            if start < last || end < start || end > length {
+                return None;
+            }
+            last = end;
+        }
+        Some(Source { asset: asset.into(), sha256: sha256.into(), pages: pages.iter().map(Page::read).collect::<Option<_>>()?, is_scan: lines.is_empty() })
+    }
+}
+
+/// What a new document is called.
+#[derive(Default)]
+pub struct Name<'a> {
+    /// Wins over the title that the PDF gives itself.
+    pub title: &'a str,
+    /// For a PDF without a title.
+    pub fallback: &'a str,
+    /// The file in messages.
+    pub label: &'a str,
+}
+
+/// Saves a PDF as a new document with its text. `progress` hears how many of the pages are ready.
+pub fn import_pdf(store: &Store, bytes: Vec<u8>, name: Name, base_url: Option<&str>, progress: impl Fn(usize, usize)) -> Result<Hole> {
+    let Name { title, fallback, label } = name;
+    ensure!(bytes.len() <= MAX_BYTES, "PDF file exceeds the 100 MB limit: {label}");
+    ensure!(bytes.starts_with(b"%PDF"), "{label} is not a PDF: expected a %PDF header.");
+    let sha256: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
     let asset = format!("pdf-{sha256}.pdf");
-    let data = NSData::with_bytes(&bytes);
-    // Each document and its pages stay on this thread. PDFKit owns the retained data.
-    let mut hole = unsafe {
-        let pdf = PDFDocument::initWithData(PDFDocument::alloc(), &data).context("PDFKit could not open this file.")?;
-        ensure!(!pdf.isLocked(), "The PDF is password-protected. Provide a decrypted copy.");
-        let page_count = pdf.pageCount();
-        ensure!(page_count != 0, "The PDF has no pages.");
-        let title = pdf
-            .documentAttributes()
-            .and_then(|attributes| attributes.objectForKey(PDFDocumentTitleAttribute))
-            .and_then(|title| title.downcast::<NSString>().ok())
-            .map(|title| title.to_string().split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| {
-                if fallback_title.trim().is_empty() {
-                    "PDF Document".into()
-                } else {
-                    fallback_title.trim().to_owned()
-                }
-            });
-        let heading = title.trim_start_matches('#').split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut markdown = format!("# {}\n\n", if heading.is_empty() { "PDF Document" } else { &heading });
-        let mut pages = Vec::new();
-        let mut provenance = Vec::new();
-        let mut notes = Vec::new();
-        let mut ordinals = Vec::new();
-        let mut line_number = 2;
-        for index in 0..page_count.min(100) {
-            let number = index + 1;
-            let Some(page) = pdf.pageAtIndex(index) else { continue };
-            let bounds = page.boundsForBox(PDFDisplayBox::CropBox);
-            let rotation = page.rotation().rem_euclid(360);
-            let (x, y, w, h) = (bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
-            ensure!(
-                [x, y, w, h].iter().all(|n| n.is_finite()) && w > 0. && h > 0. && rotation % 90 == 0,
-                "Invalid PDF page box on page {number}."
-            );
-            pages.push(json!({"n":number, "view":[x,y,x+w,y+h], "rotate":rotation, "user_unit":1}));
-            let text = page.string().map(|text| text.to_string()).unwrap_or_default();
-            if text.trim().is_empty() {
-                markdown.push_str(&format!("*(page {number}: no extractable text)*\n"));
-                line_number += 1;
-            }
-            for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-                ordinals.push((line_number, number));
-                line_number += 1;
-                markdown.push_str(line);
-                markdown.push('\n');
-                if ordinals.len() == 25_000 {
-                    break;
-                }
-            }
-            if ordinals.len() == 25_000 {
-                notes.push("PDF text was limited to 25,000 lines.".to_owned());
-                break;
-            }
-        }
-        if page_count > 100 {
-            notes.push(format!("Prepared the first 100 of {page_count} pages."));
-        }
-        for note in &notes {
-            markdown.push_str(note);
-            markdown.push('\n');
-        }
-        let markdown = blocks::with_ids(&markdown);
-        let mut start = 0;
-        let mut page = ordinals.into_iter().peekable();
-        for (index, line) in markdown.lines().enumerate() {
-            let end = start + line.encode_utf16().count();
-            if let Some(&(_, number)) = page.next_if(|(ordinal, _)| *ordinal == index).as_ref() {
-                provenance.push(json!({"p":number, "s":start, "e":end}));
-            }
-            start = end + 1;
-        }
-        let mut hole = Hole::new(&title, &markdown, base_url);
-        let root = hole.root_id.clone();
-        hole.set_extension(
-            &root,
-            "pdf",
-            json!({
-                "version":2, "source":{"asset":asset, "sha256":sha256, "byte_length":bytes.len()},
-                "page_count":page_count, "pages":pages, "lines":provenance, "notes":notes,
-                "converting":false, "converted":false, "original_markdown":null
-            }),
-        );
-        hole
-    };
+    let source = json!({ "asset": asset, "sha256": sha256, "byte_length": bytes.len() });
+    let (script, _) = Script::open(bytes.clone(), label)?;
+    let count = script.run("startImport", &[])?.as_u64().unwrap_or(0) as usize;
+    for page in 0..count {
+        script.run("importPage", &[script::number(page)])?;
+        progress(page + 1, count);
+    }
+    let mut document = script.run("finishImport", &[script::text(title), script::text(fallback), script::text(&source.to_string())])?;
+    let text = |name: &str| document[name].as_str().unwrap_or_default();
+    let mut hole = Hole::new(text("title"), text("markdown"), base_url);
+    let root = hole.root_id.clone();
+    hole.set_extension(&root, "pdf", document["extension"].take());
     portable::avoid_id(&mut hole, |id| store.exists(id));
-    store.put_asset(&hole.id, &asset, &bytes)?;
-    if let Err(error) = store.save(&hole, &hole.updated_at) {
+    let saved = store.put_asset(&hole.id, &asset, &bytes).and_then(|_| store.save(&hole, &hole.updated_at));
+    if let Err(error) = saved {
         let _ = store.delete(&hole.id);
         return Err(error);
     }
     Ok(hole)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{hole::ids, ingest};
+/// The place on a page that a question is about.
+pub struct Region {
+    asset: String,
+    page: Page,
+    bounds: [f64; 4],
+}
 
-    #[test]
-    fn imports_native_pdf_text_and_round_trips_source_and_provenance() {
-        let stream = "BT /F1 14 Tf 20 100 Td (PDF source text) Tj ET";
-        let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
-            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 150] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
-            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
-        ];
-        let mut pdf = String::from("%PDF-1.4\n");
-        let mut xref = String::from("xref\n0 6\n0000000000 65535 f \n");
-        for (index, object) in objects.iter().enumerate() {
-            xref.push_str(&format!("{:010} 00000 n \n", pdf.len()));
-            pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
-        }
-        let offset = pdf.len();
-        pdf.push_str(&format!("{xref}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"));
-        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
-        std::fs::create_dir(store.folder()).unwrap();
-        let path = store.folder().join("Sample.pdf");
-        std::fs::write(&path, &pdf).unwrap();
-        let hole = ingest::open(&store, &path).unwrap();
-        let node = hole.node(&hole.root_id).unwrap();
-        let extension = node.extension("pdf");
-        let line = &extension["lines"][0];
-        let (start, end) = (line["s"].as_u64().unwrap() as usize, line["e"].as_u64().unwrap() as usize);
-        assert_eq!(&node.markdown[start..end], "PDF source text");
-        assert_eq!(extension["pages"][0]["view"], json!([0., 0., 200., 150.]));
-        let exported = store.export(&hole.id).unwrap();
-        let (restored, files) = portable::import(&exported).unwrap();
-        assert_eq!(restored.node(&restored.root_id).unwrap().extension("pdf"), extension);
-        assert_eq!(files[extension["source"]["asset"].as_str().unwrap()], pdf.into_bytes());
-        std::fs::remove_dir_all(store.folder()).unwrap();
+impl Region {
+    /// A question without a place of its own is about the place of the answer that it goes on from.
+    pub fn of(hole: &Hole, node: &Node) -> Option<Region> {
+        let mut above = hole.node(node.parent_id.as_deref()?);
+        let anchor = [Some(node), above].into_iter().flatten().map(|node| &node.origin["anchor"]["pdf"]).find(|anchor| anchor.is_object())?;
+        let number = anchor["fragments"][0]["page"].as_u64()?;
+        let source = loop {
+            let node = above?;
+            if let Some(source) = Source::of(node) {
+                break source;
+            }
+            above = node.parent_id.as_deref().and_then(|parent| hole.node(parent));
+        };
+        let page = source.pages.into_iter().find(|page| page.number == number)?;
+        Some(Region { bounds: bounds_of(anchor, number)?, asset: source.asset, page })
+    }
+
+    pub fn page(&self) -> u64 {
+        self.page.number
+    }
+
+    /// A PNG picture of the place with a little space around it. It is slow, so it belongs on another thread.
+    pub fn picture(&self, store: &Store, hole: &str) -> Result<Vec<u8>> {
+        draw::Document::open(&store.asset(hole, &self.asset)?)?.crop(&self.page, self.bounds, draw::SPACE, draw::LONGEST)
     }
 }
+
+/// The smallest box around the marked areas on a page, in points of the page.
+pub fn bounds_of(anchor: &Value, page: u64) -> Option<[f64; 4]> {
+    let fragment = anchor["fragments"].as_array()?.iter().find(|fragment| fragment["page"].as_f64() == Some(page as f64))?;
+    let points = fragment["quads"].as_array()?.iter().filter_map(Value::as_array).flatten();
+    let points = points.filter_map(|point| Some([point[0].as_f64()?, point[1].as_f64()?]));
+    let bounds = page::around(points)?;
+    (bounds[2] > bounds[0] && bounds[3] > bounds[1]).then_some(bounds)
+}
+
+#[cfg(test)]
+mod tests;

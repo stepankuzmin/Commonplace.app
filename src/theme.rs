@@ -78,7 +78,6 @@ impl Theme {
             Ink::Dim => self.dim,
             Ink::Faint => self.faint,
             Ink::Link => self.accent,
-            Ink::Warning => self.warn,
             Ink::Syntax(light, dark) => Hsla::from(rgb(if self.is_dark { dark } else { light })).opacity(self.opacity),
         }
     }

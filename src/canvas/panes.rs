@@ -16,7 +16,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Element, ElementId, Entity, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderImage, ScrollEvent, StatefulInteractiveElement, Style, Styled, Window, bounds, div,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent, Pixels, RenderImage, ScrollEvent, StatefulInteractiveElement, Style, Styled, Window, bounds, div,
     fill, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, relative, size, svg,
 };
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -69,16 +69,14 @@ impl Canvas {
         let veil = if fold > 0.5 { 0. } else { (0.45 - 0.23 * pointed) * (1. - front) };
         let opacity = (1. - (fold * 1.15).min(1.)) * entering;
         // The text under a tab cannot be seen, so it is not drawn.
-        let pdf = (opacity >= 0.99 && self.reader.is_shown && !self.reader.panes[index].pdf_as_text).then(|| self.pdf_pane(index, window, cx)).flatten();
-        let shows_text = pdf.is_none();
         let content = (fold * 1.15 < 1.).then(|| div()
             .absolute()
             .size_full()
             .opacity(opacity)
-            .when(shows_text, |pane| pane.child(PaneText { canvas: cx.entity(), place: Place::Open(index) }))
-            .children(pdf)
-            .child(self.bar(index, theme, cx))
-            .children((is_current && shows_text).then(|| self.foot(index, frame)).flatten()));
+            .child(PaneText { canvas: cx.entity(), place: Place::Open(index) })
+            // A PDF fills the whole pane.
+            .children((!self.fills_pane(index)).then(|| self.bar(index, theme, cx)))
+            .children(is_current.then(|| self.foot(index, frame)).flatten()));
         div()
             .absolute()
             .left(px(frame.x * scale))
@@ -212,9 +210,14 @@ impl Canvas {
         let view = self.view_of(pane, &frame);
         // While the reader rises, its lines move apart a little, and the letters stay as large as they are.
         let scale = view.scale;
-        let painter = TextPainter { layout: view.layout, origin: view.origin, scale, letters: Some(1.), shifts: view.shifts, pictures: Some(&self.content.pictures), theme };
+        let painter = TextPainter { layout: view.layout, origin: view.origin, scale, letters: Some(1.), shifts: view.shifts, theme };
+        let is_pdf = self.cards[card].is_pdf;
+        if let Place::Open(index) = place
+            && is_pdf
+        {
+            self.paint_pdf_pane(index, theme, window);
+        }
         painter.paint_shapes(view.clip, window);
-        self.paint_over_figures(card, &view, theme, window, cx);
         for &child in &self.children[card] {
             let is_lit = self.reader.mark == Some(child) || Some(self.cards[child].id.as_str()) == open;
             let glow = if is_lit { 1. } else { self.mark_glow(child) };
@@ -229,7 +232,7 @@ impl Canvas {
         if let (Some(strip), Some((area, more))) = (&pane.strip, strip_place(pane, &view)) {
             window.paint_quad(fill(Bounds { size: size(px(2.), area.size.height + if pane.is_cut() { px(18.) } else { px(0.) }), ..area }, theme.border_strong));
             window.with_content_mask(Some(ContentMask { bounds: area.intersect(&view.clip) }), |window| {
-                TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], pictures: None, theme }.paint(area, window);
+                TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], theme }.paint(area, window);
             });
             self.paint_attached(&pane.attached, view.origin + point(px(14.), px(-26. - SIZE.1)), 1., window);
             if pane.is_cut() {
@@ -246,7 +249,9 @@ impl Canvas {
         TailPainter { origin, width: pane.layout_width(), scale, theme: *theme }.paint(tail, is_empty, window, cx);
         if let Place::Open(index) = place {
             self.paint_margin(card, theme.background, theme, window, cx);
-            self.paint_pane_bar(index, view.clip, theme, window);
+            if !is_pdf {
+                self.paint_pane_bar(index, view.clip, theme, window);
+            }
         }
     }
 
@@ -329,6 +334,12 @@ impl Element for PaneText {
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase.bubble() && own.should_handle_scroll(window) {
                 canvas.update(cx, |canvas, cx| canvas.pane_scrolled(index, event, window, cx));
+            }
+        });
+        let (canvas, own) = (self.canvas.clone(), hitbox.clone());
+        window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+            if phase.bubble() && own.is_hovered(window) {
+                canvas.update(cx, |canvas, cx| canvas.pane_pinched(index, event.position, 1. + event.delta, window, cx));
             }
         });
     }

@@ -1,0 +1,141 @@
+//! The PDFs in `tests/fixtures/pdfs`. What is expected here comes from the original, see `scripts/check-with-original.sh`.
+
+use super::{draw::Document, page::around, script::Script, *};
+use crate::{hole::ids, ingest};
+use std::path::PathBuf;
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdfs").join(name)
+}
+
+fn import(name: &str) -> (Store, Hole) {
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    let hole = ingest::open(&store, &fixture(name)).unwrap();
+    (store, hole)
+}
+
+#[test]
+fn an_imported_pdf_has_its_text_its_pages_and_its_file() {
+    let (store, hole) = import("mixed.pdf");
+    let node = hole.node(&hole.root_id).unwrap();
+    let source = Source::shown(node).unwrap();
+    assert_eq!((hole.title.as_str(), node.title.as_str()), ("Mixed pages of a test", "Mixed pages of a test"));
+    assert_eq!(source.pages.iter().map(|page| (page.number, page.turn)).collect::<Vec<_>>(), [(1, 0), (2, 90), (3, 0), (4, 0)]);
+    assert_eq!(source.pages[2].view, [50., 100., 450., 480.], "the visible part of the page");
+    let pdf = node.extension("pdf");
+    let units: Vec<u16> = node.markdown.encode_utf16().collect();
+    let text = |line: &Value| String::from_utf16(&units[line["s"].as_u64().unwrap() as usize..line["e"].as_u64().unwrap() as usize]).unwrap();
+    let lines: Vec<String> = pdf["lines"].as_array().unwrap().iter().map(text).collect();
+    assert_eq!(lines[..3], ["Two columns & a # title", "Left column line 1 of the text", "Left column line 2 of the text"]);
+    assert_eq!(lines[13], "Right column line 1 goes on", "one column comes after the other");
+    assert!(node.markdown.contains("*(page 4: no extractable text)*"));
+    assert_eq!(std::fs::read(store.asset(&hole.id, &source.asset).unwrap()).unwrap(), std::fs::read(fixture("mixed.pdf")).unwrap());
+    let mut broken = node.clone();
+    broken.markdown.truncate(40);
+    assert_eq!(Source::of(&broken), None, "lines outside the text mean that the text is not from the PDF");
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn a_long_pdf_is_read_up_to_a_limit_and_named_after_its_file() {
+    let (store, hole) = import("my_long-list.pdf");
+    let node = hole.node(&hole.root_id).unwrap();
+    assert_eq!(hole.title, "my long list");
+    assert_eq!(node.extension("pdf")["pages"].as_array().unwrap().len(), 40);
+    assert!(node.markdown.trim_end().ends_with("Processed the first 40 of 42 pages by default; pass pages: \"1-42\" to ingest all pages."));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn a_file_that_is_no_pdf_leaves_nothing_behind() {
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    let import = |bytes: &[u8]| import_pdf(&store, bytes.to_vec(), Name { label: "a.pdf", ..Default::default() }, None, |_, _| {}).unwrap_err().to_string();
+    assert_eq!(import(b"hello"), "a.pdf is not a PDF: expected a %PDF header.");
+    assert!(import(b"%PDF-1.4 broken").starts_with("PDF could not be opened by pdf.js: a.pdf. Check that the file is not corrupt."));
+    assert!(store.list().is_empty());
+}
+
+#[test]
+fn asian_text_finds_its_character_map() {
+    let (script, _) = Script::open(std::fs::read(fixture("japanese.pdf")).unwrap(), "").unwrap();
+    let pieces = script.run("pageTexts", &[script::number(1)]).unwrap();
+    assert_eq!(pieces[0]["str"], "日本語の文書");
+}
+
+#[test]
+fn selected_text_has_the_corners_of_its_letters() {
+    let (script, _) = Script::open(std::fs::read(fixture("mixed.pdf")).unwrap(), "").unwrap();
+    let pieces = select::read(&script.run("pageTexts", &[script::number(1)]).unwrap());
+    let page = Page { number: 1, view: [0., 0., 612., 792.], turn: 0 };
+    // Over the word "columns" in the title.
+    let spot = select::spot_on(&pieces, &page, 0, [130., 725.]).unwrap();
+    let (from, to) = select::unit(&pieces, spot, true).unwrap();
+    assert_eq!(select::text(&pieces, 0, from, to), "columns");
+    let [left, bottom, right, top] = around(select::quads(&pieces, 0, from, to)[0]).unwrap();
+    // Helvetica: "Two " is 43.34 wide at a size of 20, and "columns" 74.46.
+    assert!((left - 115.34).abs() < 0.02 && (right - 189.8).abs() < 0.02, "{left} {right}");
+    assert!(bottom < 720. && top > 730.);
+    assert_eq!(select::spot_on(&pieces, &page, 0, [600., 20.]), None);
+    let end = select::spot_near(&pieces, &page, 0, [250., 664.]).unwrap();
+    assert_eq!(select::text(&pieces, 0, from, end), "columns & a # title\nLeft column line 1 of the text\nLeft column line 2 of the text");
+    let area = page.quad(60., 90., 320., 130.);
+    assert_eq!(select::text_inside(&pieces, &area), "Left column line 1 of the text Left column line 2 of the text");
+}
+
+#[test]
+fn pictures_of_pages_are_turned_and_cut_as_the_page_is_seen() {
+    let (store, hole) = import("mixed.pdf");
+    let source = Source::shown(hole.node(&hole.root_id).unwrap()).unwrap();
+    let document = Document::open(&store.asset(&hole.id, &source.asset).unwrap()).unwrap();
+    let crop = |page: usize, bounds, longest| image::load_from_memory(&document.crop(&source.pages[page], bounds, 0., longest).unwrap()).unwrap().to_rgb8();
+    let is_close = |pixel: &image::Rgb<u8>, color: [u8; 3]| pixel.0.iter().zip(color).all(|(a, b)| a.abs_diff(b) < 12);
+    // The red box of the first page, and the white space above it.
+    let red = crop(0, [190., 200., 420., 350.], 460.);
+    assert_eq!(red.dimensions(), (460, 300));
+    assert!(is_close(red.get_pixel(230, 150), [204, 26, 26]) && is_close(red.get_pixel(5, 150), [255; 3]) && is_close(red.get_pixel(230, 5), [255; 3]));
+    // Blue squares go up to the right in the PDF. On the page turned to the right, they go down to the right.
+    let turned = crop(1, [20., 30., 48., 58.], 3072.);
+    assert_eq!(turned.dimensions(), (117, 117), "300 pixels per inch");
+    assert!(is_close(turned.get_pixel(16, 16), [0, 0, 255]) && is_close(turned.get_pixel(100, 100), [0, 0, 255]) && is_close(turned.get_pixel(100, 16), [255; 3]));
+    // Letters at the lower left of a page of which only a part is visible.
+    let cut = crop(2, [79., 420., 200., 452.], 3072.);
+    assert!(cut.pixels().any(|pixel| pixel.0[0] < 60), "the text is where its place says");
+    let whole = crop(3, source.pages[3].share([0., 0., 1., 1.]), 2400.);
+    assert_eq!(whole.dimensions(), (1250, 834));
+    assert!(is_close(whole.get_pixel(2, 2), [255; 3]) && is_close(whole.get_pixel(600, 400), [51, 128, 230]));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn a_question_brings_the_place_on_the_page_that_it_is_about() {
+    let (store, mut hole) = import("mixed.pdf");
+    let sha256 = Source::of(hole.node(&hole.root_id).unwrap()).unwrap().sha256;
+    let ask = |hole: &mut Hole, id: &str, parent: &str, anchor: Value| {
+        hole.ask(crate::hole::Ask { node_id: id.into(), parent_id: Some(parent.into()), question: "What?".into(), anchor, ..Default::default() }, "now").unwrap();
+    };
+    let quad = [[200., 340.], [420., 340.], [420., 200.], [200., 200.]];
+    let anchor = json!({ "offset_start": 0, "offset_end": 0, "pdf": { "version": 2, "source_sha256": sha256, "kind": "region", "fragments": [{ "page": 1, "quads": [quad] }] } });
+    let root = hole.root_id.clone();
+    ask(&mut hole, "a", &root, anchor);
+    ask(&mut hole, "b", "a", Value::Null);
+    ask(&mut hole, "c", "b", Value::Null);
+    ask(&mut hole, "d", &root, Value::Null);
+    let region = |id: &str| Region::of(&hole, hole.node(id).unwrap());
+    // With 12 points around it, at 300 pixels per inch.
+    let picture = image::load_from_memory(&region("a").unwrap().picture(&store, &hole.id).unwrap()).unwrap();
+    assert_eq!((region("a").unwrap().page(), picture.width(), picture.height()), (1, 1017, 684));
+    assert!(region("b").is_some(), "the next question is about the same place");
+    assert!(region("c").is_none() && region("d").is_none());
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn a_thread_reads_the_text_and_the_links_of_pages() {
+    let (sender, read) = std::sync::mpsc::channel();
+    let pages = script::read_pages(fixture("links.pdf"), move |page, items, links| drop(sender.send((page, select::read(&items).len(), links))));
+    pages.send(1).unwrap();
+    let (page, pieces, links) = read.recv().unwrap();
+    assert_eq!((page, pieces), (1, 2));
+    let web = script::Target::Web("https://example.org/a".into());
+    assert_eq!(links, [script::Link { area: [20., 140., 100., 160.], to: web }, script::Link { area: [20., 100., 100., 120.], to: script::Target::Page { number: 2, top: Some(90.) } }]);
+}

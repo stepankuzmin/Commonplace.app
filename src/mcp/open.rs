@@ -110,7 +110,8 @@ fn new_pdf(store: &Store, path: &str, title: &str) -> Result<Hole> {
     ensure!(file.len() <= crate::pdf::MAX_BYTES as u64, "PDF file exceeds the 100 MB limit: {shown}");
     let bytes = std::fs::read(&path)?;
     ensure!(bytes.starts_with(b"%PDF"), "file_path is not a PDF: {shown}");
-    crate::pdf::import_pdf(store, bytes, title, None)
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    crate::pdf::import_pdf(store, bytes, crate::pdf::Name { title, fallback: &stem, label: &shown.to_string() }, None, |_, _| {})
 }
 
 /// Makes and saves the document an agent starts with.

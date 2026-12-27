@@ -9,7 +9,7 @@ publish = false
 
 [features]
 # Records input, frames that reached the display and main-thread work. Only for scripts/bench.sh.
-bench = ["dep:objc2-quartz-core"]
+bench = ["dep:objc2-core-foundation", "dep:objc2-quartz-core"]
 
 [dependencies]
 anyhow = "1"
@@ -28,10 +28,11 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 objc2-metal = "0.3"
+objc2-core-graphics = "0.3"
 objc2-pdf-kit = "=0.3.2"
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKPDFConfiguration", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKUserScript", "WKWebpagePreferences", "WKWebsiteDataStore", "WKWebView", "WKWebViewConfiguration"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 raw-window-handle = "0.6"
+regex = "1"
 resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts"] }
 rustc-hash = "2"
 security-framework = "3"
@@ -43,17 +44,12 @@ unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 url = "2"
 
-objc2-core-foundation = "0.3"
-objc2-core-graphics = { version = "0.3", features = ["CGBitmapContext", "CGContext", "CGDataProvider", "CGPDFDocument", "CGPDFPage"] }
+objc2-core-foundation = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
 
 [dev-dependencies]
 # Tests open the canvas in a window that exists only in memory, with a clipboard of its own.
 gpui = { version = "=0.3.0", features = ["test-support"] }
-
-[[test]]
-name = "drawing"
-harness = false
 
 [profile.release]
 debug = "line-tables-only"

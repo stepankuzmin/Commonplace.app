@@ -1,0 +1,54 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [<< /Type /Annot /Subtype /Link /Rect [20 140 100 160] /Border [0 0 0] /A << /S /URI /URI (https://example.org/a) >> >><< /Type /Annot /Subtype /Link /Rect [20 100 100 120] /Border [0 0 0] /Dest [5 0 R /XYZ 0 90 0] >><< /Type /Annot /Subtype /Link /Rect [20 60 100 80] /Border [0 0 0] /A << /S /URI /URI (javascript:alert(1)) >> >>] /Resources << /Font << /F1 7 0 R /F2 8 0 R /F3 9 0 R >> >> /Contents 4 0 R >>
+endobj
+4 0 obj
+<< /Length 87 >>
+stream
+BT /F1 11 Tf 20 145 Td (An address) Tj ET
+BT /F1 11 Tf 20 105 Td (The next page) Tj ET
+
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 7 0 R /F2 8 0 R /F3 9 0 R >> >> /Contents 6 0 R >>
+endobj
+6 0 obj
+<< /Length 35 >>
+stream
+BT /F1 11 Tf 20 90 Td (Here) Tj ET
+
+endstream
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+8 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>
+endobj
+9 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000608 00000 n 
+0000000745 00000 n 
+0000000891 00000 n 
+0000000976 00000 n 
+0000001046 00000 n 
+0000001119 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+1186
+%%EOF

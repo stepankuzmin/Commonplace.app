@@ -46,6 +46,9 @@ impl Canvas {
         if pane.is_none() && (self.cards[card].is_collapsed || self.camera_of(card).scale < BUTTONS) {
             return vec![];
         }
+        if self.cards[card].is_pdf {
+            return self.dots_on_pdf(card);
+        }
         let is_in_margin = |child: &usize| match self.cards[*child].is_docked {
             true => !self.is_reaction(*child),
             // On the canvas a branch has a card of its own.
@@ -73,8 +76,21 @@ impl Canvas {
         children.into_iter().zip(tops).map(place).collect()
     }
 
+    /// The dots beside the pages of a PDF stand inside its edge, and those of pages out of sight are not there.
+    fn dots_on_pdf(&self, card: usize) -> Vec<Dot> {
+        let is_reading = self.reader.is_shown;
+        let Some((host, scale)) = self.pdf_host(card) else { return vec![] };
+        let is_in_margin = |child: &usize| if self.cards[*child].is_docked { !self.is_reaction(*child) } else { is_reading };
+        let mut children: Vec<usize> = self.children[card].iter().copied().filter(|child| self.cards[*child].marks.is_none()).collect();
+        children.extend(self.pdf_marks(card));
+        children.retain(is_in_margin);
+        let tops = column(children.iter().map(|child| self.pdf_mark_place(*child).map(|place| f32::from(place.center().y - host.top()) / scale)));
+        let place = |(child, y): (usize, f32)| Dot { child, center: point(host.right() - px((4. + RADIUS) * scale), host.top() + px((y + self.radius(child)) * scale)), scale };
+        children.into_iter().zip(tops).map(place).filter(|dot| host.contains(&dot.center)).collect()
+    }
+
     fn radius(&self, child: usize) -> f32 {
-        if self.cards[child].anchor.is_some() { RADIUS } else { WHOLE_RADIUS }
+        if self.cards[child].is_about_a_part() { RADIUS } else { WHOLE_RADIUS }
     }
 
     pub(super) fn is_reaction(&self, card: usize) -> bool {
@@ -88,6 +104,9 @@ impl Canvas {
 
     /// The branch, note or reaction that is about the passage at a point of the window. The shortest passage wins.
     pub(super) fn passage_at(&self, card: usize, at: Point<Pixels>) -> Option<usize> {
+        if self.cards[card].is_pdf {
+            return self.pdf_mark_at(card, at);
+        }
         let view = self.text_view(card);
         let range = |child: &usize| self.cards[*child].anchor.as_ref().map(|anchor| anchor.range.clone());
         self.children[card].iter().copied().filter(|child| range(child).is_some_and(|range| view.is_on(&range, at))).min_by_key(|child| range(child).map(|range| range.len()))
@@ -131,7 +150,7 @@ impl Canvas {
                 circle(radius + 3.5 * scale, theme.accent.opacity(0.55), 0., ink);
             }
             circle(radius + 2. * scale, paper, 0., ink);
-            if shown.anchor.is_some() { circle(radius, ink, 0., ink) } else { circle(radius, paper, 2. * scale, ink) }
+            if shown.is_about_a_part() { circle(radius, ink, 0., ink) } else { circle(radius, paper, 2. * scale, ink) }
         }
     }
 
@@ -151,14 +170,20 @@ impl Canvas {
     /// Where a dot is, or the first line of the passage when there is no dot.
     pub(super) fn place_of_note(&self, child: usize, is_dot: bool) -> Option<Bounds<Pixels>> {
         let card = self.parents[child]?;
-        let clip = self.text_view(card).clip;
+        let is_pdf = self.cards[card].is_pdf;
+        let clip = if is_pdf { self.pdf_host(card)?.0 } else { self.text_view(card).clip };
         let dot = self.dots_of(card).into_iter().find(|dot| dot.child == child).map(|dot| {
             let reach = px(RADIUS * dot.scale);
             bounds(dot.center - point(reach, reach), size(reach * 2., reach * 2.))
         });
-        let passage = || self.cards[child].anchor.as_ref().and_then(|anchor| self.text_view(card).first_line(&anchor.range));
+        let passage = || if is_pdf { self.pdf_mark_place(child) } else { self.first_line_of(child) };
         let place = if is_dot { dot.or_else(passage) } else { passage().or(dot) };
         place.filter(|place| place.top() >= clip.top() && place.bottom() <= clip.bottom())
+    }
+
+    fn first_line_of(&self, child: usize) -> Option<Bounds<Pixels>> {
+        let anchor = self.cards[child].anchor.as_ref()?;
+        self.text_view(self.parents[child]?).first_line(&anchor.range)
     }
 }
 

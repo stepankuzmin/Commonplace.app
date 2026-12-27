@@ -1,6 +1,6 @@
 //! Pictures that a person puts into a note or a question. They are made small enough for a model, as in the original.
 
-use crate::{ai::prompts, hole::{assets, ids}, store::Store};
+use crate::{ai::prompts, hole::{assets, ids}, pdf::Region, store::Store};
 use anyhow::{Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use gpui::{ClipboardEntry, ClipboardItem, ImageFormat, RenderImage};
@@ -102,7 +102,11 @@ pub fn thumbnail(path: &Path, (w, h): (f32, f32)) -> Result<Arc<RenderImage>> {
 }
 
 /// The pictures of a question, as models take them. Missing files are left out.
-pub fn for_model(store: &Store, hole: &str, names: &[String]) -> Vec<prompts::Image> {
+pub fn for_model(store: &Store, hole: &str, names: &[String], region: Option<Region>) -> Vec<prompts::Image> {
+    if let Some(region) = region {
+        let picture = region.picture(store, hole).ok();
+        return picture.map(|bytes| prompts::Image { address: format!("data:image/png;base64,{}", BASE64.encode(bytes)), page: Some(region.page()) }).into_iter().collect();
+    }
     let read = |name: &String| {
         let bytes = std::fs::read(store.asset(hole, name).ok()?).ok()?;
         Some(prompts::Image { address: format!("data:{};base64,{}", assets::content_type(name), BASE64.encode(bytes)), page: None })
@@ -143,7 +147,7 @@ mod tests {
     fn a_model_gets_the_pictures_that_are_there() {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
         store.put_asset("hole-a-1", "paste-1.png", b"abc").unwrap();
-        let images = for_model(&store, "hole-a-1", &["paste-1.png".into(), "paste-2.png".into()]);
+        let images = for_model(&store, "hole-a-1", &["paste-1.png".into(), "paste-2.png".into()], None);
         assert_eq!(images.iter().map(|image| image.address.as_str()).collect::<Vec<_>>(), ["data:image/png;base64,YWJj"]);
         std::fs::remove_dir_all(store.folder()).unwrap();
     }

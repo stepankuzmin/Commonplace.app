@@ -1,29 +1,47 @@
 //! Where a person asks: a field at the selected text, and a field below each card.
 
-use super::{Canvas, content, camera::Rect};
+use super::{
+    Canvas,
+    camera::Rect,
+    pdf::{PagePassage, Surface},
+};
 use crate::{
     composer::{self, Composer, HINT},
     theme::Theme,
 };
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use std::ops::Range;
+
+/// What a question or a note is about.
+#[derive(Clone, Debug)]
+pub(super) enum Passage {
+    Text(Range<usize>),
+    /// Something on the pages of a PDF.
+    Page(PagePassage),
+}
 
 /// The field at the selected text.
 pub(super) struct Popup {
     composer: Entity<Composer>,
     card: String,
-    passage: Range<usize>,
-    /// The words of a diagram or a page the question is about instead: their block, the words and where they are in the window.
-    visual: Option<(String, String, Bounds<Pixels>)>,
+    passage: Passage,
     _events: Subscription,
 }
 
 impl Popup {
     pub fn is_on(&self, card: &str) -> bool {
         self.card == card
+    }
+
+    /// The area of a page that the field is about.
+    pub fn page_area(&self, surface: Surface) -> Option<(usize, [f64; 4])> {
+        match &self.passage {
+            Passage::Page(passage) => passage.area(surface),
+            Passage::Text(_) => None,
+        }
     }
 }
 
@@ -48,21 +66,17 @@ impl Canvas {
         if card.document.text[selection.range.clone()].trim().is_empty() {
             return;
         }
+        let passage = Passage::Text(selection.range.clone());
+        self.show_popup(selection.card, passage, window, cx);
+    }
+
+    pub(super) fn show_popup(&mut self, card: usize, passage: Passage, window: &mut Window, cx: &mut Context<Self>) {
+        let card = self.cards[card].id.clone();
         let composer = cx.new(|cx| Composer::new(5, window, cx));
         composer.update(cx, |composer, _| composer.selection = true);
         window.focus(&composer.focus_handle(cx), cx);
         let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.popup_event(event, window, cx));
-        self.popup = Some(Popup { composer, card: card.id.clone(), passage: selection.range.clone(), visual: None, _events: events });
-        cx.notify();
-    }
-
-    /// Opens the field at words that were selected in a diagram or a page. They can only be asked about.
-    pub(super) fn open_visual_popup(&mut self, card: &str, block: &str, text: String, place: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let composer = cx.new(|cx| Composer::new(5, window, cx));
-        composer.update(cx, |composer, _| (composer.selection, composer.can_note) = (true, false));
-        window.focus(&composer.focus_handle(cx), cx);
-        let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.popup_event(event, window, cx));
-        self.popup = Some(Popup { composer, card: card.to_string(), passage: 0..0, visual: Some((block.to_string(), text, place)), _events: events });
+        self.popup = Some(Popup { composer, card, passage, _events: events });
         cx.notify();
     }
 
@@ -74,23 +88,14 @@ impl Canvas {
         window.focus(&self.focus, cx);
         cx.notify();
         if matches!(event, composer::Event::Close) {
-            return self.resume_lightbox(window);
+            return;
         }
         self.selection = None;
-        self.content.picked = None;
-        if let Some((block, text, _)) = popup.visual {
-            self.close_lightbox(window, cx);
-            let anchor = content::block_anchor(&block, &text);
-            return match (self.index_of(&popup.card), event) {
-                (Some(card), composer::Event::Ask(question)) => self.ask_with_anchor(card, anchor, text, false, question, None, window, cx),
-                (Some(card), composer::Event::Quick(key, question)) => self.ask_with_anchor(card, anchor, text, false, question, Some(key), window, cx),
-                _ => {}
-            };
-        }
+        self.clear_page_selection();
         self.commit(&popup.card, Some(popup.passage), event, window, cx);
     }
 
-    fn commit(&mut self, card: &str, passage: Option<Range<usize>>, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit(&mut self, card: &str, passage: Option<Passage>, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.index_of(card) else { return };
         match event {
             composer::Event::Ask(question) => self.ask(card, passage, question, None, window, cx),
@@ -253,14 +258,14 @@ impl Canvas {
         let popup = self.popup.as_ref()?;
         let index = self.index_of(&popup.card)?;
         let card = &self.cards[index];
-        let view = self.text_view(index);
-        let place = match &popup.visual {
-            // The words move with their card. In the lightbox they stay where they are.
-            Some((.., place)) if self.content.has_lightbox() => *place,
-            Some(_) => self.picked_words(cx.global::<Theme>())?.1,
-            None => view.passage(&popup.passage)?,
+        let (place, clip) = match &popup.passage {
+            Passage::Text(range) => {
+                let view = self.text_view(index);
+                (view.passage(range)?, view.clip)
+            }
+            Passage::Page(passage) => self.page_passage_place(index, passage)?,
         };
-        let is_shown = self.content.has_lightbox() || place.intersects(&view.clip.intersect(&self.area)) && (self.reader.is_shown || !card.is_collapsed);
+        let is_shown = place.intersects(&clip.intersect(&self.area)) && (self.reader.is_shown || !card.is_collapsed);
         let can_ask = !card.is_pending;
         popup.composer.update(cx, |composer, cx| composer.set_can_ask(can_ask, window, cx));
         let height = popup.composer.read(cx).height.max(px(80.));

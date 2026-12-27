@@ -21,7 +21,12 @@ pub fn open(store: &Store, path: &Path) -> Result<Hole> {
     };
     match extension.as_str() {
         _ if !file.is_file() => bail!("Choose a file, not a folder."),
-        "pdf" => crate::pdf::import_pdf(store, read(crate::pdf::MAX_BYTES as u64)?, &title, None),
+        "pdf" => {
+            let label = path.file_name().unwrap_or_default().to_string_lossy();
+            let words = title.replace(['-', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+            let name = crate::pdf::Name { title: "", fallback: &words, label: &label };
+            crate::pdf::import_pdf(store, read(crate::pdf::MAX_BYTES as u64)?, name, None, |_, _| {}).map_err(|error| anyhow::anyhow!("PDF import failed. {error} Try a different PDF."))
+        }
         "md" | "markdown" | "txt" | "json" => {
             let text = String::from_utf8_lossy(&read(TEXT)?).trim_start_matches('\u{feff}').to_string();
             save(store, Hole::new(&title, &text, None))
