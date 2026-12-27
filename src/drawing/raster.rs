@@ -1,6 +1,6 @@
 //! Turns a part of a PDF page into pixels. Any thread may do it.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use gpui::RenderImage;
 use objc2_core_foundation::{CFData, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGPDFDocument};
@@ -40,9 +40,8 @@ pub fn draw(pdf: &[u8], area: Area, scale: f32, background: gpui::Rgba, is_opaqu
     if !is_opaque {
         straighten(&mut pixels, background);
     }
-    let image = image::RgbaImage::from_raw(columns as u32, rows as u32, pixels);
-    ensure!(image.is_some(), "The picture has the wrong size.");
-    Ok(Arc::new(RenderImage::new(vec![image::Frame::new(image.expect("it was checked"))])))
+    let image = image::RgbaImage::from_raw(columns as u32, rows as u32, pixels).context("The picture has the wrong size.")?;
+    Ok(Arc::new(RenderImage::new(vec![image::Frame::new(super::edge::add(&image))])))
 }
 
 /// GPUI takes colors that are not multiplied by their opacity. Empty pixels get a color too, because a stretched picture mixes neighbours.

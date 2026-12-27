@@ -2,7 +2,7 @@
 
 use super::{super::{Canvas, ZOOM_REST}, images::{self, Image}};
 use crate::{
-    drawing::{self, Drawing, Job, raster, web::Web},
+    drawing::{self, Drawing, Job, edge, raster, web::Web},
     text::{
         figure::{Figure, Key, Kind, Measure, Piece, Size, Sizes},
         layout::{Placed, TextLayout},
@@ -11,7 +11,7 @@ use crate::{
 };
 use anyhow::Result;
 use futures::{FutureExt, future::Either};
-use gpui::{AppContext, Bounds, Context, Corners, Pixels, RenderImage, Rgba, Subscription, Task, Window, bounds, point, px, size};
+use gpui::{AppContext, Bounds, Context, Pixels, RenderImage, Rgba, Subscription, Task, Window, bounds, point, px, size};
 use objc2::MainThreadMarker;
 use std::{
     cell::Cell,
@@ -183,13 +183,13 @@ impl Pictures {
         let snap = |value: Pixels| px((f32::from(value) * device).round() / device);
         // At rest every pixel of the picture is a pixel of the screen.
         let is_sharp = (picture.scale - unit * device).abs() < 0.01 * picture.scale;
-        let pixels = image.size(0);
-        let extent = if is_sharp { size(px(pixels.width.0 as f32 / device), px(pixels.height.0 as f32 / device)) } else { size(px(w * unit), px(h * unit)) };
+        let pixels = edge::size_without(image);
+        let extent = if is_sharp { size(px(pixels.0 / device), px(pixels.1 / device)) } else { size(px(w * unit), px(h * unit)) };
         let origin = at.origin - point(edge, edge);
         let origin = if is_sharp { point(snap(origin.x), snap(origin.y)) } else { origin };
         let area = bounds(origin, extent);
         let radius = if matches!(figure.kind, Kind::Image { .. }) { px(6. * scale) } else { px(0.) };
-        let _ = window.paint_image(area, area, Corners::all(radius), image.clone(), self.frame(image).0, false);
+        edge::paint(image, self.frame(image).0, area, radius, window);
         true
     }
 
@@ -472,7 +472,7 @@ impl Canvas {
         let mut scale = shown.placed.w * shown.scale / (w - 32. * margin).max(0.1);
         if let Source::Image(Image::Pixels(image, size)) = source {
             // An image has no more pixels than it came with. Half as many are enough when it is shown much smaller.
-            let most = image.size(0).width.0 as f32 / size.0;
+            let most = edge::size_without(image).0 / size.0;
             scale = if image.frame_count() > 1 { most } else { (scale / most).log2().ceil().clamp(-6., 0.).exp2() * most };
         }
         let known = pictures.pictures.get(&id);
@@ -481,7 +481,7 @@ impl Canvas {
             return;
         }
         if let Source::Image(Image::Pixels(image, size)) = source
-            && scale == image.size(0).width.0 as f32 / size.0
+            && scale == edge::size_without(image).0 / size.0
         {
             let picture = Picture { image: Some(image.clone()), scale, next: None, painted: Cell::new(Instant::now()) };
             let last = pictures.pictures.insert(id, picture).and_then(|last| last.image);
@@ -499,7 +499,7 @@ impl Canvas {
             match source {
                 Source::Page(drawing) => raster::draw(&drawing.pdf, drawing.areas[id.1], scale, empty, is_opaque).ok(),
                 Source::Image(Image::Vector(tree)) => images::draw(&tree, scale).ok(),
-                Source::Image(Image::Pixels(image, size)) => images::shrink(&image, scale * size.0 / image.size(0).width.0 as f32),
+                Source::Image(Image::Pixels(image, size)) => images::shrink(&image, scale * size.0 / edge::size_without(&image).0),
             }
         });
         cx.spawn(async move |canvas, cx| {

@@ -1,6 +1,7 @@
 //! Draws formulas, diagrams and pages of HTML in one hidden web view and keeps the drawings as PDF.
 //! The web view starts when the first drawing is needed. The canvas only ever shows pictures.
 
+pub mod edge;
 pub mod raster;
 pub mod web;
 

@@ -1,6 +1,6 @@
 //! Reads images: files of the document, data in the text, and the web.
 
-use crate::{hole::assets, ingest::link, store::Store};
+use crate::{drawing::edge, hole::assets, ingest::link, store::Store};
 use anyhow::{Context as _, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use gpui::RenderImage;
@@ -73,7 +73,10 @@ pub fn decode(bytes: &[u8]) -> Result<Image> {
 
 fn pixels(mut frames: Vec<Frame>, (w, h): (u32, u32)) -> Image {
     // GPUI takes blue first.
-    frames.iter_mut().flat_map(|frame| frame.buffer_mut().chunks_exact_mut(4)).for_each(|pixel| pixel.swap(0, 2));
+    for frame in &mut frames {
+        frame.buffer_mut().chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+        *frame = Frame::from_parts(edge::add(frame.buffer()), 0, 0, frame.delay());
+    }
     Image::Pixels(Arc::new(RenderImage::new(frames)), (w as f32, h as f32))
 }
 
@@ -120,7 +123,7 @@ pub fn draw(tree: &usvg::Tree, scale: f32) -> Result<Arc<RenderImage>> {
         }
     }
     let Some(image) = image::RgbaImage::from_raw(w, h, pixels) else { bail!("Invalid SVG.") };
-    Ok(Arc::new(RenderImage::new(vec![Frame::new(image)])))
+    Ok(Arc::new(RenderImage::new(vec![Frame::new(edge::add(&image))])))
 }
 
 /// A smaller copy, so that an image shown much smaller than it is does not flicker.
@@ -128,8 +131,9 @@ pub fn shrink(image: &RenderImage, scale: f32) -> Option<Arc<RenderImage>> {
     let size = image.size(0);
     let (w, h) = (size.width.0 as u32, size.height.0 as u32);
     let whole = image::RgbaImage::from_raw(w, h, image.as_bytes(0)?.to_vec())?;
+    let whole = image::imageops::crop_imm(&whole, 1, 1, w - 2, h - 2).to_image();
     let small = image::imageops::thumbnail(&whole, ((w as f32 * scale).round() as u32).max(1), ((h as f32 * scale).round() as u32).max(1));
-    Some(Arc::new(RenderImage::new(vec![Frame::new(small)])))
+    Some(Arc::new(RenderImage::new(vec![Frame::new(edge::add(&small))])))
 }
 
 #[cfg(test)]
@@ -152,7 +156,7 @@ mod tests {
         };
         for source in ["asset:cat.png", &data] {
             let frame = read(source).unwrap();
-            assert_eq!(frame.as_bytes(0).unwrap(), [3, 2, 1, 255, 3, 2, 1, 255]);
+            assert_eq!(frame.as_bytes(0).unwrap(), [3, 2, 1, 255].repeat(12));
         }
         let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><image href="{}" width="2" height="1"/></svg>"#, store.asset("doc", "cat.png").unwrap().display());
         store.put_asset("doc", "vector.svg", svg.as_bytes()).unwrap();
@@ -177,6 +181,6 @@ mod tests {
         let mut bytes = Cursor::new(Vec::new());
         image::RgbaImage::new(9000, 90).write_to(&mut bytes, ImageFormat::Png).unwrap();
         let Image::Pixels(image, size) = decode(bytes.get_ref()).unwrap() else { panic!("a PNG has pixels") };
-        assert_eq!((image.size(0).width.0, size), (4096, (9000., 90.)));
+        assert_eq!((edge::size_without(&image).0, size), (4096., (9000., 90.)));
     }
 }

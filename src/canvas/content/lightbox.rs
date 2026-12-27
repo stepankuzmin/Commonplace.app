@@ -3,7 +3,7 @@
 use super::super::{Canvas, asking::Passage};
 use super::images::Image;
 use crate::{
-    drawing::{raster, web::{News, Web}},
+    drawing::{edge, raster, web::{News, Web}},
     text::figure::{Figure, Key, Kind},
     theme::Theme,
 };
@@ -11,7 +11,7 @@ use anyhow::Result;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
     AnyElement, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, RenderImage, ScrollDelta, StatefulInteractiveElement, Styled, Task, Window,
-    WeakEntity, bounds, div, img, point, prelude::FluentBuilder, px, rgb, rgba, size, svg,
+    WeakEntity, bounds, div, point, prelude::FluentBuilder, px, rgb, rgba, size, svg,
 };
 use objc2::MainThreadMarker;
 use serde_json::{Value, json};
@@ -182,7 +182,7 @@ impl Canvas {
             }
         }));
         let (figure, key, caption, zoom) = match &lightbox.what {
-            What::Live { still, .. } => return Some(overlay.bg(theme.card).children(still.clone().map(|still| img(still).size_full())).into_any_element()),
+            What::Live { still, .. } => return Some(overlay.bg(theme.card).children(still.clone().map(|still| gpui::canvas(|_, _, _| {}, move |area, _, window, _| edge::paint(&still, 0, area, px(0.), window)).size_full())).into_any_element()),
             What::Image { figure, key, caption, zoom, .. } => (figure, *key, caption, *zoom),
         };
         let image = self.content.pictures.image(figure, key)?.clone();
@@ -206,7 +206,7 @@ impl Canvas {
             _ => "Image preview".to_string(),
         };
         let paint = gpui::canvas(|_, _, _| {}, move |area, _, window, _| {
-            let _ = window.paint_image(area, area, gpui::Corners::all(px(8.)), picture.clone(), frame, false);
+            edge::paint(&picture, frame, area, px(8.), window);
         });
         let words = (!caption.is_empty()).then(|| {
             div().absolute().left(place.left()).top(place.bottom() + px(10.)).w(place.size.width).text_size(px(12.)).font_family(".SystemUIFont").text_color(theme.dim)

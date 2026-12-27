@@ -24,7 +24,10 @@ fn wait<T>(work: impl Future<Output = T>) -> T {
 /// Draws one thing and turns it into blue, green, red and opacity.
 fn pixels(drawing: &Drawing) -> Vec<[u8; 4]> {
     let image = raster::draw(&drawing.pdf, drawing.areas[0], 1., gpui::rgb(0xffffff), true).unwrap();
-    image.as_bytes(0).unwrap().chunks_exact(4).map(|pixel| pixel.try_into().unwrap()).collect()
+    let width = image.size(0).width.0 as usize;
+    // Without the edge around it.
+    let rows = image.as_bytes(0).unwrap().chunks_exact(width * 4).skip(1);
+    rows.flat_map(|row| row[4..].chunks_exact(4).take(width - 2)).map(|pixel| pixel.try_into().unwrap()).collect()
 }
 
 fn main() -> Result<()> {
