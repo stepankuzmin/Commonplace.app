@@ -31,6 +31,7 @@ enum Page {
     Start,
     Ask,
     Paste,
+    Link,
     Share,
 }
 
@@ -67,7 +68,13 @@ impl Canvas {
         if matches!(page, Page::Start | Page::Share) {
             window.focus(&focus, cx);
         } else {
-            let placeholder = if page == Page::Paste { "Paste text or Markdown here…" } else { "Ask anything…" };
+            let placeholder = if page == Page::Link {
+                "https://…"
+            } else if page == Page::Paste {
+                "Paste text or Markdown here…"
+            } else {
+                "Ask anything…"
+            };
             let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).submit_on_enter(page != Page::Paste).placeholder(placeholder));
             let subscription = cx.subscribe_in(&field, window, move |canvas, _, event, window, cx| {
                 if let InputEvent::PressEnter { shift: false, secondary, .. } = event {
@@ -85,6 +92,9 @@ impl Canvas {
     fn submit_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((field, _)) = &self.library.field else { return };
         let text = field.read(cx).value().to_string();
+        if self.library.page == Some(Page::Link) {
+            return self.load_document(move |store| ingest::link::open(store, &text), false, window, cx);
+        }
         let ask = self.library.page == Some(Page::Ask);
         self.load_document(
             move |store| {
@@ -234,7 +244,13 @@ impl Canvas {
                             .child("All options")
                             .on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Start, window, cx))),
                     )
-                    .child(heading(if paste { "Paste text or Markdown" } else { "Ask a question" }))
+                    .child(heading(if page == Page::Link {
+                        "Open a link"
+                    } else if paste {
+                        "Paste text or Markdown"
+                    } else {
+                        "Ask a question"
+                    }))
                     .child(
                         div().bg(theme.card).rounded(px(8.)).border_1().border_color(theme.focus).p(px(12.)).line_height(px(20.)).child(Textarea::new(field)),
                     )
@@ -242,7 +258,13 @@ impl Canvas {
                         button("submit", "Open in Rabbithole", &theme)
                             .h(px(36.))
                             .bg(theme.highlight)
-                            .child(if paste { "Open in Rabbithole  ⌘↵" } else { "Start exploring  ↵" })
+                            .child(if page == Page::Link {
+                                "Open in Rabbithole  ↵"
+                            } else if paste {
+                                "Open in Rabbithole  ⌘↵"
+                            } else {
+                                "Start exploring  ↵"
+                            })
                             .on_click(cx.listener(|canvas, _, window, cx| canvas.submit_document(window, cx))),
                     )
             } else {
@@ -250,6 +272,7 @@ impl Canvas {
                     .child(heading("Enter a Rabbithole"))
                     .child(choice("question", "Ask a question").on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Ask, window, cx))))
                     .child(choice("file-text", "Open a document").on_click(cx.listener(|canvas, _, window, cx| canvas.choose_file(window, cx))))
+                    .child(choice("link", "Open a link").on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Link, window, cx))))
                     .child(choice("paste", "Paste text or Markdown").on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Paste, window, cx))))
             };
             layers.push(center.child(panel).into_any_element());

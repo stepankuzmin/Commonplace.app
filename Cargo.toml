@@ -33,6 +33,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 raw-window-handle = "0.6"
 rustc-hash = "2"
 security-framework = "3"
+scraper = "=0.29.0"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "=0.11.3"
 smallvec = "1"

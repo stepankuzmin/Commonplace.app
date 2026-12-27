@@ -1,4 +1,5 @@
 //! Imports always become private copies in the library.
+pub mod link;
 use crate::{ai::title::first_heading, hole::{Hole, portable}, store::Store};
 use anyhow::{Result, ensure};
 use std::{fs, path::Path};
