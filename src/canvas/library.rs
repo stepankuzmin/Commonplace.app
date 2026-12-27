@@ -163,7 +163,7 @@ impl Canvas {
     /// Empties the canvas, for example after the open Rabbithole was deleted.
     fn show_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
-        self.hole = None;
+        self.put_away(cx);
         self.cards.clear();
         self.order.clear();
         self.pins.clear();

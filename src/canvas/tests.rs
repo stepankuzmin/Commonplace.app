@@ -277,3 +277,72 @@ fn a_picture_in_the_text_of_a_note_is_deleted_when_the_change_is_dropped(cx: &mu
     assert!(text.starts_with("Words of placed![Pasted image](asset:paste-"), "{text}");
     std::fs::remove_file(file).unwrap();
 }
+
+#[gpui::test]
+fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
+    use crate::mcp::{Event, Message, connection};
+    let (canvas, cx) = open(cx);
+    let store = canvas.read_with(cx, |canvas, _| canvas.store.clone());
+    let mut hole = example();
+    store.save(&hole, &hole.updated_at).unwrap();
+    let (connection, heard) = connection(1);
+    let mut number = 0;
+    let send = |message: Message, cx: &mut VisualTestContext| {
+        canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
+        cx.run_until_parked();
+    };
+    let mut call = |name: &str, args: Value| {
+        number += 1;
+        Message::Call { id: number, name: name.into(), args }
+    };
+    let words = |cx: &VisualTestContext, id: &str| canvas.read_with(cx, |canvas, _| if let card::Tail::Agent { words, .. } = canvas.cards[canvas.index_of(id).unwrap()].tail { words } else { "" });
+    let title = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().map(|hole| hole.title.clone()));
+
+    send(call("open", json!({ "hole_id": hole.id })), cx);
+    let session = heard.recv().unwrap()["opened"].clone();
+    assert_eq!(title(cx).as_deref(), Some("Root"));
+    let root = canvas.read_with(cx, |canvas, _| canvas.index_of(&hole.root_id).unwrap());
+    canvas.update_in(cx, |canvas, window, cx| canvas.ask(root, None, "Why?", None, window, cx));
+    let asked = heard.recv().unwrap()["value"].clone();
+    let id = asked["node_id"].as_str().unwrap();
+    assert_eq!((asked["question"].as_str(), words(cx, id)), (Some("Why?"), "Thinking"));
+    let answer = |content: &str, is_partial: bool| json!({ "session_id": session, "request_id": asked["request_id"], "title": "Because", "content": content, "partial": is_partial });
+    send(call("answer", answer("Part ", true)), cx);
+    assert_eq!(words(cx, id), "Writing");
+
+    // Another document covers this one, and the agent goes on behind it.
+    let other = Hole::new("Other", "text", None);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let cards = card::read_cards(&other, cx.text_system());
+        canvas.show(other.clone(), cards, window, cx);
+    });
+    send(call("answer", answer("and rest.", false)), cx);
+    assert_eq!(title(cx).as_deref(), Some("Other"));
+    canvas.update_in(cx, |canvas, _, cx| assert!(canvas.rename_for_agent(&hole.id, "New name", cx) && !canvas.rename_for_agent(&other.id, "No", cx)));
+    // What is read from the disk is old. The canvas shows what the agent has.
+    canvas.update_in(cx, |canvas, window, cx| {
+        let cards = card::read_cards(&hole, cx.text_system());
+        canvas.show(hole.clone(), cards, window, cx);
+    });
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        let card = &canvas.cards[canvas.index_of(id).unwrap()];
+        assert_eq!((card.document.text.as_str(), card.is_pending), ("Part and rest.", false));
+        canvas.saver.flush();
+    });
+    assert_eq!(title(cx).as_deref(), Some("New name"));
+    hole = store.load(&hole.id).unwrap().unwrap();
+    assert_eq!((hole.title.as_str(), hole.node(id).unwrap().title.as_str()), ("New name", "Because"));
+
+    // The agent stops to listen, then it leaves, and the question can go to the provider.
+    send(Message::Cancel(3), cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.ask(root, None, "And?", None, window, cx));
+    let last = canvas.read_with(cx, |canvas, _| canvas.cards.last().unwrap().id.clone());
+    assert_eq!(words(cx, &last), "Saved — waiting for the agent");
+    send(Message::Gone, cx);
+    canvas.read_with(cx, |canvas, _| {
+        assert!(matches!(canvas.cards.last().unwrap().tail, card::Tail::Unanswered(_)));
+        canvas.saver.flush();
+    });
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

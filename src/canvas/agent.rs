@@ -78,7 +78,7 @@ fn banner_words(away: Option<Away>, ended: Option<&str>, has_questions: bool) ->
 }
 
 impl Canvas {
-    fn receive_from_agent(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn receive_from_agent(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         cx.global_mut::<Agents>().0.receive(event, &mut self.hole);
         self.follow_agents(window, cx);
     }
@@ -176,11 +176,8 @@ impl Canvas {
     /// The document to show instead of one that was just read. When an agent has it, the app has a newer one than the file.
     /// The second part has the cards that differ.
     pub(super) fn latest(&mut self, read: Hole, cx: &mut Context<Self>) -> (Hole, Vec<String>) {
-        let host = &mut cx.global_mut::<Agents>().0;
-        if let Some(hole) = self.hole.take() {
-            host.park(hole);
-        }
-        let Some(latest) = host.unpark(&read.id) else { return (read, vec![]) };
+        self.put_away(cx);
+        let Some(latest) = cx.global_mut::<Agents>().0.unpark(&read.id) else { return (read, vec![]) };
         let changed = latest.nodes.iter().filter(|(id, node)| read.nodes.get(*id) != Some(node)).map(|(id, _)| id.clone()).collect();
         (latest, changed)
     }
@@ -238,6 +235,26 @@ impl Canvas {
     pub(super) fn tell_agent_removed(&mut self, nodes: &[String], cx: &mut Context<Self>) {
         if let Some(hole) = &self.hole {
             cx.global_mut::<Agents>().0.removed(&hole.id, nodes);
+        }
+    }
+
+    /// Gives a Rabbithole of an agent another name. Returns whether an agent has it open behind the screen.
+    pub(super) fn rename_for_agent(&mut self, id: &str, title: &str, cx: &mut Context<Self>) -> bool {
+        let is_open = cx.global_mut::<Agents>().0.rename(id, title);
+        self.agent_changes(cx);
+        is_open
+    }
+
+    /// Ends the work of an agent on a Rabbithole that the person deletes.
+    pub(super) fn end_for_deleted(&mut self, id: &str, cx: &mut Context<Self>) {
+        cx.global_mut::<Agents>().0.deleted(id, &mut self.hole);
+        self.agent_changes(cx);
+    }
+
+    /// Takes the document off the screen. An agent may go on with it.
+    pub(super) fn put_away(&mut self, cx: &mut Context<Self>) {
+        if let Some(hole) = self.hole.take() {
+            cx.global_mut::<Agents>().0.park(hole);
         }
     }
 

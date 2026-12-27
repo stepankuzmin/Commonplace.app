@@ -147,6 +147,9 @@ impl Canvas {
             hole.title = title;
             return self.save_soon(false, cx);
         }
+        if self.rename_for_agent(&id, &title, cx) {
+            return;
+        }
         let store = self.store.clone();
         let work = cx.background_spawn(async move { store.rename(&id, &title) });
         cx.spawn(async move |canvas, cx| {
@@ -159,6 +162,7 @@ impl Canvas {
 
     /// Deletes a Rabbithole at once and keeps its files until nobody can want it back.
     fn delete_rabbithole(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_for_deleted(id, cx);
         let is_current = self.hole.as_ref().is_some_and(|hole| hole.id == id);
         if is_current {
             self.show_nothing(window, cx);

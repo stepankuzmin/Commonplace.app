@@ -281,6 +281,20 @@ impl Host {
         true
     }
 
+    /// Gives a document that is not on the screen another name. Returns whether it is open.
+    pub fn rename(&mut self, hole: &str, title: &str) -> bool {
+        let Some(hole) = self.parked.get_mut(hole) else { return false };
+        hole.title = title.to_string();
+        self.changes.push(Change::Save(hole.id.clone()));
+        true
+    }
+
+    /// The person deleted a document, and with it the work of its agent.
+    pub fn deleted(&mut self, hole: &str, shown: &mut Option<Hole>) {
+        self.close(hole, "session_closed", shown);
+        self.ended.remove(hole);
+    }
+
     /// The person removed cards.
     pub fn removed(&mut self, hole: &str, nodes: &[String]) {
         if let Some(session) = self.sessions.iter_mut().find(|session| session.hole_id == hole) {

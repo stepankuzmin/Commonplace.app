@@ -83,6 +83,13 @@ impl Connection {
     }
 }
 
+/// A connection for tests, and everything the app says on it.
+#[cfg(test)]
+pub fn connection(id: u64) -> (Connection, mpsc::Receiver<Value>) {
+    let (lines, received) = mpsc::channel();
+    (Connection { id, lines, unsent: Arc::default() }, received)
+}
+
 /// The place where the result of a call goes.
 pub struct Reply {
     pub connection: Connection,
