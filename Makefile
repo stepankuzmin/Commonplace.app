@@ -31,3 +31,7 @@ $(BENCH_BIN): *.swift bench/*.swift Info.plist Makefile
 build/bench/run: bench/run/*.swift Makefile
 	mkdir -p build/bench
 	swiftc -swift-version 6 -target arm64-apple-macos15.0 -module-cache-path build/modules -O bench/run/*.swift -o $@
+
+.PHONY: test
+test: $(BENCH_BIN)
+	$(BENCH_BIN) --test-cards

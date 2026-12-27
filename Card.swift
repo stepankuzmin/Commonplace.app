@@ -26,6 +26,7 @@ final class Reader: NSTextView {
         return super.scrollToVisible(rect)
     }
     override func mouseDown(with event:NSEvent) {
+        owner?.showLiveText()
         if let card = owner { board.focus(card,revealCard:false) }
         super.mouseDown(with:event)
         guard !isEditable, selectedRange().length > 0 else { return }
@@ -86,10 +87,19 @@ final class CardButton: NSView {
 
     override func mouseDown(with event:NSEvent) {
         guard isEnabled else { return }
+        let highlight = CALayer()
+        if let card = target as? Card, superview?.layer?.opacity == 0 {
+            highlight.frame = convert(bounds.insetBy(dx:2,dy:3),to:card)
+            highlight.cornerRadius = 6
+            highlight.backgroundColor = stone.withAlphaComponent(0.18).cgColor
+            withoutAnimation { card.layer?.addSublayer(highlight) }
+        }
+        defer { withoutAnimation { highlight.removeFromSuperlayer() } }
         isPressed = true
         window?.trackEvents(matching:[.leftMouseDragged,.leftMouseUp],timeout:.infinity,mode:.eventTracking) { [weak self] event,stop in
             guard let self, let event else { return }
             let inside = bounds.contains(convert(event.locationInWindow,from:nil))
+            highlight.isHidden = !inside
             isPressed = inside && event.type == .leftMouseDragged
             if event.type == .leftMouseUp {
                 stop.pointee = true
@@ -120,6 +130,7 @@ final class CardControls: NSView {
 
     init(_ card:Card) {
         super.init(frame:card.bounds)
+        wantsLayer = true
         addSubview(title)
         port.show("circle.fill","Connect two cards",tint:blue,shape:.init(pointSize:8,weight:.medium))
         expand.show("arrow.up.left.and.arrow.down.right","Expand or restore card")
@@ -179,7 +190,6 @@ final class Card: NSView, NSTextViewDelegate {
     var generation: Task<Void,Never>?
     var quote = ""
     var editing = false
-    var compactSize: CGSize?
     /// Passages of this card that other cards were asked about.
     var passages: [String] = []
     /// The selected text. It outlives the controls, and reading mode shares it.
@@ -266,6 +276,7 @@ final class Card: NSView, NSTextViewDelegate {
     func arrange() {
         // A group is translucent, so a full shadow would show through it.
         if !group { layer?.shadowPath = CGPath(roundedRect:bounds,cornerWidth:11,cornerHeight:11,transform:nil) }
+        showLiveText()
         controls?.arrange(shape)
         controls?.editor.sizeToFit()
         redraw()
@@ -385,8 +396,20 @@ final class Card: NSView, NSTextViewDelegate {
         new.scroll.contentView.scroll(to:CGPoint(x:0,y:offset))
         selection = selected
         textOffset = offset
-        withoutAnimation { picture.isHidden = true }
+        // Keep the exact same pixels while hovering. The controls still receive input.
+        withoutAnimation {
+            picture.isHidden = editing || selected.length > 0 || picture.contents == nil || pictureScale == 0
+            new.layer?.opacity = picture.isHidden ? 1 : 0
+        }
         return new
+    }
+
+    fileprivate func showLiveText() {
+        guard let controls, !picture.isHidden else { return }
+        withoutAnimation {
+            picture.isHidden = true
+            controls.layer?.opacity = 1
+        }
     }
 
     private var isUsed: Bool {
@@ -413,6 +436,7 @@ final class Card: NSView, NSTextViewDelegate {
         guard let controls else { return }
         isUpdating = true
         defer { isUpdating = false }
+        if controls.superview != nil { showLiveText() }
         let editor = controls.editor, position = controls.scroll.contentView.bounds.origin
         editor.isEditable = editing
         editor.isRichText = !editing
@@ -471,7 +495,10 @@ final class Card: NSView, NSTextViewDelegate {
     @objc func scrolled() {
         guard !isUpdating, let controls else { return }
         let offset = max(0,controls.scroll.contentView.bounds.minY)
-        guard offset != textOffset else { return }
+        // AppKit aligns a newly attached text view to the pixel grid, even without input.
+        let pixels = board.scale * (window?.backingScaleFactor ?? 2)
+        guard abs(offset-textOffset)*pixels >= 0.5 else { return }
+        showLiveText()
         textOffset = offset
         pictureScale = 0
         if !passages.isEmpty { backdrop.updateLinks(of:self) }
@@ -480,6 +507,7 @@ final class Card: NSView, NSTextViewDelegate {
     func scrollText(by distance:CGFloat) {
         let new = min(max(0,textHeight-shape.text.height),max(0,textOffset+distance))
         guard new != textOffset else { return }
+        showLiveText()
         textOffset = new
         pictureScale = 0
         if let controls { controls.scroll.contentView.scroll(to:CGPoint(x:0,y:new)) } else { drawIfNeeded() }
@@ -488,8 +516,22 @@ final class Card: NSView, NSTextViewDelegate {
     func pageDown() { scrollText(by:shape.text.height-30) }
 
     @objc func enlarge() {
-        let size = compactSize ?? CGSize(width:max(560,frame.width),height:max(600,frame.height))
-        compactSize = compactSize == nil ? frame.size : nil
+        let size: CGSize
+        if let saved = data["mindMapCompactSize"] as? [Int], saved.count == 2, saved.allSatisfy({ $0 > 0 }) {
+            size = CGSize(width:saved[0],height:saved[1])
+            data.removeValue(forKey:"mindMapCompactSize")
+        } else if frame.size == CGSize(width:560,height:600) {
+            // Older canvases saved expanded cards without the original dimensions.
+            if group { size = CGSize(width:500,height:320) }
+            else if !isText { size = CGSize(width:248,height:100) }
+            else if data["mindMapQuestion"] != nil { size = CGSize(width:410,height:440) }
+            else { size = CGSize(width:420,height:460) }
+        } else {
+            data["mindMapCompactSize"] = [Int(frame.width),Int(frame.height)]
+            size = frame.width >= 560 && frame.height >= 600
+                ? CGSize(width:frame.width+140,height:frame.height+140)
+                : CGSize(width:max(560,frame.width),height:max(600,frame.height))
+        }
         frame = CGRect(x:frame.minX,y:frame.maxY-size.height,width:size.width,height:size.height)
         data["width"] = Int(size.width)
         data["height"] = Int(size.height)
@@ -585,6 +627,7 @@ final class Card: NSView, NSTextViewDelegate {
     func textViewDidChangeSelection(_ notification: Notification) {
         guard !isUpdating, let editor = controls?.editor else { return }
         selection = editor.selectedRange()
+        if selection.length > 0 { showLiveText() }
         if selection.length == 0 { removeControlsIfUnused() }
     }
     func undoManager(for view:NSTextView) -> UndoManager? { controls?.undo }
