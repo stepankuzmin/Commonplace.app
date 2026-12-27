@@ -73,7 +73,9 @@ impl Surface {
     fn listen(&self, hitbox: &Hitbox, window: &mut Window) {
         let (canvas, area) = (self.0.clone(), hitbox.clone());
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase.bubble() && event.button == MouseButton::Left && area.is_hovered(window) {
+            if phase.bubble() && event.button == MouseButton::Right && area.is_hovered(window) {
+                canvas.update(cx, |canvas, cx| canvas.fold_at(event.position, cx));
+            } else if phase.bubble() && event.button == MouseButton::Left && area.is_hovered(window) {
                 canvas.update(cx, |canvas, cx| canvas.mouse_down(event, window, cx));
             }
         });

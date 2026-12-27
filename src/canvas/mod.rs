@@ -2,6 +2,7 @@
 
 mod answers;
 mod asking;
+mod fold;
 pub mod camera;
 pub mod card;
 pub mod edges;
@@ -451,7 +452,7 @@ impl Canvas {
                 let id = self.cards[card].id.clone();
                 self.open_in_reader(&id, window, cx);
             }
-            Part::Fold => self.fold(card, cx),
+            Part::Fold => self.fold(card, fold::Scope::Card, cx),
             Part::Corner => {
                 let frame = self.cards[card].frame();
                 self.drag = Drag::Corner { card, grab: (x - frame.w, y - self.cards[card].max_h) };
@@ -469,15 +470,6 @@ impl Canvas {
             }
         }
         cx.notify();
-    }
-
-    fn fold(&mut self, card: usize, cx: &mut Context<Self>) {
-        let is_collapsed = !self.cards[card].is_collapsed;
-        self.cards[card].is_collapsed = is_collapsed;
-        if let Some(hole) = &mut self.hole {
-            hole.update(&self.cards[card].id, Update { collapsed: Some(is_collapsed), ..Default::default() });
-        }
-        self.save_soon(false, cx);
     }
 
     /// Gives a card another size, and its text another width.
@@ -545,6 +537,7 @@ impl Canvas {
             let card = &self.cards[*card];
             if (card.x, card.y) != (*from_x, *from_y) {
                 hole.update(&card.id, Update { position: Some((card.x.into(), card.y.into())), ..Default::default() });
+                fold::translate(hole, &card.id, ((card.x - from_x).into(), (card.y - from_y).into()));
                 has_moved = true;
             }
         }
