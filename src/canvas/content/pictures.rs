@@ -11,7 +11,7 @@ use crate::{
 };
 use anyhow::Result;
 use futures::{FutureExt, future::Either};
-use gpui::{AppContext, Bounds, Context, Corners, Pixels, RenderImage, Rgba, Task, Window, bounds, point, px, size};
+use gpui::{AppContext, Bounds, Context, Corners, Pixels, RenderImage, Rgba, Subscription, Task, Window, bounds, point, px, size};
 use objc2::MainThreadMarker;
 use std::{
     cell::Cell,
@@ -62,6 +62,7 @@ pub struct Pictures {
     started: Instant,
     /// Wakes the canvas for the next picture of an image that moves.
     tick: Option<Task<()>>,
+    uncovered: Option<Subscription>,
 }
 
 /// The web view goes away when nothing was drawn for this long, because it takes more memory than the app.
@@ -86,6 +87,7 @@ impl Default for Pictures {
             old: vec![],
             started: Instant::now(),
             tick: None,
+            uncovered: None,
         }
     }
 }
@@ -101,6 +103,24 @@ fn look(figure: &Figure, theme: &Theme) -> Look {
         Kind::Math { .. } => number(theme.ink(figure.ink).into()),
         Kind::Show | Kind::Mermaid => theme.is_dark.into(),
     }
+}
+
+fn frame_at(image: &RenderImage, time: Duration) -> (usize, Option<Duration>) {
+    let count = image.frame_count();
+    if count < 2 {
+        return (0, None);
+    }
+    // Browsers do not show frames faster than this either.
+    let stay = |index| Duration::from(image.delay(index)).max(Duration::from_millis(20));
+    let whole: Duration = (0..count).map(stay).sum();
+    let mut at = Duration::from_nanos((time.as_nanos() % whole.as_nanos()) as u64);
+    for index in 0..count {
+        if at < stay(index) {
+            return (index, Some(stay(index) - at));
+        }
+        at -= stay(index);
+    }
+    (0, Some(stay(0)))
 }
 
 /// A figure on the screen: its name and how many pixels a point of its source needs.
@@ -175,21 +195,7 @@ impl Pictures {
 
     /// The picture of a moving image to show now, and how long it stays.
     pub fn frame(&self, image: &RenderImage) -> (usize, Option<Duration>) {
-        let count = image.frame_count();
-        if count < 2 {
-            return (0, None);
-        }
-        // Browsers do not show frames faster than this either.
-        let stay = |index| Duration::from(image.delay(index)).max(Duration::from_millis(20));
-        let whole: Duration = (0..count).map(stay).sum();
-        let mut at = Duration::from_nanos((self.started.elapsed().as_nanos() % whole.as_nanos()) as u64);
-        for index in 0..count {
-            if at < stay(index) {
-                return (index, Some(stay(index) - at));
-            }
-            at -= stay(index);
-        }
-        (0, Some(stay(0)))
+        frame_at(image, self.started.elapsed())
     }
 
     /// An SVG as large as the lightbox shows it.
@@ -323,7 +329,10 @@ impl Canvas {
             }
         }
         self.content.pictures.tidy();
-        self.content.pictures.tick = wait.map(|wait| {
+        // Behind other windows nothing moves until the window can be seen again.
+        let is_covered = !window.is_visible();
+        self.content.pictures.uncovered = (is_covered && wait.is_some()).then(|| cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()));
+        self.content.pictures.tick = wait.filter(|_| !is_covered).map(|wait| {
             cx.spawn(async move |canvas, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = canvas.update(cx, |_, cx| cx.notify());
@@ -508,5 +517,19 @@ impl Canvas {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_moving_image_shows_each_picture_for_its_time() {
+        let frame = |time| image::Frame::from_parts(image::RgbaImage::new(1, 1), 0, 0, image::Delay::from_numer_denom_ms(time, 1));
+        let image = RenderImage::new(vec![frame(100), frame(0), frame(50)]);
+        let at = |time| frame_at(&image, Duration::from_millis(time));
+        assert_eq!([at(0), at(100), at(125), at(175)], [(0, Some(100)), (1, Some(20)), (2, Some(45)), (0, Some(95))].map(|(index, stay): (usize, Option<u64>)| (index, stay.map(Duration::from_millis))));
+        assert_eq!(frame_at(&RenderImage::new(vec![frame(100)]), Duration::ZERO), (0, None));
     }
 }
