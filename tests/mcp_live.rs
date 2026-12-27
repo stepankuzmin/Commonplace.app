@@ -228,6 +228,11 @@ fn two_agents_work_at_once_and_one_canvas_has_one_agent() {
     assert_eq!(first.end(on_first)["reason"], "superseded");
     wait_until(&app, |state| state["hole_id"] == a["hole_id"] && state["ended"].is_null());
     assert!(second.is_waiting(taken) && second.is_waiting(on_second));
+    // Listening again does not change the screen, unless the person asked to see the canvas.
+    assert_eq!(second.call("open_rabbithole", json!({ "hole_id": b["hole_id"] }))["status"], "already_listening");
+    assert_eq!(app.person(json!({ "type": "look" }))["hole_id"], a["hole_id"]);
+    second.call("open_rabbithole", json!({ "hole_id": b["hole_id"], "focus": true }));
+    assert_eq!(wait_until(&app, |state| state["hole_id"] == b["hole_id"])["nodes"].as_object().unwrap().len(), 1);
     // The app quits.
     drop(app);
     assert_eq!(second.end(taken)["reason"], "session_closed");
@@ -320,6 +325,34 @@ fn the_canvas_knows_how_full_the_memory_of_claude_code_is() {
     assert_eq!(app.person(ask("one", &state["root_id"], "?"))["usage"], json!([25., true]));
     agent.end(waiting);
     drop(agent);
+    drop(app);
+    // Looking changes nothing.
+    assert_eq!(std::fs::read_to_string(home.join("projects/one/talk.jsonl")).unwrap(), format!("{line}\n"));
+    let names = |folder: &std::path::Path| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!((names(&home.join("projects")), names(&home).len(), names(home.parent().unwrap()).len()), (vec!["one".to_string()], 2, 1));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn only_the_owner_reaches_the_app_and_nonsense_ends_the_connection() {
+    use std::os::unix::{fs::PermissionsExt, net::UnixStream};
+    let store = store();
+    let app = App::start(&store);
+    let folder = store.folder().join("mcp");
+    assert_eq!(folder.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    let mut stream = UnixStream::connect(folder.join("app.sock")).unwrap();
+    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    let mut call = |name: &str, args: Value| {
+        writeln!(stream, "{}", json!({ "id": 1, "call": name, "args": args })).unwrap();
+        lines.next().unwrap()
+    };
+    assert_eq!(call("open", json!({ "hole_id": "../../secret" }))["error"], "Invalid hole id: \"../../secret\"");
+    assert_eq!(call("open", json!({}))["error"], "Invalid hole id: \"\"");
+    assert_eq!(call("answer", json!({ "session_id": "x", "request_id": 5 }))["value"]["status"], "session_closed");
+    assert_eq!(call("format disk", json!(null))["error"], "Unknown call format disk");
+    writeln!(stream, "nonsense").unwrap();
+    assert!(lines.next().is_none());
+    assert!(app.person(json!({ "type": "look" })).is_null());
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
