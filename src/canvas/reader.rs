@@ -784,7 +784,7 @@ impl Pane {
 }
 
 fn asked(node: &Node) -> Option<String> {
-    questions::asked(node).or_else(|| (!card::attached(node).is_empty()).then(|| "Pasted image".into()))
+    questions::asked(node).or_else(|| card::words_for_pictures(node).map(str::to_string))
 }
 
 /// `From “passage” — question` or `Follow-up question`, in one paragraph.

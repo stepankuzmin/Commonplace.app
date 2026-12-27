@@ -153,14 +153,25 @@ fn in_style(text: String, style: Style) -> Document {
 
 /// The pictures the question was asked with.
 pub fn attached(node: &Node) -> Vec<String> {
-    if node.is_note() { vec![] } else { assets::attachments(&node.origin["attachment_assets"]) }
+    if node.is_note() {
+        return vec![];
+    }
+    let mut names = assets::attachments(&node.origin["attachment_assets"]);
+    // Older versions of the original saved a picture of the place in a PDF that a question was about.
+    names.extend(node.origin["crop_asset"].as_str().filter(|name| assets::is_image(name)).map(str::to_string));
+    names
+}
+
+/// What stands for the question when there are only pictures.
+pub fn words_for_pictures(node: &Node) -> Option<&'static str> {
+    let has_pasted = !assets::attachments(&node.origin["attachment_assets"]).is_empty();
+    (!attached(node).is_empty()).then_some(if has_pasted { "Pasted image" } else { "Selected PDF region" })
 }
 
 fn question_layout(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
     let question = match asked(node).filter(|_| !node.is_note()) {
         Some(question) => format!("“{question}”"),
-        None if attached(node).is_empty() => return None,
-        None => "Pasted image".to_string(),
+        None => words_for_pictures(node)?.to_string(),
     };
     Some(Arc::new(plain(in_style(question, Style { italic: true, ink: Ink::Dim, ..BODY }), 12., width - 11., system)))
 }
