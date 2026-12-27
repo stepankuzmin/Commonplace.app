@@ -121,7 +121,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Reading {
     let (store, text_system) = (store.clone(), cx.text_system().clone());
     cx.background_executor().spawn(async move {
         let hole = match source {
-            Source::File(file) => store.import(&std::fs::read_to_string(file)?)?,
+            Source::File(file) => rabbithole::ingest::open(&store, &file)?,
             Source::Saved(id) => store.load(&id)?.context("It is not in the app's folder any more.")?,
         };
         store.set_preference(LAST, Some(&hole.id))?;
