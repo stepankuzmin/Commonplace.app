@@ -1,3 +1,4 @@
+pub mod ai;
 #[cfg(feature = "bench")]
 pub mod bench;
 pub mod canvas;

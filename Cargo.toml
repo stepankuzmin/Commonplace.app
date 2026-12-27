@@ -9,11 +9,12 @@ publish = false
 
 [features]
 # Records input, frames that reached the display and main-thread work. Only for scripts/bench.sh.
-bench = ["dep:block2", "dep:objc2-app-kit", "dep:objc2-core-foundation", "dep:objc2-foundation", "dep:objc2-quartz-core"]
+bench = ["dep:objc2-app-kit", "dep:objc2-core-foundation", "dep:objc2-quartz-core"]
 
 [dependencies]
 anyhow = "1"
 base64 = "0.23"
+block2 = "0.6"
 futures = "0.3"
 getrandom = "0.4"
 gpui = "=0.3.0"
@@ -21,7 +22,9 @@ gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"]
 image = { version = "0.25", default-features = false }
 indexmap = "2"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
+libc = "0.2"
 objc2 = "0.6"
+objc2-foundation = "0.3"
 objc2-metal = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 raw-window-handle = "0.6"
@@ -32,10 +35,8 @@ unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 url = "2"
 
-block2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", optional = true }
 objc2-core-foundation = { version = "0.3", optional = true }
-objc2-foundation = { version = "0.3", optional = true }
 objc2-quartz-core = { version = "0.3", optional = true }
 
 [profile.release]

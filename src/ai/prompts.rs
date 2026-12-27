@@ -1,0 +1,320 @@
+//! What the model is told. The texts are the original's, and so is the way context is packed when it is too long.
+
+use crate::hole::{Hole, LENSES, Node, shorten};
+use serde_json::{Value, json};
+
+const ANSWER: &str = include_str!("../../assets/prompts/answer.txt");
+const AUTHOR: &str = include_str!("../../assets/prompts/author.txt");
+const EXPLAIN: &str = include_str!("../../assets/prompts/explain.txt");
+const TRANSCRIBE: &str = include_str!("../../assets/prompts/transcribe.txt");
+
+/// About 12,000 tokens.
+const BUDGET: usize = 48_000;
+
+/// Everything that is known about a question.
+#[derive(Clone, Debug, Default)]
+pub struct Question {
+    pub root_title: String,
+    pub parent_id: String,
+    pub parent_title: String,
+    pub parent_markdown: String,
+    /// Id, title and text, from the start of the tree.
+    pub ancestors: Vec<(String, String, String)>,
+    pub notes: Vec<Note>,
+    pub selected_text: String,
+    pub question: String,
+    pub lens: Option<String>,
+    pub instruction: Option<String>,
+    /// The visual the selection is in.
+    pub block: Option<String>,
+    pub images: Vec<Image>,
+    /// The title if the model gives none.
+    pub fallback_title: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Note {
+    pub on_node: Option<String>,
+    pub on_text: Option<String>,
+    pub text: String,
+    pub is_by_agent: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Image {
+    /// `data:image/png;base64,…`
+    pub address: String,
+    /// The page of the PDF it was cut from. A pasted image has none.
+    pub page: Option<u64>,
+}
+
+fn note(node: &Node) -> Note {
+    let text = |name: &str| node.origin[name].as_str().filter(|text| !text.is_empty()).map(str::to_string);
+    Note {
+        on_node: node.parent_id.clone(),
+        on_text: text("selected_text"),
+        text: if node.is_reaction() { text("instruction").unwrap_or_default().trim().to_string() } else { node.markdown.clone() },
+        is_by_agent: node.origin["author"] == "agent",
+    }
+}
+
+impl Question {
+    /// Collects the context of a card that waits for its answer.
+    pub fn new(hole: &Hole, node: &Node) -> Question {
+        let text = |name: &str| node.origin[name].as_str().unwrap_or_default().to_string();
+        let parent_id = node.parent_id.as_deref().unwrap_or(&hole.root_id);
+        let lineage = hole.lineage(parent_id);
+        let parent = lineage.last().copied();
+        let is_in_lineage = |id: &str| lineage.iter().any(|node| node.id == id);
+        // Notes on the way to the question, and notes on the canvas itself, which come first.
+        let mut notes: Vec<&Node> = hole.nodes.values().map(|node| &**node).filter(|node| node.is_note() && !is_in_lineage(&node.id) && node.parent_id.as_deref().is_none_or(is_in_lineage)).collect();
+        notes.sort_by_key(|node| (node.parent_id.is_some(), node.created_at.clone().unwrap_or_default()));
+        let question = text("question");
+        let fallback = match node.origin["lens"].as_str() {
+            Some(lens) => lens.to_string(),
+            None => shorten(if question.is_empty() { &node.title } else { &question }, 72),
+        };
+        Question {
+            root_title: hole.node(&hole.root_id).map_or(&hole.title, |root| &root.title).clone(),
+            parent_id: parent_id.to_string(),
+            parent_title: parent.map_or("Untitled", |parent| &parent.title).to_string(),
+            parent_markdown: parent.map_or("", |parent| &parent.markdown).to_string(),
+            ancestors: lineage.iter().rev().skip(1).rev().map(|node| (node.id.clone(), node.title.clone(), node.markdown.clone())).collect(),
+            notes: notes.into_iter().map(note).collect(),
+            selected_text: if node.parent_id.is_none() { String::new() } else { text("selected_text") },
+            question,
+            lens: node.origin["lens"].as_str().map(str::to_string),
+            instruction: node.origin["instruction"].as_str().map(str::to_string),
+            block: node.origin["anchor"]["block"]["block_id"].as_str().map(str::to_string),
+            images: vec![],
+            fallback_title: if fallback.is_empty() { "Untitled".into() } else { fallback },
+        }
+    }
+
+    pub fn messages(&self) -> Value {
+        let text = self.pack();
+        let content = match self.images.as_slice() {
+            [] => Value::from(text),
+            images => {
+                let introduction = match (images[0].page, images.len()) {
+                    (Some(page), _) => format!("Selection region image: attached (page {page}). Trust the image over extracted text for math, tables, and figures.\n"),
+                    (None, 1) => "Pasted image: attached. Use it as part of the human's question.\n".to_string(),
+                    (None, _) => "Pasted images: attached. Use them as part of the human's question.\n".to_string(),
+                };
+                let mut parts = vec![json!({ "type": "text", "text": introduction + &text })];
+                parts.extend(images.iter().map(|image| json!({ "type": "image_url", "image_url": { "url": image.address } })));
+                parts.into()
+            }
+        };
+        json!([{ "role": "system", "content": ANSWER }, { "role": "user", "content": content }])
+    }
+
+    /// Fits everything into the budget. The parent document is the last thing to be cut.
+    fn pack(&self) -> String {
+        let or = |text: String, other: &str| if text.is_empty() { other.to_string() } else { text };
+        let selected = clean(&self.selected_text);
+        let lens = self.lens.as_deref().map(clean).filter(|lens| !lens.is_empty()).map(|lens| format!("{lens} ({})", label(&lens)));
+        let place = match self.block.as_deref().map(clean).filter(|block| !block.is_empty()) {
+            Some(block) => format!("Rendered visual block {block}; its fenced source is in the parent markdown."),
+            None => "(document prose)".to_string(),
+        };
+        let nothing_asked = if selected.is_empty() { "(the parent document as a whole)" } else { "(the selected content)" };
+        let header = [
+            format!("Root title: {}", or(clean(&self.root_title), "Untitled")),
+            format!("Parent title: {}", or(clean(&self.parent_title), "Untitled")),
+            format!("Lens: {}", lens.unwrap_or("none".into())),
+            "Preset instruction:".into(),
+            or(clean(self.instruction.as_deref().unwrap_or_default()), "(none)"),
+            String::new(),
+            "Human selection:".into(),
+            or(selected, "(none; this is a follow-up about the parent document as a whole)"),
+            "Selection location:".into(),
+            place,
+            String::new(),
+            "Human question:".into(),
+            or(clean(&self.question), nothing_asked),
+            String::new(),
+        ]
+        .join("\n");
+        const PARENT: &str = "Parent document markdown:\n";
+        const ANCESTORS: &str = "\n\nAncestor chain (root to parent, title + excerpt):\n";
+        const INSTRUCTION: &str = "\nAnswer the human's question. Start with TITLE: on the first line, then markdown.";
+        let notes = self.note_lines();
+        let ancestors = self.ancestor_lines();
+        let section = |lines: &str| if lines.is_empty() { String::new() } else { format!("\nNotes:\n{lines}\n\n") };
+        let fixed = units(&header) + units(PARENT) + units(ANCESTORS) + units(INSTRUCTION);
+
+        let parent = cut(&clean(&self.parent_markdown), BUDGET.saturating_sub(fixed + units(&ancestors) + 200).max(1000));
+        let whole = |notes: &str, parent: &str, ancestors: &str| [&header, notes, PARENT, parent, ANCESTORS, ancestors, INSTRUCTION].concat();
+        let mut note_section = section(&notes);
+        let mut packed = whole(&note_section, &parent, &ancestors);
+        if units(&packed) > BUDGET {
+            let left = BUDGET.saturating_sub(fixed + units(&parent) + units(&ancestors));
+            let around = units("\nNotes:\n") + units("\n\n");
+            // Without any room the heading goes too.
+            note_section = if left > around { format!("\nNotes:\n{}\n\n", cut(&notes, left - around)) } else { String::new() };
+            packed = whole(&note_section, &parent, &ancestors);
+        }
+        if units(&packed) > BUDGET {
+            let left = BUDGET.saturating_sub(fixed + units(&note_section) + units(&parent));
+            packed = whole(&note_section, &parent, &cut(&ancestors, left));
+        }
+        if units(&packed) > BUDGET {
+            let left = BUDGET.saturating_sub(fixed + units(&note_section)).max(800);
+            packed = whole(&note_section, &cut(&parent, left), "");
+        }
+        packed
+    }
+
+    fn note_lines(&self) -> String {
+        let line = |note: &Note| {
+            let on_text = shorten(&one_line(note.on_text.as_deref().unwrap_or_default()), 200);
+            let on_title = note.on_node.as_ref().map(|id| {
+                let ancestor = self.ancestors.iter().find(|(ancestor, ..)| ancestor == id);
+                clean(if *id == self.parent_id { &self.parent_title } else { ancestor.map_or("", |(_, title, _)| title) })
+            });
+            let prefix = match on_title.filter(|title| !title.is_empty()) {
+                _ if !on_text.is_empty() => format!("Anchored to \"{on_text}\": "),
+                Some(title) => format!("On \"{title}\": "),
+                None => String::new(),
+            };
+            format!("- {}: {prefix}{}", if note.is_by_agent { "Agent" } else { "Human" }, shorten(&one_line(&note.text), 200))
+        };
+        self.notes.iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+
+    fn ancestor_lines(&self) -> String {
+        if self.ancestors.is_empty() {
+            return "(none)".into();
+        }
+        let line = |(at, (_, title, markdown)): (usize, &(String, String, String))| {
+            let title = if title.is_empty() { format!("Ancestor {}", at + 1) } else { clean(title) };
+            let excerpt = shorten(&one_line(markdown), 200);
+            format!("{}. {title}{}", at + 1, if excerpt.is_empty() { String::new() } else { format!(" - {excerpt}") })
+        };
+        self.ancestors.iter().enumerate().map(line).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// Asks for a first document that answers a question.
+pub fn explain(question: &str) -> Value {
+    let question = clean(question);
+    let question = if question.is_empty() { "(empty)" } else { &question };
+    json!([{ "role": "system", "content": EXPLAIN }, { "role": "user", "content": format!("Question:\n{question}\n\nWrite the root Rabbithole document.") }])
+}
+
+/// Asks for a well-formed document made from raw text.
+pub fn author(kind: &str, title: &str, base_url: Option<&str>, text: &str) -> Value {
+    let or = |text: String, other: &str| if text.is_empty() { other.to_string() } else { text };
+    let content = format!(
+        "Source kind: {}\nSuggested title: {}\nBase URL: {}\n\nSource content:\n{}\n\nAuthor this source into a standalone Rabbithole markdown document.",
+        or(clean(kind), "source"),
+        or(clean(title), "(none)"),
+        or(clean(base_url.unwrap_or_default()), "(none)"),
+        or(clean(text), "(empty)")
+    );
+    json!([{ "role": "system", "content": AUTHOR }, { "role": "user", "content": content }])
+}
+
+/// Asks for the text of PDF pages. Each page is its number and its picture. `tail` is the text that is already there.
+pub fn transcribe(pages: &[(u64, String)], tail: &str) -> Value {
+    let start = tail.char_indices().rev().nth(499).map_or(0, |(at, _)| at);
+    let before = match &tail[start..] {
+        "" => "Begin the document.".to_string(),
+        tail => format!("The already committed document ends with:\n<tail>\n{tail}\n</tail>\nContinue without repeating it."),
+    };
+    let mut content = vec![json!({ "type": "text", "text": format!("{TRANSCRIBE}\n\n{before}") })];
+    for (number, picture) in pages {
+        content.push(json!({ "type": "text", "text": format!("Source page {number}") }));
+        content.push(json!({ "type": "image_url", "image_url": { "url": picture } }));
+    }
+    json!([{ "role": "user", "content": content }])
+}
+
+fn label(lens: &str) -> &str {
+    LENSES.iter().find(|(key, ..)| *key == lens).map_or(if lens == "custom" { "Custom question" } else { lens }, |(_, label, _)| label)
+}
+
+fn clean(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n").trim().to_string()
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Lengths count as in JavaScript, so that both apps cut at the same place.
+fn units(text: &str) -> usize {
+    if text.is_ascii() { text.len() } else { text.encode_utf16().count() }
+}
+
+fn cut(text: &str, budget: usize) -> String {
+    if units(text) <= budget {
+        return text.to_string();
+    }
+    if budget <= 1 { String::new() } else { shorten(text, budget - 1) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> Value {
+        serde_json::from_str(&include_str!("../../tests/fixtures/prompts.json").replace("<LONG>", &"word ".repeat(12000))).unwrap()
+    }
+
+    #[test]
+    fn context_is_packed_as_in_the_original() {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        let optional = |value: &Value| value.as_str().map(str::to_string);
+        for (at, case) in fixture()["contexts"].as_array().unwrap().iter().enumerate() {
+            let context = &case["context"];
+            let question = Question {
+                root_title: text(&context["root_title"]),
+                parent_id: text(&context["parent_id"]),
+                parent_title: text(&context["parent_title"]),
+                parent_markdown: text(&context["parent_markdown"]),
+                ancestors: context["ancestors"].as_array().unwrap().iter().map(|a| (text(&a["id"]), text(&a["title"]), text(&a["markdown"]))).collect(),
+                notes: (context["notes"].as_array().unwrap().iter())
+                    .map(|n| Note { on_node: optional(&n["on_node_id"]), on_text: optional(&n["on_selected_text"]), text: text(&n["content"]), is_by_agent: n["author"] == "agent" })
+                    .collect(),
+                selected_text: text(&context["selected_text"]),
+                question: text(&context["question"]),
+                lens: optional(&context["lens"]),
+                instruction: optional(&context["instruction"]),
+                block: optional(&context["anchor"]["block"]["block_id"]),
+                ..Default::default()
+            };
+            let (ours, original) = (question.pack(), text(&case["packed"]));
+            let same = ours.bytes().zip(original.bytes()).take_while(|(a, b)| a == b).count();
+            let near = |text: &str| text.char_indices().filter(|(i, _)| i + 60 > same && *i < same + 60).map(|(_, c)| c).collect::<String>();
+            assert!(ours == original, "context {at} differs at {same} of {} and {}\n  ours     {:?}\n  original {:?}", ours.len(), original.len(), near(&ours), near(&original));
+        }
+    }
+
+    #[test]
+    fn requests_for_whole_documents_are_the_same() {
+        assert_eq!(author("pasted text", "T", Some("https://a.b"), "a\r\nb ")[1]["content"], fixture()["author"]);
+        assert_eq!(explain(" What? ")[1]["content"], fixture()["explain"]);
+    }
+
+    #[test]
+    fn a_question_brings_its_ancestors_and_the_notes_around_them() {
+        use crate::hole::{Ask, New};
+        let mut hole = Hole::new("Root", "root text", None);
+        let root = hole.root_id.clone();
+        let ask = |id: &str, parent: &str| Ask { node_id: id.into(), parent_id: Some(parent.into()), question: id.into(), is_followup: true, ..Default::default() };
+        hole.ask(ask("a", &root), "1").unwrap();
+        hole.answer("a", Some("A"), Some("a text"), None);
+        hole.ask(ask("other", &root), "2").unwrap();
+        hole.ask(ask("b", "a"), "3").unwrap();
+        let note = |id: &str, parent: Option<&str>| New { id: id.into(), parent_id: parent.map(str::to_string), markdown: id.into(), is_note: true, ..Default::default() };
+        for (id, parent) in [("on a", Some("a")), ("on other", Some("other")), ("free", None)] {
+            hole.create(note(id, parent), "4").unwrap();
+        }
+        let question = Question::new(&hole, hole.node("b").unwrap());
+        assert_eq!((question.parent_title.as_str(), question.parent_markdown.as_str(), question.fallback_title.as_str()), ("A", "a text", "b"));
+        assert_eq!(question.ancestors.iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), ["Root"]);
+        assert_eq!(question.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["free", "on a"]);
+    }
+}
