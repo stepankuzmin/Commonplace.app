@@ -196,3 +196,48 @@ fn a_sideways_swipe_over_the_field_moves_the_trail(cx: &mut TestAppContext) {
     }
     canvas.read_with(cx, |canvas, _| assert!(canvas.reader.stage.is_moving()));
 }
+
+#[gpui::test]
+fn the_other_button_folds_the_branch_and_the_search_opens_a_docked_note(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    show_all_cards(&canvas, cx);
+    let button = canvas.read_with(cx, |canvas, _| {
+        let card = canvas.cards.iter().find(|card| card.is_root).unwrap();
+        let (.., from_right) = card.buttons().find(|(part, ..)| *part == Part::Fold).unwrap();
+        canvas.camera.place(card.x + card.w - from_right + 12., card.y + 17.)
+    });
+    let folded = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes.values().filter(|node| node.collapsed).count());
+    cx.simulate_mouse_down(button, gpui::MouseButton::Right, Modifiers::none());
+    assert_eq!(folded(cx), 3, "the first document, its answer and the placed note");
+    cx.simulate_mouse_down(button, gpui::MouseButton::Right, Modifiers::none());
+    assert_eq!(folded(cx), 0);
+
+    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_input("docked");
+    let row = canvas.read_with(cx, |canvas, _| point(canvas.area.center().x, canvas.area.size.height * 0.13 + px(75.)));
+    cx.simulate_mouse_move(row, None, Modifiers::none());
+    cx.simulate_click(row, Modifiers::none());
+    canvas.read_with(cx, |canvas, _| assert!(canvas.palette.is_none() && canvas.note.is_some(), "the note is open on its card"));
+}
+
+#[gpui::test]
+fn the_question_lights_up_and_leads_to_its_source(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let answer = canvas.index_of("answer").unwrap();
+        canvas.ask(answer, Some(asking::Passage::Text(0..5)), "Which words?", None, window, cx);
+        let id = canvas.cards.last().unwrap().id.clone();
+        canvas.stop_all_answers();
+        canvas.open_in_reader(&id, window, cx);
+        canvas.reader.flight = None;
+    });
+    cx.run_until_parked();
+    let (last, strip) = canvas.read_with(cx, |canvas, _| {
+        let last = canvas.reader.panes.len() - 1;
+        (last, reader::strip_place(&canvas.reader.panes[last], &canvas.pane_view(last)).unwrap().0.center())
+    });
+    cx.simulate_mouse_move(strip, None, Modifiers::none());
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.reader.hovered_strip, Some(last)));
+    cx.simulate_click(strip, Modifiers::none());
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.current, "answer"));
+}
