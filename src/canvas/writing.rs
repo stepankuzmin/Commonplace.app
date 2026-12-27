@@ -154,6 +154,10 @@ impl Canvas {
         }
     }
 
+    pub(super) fn is_writing_on(&self, id: &str) -> bool {
+        self.writing.as_ref().is_some_and(|writing| writing.card.as_deref() == Ok(id))
+    }
+
     /// The note that is written, where it stands on the canvas.
     pub(super) fn writing_field(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let writing = self.writing.as_ref().filter(|_| !self.reader.is_shown)?;

@@ -257,3 +257,23 @@ fn the_menu_renames_and_a_reaction_stays_with_its_text(cx: &mut TestAppContext) 
         assert!(!canvas.hole.as_ref().unwrap().can_become_question(&canvas.cards[reaction].id));
     });
 }
+
+#[gpui::test]
+fn a_picture_in_the_text_of_a_note_is_deleted_when_the_change_is_dropped(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let file = std::env::temp_dir().join(format!("{}.png", crate::hole::ids::uuid()));
+    image::RgbaImage::new(3, 2).save(&file).unwrap();
+    cx.write_to_clipboard(ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(ExternalPaths(vec![file.clone()].into()))] });
+    let saved = |canvas: &Entity<Canvas>, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.store.files(&canvas.hole.as_ref().unwrap().id).unwrap().len());
+    for (end, files) in [("escape", 0), ("enter", 1)] {
+        canvas.update_in(cx, |canvas, window, cx| canvas.write_on_card(canvas.index_of("placed").unwrap(), window, cx));
+        cx.simulate_keystrokes("cmd-v");
+        cx.run_until_parked();
+        assert_eq!(saved(&canvas, cx), 1);
+        cx.simulate_keystrokes(end);
+        assert_eq!(saved(&canvas, cx), files);
+    }
+    let text = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().node("placed").unwrap().markdown.clone());
+    assert!(text.starts_with("Words of placed![Pasted image](asset:paste-"), "{text}");
+    std::fs::remove_file(file).unwrap();
+}

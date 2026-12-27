@@ -127,9 +127,11 @@ fn both_tools_answer() {
 }
 
 #[test]
-fn claude_gets_pictures() {
+fn only_models_that_can_see_get_pictures() {
     let picture = json!([{ "role": "user", "content": [{ "type": "text", "text": "color?" }, { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } }] }]);
-    assert_eq!(collect(agent(Agent::Claude, "m"), picture, None).1, "RED");
+    assert_eq!(collect(agent(Agent::Claude, "m"), picture.clone(), None).1, "RED");
+    // The second model of the stand-in for Codex cannot see.
+    assert_eq!(collect(agent(Agent::Codex, "gpt-second"), picture, None).2.unwrap_err().kind, Kind::NoImages);
 }
 
 #[test]

@@ -128,7 +128,7 @@ impl Canvas {
 
     /// Whether something is written below a card that was not sent.
     pub(super) fn has_draft(&self, id: &str, cx: &Context<Self>) -> bool {
-        self.drawers.get(id).is_some_and(|drawer| !drawer.composer.read(cx).draft(cx).is_empty())
+        self.is_writing_on(id) || self.drawers.get(id).is_some_and(|drawer| !drawer.composer.read(cx).draft(cx).is_empty())
     }
 
     pub(super) fn open_drawer(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -140,9 +140,7 @@ impl Canvas {
             Drawer { composer, is_open: true, _events: events }
         });
         drawer.is_open = true;
-        let field = drawer.composer.clone();
-        self.engage(card, cx);
-        window.focus(&field.focus_handle(cx), cx);
+        window.focus(&drawer.composer.focus_handle(cx), cx);
         cx.notify();
     }
 
