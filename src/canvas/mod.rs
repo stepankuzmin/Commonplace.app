@@ -3,6 +3,7 @@
 mod answers;
 mod library;
 mod asking;
+mod content;
 mod fold;
 pub mod camera;
 pub mod card;
@@ -165,6 +166,7 @@ pub struct Canvas {
     running: HashMap<String, answers::Running>,
     /// Texts that another thread is laying out, by the id of their card.
     layouts: HashMap<String, Task<()>>,
+    content: content::Content,
     popup: Option<asking::Popup>,
     reader: reader::Reader,
     tabs: panes::TabTitles,
@@ -209,6 +211,7 @@ impl Canvas {
             waits_for_letters: false,
             running: HashMap::new(),
             layouts: HashMap::new(),
+            content: Default::default(),
             popup: None,
             reader: reader::Reader::new(),
             tabs: Default::default(),
@@ -226,6 +229,7 @@ impl Canvas {
         self.stop_all_answers();
         self.save();
         self.popup = None;
+        self.content = Default::default();
         self.layouts.clear();
         self.drawers.clear();
         let index: HashMap<&str, usize> = cards.iter().enumerate().map(|(i, card)| (card.id.as_str(), i)).collect();
@@ -815,6 +819,7 @@ impl Render for Canvas {
             .child(keys)
             .when(shows_canvas, |view| view.child(div().absolute().size_full().child(paint::Surface(cx.entity()))))
             .children(reader)
+            .children(self.content(cx))
             .children(fields)
             .child(self.taskbar(cx))
             .map(|view| self.library_events(view, cx))

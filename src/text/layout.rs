@@ -52,7 +52,7 @@ pub struct Wide {
     pub height: f32,
     /// How far the content reaches past the right edge.
     pub overflow: f32,
-    pub is_code: bool,
+    pub code: Option<Range<usize>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -220,7 +220,7 @@ impl Builder<'_> {
         bottom += inset_y;
         self.layout.shapes[box_index].h = bottom - y;
         let width = column.end - column.start;
-        self.layout.wides.push(Wide { x: column.start, y, width, height: bottom - y, overflow: (widest + 2. * inset_x - width).max(0.), is_code: true });
+        self.layout.wides.push(Wide { x: column.start, y, width, height: bottom - y, overflow: (widest + 2. * inset_x - width).max(0.), code: Some(block.range.clone()) });
         bottom
     }
 
@@ -266,7 +266,7 @@ impl Builder<'_> {
             self.layout.shapes.push(Shape { x: left, y: bottom, w: total, h: 1., paint, wide: Some(wide) });
             y = bottom + 1.;
         }
-        self.layout.wides.push(Wide { x: left, y: top, width: available, height: y - top, overflow: (total - available).max(0.), is_code: false });
+        self.layout.wides.push(Wide { x: left, y: top, width: available, height: y - top, overflow: (total - available).max(0.), code: None });
         y
     }
 
