@@ -33,6 +33,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         cx.set_global(Theme::for_appearance(cx.window_appearance()));
         gpui_base::init(cx);
+        rabbithole::motion::follow_system(cx);
         cx.bind_keys(composer::keys());
         cx.bind_keys(canvas::keys());
         cx.bind_keys(controls::keys());

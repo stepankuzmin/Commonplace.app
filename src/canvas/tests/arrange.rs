@@ -8,6 +8,17 @@ fn show_all_cards(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn reduced_motion_opens_the_reader_without_a_flight(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_keystrokes("space");
+    canvas.read_with(cx, |canvas, _| {
+        assert!(canvas.reader.is_shown);
+        assert!(canvas.reader.flight.is_none());
+    });
+}
+
+#[gpui::test]
 fn a_pinned_card_keeps_its_window_and_returns_to_its_place(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     show_all_cards(&canvas, cx);

@@ -2,6 +2,33 @@
 
 use std::time::{Duration, Instant};
 
+/// Keeps the canvas in step with macOS after GPUI reads Reduce Motion at startup.
+pub fn follow_system(cx: &mut gpui::App) {
+    use block2::RcBlock;
+    use futures::{StreamExt, channel::mpsc};
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification};
+
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    let (changed, mut changes) = mpsc::unbounded();
+    let send = RcBlock::new(move |_| {
+        let _ = changed.unbounded_send(());
+    });
+    // SAFETY: The callback only sends to a thread-safe channel. It makes no AppKit or GPUI calls.
+    let observer = unsafe { center.addObserverForName_object_queue_usingBlock(Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification), None, None, &send) };
+    cx.spawn(async move |cx| {
+        while changes.next().await.is_some() {
+            cx.update(gpui_base::apply_system_reduce_motion);
+        }
+    })
+    .detach();
+    cx.on_app_quit(move |_| {
+        // SAFETY: This is the observer returned by this notification center.
+        unsafe { center.removeObserver((*observer).as_ref()) };
+        async {}
+    })
+    .detach();
+}
+
 /// CSS `cubic-bezier(x1, y1, x2, y2)` at `x`.
 fn bezier((x1, y1, x2, y2): (f32, f32, f32, f32), x: f32) -> f32 {
     let at = |t: f32, a: f32, b: f32| 3. * (1. - t) * (1. - t) * t * a + 3. * (1. - t) * t * t * b + t * t * t;
