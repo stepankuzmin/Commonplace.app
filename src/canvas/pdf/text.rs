@@ -1,0 +1,179 @@
+//! "Create text version": a model writes the text of a PDF, and the text takes the place of the pages.
+
+use super::Canvas;
+use crate::{
+    ai::{Failure, Kind, Stop},
+    canvas::card::Tail,
+    pdf::{Source, convert::{self, Step}},
+    settings,
+    settings_sheet::Purpose,
+};
+use futures::StreamExt;
+use gpui::{AppContext, Context, Task};
+use std::{sync::Arc, time::Instant};
+
+pub(super) struct Converting {
+    stop: Stop,
+    /// The last page that is written, and how many there are.
+    page: u64,
+    pages: usize,
+    _steps: Task<()>,
+}
+
+/// Whether a model can read pictures of pages, or why not. None while it is being found out.
+#[derive(Default)]
+pub(super) struct Reader {
+    answer: Option<Result<(), String>>,
+    check: Option<Task<()>>,
+}
+
+impl Canvas {
+    /// Whether the button for a text version belongs on the bar: nothing was asked about the PDF yet.
+    pub(super) fn can_convert(&self, card: usize) -> bool {
+        self.cards[card].is_pdf && self.children[card].iter().all(|child| self.cards[*child].is_note)
+    }
+
+    /// Whether the button can be pressed. Until it is known, it looks as if it cannot.
+    pub(super) fn has_page_reader(&self) -> bool {
+        matches!(self.pdfs.reader.answer, Some(Ok(())))
+    }
+
+    /// Finds out on another thread whether a model can read pages, because it may ask a local server.
+    pub(super) fn check_page_reader(&mut self, cx: &mut Context<Self>) {
+        if self.pdfs.reader.check.is_some() {
+            return;
+        }
+        let store = self.store.clone();
+        let check = cx.background_spawn(async move { convert::can_read(&store) });
+        self.pdfs.reader.check = Some(cx.spawn(async move |canvas, cx| {
+            let answer = check.await;
+            let _ = canvas.update(cx, |canvas, cx| {
+                canvas.pdfs.reader.answer = Some(answer);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The settings may name another model now.
+    pub(in crate::canvas) fn forget_page_reader(&mut self) {
+        self.pdfs.reader = Reader::default();
+    }
+
+    pub(super) fn start_text_version(&mut self, card: usize, cx: &mut Context<Self>) {
+        let id = self.cards[card].id.clone();
+        if !self.can_convert(card) || self.pdfs.converting.contains_key(&id) {
+            return;
+        }
+        match self.pdfs.reader.answer.clone() {
+            Some(Ok(())) => {}
+            reason => {
+                self.forget_page_reader();
+                self.check_page_reader(cx);
+                let reason = reason.and_then(Result::err).unwrap_or_else(|| "Checking the local endpoint for a vision model…".into());
+                return self.show_toast_with(reason, "Settings", |canvas, window, cx| canvas.open_setup(Purpose::Settings, None, window, cx), cx);
+            }
+        }
+        let Some(hole) = &mut self.hole else { return };
+        let Some(source) = convert::begin(hole, &id) else { return };
+        let (pages, hole_id) = (source.pages.len(), hole.id.clone());
+        let (sender, mut steps) = futures::channel::mpsc::unbounded();
+        let store = self.store.clone();
+        let stop = convert::start(self.store.clone(), hole_id, source, move || settings::transcriber(&store), move |step| drop(sender.unbounded_send(step)));
+        let own_id = id.clone();
+        let receiving = cx.spawn(async move |canvas, cx| {
+            while let Some(step) = steps.next().await {
+                if canvas.update(cx, |canvas, cx| canvas.text_arrived(&own_id, step, cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        self.pdfs.converting.insert(id, Converting { stop, page: 0, pages, _steps: receiving });
+        let since = Instant::now();
+        self.cards[card].change(|card| {
+            (card.is_pdf, card.is_converting) = (false, true);
+            card.set_text(Arc::default(), Arc::default());
+            card.tail = Tail::Agent { words: "Creating text version", since, is_away: false };
+        });
+        self.save_soon(false, cx);
+        cx.notify();
+    }
+
+    pub(in crate::canvas) fn text_arrived(&mut self, id: &str, step: Step, cx: &mut Context<Self>) {
+        match step {
+            Step::Text { text, page } => {
+                let (Some(converting), Some(hole)) = (self.pdfs.converting.get_mut(id), &mut self.hole) else { return };
+                converting.page = page;
+                hole.progress(id, &text, None);
+                self.lay_out_soon(id, cx);
+                self.save_soon(false, cx);
+            }
+            Step::End(end) => self.end_text_version(id, end, cx),
+        }
+        cx.notify();
+    }
+
+    /// Shows the finished text, or the pages again.
+    fn end_text_version(&mut self, id: &str, end: Result<(), Failure>, cx: &mut Context<Self>) {
+        let (Some(_), Some(hole)) = (self.pdfs.converting.remove(id), &mut self.hole) else { return };
+        convert::finish(hole, id, end.is_ok());
+        self.show_pages_again(id);
+        self.lay_out_soon(id, cx);
+        self.save_soon(false, cx);
+        if let Err(failure) = end
+            && failure.kind != Kind::Stopped
+        {
+            self.show_toast(format!("PDF conversion failed: {}", failure.message), cx);
+        }
+    }
+
+    /// Makes a card show what its document is now: pages or text.
+    fn show_pages_again(&mut self, id: &str) {
+        let is_pdf = self.hole.as_ref().and_then(|hole| hole.node(id)).and_then(Source::shown).is_some();
+        if let Some(card) = self.index_of(id) {
+            self.cards[card].change(|card| {
+                (card.is_pdf, card.is_converting, card.tail) = (is_pdf, false, Tail::None);
+                if is_pdf {
+                    card.set_text(Arc::default(), Arc::default());
+                }
+            });
+        }
+    }
+
+    pub(super) fn stop_text_version(&mut self, card: usize) {
+        if let Some(converting) = self.pdfs.converting.get(&self.cards[card].id) {
+            converting.stop.stop();
+        }
+    }
+
+    /// Ends every conversion at once, for another document or for the end of the app.
+    pub(in crate::canvas) fn stop_text_versions(&mut self) {
+        for (id, converting) in std::mem::take(&mut self.pdfs.converting) {
+            converting.stop.stop();
+            if let Some(hole) = &mut self.hole {
+                convert::finish(hole, &id, false);
+                self.is_document_changed = true;
+            }
+            self.show_pages_again(&id);
+        }
+    }
+
+    /// Gives PDFs their pages back when the app ended while a model was writing.
+    pub(in crate::canvas) fn undo_unfinished_texts(&mut self, cx: &mut Context<Self>) {
+        let unfinished = self.hole.as_mut().map(convert::undo_unfinished).unwrap_or_default();
+        for id in unfinished {
+            self.show_pages_again(&id);
+            self.save_soon(false, cx);
+        }
+    }
+
+    /// The words on the bar while the text is written.
+    pub(super) fn text_version_words(&self, card: usize) -> Option<String> {
+        let Converting { page, pages, .. } = self.pdfs.converting.get(&self.cards[card].id)?;
+        Some(match *page {
+            0 => format!("Creating text version — {pages} {}", if *pages == 1 { "page" } else { "pages" }),
+            page if page < *pages as u64 => format!("Creating text version — page {page} of {pages}"),
+            _ => "Creating text version".into(),
+        })
+    }
+
+}

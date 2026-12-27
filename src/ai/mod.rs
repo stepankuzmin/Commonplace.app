@@ -29,6 +29,8 @@ pub enum Kind {
     Missing,
     SignedOut,
     Model,
+    /// The question is too long, or its pictures are too large.
+    TooLarge,
     /// The model cannot look at pictures.
     NoImages,
     /// The person stopped it.
@@ -141,4 +143,4 @@ pub fn ask(provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

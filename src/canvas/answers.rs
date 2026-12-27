@@ -84,7 +84,7 @@ impl Canvas {
     }
 
     pub(super) fn ask_with_anchor(&mut self, parent: usize, anchor: Value, selected_text: String, is_followup: bool, question: &str, quick: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cards[parent].is_pending {
+        if self.cards[parent].is_busy() {
             return;
         }
         let ask = Ask {
@@ -244,6 +244,7 @@ impl Canvas {
     }
 
     pub(super) fn stop_all_answers(&mut self) {
+        self.stop_text_versions();
         self.running.drain().for_each(|(_, running)| running.stop.stop());
     }
 
@@ -366,7 +367,7 @@ impl Canvas {
                 let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|node| node.markdown == markdown && node.extension("learn") == &learn);
                 if !is_current {
                     canvas.lay_out_soon(&own_id, cx);
-                } else if !canvas.cards[index].is_pending {
+                } else if !canvas.cards[index].is_busy() {
                     canvas.cards[index].change(|card| card.tail = Tail::None);
                 } else {
                     canvas.show_agent_work(cx);

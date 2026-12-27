@@ -293,8 +293,11 @@ impl Canvas {
         if card.is_collapsed {
             return;
         }
+        if card.bar() > 0. {
+            self.paint_pdf_card(look, window, cx);
+        }
         if card.is_pdf {
-            return self.paint_pdf_card(look, window, cx);
+            return;
         }
         let body = camera.place_rect(card.body());
         let origin = card.text_origin();

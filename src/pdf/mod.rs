@@ -1,5 +1,6 @@
 //! PDFs: the text and the source that a document keeps, the places on its pages, and pictures of them.
 
+pub mod convert;
 pub mod draw;
 pub mod page;
 pub mod script;

@@ -115,6 +115,8 @@ pub struct Card {
     pub marks: Option<Marks>,
     /// Whether the card shows the pages of a PDF and not its text.
     pub is_pdf: bool,
+    /// Whether a model writes the text of the PDF now.
+    pub is_converting: bool,
     /// How far the text is scrolled down.
     pub scroll: f32,
     /// How far each code block or table is scrolled sideways.
@@ -209,6 +211,7 @@ impl Card {
             anchor: None,
             marks: Marks::read(&node.origin["anchor"]["pdf"]),
             is_pdf: false,
+            is_converting: false,
             scroll: 0.,
             ready: Default::default(),
             has_letters: false,
@@ -336,7 +339,7 @@ impl Card {
         if self.is_root || self.is_window || self.is_pdf || (self.is_note && self.parent.is_none()) {
             return self.max_h;
         }
-        (HEAD + 1. + self.content_height() + 2. * INSET.2).min(self.max_h)
+        (HEAD + self.bar() + 1. + self.content_height() + 2. * INSET.2).min(self.max_h)
     }
 
     /// The height of the question above the text.
@@ -360,10 +363,21 @@ impl Card {
     }
 
 
+    /// The height of the bar above the pages of a PDF.
+    pub fn bar(&self) -> f32 {
+        if self.is_pdf || self.is_converting { 35. } else { 0. }
+    }
+
+    /// Whether nothing can be asked about it yet.
+    pub fn is_busy(&self) -> bool {
+        self.is_pending || self.is_converting
+    }
+
     /// The part of the card that shows its text, on the canvas.
     pub fn body(&self) -> Rect {
         let frame = self.frame();
-        Rect { x: frame.x + 1., y: frame.y + HEAD, w: frame.w - 2., h: (frame.h - HEAD - 1.).max(0.) }
+        let top = HEAD + self.bar();
+        Rect { x: frame.x + 1., y: frame.y + top, w: frame.w - 2., h: (frame.h - top - 1.).max(0.) }
     }
 
     /// The most the text can scroll down.
@@ -385,7 +399,7 @@ impl Card {
 
     /// Where the text starts on the canvas.
     pub fn text_origin(&self) -> (f32, f32) {
-        (self.x + INSET.0, self.y + HEAD + INSET.2 - self.scroll + self.above())
+        (self.x + INSET.0, self.y + HEAD + self.bar() + INSET.2 - self.scroll + self.above())
     }
 
     /// The middle of a stretch of text on the canvas, kept inside the visible part of the card.

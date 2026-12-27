@@ -150,6 +150,7 @@ impl Canvas {
         self.setup.after.clear();
         window.focus(&self.focus, cx);
         self.look_if_ready(cx);
+        self.forget_page_reader();
         cx.notify();
     }
 

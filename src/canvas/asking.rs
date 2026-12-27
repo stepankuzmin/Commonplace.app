@@ -193,7 +193,7 @@ impl Canvas {
             let (card, camera) = (self.cards[index].live(), self.camera_of(index));
             let scale = camera.scale;
             let open = self.drawers.get(&card.id).filter(|drawer| drawer.is_open).map(|drawer| drawer.composer.clone());
-            if (!is_hovered && open.is_none()) || card.is_docked || card.is_collapsed || card.is_pending || (!card.is_window && !card.frame().grown(200.).intersects(&visible)) {
+            if (!is_hovered && open.is_none()) || card.is_docked || card.is_collapsed || card.is_busy() || (!card.is_window && !card.frame().grown(200.).intersects(&visible)) {
                 continue;
             }
             let frame = card.frame();
@@ -264,7 +264,7 @@ impl Canvas {
             Passage::Page(passage) => self.page_passage_place(index, passage)?,
         };
         let is_shown = place.intersects(&clip.intersect(&self.area)) && (self.reader.is_shown || !card.is_collapsed);
-        let can_ask = !card.is_pending;
+        let can_ask = !card.is_busy();
         popup.composer.update(cx, |composer, cx| composer.set_can_ask(can_ask, window, cx));
         let height = popup.composer.read(cx).height.max(px(80.));
         let below = place.bottom() + px(GAP);

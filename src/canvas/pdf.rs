@@ -1,5 +1,7 @@
 //! Shows PDFs on their cards, in pinned windows and in the reader: the pages, the text and areas a person selects, and the marks of branches.
 
+mod text;
+
 use super::{
     Canvas, Drag, ZOOM_REST,
     asking::Passage,
@@ -30,8 +32,6 @@ use std::{collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 
 /// The side of the pictures that a page is drawn in, in pixels of the screen.
 const TILE: f64 = 1024.;
-/// The bar above the pages on a card.
-const BAR: f32 = 35.;
 /// The pointer selects nothing until it has moved this far.
 const STILL: f32 = 3.;
 /// An area that is smaller than this was a slip of the hand.
@@ -101,6 +101,8 @@ pub(super) struct Pdfs {
     places: HashMap<String, Place>,
     /// The widths of the words on the bar, long and short.
     widths: Option<[[f32; 2]; 2]>,
+    converting: HashMap<String, text::Converting>,
+    reader: text::Reader,
     /// The space between the other bars at the top of the window.
     room: Bounds<Pixels>,
 }
@@ -152,6 +154,8 @@ enum Press {
     Whole,
     Larger,
     Text,
+    /// Ends the writing of the text.
+    Cancel,
 }
 
 impl Press {
@@ -161,7 +165,7 @@ impl Press {
             Press::Smaller => "zoom-out",
             Press::Larger => "zoom-in",
             Press::Text => "file-text",
-            Press::Whole => "",
+            Press::Whole | Press::Cancel => "",
         }
     }
 }
@@ -242,8 +246,7 @@ impl Canvas {
             return None;
         }
         let (shown, camera) = (self.cards[card].live(), self.camera_of(card));
-        let mut body = shown.body();
-        (body.y, body.h) = (body.y + BAR, body.h - BAR);
+        let body = shown.body();
         (!shown.is_collapsed && body.h > 0.).then(|| Ground { area: camera.place_rect(body), scale: camera.scale })
     }
 
@@ -252,7 +255,7 @@ impl Canvas {
         let surface = self.pdf_surface(card);
         let Ground { mut area, scale } = self.pdf_ground(card, surface)?;
         if surface != Surface::Reader {
-            area = Bounds::from_corners(area.origin - point(px(0.), px(BAR * scale)), area.bottom_right());
+            area = Bounds::from_corners(area.origin - point(px(0.), px(self.cards[card].bar() * scale)), area.bottom_right());
         }
         Some((area, scale))
     }
@@ -266,6 +269,9 @@ impl Canvas {
         let cards: Vec<usize> = (0..self.cards.len()).filter(|card| self.cards[*card].is_pdf).collect();
         self.pdfs.open.retain(|id, _| cards.iter().any(|card| self.cards[*card].id == *id));
         self.measure_words(window);
+        if cards.iter().any(|card| self.can_convert(*card)) {
+            self.check_page_reader(cx);
+        }
         for card in cards {
             let id = self.cards[card].id.clone();
             if !self.pdfs.open.contains_key(&id) {
@@ -555,7 +561,7 @@ impl Canvas {
     /// Forgets the PDFs of the last document and takes the places of the next one.
     pub(super) fn restore_pdfs(&mut self, places: &Value) {
         let places = places.as_object().into_iter().flatten().filter_map(|(key, place)| Some((key.clone(), Place::read(place)?)));
-        self.pdfs = Pdfs { places: places.collect(), widths: self.pdfs.widths, ..Default::default() };
+        self.pdfs = Pdfs { places: places.collect(), widths: self.pdfs.widths, room: self.pdfs.room, ..Default::default() };
     }
 
     // ---- Marks and links ----
@@ -652,20 +658,18 @@ impl Canvas {
 
     // ---- The bar above the pages ----
 
-    fn can_convert(&self, _: usize) -> bool {
-        false
-    }
-
     fn measure_words(&mut self, window: &Window) {
         self.pdfs.widths.get_or_insert_with(|| WORDS.map(|words| words.map(|words| text_width(words, window))));
     }
 
     /// The buttons on the bar of a card and where they are, in unscaled units from the top left of the card's body.
-    fn pdf_buttons(&self, card: usize, surface: Surface) -> Vec<(Press, crate::canvas::camera::Rect, bool)> {
+    fn pdf_buttons(&self, card: usize) -> Vec<(Press, crate::canvas::camera::Rect, bool)> {
         let width = self.cards[card].live().body().w;
         let Some(widths) = self.pdfs.widths else { return vec![] };
         let has_failed = self.pdfs.open.get(&self.cards[card].id).is_some_and(|pdf| pdf.has_failed);
-        let _ = surface;
+        if self.cards[card].is_converting {
+            return vec![(Press::Cancel, crate::canvas::camera::Rect { x: width - 8. - 56., y: 6., w: 56., h: 22. }, true)];
+        }
         let zoom = 26. + 1. + 44. + 1. + 26.;
         let room = (width - 16. - zoom - 12.) / 2.;
         // Without room for its words, a button is only its picture.
@@ -685,11 +689,12 @@ impl Canvas {
     }
 
     fn pdf_button_at(&self, card: usize, surface: Surface, at: Point<Pixels>) -> Option<Press> {
-        if surface == Surface::Reader || !self.cards[card].is_pdf || self.cards[card].live().is_collapsed {
+        if surface == Surface::Reader || self.cards[card].bar() == 0. || self.cards[card].live().is_collapsed {
             return None;
         }
         let (body, (x, y)) = (self.cards[card].live().body(), self.camera_of(card).to_canvas(at.x.into(), at.y.into()));
-        self.pdf_buttons(card, surface).into_iter().find(|(_, rect, _)| rect.contains(x - body.x, y - body.y)).map(|(press, ..)| press)
+        let top = body.y - self.cards[card].bar();
+        self.pdf_buttons(card).into_iter().find(|(_, rect, _)| rect.contains(x - body.x, y - top)).map(|(press, ..)| press)
     }
 
     /// Presses the button on the bar of a card that is under the pointer. Returns whether there is one.
@@ -717,7 +722,8 @@ impl Canvas {
                     pdf.draws_area = if pdf.draws_area == Some(surface) { None } else { Some(surface) };
                 }
             }
-            Press::Text => {}
+            Press::Text => self.start_text_version(card, cx),
+            Press::Cancel => self.stop_text_version(card),
         }
         cx.notify();
     }
@@ -729,8 +735,13 @@ impl Canvas {
         }
         let theme = *cx.global::<Theme>();
         let frames = self.reader.stage.frames();
-        let index = (0..self.reader.panes.len()).find(|index| self.index_of(&self.reader.panes[*index].id).is_some_and(|card| self.cards[card].is_pdf) && frames[*index].fold() < 0.5)?;
+        let index = (0..self.reader.panes.len()).find(|index| self.index_of(&self.reader.panes[*index].id).is_some_and(|card| self.cards[card].bar() > 0.) && frames[*index].fold() < 0.5)?;
         let card = self.index_of(&self.reader.panes[index].id)?;
+        if let Some(words) = self.text_version_words(card) {
+            let cancel = taskbar::button("cancel-text-version", "Cancel", &theme).h(px(22.)).border_1().border_color(theme.border).child("Cancel").on_click(cx.listener(move |canvas, _, _, _| canvas.stop_text_version(card)));
+            let bar = taskbar::pill(&theme).text_size(px(11.)).gap(px(12.)).child(words).child(cancel);
+            return Some(div().absolute().top_0().left_0().right_0().flex().justify_center().child(bar).into_any_element());
+        }
         let pdf = self.pdfs.open.get(&self.cards[card].id)?;
         let widths = self.pdfs.widths?;
         let zoom = self.pdf_view(card, Surface::Reader).map_or(1., |view| view.zoom);
@@ -771,7 +782,7 @@ impl Canvas {
             .child(button(Press::Area, "Ask about an area of the PDF", area_words, if is_drawing { theme.accent } else { theme.dim }).when(is_drawing, |button| button.bg(theme.accent.opacity(0.09))))
             .child(zooms)
             .children(can_convert.then(|| {
-                let color = if pdf.source.is_scan { theme.accent } else { theme.text };
+                let color = if !self.has_page_reader() { theme.faint } else if pdf.source.is_scan { theme.accent } else { theme.text };
                 button(Press::Text, "Turn every page into clean, searchable text while preserving figures", text_words, color).bg(color.opacity(0.06))
             }));
         let middle = self.pdf_pane(index).center().x - self.pdfs.room.left();
@@ -796,11 +807,11 @@ impl Canvas {
         let (card, theme) = (&self.cards[look.index], &look.theme);
         let surface = if card.pin.is_some() { Surface::Window } else { Surface::Card };
         let (body, scale) = (card.live().body(), look.camera.scale);
-        if let Some(ground) = self.pdf_ground(look.index, surface) {
+        if let Some(ground) = self.pdf_ground(look.index, surface).filter(|_| card.is_pdf) {
             self.paint_pages(look.index, surface, ground, theme, window);
         }
-        let bar = look.camera.place_rect(super::camera::Rect { h: BAR.min(body.h), ..body });
-        let Some(pdf) = self.pdfs.open.get(&card.id) else { return };
+        let bar = look.camera.place_rect(super::camera::Rect { y: body.y - card.bar(), h: card.bar(), ..body });
+        let pdf = self.pdfs.open.get(&card.id);
         window.paint_layer(|window| {
             window.paint_quad(fill(bar, theme.card_head));
             window.paint_quad(fill(Bounds { origin: point(bar.left(), bar.bottom() - px(scale.max(0.5))), size: size(bar.size.width, px(scale.max(0.5))) }, theme.border));
@@ -809,12 +820,19 @@ impl Canvas {
             }
             let painter = TailPainter { origin: bar.origin, width: body.w, scale, theme: *theme };
             let under = self.pdf_button_at(look.index, surface, window.mouse_position()).filter(|_| self.hovered == Some(look.index));
-            for (press, rect, has_words) in self.pdf_buttons(look.index, surface) {
+            for (press, rect, has_words) in self.pdf_buttons(look.index) {
                 let place = Bounds { origin: bar.origin + point(px(rect.x * scale), px(rect.y * scale)), size: size(px(rect.w * scale), px(rect.h * scale)) };
-                let is_on = press == Press::Area && pdf.draws_area == Some(surface);
+                if press == Press::Cancel {
+                    window.paint_quad(quad(place, px(6. * scale), theme.text.opacity(if under == Some(press) { 0.04 } else { 0. }), px(scale.max(0.5)), theme.border, BorderStyle::Solid));
+                    painter.words("Cancel", (rect.x + (rect.w - text_width("Cancel", window)) / 2., rect.y), 11., rect.h, theme.dim, window, cx);
+                    painter.words(self.text_version_words(look.index).unwrap_or_default(), (12., 4.), 11., 26., theme.dim, window, cx);
+                    continue;
+                }
+                let is_on = press == Press::Area && pdf.is_some_and(|pdf| pdf.draws_area == Some(surface));
                 let color = match press {
                     _ if is_on => theme.accent,
-                    Press::Text if pdf.source.is_scan => theme.accent,
+                    Press::Text if !self.has_page_reader() => theme.faint,
+                    Press::Text if pdf.is_some_and(|pdf| pdf.source.is_scan) => theme.accent,
                     Press::Text => theme.text,
                     _ if under == Some(press) => theme.text,
                     Press::Smaller | Press::Larger => theme.faint,
@@ -837,7 +855,7 @@ impl Canvas {
                 }
             }
             self.paint_margin(look.index, white(), theme, window, cx);
-            if pdf.has_failed {
+            if pdf.is_some_and(|pdf| pdf.has_failed) {
                 painter.words("PDF unavailable", ((body.w - text_width("PDF unavailable", window)) / 2., 4.), 11., 26., theme.warn, window, cx);
             }
         });

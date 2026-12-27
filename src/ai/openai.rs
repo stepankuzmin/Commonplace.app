@@ -91,6 +91,7 @@ fn refusal(status: u16, body: &str) -> Failure {
     let (kind, reason) = match status {
         401 => (Kind::Key, "Bad or missing API key".to_string()),
         403 => (Kind::Key, format!("Provider returned HTTP {status}")),
+        413 => (Kind::TooLarge, format!("Provider returned HTTP {status}")),
         429 => (Kind::Provider, "Rate limited by the provider".to_string()),
         _ => (Kind::Provider, format!("Provider returned HTTP {status}")),
     };

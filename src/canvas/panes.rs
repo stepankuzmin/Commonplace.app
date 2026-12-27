@@ -157,7 +157,7 @@ impl Canvas {
         let (scale, _) = self.flight();
         let width = px(frame.width.min(self.reader.panes[index].layout_width()) * scale);
         let left = (px(frame.width * scale) - width) / 2.;
-        Some(div().absolute().left(left).top(px(self.foot_top(index) * scale)).w(width).when(self.cards[card].is_pending, |field| field.invisible()).child(composer.clone()).into_any_element())
+        Some(div().absolute().left(left).top(px(self.foot_top(index) * scale)).w(width).when(self.cards[card].is_busy(), |field| field.invisible()).child(composer.clone()).into_any_element())
     }
 
     fn tab(&mut self, index: usize, frame: &Frame, fold: f32, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

@@ -1,8 +1,12 @@
 //! The PDFs in `tests/fixtures/pdfs`. What is expected here comes from the original, see `scripts/check-with-original.sh`.
 
 use super::{draw::Document, page::around, script::Script, *};
-use crate::{hole::ids, ingest};
-use std::path::PathBuf;
+use crate::{
+    ai::tests::{STREAM, event, serve, server},
+    hole::ids,
+    ingest,
+};
+use std::{io::Write, path::PathBuf, sync::mpsc};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdfs").join(name)
@@ -138,4 +142,70 @@ fn a_thread_reads_the_text_and_the_links_of_pages() {
     assert_eq!((page, pieces), (1, 2));
     let web = script::Target::Web("https://example.org/a".into());
     assert_eq!(links, [script::Link { area: [20., 140., 100., 160.], to: web }, script::Link { area: [20., 100., 100., 120.], to: script::Target::Page { number: 2, top: Some(90.) } }]);
+}
+
+/// Writes the text of the first six pages of the long PDF and returns every step, and the page numbers and the end of the text in each request.
+fn write_text(store: &Store, hole: &mut Hole, reply: impl Fn(&[u64]) -> Option<String> + Send + 'static) -> (Vec<convert::Step>, Vec<(Vec<u64>, String)>) {
+    let (sender, requests) = mpsc::channel();
+    let address = serve(move |_, body, stream| {
+        let body: Value = serde_json::from_str(body).unwrap();
+        let texts: Vec<&str> = body["messages"][0]["content"].as_array().unwrap().iter().filter_map(|part| part["text"].as_str()).collect();
+        let pages: Vec<u64> = texts.iter().filter_map(|text| text.strip_prefix("Source page ")?.parse().ok()).collect();
+        let tail = texts[0].split_once("<tail>\n").map_or("", |(_, tail)| tail.split_once("\n</tail>").unwrap().0);
+        match reply(&pages) {
+            Some(text) => write!(stream, "{STREAM}{}data: [DONE]\n\n", event(&text)),
+            None => write!(stream, "HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+        }
+        .unwrap();
+        sender.send((pages, tail.to_string())).unwrap();
+    });
+    let root = hole.root_id.clone();
+    let mut source = convert::begin(hole, &root).unwrap();
+    source.pages.truncate(6);
+    let (sender, steps) = mpsc::channel();
+    convert::start(store.clone(), hole.id.clone(), source, move || Ok(server(&address)), move |step| drop(sender.send(step)));
+    (steps.into_iter().collect(), requests.try_iter().collect())
+}
+
+#[test]
+fn a_model_writes_the_text_of_a_pdf_with_its_figures() {
+    let (store, mut hole) = import("my_long-list.pdf");
+    let root = hole.root_id.clone();
+    let (steps, requests) = write_text(&store, &mut hole, |pages| match pages {
+        [1, 2, 3, 4, 5] => None,
+        [1, 2, 3] => Some("One ![Rows](figure:page-2:0,0,0.5,0.5)".into()),
+        [4, 5] => Some("two ![](figure:page-99:0,0,1,1) ![Bad](figure:page-4:0,0,1)".into()),
+        pages => Some(format!("three {pages:?} ![Last](figure:page-6:0.5,0.5,1,1)")),
+    });
+    let first = "One ![Rows](asset:fig-p002-1.png)\n\ntwo *Figure* *Bad*";
+    let whole = format!("{first}\n\nthree [6] ![Last](asset:fig-p006-21.png)");
+    assert!(matches!(&steps[..], [convert::Step::Text { text: a, page: 5 }, convert::Step::Text { text: b, page: 6 }, convert::Step::End(Ok(()))] if a == first && *b == whole), "{steps:?}");
+    let pages: Vec<&[u64]> = requests.iter().map(|(pages, _)| &pages[..]).collect();
+    assert_eq!(pages, [&[1, 2, 3, 4, 5][..], &[1, 2, 3], &[4, 5], &[6]], "half of the pages after a refusal of all of them");
+    assert_eq!((requests[1].1.as_str(), requests[2].1.as_str()), ("", "One ![Rows](figure:page-2:0,0,0.5,0.5)"));
+    assert!(requests[3].1.ends_with("![Bad](figure:page-4:0,0,1)"));
+    let figure = image::open(store.asset(&hole.id, "fig-p002-1.png").unwrap()).unwrap();
+    assert_eq!((figure.width(), figure.height()), (625, 417));
+
+    let pdf = hole.node(&root).unwrap().extension("pdf").clone();
+    assert!(pdf["converting"] == true && Source::shown(hole.node(&root).unwrap()).is_none());
+    hole.progress(&root, &whole, None);
+    convert::finish(&mut hole, &root, true);
+    let node = hole.node(&root).unwrap();
+    assert_eq!((node.markdown.as_str(), &node.extension("pdf")["converted"], &node.extension("pdf")["converting"]), (whole.as_str(), &json!(true), &json!(false)));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn a_pdf_gets_its_own_text_back_when_the_model_fails() {
+    let (store, mut hole) = import("my_long-list.pdf");
+    let (root, before) = (hole.root_id.clone(), hole.node(&hole.root_id).unwrap().clone());
+    let (steps, _) = write_text(&store, &mut hole, |pages| (pages == [1, 2, 3, 4, 5]).then(|| "Some".into()));
+    assert!(matches!(&steps[..], [convert::Step::Text { .. }, convert::Step::End(Err(failure))] if failure.message == "Provider returned HTTP 413"), "{steps:?}");
+    hole.progress(&root, "Some", None);
+    // The app may also end at this moment.
+    assert_eq!(convert::undo_unfinished(&mut hole), [root.clone()]);
+    let after = hole.node(&root).unwrap();
+    assert_eq!((after.markdown.as_str(), Source::shown(after)), (before.markdown.as_str(), Source::shown(&before)));
+    std::fs::remove_dir_all(store.folder()).unwrap();
 }

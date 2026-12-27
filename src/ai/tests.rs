@@ -10,7 +10,7 @@ use std::{
 };
 
 /// Answers one request after another. `reply` gets the first line and headers, and the body.
-fn serve(reply: impl Fn(&str, &str, &mut TcpStream) + Send + 'static) -> String {
+pub(crate) fn serve(reply: impl Fn(&str, &str, &mut TcpStream) + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -28,13 +28,13 @@ fn serve(reply: impl Fn(&str, &str, &mut TcpStream) + Send + 'static) -> String 
     address
 }
 
-fn event(text: &str) -> String {
+pub(crate) fn event(text: &str) -> String {
     format!("data: {}\n\n", json!({ "choices": [{ "delta": { "content": text } }] }))
 }
 
-const STREAM: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+pub(crate) const STREAM: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
 
-fn server(address: &str) -> Provider {
+pub(crate) fn server(address: &str) -> Provider {
     Provider::Server(openai::Server { address: format!("{address}/v1"), key: Some("test-key".into()), model: "m".into(), reasoning: "low".into() })
 }
 

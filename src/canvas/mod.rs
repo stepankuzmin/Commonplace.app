@@ -367,6 +367,7 @@ impl Canvas {
         let state = hole.view_state.clone();
         self.hole = Some(hole);
         self.show_latest(changed, cx);
+        self.undo_unfinished_texts(cx);
         self.restore_reader(&state, window, cx);
         self.warm(self.current.clone());
         let timer = cx.background_executor().timer(Duration::from_secs(1));
