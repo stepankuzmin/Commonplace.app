@@ -10,7 +10,7 @@ use crate::{
     theme::Theme,
 };
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AnyElement, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use std::ops::Range;
@@ -21,6 +21,8 @@ pub(super) enum Passage {
     Text(Range<usize>),
     /// Something on the pages of a PDF.
     Page(PagePassage),
+    /// Words that were selected in a diagram or a page of HTML: the id of its block, the words and where they were in the window.
+    Block { block: String, text: String, place: Bounds<Pixels> },
 }
 
 /// The field at the selected text.
@@ -40,7 +42,7 @@ impl Popup {
     pub fn page_area(&self, surface: Surface) -> Option<(usize, [f64; 4])> {
         match &self.passage {
             Passage::Page(passage) => passage.area(surface),
-            Passage::Text(_) => None,
+            Passage::Text(_) | Passage::Block { .. } => None,
         }
     }
 }
@@ -73,7 +75,7 @@ impl Canvas {
     pub(super) fn show_popup(&mut self, card: usize, passage: Passage, window: &mut Window, cx: &mut Context<Self>) {
         let card = self.cards[card].id.clone();
         let composer = cx.new(|cx| Composer::new(5, window, cx));
-        composer.update(cx, |composer, _| composer.selection = true);
+        composer.update(cx, |composer, _| (composer.selection, composer.can_note) = (true, !matches!(passage, Passage::Block { .. })));
         window.focus(&composer.focus_handle(cx), cx);
         let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.popup_event(event, window, cx));
         self.popup = Some(Popup { composer, card, passage, _events: events });
@@ -88,10 +90,12 @@ impl Canvas {
         window.focus(&self.focus, cx);
         cx.notify();
         if matches!(event, composer::Event::Close) {
-            return;
+            return self.resume_lightbox(window);
         }
         self.selection = None;
         self.clear_page_selection();
+        self.content.picked = None;
+        self.close_lightbox(window, cx);
         self.commit(&popup.card, Some(popup.passage), event, window, cx);
     }
 
@@ -260,8 +264,11 @@ impl Canvas {
                 (view.passage(range)?, view.clip)
             }
             Passage::Page(passage) => self.page_passage_place(index, passage)?,
+            // The words move with their card. In the lightbox they stay where they are.
+            Passage::Block { place, .. } if self.content.has_lightbox() => (*place, self.area),
+            Passage::Block { .. } => (self.picked_words(cx.global::<Theme>())?.1, self.text_view(index).clip),
         };
-        let is_shown = place.intersects(&clip.intersect(&self.area)) && (self.reader.is_shown || !card.is_collapsed);
+        let is_shown = place.intersects(&clip.intersect(&self.area)) && (self.reader.is_shown || self.content.has_lightbox() || !card.is_collapsed);
         let can_ask = !card.is_busy();
         popup.composer.update(cx, |composer, cx| composer.set_can_ask(can_ask, window, cx));
         let height = popup.composer.read(cx).height.max(px(80.));

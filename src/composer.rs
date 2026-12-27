@@ -70,6 +70,8 @@ pub struct Composer {
     /// What the empty field says.
     hint: &'static str,
     pub selection: bool,
+    /// Words in a diagram or a page can only be asked about.
+    pub can_note: bool,
     /// Whether it holds a note and not a question about something. Then it offers only to keep the note, or to ask it if `has_ask`.
     is_note: bool,
     has_ask: bool,
@@ -110,7 +112,7 @@ impl Composer {
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, scale: 1., can_ask: true, hint: HINT, selection: false, is_note: false, has_ask: true, least: 0., letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, passes_scroll: false, height: px(0.), _events: events }
+        Self { text, scale: 1., can_ask: true, hint: HINT, selection: false, can_note: true, is_note: false, has_ask: true, least: 0., letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, passes_scroll: false, height: px(0.), _events: events }
     }
 
     /// A field that holds the words of a note.
@@ -214,7 +216,7 @@ impl Composer {
 
     fn note(&mut self, is_placed: bool, cx: &mut Context<Self>) {
         let text = self.draft(cx);
-        if self.has_content(cx) && !self.is_busy() && !(self.is_note && is_placed) {
+        if self.can_note && self.has_content(cx) && !self.is_busy() && !(self.is_note && is_placed) {
             cx.emit(Event::Note { text, is_placed });
         }
     }
@@ -234,7 +236,7 @@ impl Composer {
     }
 
     fn react(&mut self, key: &'static str, cx: &mut Context<Self>) {
-        if self.selection && self.text.read(cx).value().is_empty() {
+        if self.selection && self.can_note && self.text.read(cx).value().is_empty() {
             cx.emit(Event::Reaction(key));
         } else {
             cx.propagate();
@@ -328,7 +330,7 @@ impl Render for Composer {
         let buttons = div().flex().gap(px(2. * scale)).p(px(5. * scale)).border_t(px(scale)).border_color(theme.border).bg(theme.text.opacity(0.025));
         let buttons = if has_draft || self.is_note {
             buttons
-                .child(self.button("note", "Note", "↵", has_draft && !self.is_busy(), &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
+                .child(self.button("note", "Note", "↵", has_draft && self.can_note && !self.is_busy(), &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
                 .when(self.has_ask, |buttons| buttons.child(self.button("ask", "Ask", "⌘↵", self.can_ask && has_draft && !self.is_busy(), &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)))))
         } else {
             let presets = cx.global::<Questions>();
@@ -337,7 +339,7 @@ impl Render for Composer {
                 self.button(key, preset.label.clone(), ["1", "2", "3"][index], self.can_ask, &theme)
                     .max_w_full().overflow_hidden().tooltip(crate::controls::tip(preset.instruction.clone())).on_click(cx.listener(move |composer, _, _, cx| composer.quick(index, cx)))
             })).when(self.selection, |buttons| buttons.children(THUMBS.map(|(key,glyph,_)| {
-                self.button(key, glyph, if key=="up" {"↑"} else {"↓"}, true, &theme)
+                self.button(key, glyph, if key=="up" {"↑"} else {"↓"}, self.can_note, &theme)
                     .aria_label(if key=="up" {"Thumbs up"} else {"Thumbs down"})
                     .on_click(cx.listener(move |composer, _, _, cx| composer.react(key, cx)))
             })))

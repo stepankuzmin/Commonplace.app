@@ -2,6 +2,7 @@
 
 use super::{
     attached::ROW,
+    content::pictures::Pictures,
     auto_tidy::SLIDE,
     BUTTONS, Canvas, Drag, IDLE, ZOOM_REST,
     camera::{Camera, Rect},
@@ -13,13 +14,16 @@ use super::{
 };
 use crate::{
     motion::ease_out,
-    text::layout::{Line, MarkKind, Paint, Span, TextLayout},
+    text::{
+        figure,
+        layout::{Inset, Line, MarkKind, Paint, Placed, Span, TextLayout},
+    },
     theme::{Theme, between},
 };
 use gpui::{
     App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Style, TransformationMatrix, Window, bounds, fill, point,
-    px, quad, relative, size,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Style, TransformationMatrix, Window, bounds, fill, linear_color_stop,
+    linear_gradient, point, px, quad, relative, rgb, size,
 };
 use std::{
     ops::Range,
@@ -283,7 +287,7 @@ impl Canvas {
         let corners = if card.is_collapsed { Corners::all(radius) } else { Corners { top_left: radius, top_right: radius, bottom_left: px(0.), bottom_right: px(0.) } };
         window.paint_quad(quad(head_area, corners, head, line, border, BorderStyle::Solid));
 
-        let title = TextPainter { layout: &card.title, origin: camera.place(card.x + card.title_left(), card.y + 9.), scale, letters: levels[0].map(scale_of), shifts: &[], theme };
+        let title = TextPainter { layout: &card.title, origin: camera.place(card.x + card.title_left(), card.y + 9.), scale, letters: levels[0].map(scale_of), shifts: &[], pictures: None, theme };
         title.paint(frame, window);
         self.paint_head(card, look, window, cx);
         let flash = theme.accent.opacity(0.16 * self.flash_of(index));
@@ -308,9 +312,10 @@ impl Canvas {
         let body = camera.place_rect(card.body());
         let origin = card.text_origin();
         let view = TextView { layout: &card.layout, shifts: &card.shifts, origin: camera.place(origin.0, origin.1), scale, clip: body };
-        let text = TextPainter { layout: &card.layout, origin: view.origin, scale, letters: levels[1].map(scale_of), shifts: &card.shifts, theme };
+        let text = TextPainter { layout: &card.layout, origin: view.origin, scale, letters: levels[1].map(scale_of), shifts: &card.shifts, pictures: Some(&self.content.pictures), theme };
         window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
             text.paint_shapes(body, window);
+            self.paint_over_figures(index, &view, theme, window, cx);
             for &child in &self.children[index] {
                 if let Some(anchor) = &self.cards[child].anchor {
                     text.paint_highlight(&anchor.range, body, self.wash_of(child), self.mark_glow(child), window);
@@ -324,7 +329,7 @@ impl Canvas {
                 let (x, y) = card.question_origin();
                 window.paint_quad(fill(camera.place_rect(Rect { x: x - 11., y, w: 2., h: question.height + if card.attached.is_empty() { 0. } else { ROW } }), theme.border_strong));
                 self.paint_attached(&card.attached, camera.place(x, y + question.height + 8.), scale, window);
-                TextPainter { layout: question, origin: camera.place(x, y), scale, letters: levels[2].map(scale_of), shifts: &[], theme }.paint(body, window);
+                TextPainter { layout: question, origin: camera.place(x, y), scale, letters: levels[2].map(scale_of), shifts: &[], pictures: None, theme }.paint(body, window);
             }
             if let Some((since, moves)) = card.tail.caret().filter(|_| !card.is_empty()) {
                 paint_caret(&view, since, em_for(EM, card.text_scale), moves && !cx.reduce_motion(), theme, window);
@@ -483,6 +488,8 @@ pub(super) struct TextPainter<'a> {
     /// The scale the letters are drawn at. Without letters, each line is a bar.
     pub letters: Option<f32>,
     pub shifts: &'a [f32],
+    /// The pictures of figures, for texts that may have some.
+    pub pictures: Option<&'a Pictures>,
     pub theme: &'a Theme,
 }
 
@@ -526,29 +533,80 @@ impl TextPainter<'_> {
             let area = self.area(shape.x - self.shift(shape.wide), shape.y, shape.w, shape.h);
             let hairline = px(self.scale.max(0.5));
             self.within(shape.wide, window, |window| {
-                window.paint_quad(match shape.paint {
+                let shape = match shape.paint {
                     Paint::CodeBox => quad(area, px(8. * self.scale), theme.code, hairline, theme.border, BorderStyle::Solid),
-                    Paint::Image(index) => {
-                        if let crate::text::markdown::Kind::Image { picture: Some(image), .. } = &self.layout.document.blocks[index].kind {
-                            let _ = window.paint_image(area, area, Corners::all(px(5. * self.scale)), image.clone(), 0, false);
-                        }
-                        return;
+                    Paint::Frame => quad(area, px(8. * self.scale), theme.card, hairline, theme.border, BorderStyle::Solid),
+                    Paint::Pending => {
+                        window.paint_quad(quad(area, px(8. * self.scale), theme.skeleton, hairline, theme.border, BorderStyle::Solid));
+                        return self.paint_shimmer(area, window);
                     }
-                    Paint::Choice(result) => {
-                        let color = match result {
-                            Some(true) => gpui::rgb(0x349e55).into(),
-                            Some(false) => gpui::rgb(0xd34f44).into(),
-                            None => theme.border_strong,
-                        };
-                        quad(area, px(7. * self.scale), color.opacity(0.10), hairline, color, BorderStyle::Solid)
+                    // In the dark theme, images stand on light paper.
+                    Paint::Matte if !theme.is_dark => return,
+                    Paint::Matte => {
+                        let paper = Hsla::from(rgb(0xf4f4f1));
+                        quad(area, px(6. * self.scale), paper, hairline, between(paper, theme.border, 0.6), BorderStyle::Solid)
                     }
+                    Paint::Choice(_, _, result) => {
+                        let color = result.map(|is_right| Hsla::from(rgb(if is_right { 0x2f9e44 } else { 0xe03131 })));
+                        let paper = color.map_or(theme.card, |color| between(theme.card, color, if result == Some(true) { 0.13 } else { 0.12 }));
+                        quad(area, px(7. * self.scale), paper, hairline, color.map_or(theme.border, |color| between(theme.border, color, 0.7)), BorderStyle::Solid)
+                    }
+                    Paint::Again(_) => quad(area, px(7. * self.scale), theme.card, hairline, theme.border, BorderStyle::Solid),
+                    Paint::Explanation => {
+                        window.paint_quad(fill(area, theme.accent.opacity(0.07)));
+                        fill(Bounds { size: size(px(3. * self.scale), area.size.height), ..area }, theme.accent)
+                    }
+                    Paint::Wash(light, dark) => fill(area, rgb(if theme.is_dark { dark } else { light })),
                     Paint::InlineCode => quad(area, px(4. * self.scale), theme.code, px(0.), theme.code, BorderStyle::Solid),
                     Paint::QuoteBar => fill(area, theme.border_strong),
                     Paint::Rule => fill(Bounds { size: size(area.size.width, hairline), ..area }, theme.border),
                     Paint::HeadRule => fill(Bounds { size: size(area.size.width, hairline), ..area }, theme.border_strong),
-                });
+                };
+                window.paint_quad(shape);
             });
         }
+        for placed in self.layout.figures.iter().filter(|placed| self.is_shown(placed.y - 40., placed.h + 80., clip)) {
+            self.within(placed.wide, window, |window| self.paint_figure(placed, window));
+        }
+        for inset in self.layout.insets.iter().filter(|inset| self.is_shown(inset.y, inset.layout.height, clip)) {
+            self.inset(inset).paint_shapes(clip, window);
+        }
+    }
+
+    fn paint_figure(&self, placed: &Placed, window: &mut Window) {
+        let figure = &self.layout.document.figures[placed.figure];
+        let mut area = self.area(placed.x - self.shift(placed.wide), placed.y, placed.w, placed.h);
+        if self.theme.is_dark && matches!(figure.kind, figure::Kind::Image { is_pasted: false, .. }) {
+            // The paper around the image.
+            let edge = px(9. * self.scale).min(area.size.width / 4.);
+            area = Bounds { origin: area.origin + point(edge, edge), size: size(area.size.width - edge * 2., area.size.height - edge * 2.) };
+        }
+        if let Some(pictures) = self.pictures {
+            pictures.paint(placed, figure, area, self.scale, self.theme, window);
+        }
+    }
+
+    /// Words that are not part of the text, such as those of a quiz.
+    fn inset<'a>(&'a self, inset: &'a Inset) -> TextPainter<'a> {
+        let origin = self.origin + point(px(inset.x * self.scale), px(inset.y * self.scale));
+        TextPainter { layout: &inset.layout, origin, shifts: self.shifts.get(inset.wide..).unwrap_or_default(), ..*self }
+    }
+
+    /// The light that moves over a block that is still arriving.
+    fn paint_shimmer(&self, area: Bounds<Pixels>, window: &mut Window) {
+        const PERIOD: u128 = 1350;
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() % PERIOD);
+        let share = crate::motion::ease_in_out(since as f32 / PERIOD as f32);
+        let light = self.theme.text.opacity(0.09);
+        let clear = light.opacity(0.);
+        let half = area.size.width / 2.;
+        let left = area.left() + area.size.width * (share * 2. - 1.);
+        window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+            for (x, from, to) in [(left, clear, light), (left + half, light, clear)] {
+                let background = linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.));
+                window.paint_quad(fill(bounds(point(x, area.top()), size(half, area.size.height)), background));
+            }
+        });
     }
 
     fn parts(&self, range: &Range<usize>, clip: Bounds<Pixels>, mut paint: impl FnMut(&Line, f32, f32)) {
@@ -601,6 +659,9 @@ impl TextPainter<'_> {
     pub fn paint(&self, clip: Bounds<Pixels>, window: &mut Window) {
         for line in self.lines(clip).iter().filter(|line| self.is_shown(line.y, line.height, clip)) {
             self.within(line.wide, window, |window| self.paint_line(line, window));
+        }
+        for inset in self.layout.insets.iter().filter(|inset| self.is_shown(inset.y, inset.layout.height, clip)) {
+            self.inset(inset).paint(clip, window);
         }
         for mark in self.layout.marks.iter().filter(|mark| self.is_shown(mark.y, 30., clip)) {
             match &mark.kind {

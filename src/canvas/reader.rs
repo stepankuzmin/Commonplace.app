@@ -14,7 +14,7 @@ use crate::{
     settings::questions,
     motion::Fade,
     text::{
-        layout::{TextLayout, lay_out},
+        layout::{Room, TextLayout, lay_out},
         markdown::{BODY, Document, Face, Ink, Style, Weight},
     },
     trail::{Frame, Stage},
@@ -52,7 +52,7 @@ const BAR_FADE: Duration = Duration::from_millis(120);
 pub(super) struct Pane {
     pub id: String,
     pub layout: Arc<TextLayout>,
-    width: f32,
+    pub width: f32,
     pub em: f32,
     /// Where the document came from: the passage and the question.
     pub strip: Option<Arc<TextLayout>>,
@@ -61,6 +61,8 @@ pub(super) struct Pane {
     pub is_strip_open: bool,
     pub scroll: f32,
     pub shifts: Vec<f32>,
+    /// The widths that the person gave to images.
+    pub resized: HashMap<usize, f32>,
     pub ready: [ReadyLevels; 2],
     pub opened_at: Instant,
     /// The ground of the bar, which hides the text that passes below it.
@@ -395,10 +397,11 @@ impl Canvas {
     fn make_pane(&self, id: &str, system: &WindowTextSystem, cx: &App) -> Option<Pane> {
         let node = self.hole.as_ref()?.node(id)?;
         let (width, em) = (self.reader.column(), em_for(EM, node.font_scale));
-        let layout = Arc::new(lay_out(self.cards[self.index_of(id)?].document.clone(), width, em, system));
+        let layout = Arc::new(lay_out(self.cards[self.index_of(id)?].document.clone(), Room { width, em, sizes: Some(&self.content.pictures.sizes), resized: None }, system));
         Some(Pane {
             id: id.to_string(),
             shifts: vec![0.; layout.wides.len()],
+            resized: HashMap::new(),
             layout,
             width,
             em,
@@ -438,18 +441,13 @@ impl Canvas {
             if pane.width == column && pane.em == em && Arc::ptr_eq(&pane.layout.document, document) {
                 continue;
             }
-            let layout = Arc::new(lay_out(document.clone(), column, em, &system));
+            let layout = Arc::new(lay_out(document.clone(), Room { width: column, em, sizes: Some(&self.content.pictures.sizes), resized: Some(&pane.resized) }, &system));
             let node = self.hole.as_ref().and_then(|hole| hole.node(&pane.id));
             if pane.width != column {
                 pane.strip = node.and_then(|node| strip(&node.origin, asked(node).as_deref(), column, &system));
             }
             pane.set_layout(layout, column, em);
         }
-    }
-
-    /// What a pane would have to be laid out for, so that it can be done on another thread.
-    pub(super) fn pane_measure(&self, id: &str) -> Option<(f32, f32)> {
-        self.reader.index_of(id).map(|pane| (self.reader.panes[pane].width, self.reader.panes[pane].em))
     }
 
     pub(super) fn set_current(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -646,7 +644,7 @@ impl Canvas {
                 return self.jump_to_source(&id, false, window, cx);
             }
         }
-        if self.press_margin(card, event, window, cx) {
+        if self.press_margin(card, event, window, cx) || self.press_figure(card, event, window, cx) {
             return cx.notify();
         }
         if self.cards[card].is_pdf {

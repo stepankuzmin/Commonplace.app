@@ -3,8 +3,15 @@
 //! `Document::text` holds the same characters as the page of the original Rabbithole,
 //! because saved highlights are positions in that text.
 
+use super::{
+    figure::{self, Figure},
+    math::{self, Formula},
+};
+use crate::hole::{assets, blocks};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use serde_json::Value;
 use std::ops::Range;
+use url::Url;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Face {
@@ -29,6 +36,8 @@ pub enum Ink {
     Dim,
     Faint,
     Link,
+    /// Why something cannot be shown.
+    Warning,
     Syntax(u32, u32),
 }
 
@@ -49,6 +58,8 @@ pub struct Style {
     pub raise: f32,
     /// An index into `Document::links`.
     pub link: Option<u32>,
+    /// The text stands for a formula, which is drawn in its place.
+    pub is_hidden: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -63,8 +74,14 @@ pub enum Kind {
     Text,
     /// Lines that never wrap, in a box.
     Code { language: String },
-    Image { source: std::sync::Arc<str>, picture: Option<std::sync::Arc<gpui::RenderImage>> },
-    Choice { id: String, option: Option<usize>, answer: usize, enabled: bool, result: Option<bool> },
+    /// A formula, a diagram or a page of HTML on lines of its own.
+    Figure,
+    /// A question with one right option.
+    Check { id: Option<String>, check: blocks::Check, state: Value },
+    /// A block that cannot be shown, and why. Its source is shown instead.
+    Broken { source: String, reason: &'static str },
+    /// The end of the block has not arrived yet.
+    Pending,
     /// A line across the page.
     Rule,
     Cell { table: u32, row: u32, column: u32, columns: u32, is_head: bool },
@@ -73,6 +90,8 @@ pub enum Kind {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Block {
     pub range: Range<usize>,
+    /// The figures in the text, as indexes into `Document::figures`.
+    pub figures: Range<usize>,
     pub kind: Kind,
     /// Empty space above, relative to the size of the document's text.
     pub above: f32,
@@ -99,8 +118,35 @@ pub struct Document {
     pub blocks: Vec<Block>,
     pub quotes: Vec<Quote>,
     pub links: Vec<String>,
-    /// Places in the text where a line ends without a character.
-    pub breaks: Vec<usize>,
+    pub figures: Vec<Figure>,
+    /// Places in the text where a line ends without a character, and how many figures come before each.
+    pub breaks: Vec<(usize, usize)>,
+    /// Code has no colors and formulas have no text of their own, because the text was read on the main thread.
+    pub is_rough: bool,
+}
+
+impl Document {
+    /// A part of the text as a person would write it: formulas in TeX, and not the letters they are made of.
+    pub fn words(&self, range: &Range<usize>) -> String {
+        let (mut words, mut at) = (String::new(), range.start);
+        for figure in self.figures.iter().filter(|figure| !figure.range.is_empty() && figure.range.start < range.end && figure.range.end > range.start) {
+            words += &self.text[at..figure.range.start.max(at)];
+            let mark = if figure.kind == (figure::Kind::Math { is_display: true }) { "$$" } else { "$" };
+            words += &format!("{mark}{}{mark}", figure.source);
+            at = figure.range.end;
+        }
+        words += &self.text[at.min(range.end)..range.end];
+        words
+    }
+}
+
+/// Stretches a passage over the formulas it starts or ends in.
+pub fn whole(document: &Document, range: Range<usize>) -> Range<usize> {
+    let around = |at: usize| document.figures.iter().map(|figure| &figure.range).find(|figure| figure.start < at && at < figure.end);
+    if range.is_empty() {
+        return range;
+    }
+    around(range.start).map_or(range.start, |figure| figure.start)..around(range.end).map_or(range.end, |figure| figure.end)
 }
 
 pub const BODY: Style = Style {
@@ -114,6 +160,7 @@ pub const BODY: Style = Style {
     tracking: 0.,
     raise: 0.,
     link: None,
+    is_hidden: false,
 };
 const BODY_LINE: f32 = 1.72;
 const CODE_SIZE: f32 = 0.82;
@@ -137,7 +184,10 @@ struct List {
 
 struct Builder<'a> {
     source: &'a str,
-    learn: &'a serde_json::Value,
+    context: Context<'a>,
+    formulas: Vec<Formula>,
+    /// Inside an image, whose text is not shown.
+    is_hidden: bool,
     block_id: Option<String>,
     document: Document,
     styles: Vec<Style>,
@@ -149,6 +199,7 @@ struct Builder<'a> {
     padding: f32,
     marker: Option<Marker>,
     is_open: bool,
+    is_in_paragraph: bool,
     quotes: Vec<usize>,
     table: Option<(u32, u32, u32, u32, bool)>,
     tables: u32,
@@ -156,14 +207,34 @@ struct Builder<'a> {
     strikes: Vec<bool>,
 }
 
-pub fn parse(source: &str) -> Document {
-    parse_with_state(source, &serde_json::Value::Null)
+/// What a document says beside its text.
+#[derive(Clone, Copy, Default)]
+pub struct Context<'a> {
+    /// The answers to its quizzes, by the id of the block.
+    pub learn: Option<&'a Value>,
+    /// The address that relative links and images start from.
+    pub base: Option<&'a str>,
 }
 
-pub fn parse_with_state(source: &str, learn: &serde_json::Value) -> Document {
+pub fn parse(source: &str) -> Document {
+    parse_in(source, Context::default())
+}
+
+pub fn parse_node(node: &crate::hole::Node) -> Document {
+    parse_in(&node.markdown, Context { learn: Some(node.extension("learn")), base: node.base_url.as_deref() })
+}
+
+pub fn parse_in(source: &str, context: Context) -> Document {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let lifted = math::lift(source, options);
+    let has_formulas = lifted.is_some();
+    let (source, formulas) = lifted.unwrap_or_else(|| (source.to_string(), vec![]));
     let mut builder = Builder {
-        source, learn, block_id: None,
+        source: &source,
+        context,
+        formulas,
+        is_hidden: false,
+        block_id: None,
         document: Document::default(),
         styles: vec![BODY],
         lists: vec![],
@@ -172,17 +243,20 @@ pub fn parse_with_state(source: &str, learn: &serde_json::Value) -> Document {
         padding: 0.,
         marker: None,
         is_open: false,
+        is_in_paragraph: false,
         quotes: vec![],
         table: None,
         tables: 0,
         strikes: vec![],
     };
-    for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(&source, options).into_offset_iter() {
         builder.event(event, range);
     }
     builder.close();
     let mut document = builder.document;
     add_bare_links(&mut document);
+    let has_code = document.blocks.iter().any(|block| matches!(&block.kind, Kind::Code { language } if !language.is_empty()));
+    document.is_rough = !super::script::is_allowed() && (has_formulas || has_code);
     document
 }
 
@@ -203,7 +277,7 @@ impl Builder<'_> {
         // A heading that starts the document has no space above it, and every other block has nothing to keep away from.
         let above = if self.document.blocks.is_empty() { self.padding } else { self.margin + self.padding };
         let marker = self.marker.take();
-        self.document.blocks.push(Block { range: start..start, kind, above, left: self.left, line, marker, is_upper: false });
+        self.document.blocks.push(Block { range: start..start, figures: self.document.figures.len()..self.document.figures.len(), kind, above, left: self.left, line, marker, is_upper: false });
         (self.margin, self.padding) = (0., 0.);
         self.is_open = true;
     }
@@ -211,7 +285,8 @@ impl Builder<'_> {
     fn close(&mut self) {
         if std::mem::take(&mut self.is_open) {
             let end = self.document.text.len();
-            self.document.blocks.last_mut().expect("a block is open").range.end = end;
+            let block = self.document.blocks.last_mut().expect("a block is open");
+            (block.range.end, block.figures.end) = (end, self.document.figures.len());
         }
     }
 
@@ -222,7 +297,103 @@ impl Builder<'_> {
         }
     }
 
+    fn figure(&mut self, kind: figure::Kind, source: &str, id: Option<String>, start: usize) {
+        let style = self.style();
+        let range = start..self.document.text.len();
+        self.document.figures.push(Figure { range, kind, source: source.into(), id, size: style.size, ink: if style.link.is_some() { Ink::Link } else { style.ink } });
+    }
+
+    /// Adds text in which marks stand for formulas.
+    fn write(&mut self, mut text: &str) {
+        while let Some((mark, index)) = math::next_mark(text, self.formulas.len()) {
+            if mark.start > 0 {
+                self.push(&text[..mark.start]);
+            }
+            text = &text[mark.end..];
+            let formula = self.formulas[index].clone();
+            if formula.is_display { self.display(formula) } else { self.formula(&formula) }
+        }
+        // The line break after a formula on its own line ends that line only.
+        if !text.is_empty() {
+            self.push(text);
+        }
+    }
+
+    fn formula(&mut self, formula: &Formula) {
+        self.ensure_open();
+        let Some(text) = math::text(formula) else { return self.code(&formula.tex) };
+        let start = self.document.text.len();
+        self.with(|style| style.is_hidden = true);
+        self.push(&text);
+        self.styles.pop();
+        self.figure(figure::Kind::Math { is_display: formula.is_display }, &formula.tex, None, start);
+    }
+
+    /// Ends the paragraph around a formula of its own.
+    fn display(&mut self, formula: Formula) {
+        let text = &mut self.document.text;
+        if self.is_open {
+            let block = self.document.blocks.last().expect("a block is open");
+            if text.len() > block.range.start && text.ends_with('\n') {
+                text.pop();
+                let end = text.len();
+                let (run, _) = self.document.runs.last_mut().expect("the line break is in a run");
+                run.end = end;
+                if run.start == run.end {
+                    self.document.runs.pop();
+                }
+            }
+            let block = self.document.blocks.last_mut().expect("a block is open");
+            if block.range.start == self.document.text.len() && block.figures.start == self.document.figures.len() {
+                let block = self.document.blocks.pop().expect("a block is open");
+                (self.is_open, self.marker) = (false, block.marker);
+                self.margin(block.above);
+            } else {
+                self.close();
+                self.margin(0.85);
+            }
+        }
+        if formula.is_pending {
+            self.pending("Typesetting math...");
+        } else if math::text(&formula).is_some() {
+            self.margin(0.65);
+            self.open(Kind::Figure, BODY_LINE);
+            self.formula(&formula);
+            self.close();
+            self.margin(1.);
+        } else {
+            self.open(Kind::Text, BODY_LINE);
+            self.code(&formula.tex);
+            self.close();
+            self.margin(0.85);
+        }
+    }
+
+    fn pending(&mut self, text: &str) {
+        self.margin(0.55);
+        self.open(Kind::Pending, BODY_LINE * 0.86);
+        self.styles.push(Style { face: Face::Ui, size: 0.86, ink: Ink::Dim, ..BODY });
+        self.push(text);
+        self.styles.pop();
+        self.close();
+        self.margin(1.);
+    }
+
+    fn code(&mut self, text: &str) {
+        self.with(|style| {
+            style.face = Face::Mono;
+            style.size *= CODE_SIZE;
+            style.code = true;
+            style.tracking = 0.;
+        });
+        self.push(text);
+        self.styles.pop();
+    }
+
     fn push(&mut self, text: &str) {
+        if self.is_hidden {
+            return;
+        }
         self.ensure_open();
         let start = self.document.text.len();
         self.document.text.push_str(text);
@@ -242,17 +413,9 @@ impl Builder<'_> {
         match event {
             Event::Start(tag) => self.start(tag, range),
             Event::End(tag) => self.end(tag, range),
-            Event::Text(text) => self.push(&text),
-            Event::Code(text) => {
-                self.with(|style| {
-                    style.face = Face::Mono;
-                    style.size *= CODE_SIZE;
-                    style.code = true;
-                    style.tracking = 0.;
-                });
-                self.push(&text);
-                self.styles.pop();
-            }
+            Event::Text(text) if self.formulas.is_empty() || self.document.blocks.last().is_some_and(|block| self.is_open && matches!(block.kind, Kind::Code { .. })) => self.push(&text),
+            Event::Text(text) => self.write(&text),
+            Event::Code(text) => self.code(&text),
             Event::InlineHtml(html) => match html.to_ascii_lowercase().as_str() {
                 "<sup>" => self.with(|style| (style.size, style.raise) = (style.size * 0.75, 0.5)),
                 "<sub>" => self.with(|style| (style.size, style.raise) = (style.size * 0.75, -0.25)),
@@ -262,10 +425,12 @@ impl Builder<'_> {
             },
             // Other HTML is shown as it was written.
             Event::Html(html) => self.push(&html),
-            Event::SoftBreak => self.push("\n"),
+            // After a formula on its own line no line is open, and a paragraph starts anew.
+            Event::SoftBreak if self.is_open || !self.is_in_paragraph => self.push("\n"),
+            Event::SoftBreak => {}
             Event::HardBreak => {
                 self.ensure_open();
-                self.document.breaks.push(self.document.text.len());
+                self.document.breaks.push((self.document.text.len(), self.document.figures.len()));
             }
             Event::Rule => {
                 self.margin(1.8);
@@ -288,11 +453,13 @@ impl Builder<'_> {
     fn start(&mut self, tag: Tag, range: Range<usize>) {
         match tag {
             Tag::Paragraph => {
+                self.is_in_paragraph = true;
                 self.open(Kind::Text, BODY_LINE);
                 // The original keeps the spaces before a paragraph.
                 let line = self.source[..range.start].rfind('\n').map_or(0, |at| at + 1);
                 let before = &self.source[line..range.start];
-                if self.lists.is_empty() && self.quotes.is_empty() && before.bytes().all(|b| b == b' ') {
+                let is_formula = math::next_mark(&self.source[range.start..], self.formulas.len()).is_some_and(|(mark, index)| mark.start == 0 && self.formulas[index].is_display);
+                if self.lists.is_empty() && self.quotes.is_empty() && !is_formula && before.bytes().all(|b| b == b' ') {
                     self.push(before);
                 }
             }
@@ -323,8 +490,13 @@ impl Builder<'_> {
                 self.margin(0.4);
                 let language = match kind {
                     CodeBlockKind::Fenced(info) => {
-                        let (kind, id) = crate::hole::blocks::info(&info);
+                        let (kind, id) = blocks::info(&info);
                         self.block_id = id;
+                        if blocks::KINDS.contains(&kind.as_str()) && !is_closed(&self.source[range]) {
+                            self.pending("Drawing…");
+                            self.is_hidden = true;
+                            return;
+                        }
                         kind
                     },
                     CodeBlockKind::Indented => String::new(),
@@ -372,7 +544,7 @@ impl Builder<'_> {
                 self.with(|style| style.strike |= is_real);
             }
             Tag::Link { dest_url, link_type, .. } => {
-                let address = if link_type == pulldown_cmark::LinkType::Email { format!("mailto:{dest_url}") } else { dest_url.to_string() };
+                let address = if link_type == pulldown_cmark::LinkType::Email { format!("mailto:{dest_url}") } else { resolve(&dest_url, self.context.base) };
                 let link = is_safe_link(&address).then(|| {
                     self.document.links.push(address);
                     self.document.links.len() as u32 - 1
@@ -380,58 +552,53 @@ impl Builder<'_> {
                 self.with(|style| style.link = link.or(style.link));
             }
             Tag::Image { dest_url, .. } => {
-                if self.table.is_none() {
-                    if self.is_open && self.document.blocks.last().is_some_and(|b| b.range.start == self.document.text.len()) {
-                        self.document.blocks.last_mut().unwrap().kind = Kind::Image { source: dest_url.as_ref().into(), picture: None };
-                    } else {
-                        self.open(Kind::Image { source: dest_url.as_ref().into(), picture: None }, BODY_LINE);
+                let alt = label(&self.source[range]);
+                match image_address(&dest_url, self.context.base) {
+                    Some(address) => {
+                        self.ensure_open();
+                        let is_pasted = dest_url.starts_with("asset:paste-");
+                        self.figure(figure::Kind::Image { address, alt, is_pasted }, "", None, self.document.text.len());
                     }
+                    None => self.push(&alt),
                 }
-                self.with(|_| {});
+                self.is_hidden = true;
             }
             _ => {}
         }
     }
 
-    fn quiz(&mut self, id: String, check: crate::hole::blocks::Check) {
-        let block = self.document.blocks.pop().unwrap();
-        self.document.text.truncate(block.range.start);
-        if let Some((run, _)) = self.document.runs.last_mut() {
-            run.end = run.end.min(block.range.start);
-            if run.start >= run.end { self.document.runs.pop(); }
-        }
-        let state = &self.learn[&id];
-        let revealed = state["revealed"] == true;
-        let mut row = |kind, text: &str, bold, space| {
-            self.margin(space);
-            self.open(kind, 1.4);
-            self.with(|style| {
-                style.face = Face::Ui;
-                style.size = 0.9;
-                if bold { style.weight = Weight::Semibold; }
-            });
-            self.push(text);
-            self.styles.pop();
-            self.close();
-        };
-        row(Kind::Text, &check.question, true, block.above);
-        for (i, label) in check.options.iter().enumerate() {
-            let selected = state["last"]["option"].as_u64() == Some(i as u64);
-            let result = (revealed && (i == check.answer || selected)).then_some(i == check.answer);
-            let button = Kind::Choice { id: id.clone(), option: Some(i), answer: check.answer, enabled: !revealed, result };
-            row(button, label, false, 0.4);
-        }
-        if revealed {
-            if let Some(reason) = check.explanation.filter(|text| !text.is_empty()) {
-                row(Kind::Text, &reason, false, 0.7);
+    /// Shows the code block that has just ended as a block of its kind.
+    fn block(&mut self, kind: &str, range: Range<usize>) {
+        let source = self.document.text[range.clone()].to_string();
+        let Block { above, left, marker, .. } = self.document.blocks.pop().expect("the code is a block");
+        self.document.text.truncate(range.start);
+        // Only the code itself is written in the style of code.
+        self.document.runs.retain(|(run, _)| run.start < range.start);
+        (self.marker, self.margin) = (marker, above.max(0.55));
+        let id = self.block_id.take();
+        let kind = match kind {
+            "check" => match blocks::Check::parse(&source) {
+                Ok(check) => {
+                    let state = id.as_ref().zip(self.context.learn).map(|(id, learn)| learn[id].clone()).unwrap_or_default();
+                    Kind::Check { id, check, state }
+                }
+                Err(_) => Kind::Broken { source, reason: "Unable to render visual. Showing source." },
+            },
+            kind => {
+                self.open(Kind::Figure, BODY_LINE);
+                self.document.blocks.last_mut().expect("a block is open").left = left;
+                self.figure(if kind == "show" { figure::Kind::Show } else { figure::Kind::Mermaid }, &source, id, range.start);
+                return self.close();
             }
-            row(Kind::Choice { id, option: None, answer: check.answer, enabled: true, result: None }, "Try again", true, 0.5);
-        }
+        };
+        self.open(kind, BODY_LINE);
+        self.close();
     }
 
     fn end(&mut self, tag: TagEnd, range: Range<usize>) {
         match tag {
             TagEnd::Paragraph => {
+                self.is_in_paragraph = false;
                 // The original keeps the spaces after a paragraph.
                 let last = self.source[range].trim_end_matches('\n');
                 let spaces = last.len() - last.trim_end_matches(' ').len();
@@ -460,6 +627,7 @@ impl Builder<'_> {
                 self.padding = self.margin + 0.05;
                 self.margin = 1.;
             }
+            TagEnd::CodeBlock if self.document.blocks.last().is_some_and(|block| matches!(block.kind, Kind::Pending)) => self.is_hidden = false,
             TagEnd::CodeBlock => {
                 self.styles.pop();
                 if self.document.text.ends_with('\n') && self.document.blocks.last().is_some_and(|b| b.range.start < self.document.text.len()) {
@@ -473,17 +641,12 @@ impl Builder<'_> {
                     }
                 }
                 self.close();
-                let block = self.document.blocks.last().unwrap();
-                if let Kind::Code { language } = &block.kind {
-                    let (language, range) = (language.clone(), block.range.clone());
-                    if language == "check"
-                        && let Some(id) = self.block_id.take()
-                        && let Ok(check) = crate::hole::blocks::Check::parse(&self.document.text[range.clone()])
-                    {
-                        self.quiz(id, check);
-                    } else {
-                        super::highlight::highlight(&mut self.document, &language, range);
-                    }
+                let Some(Block { kind: Kind::Code { language }, range, .. }) = self.document.blocks.last() else { return };
+                let (language, range) = (language.clone(), range.clone());
+                if blocks::KINDS.contains(&language.as_str()) {
+                    self.block(&language, range);
+                } else {
+                    super::highlight::highlight(&mut self.document, &language, range);
                 }
                 self.margin(1.);
             }
@@ -522,13 +685,75 @@ impl Builder<'_> {
                     self.push("~");
                 }
             }
-            TagEnd::Image => {
-                self.styles.pop();
-                if self.table.is_none() { self.close(); }
-            }
+            TagEnd::Image => self.is_hidden = false,
             TagEnd::Emphasis | TagEnd::Strong | TagEnd::Link => drop(self.styles.pop()),
             _ => {}
         }
+    }
+}
+
+/// Whether a fenced block has its closing line. While an answer arrives, the last block may not.
+fn is_closed(block: &str) -> bool {
+    let fence = block.trim_start_matches([' ', '>']);
+    let mark = fence.chars().next().unwrap_or('`');
+    let width = fence.len() - fence.trim_start_matches(mark).len();
+    let last = block.trim_end().lines().skip(1).last().unwrap_or_default().trim_matches([' ', '\t', '>']);
+    // The original waits only for blocks between backticks.
+    mark == '~' || (last.len() >= width && last.bytes().all(|b| b == b'`'))
+}
+
+/// The words of an image as they were written, from `![words](address)`.
+fn label(image: &str) -> String {
+    let (mut depth, mut is_escaped, mut words) = (0, false, String::new());
+    for c in image.chars().skip(2) {
+        match c {
+            _ if std::mem::take(&mut is_escaped) => {
+                if !c.is_ascii_punctuation() {
+                    words.push('\\');
+                }
+            }
+            '\\' => {
+                is_escaped = true;
+                continue;
+            }
+            '[' => depth += 1,
+            ']' if depth == 0 => break,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        words.push(c);
+    }
+    words
+}
+
+/// A relative address, as seen from the page the document came from.
+fn resolve(address: &str, base: Option<&str>) -> String {
+    let Some(base) = base.filter(|_| !address.starts_with('#')).and_then(|base| Url::parse(base).ok()) else { return address.to_string() };
+    match Url::parse(address) {
+        Err(url::ParseError::RelativeUrlWithoutBase) => base.join(address).map_or(address.to_string(), Into::into),
+        _ => address.to_string(),
+    }
+}
+
+/// Where an image comes from: `asset:name.png`, image data or the web. None for anything else.
+fn image_address(address: &str, base: Option<&str>) -> Option<String> {
+    if let Some(name) = address.get(..6).filter(|start| start.eq_ignore_ascii_case("asset:")).map(|_| &address[6..]) {
+        return assets::is_image(name).then(|| format!("asset:{name}"));
+    }
+    let address = resolve(address, base);
+    let probe = address.chars().filter(|c| *c > ' ').take(40).collect::<String>().to_lowercase();
+    let is_data = || ["png", "jpg", "jpeg", "gif", "webp", "svg", "svg+xml"].iter().any(|kind| probe.starts_with(&format!("data:image/{kind};base64,")));
+    let is_image = ["https://", "http://", "/", "./", "../"].iter().any(|start| probe.starts_with(start)) || is_data();
+    is_image.then(|| raw_address(&address).unwrap_or(address))
+}
+
+/// GitHub shows a page for the address of a file. The file itself is somewhere else.
+fn raw_address(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok().filter(|url| url.scheme() == "https" && url.host_str() == Some("github.com"))?;
+    let parts: Vec<&str> = url.path_segments()?.filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        [owner, repo, "blob" | "raw", reference, path @ ..] if !path.is_empty() => Some(format!("https://raw.githubusercontent.com/{owner}/{repo}/{reference}/{}", path.join("/"))),
+        _ => None,
     }
 }
 
@@ -543,7 +768,7 @@ pub fn is_safe_link(address: &str) -> bool {
 fn add_bare_links(document: &mut Document) {
     let mut runs = Vec::with_capacity(document.runs.len());
     for (run, style) in std::mem::take(&mut document.runs) {
-        let is_plain = style.link.is_none() && !style.code && style.face != Face::Mono;
+        let is_plain = style.link.is_none() && !style.code && !style.is_hidden && style.face != Face::Mono;
         let mut start = run.start;
         while is_plain && let Some((found, address)) = next_bare_link(&document.text[..run.end], start) {
             if found.start > start {
@@ -599,7 +824,7 @@ mod tests {
         let mut wrong = vec![];
         for sample in &samples {
             let (markdown, expected) = (sample["markdown"].as_str().unwrap(), sample["text"].as_str().unwrap());
-            let text = parse(markdown).text;
+            let text = parse_in(markdown, Context { learn: None, base: sample["base"].as_str() }).text;
             if text.trim_end_matches('\n') != expected.trim_end_matches('\n') {
                 let at = text.bytes().zip(expected.bytes()).take_while(|(a, b)| a == b).count();
                 let near = |s: &str| s.char_indices().filter(|(i, _)| *i + 30 > at && *i < at + 40).map(|(_, c)| c).collect::<String>();
@@ -617,6 +842,13 @@ mod tests {
         assert_ne!(run("const"), run("'🎵'"));
         assert_ne!(run("// é"), Ink::Text);
         assert_eq!(run("abc"), Ink::Text);
+    }
+
+    #[test]
+    fn copied_formulas_are_written_in_tex() {
+        let document = parse("so $x^2$ is\n\n$$y$$");
+        let from = document.text.find("is").unwrap();
+        assert_eq!((document.words(&(0..from)), document.words(&(4..5)), document.words(&(from + 1..document.text.len()))), ("so $x^2$ ".into(), "$x^2$".into(), "s$$y$$".into()));
     }
 
     #[test]

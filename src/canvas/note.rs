@@ -6,7 +6,7 @@ use crate::{
     controls::{self, popover, press},
     hole::Update,
     text::{
-        layout::{TextLayout, lay_out},
+        layout::{Room, TextLayout, lay_out},
         markdown,
     },
     theme::Theme,
@@ -60,7 +60,7 @@ impl Canvas {
         self.note = Some(NotePanel {
             note: self.cards[note].id.clone(),
             is_at_dot,
-            layout: Arc::new(lay_out(self.cards[note].document.clone(), TEXT_WIDTH, EM, window.text_system())),
+            layout: Arc::new(lay_out(self.cards[note].document.clone(), self.note_room(), window.text_system())),
             scroll: ScrollHandle::new(),
             field: None,
             focus,
@@ -140,14 +140,33 @@ impl Canvas {
         hole.update(&id, Update { markdown: Some(text.to_string()), ..Default::default() });
         let system = self.system(cx);
         // Notes are short, so the new words can be shown in the next frame.
-        let document = Arc::new(markdown::parse_with_state(text, &serde_json::Value::Null));
+        let document = Arc::new(markdown::parse_node(self.hole.as_ref().and_then(|hole| hole.node(&id)).expect("the note was just written")));
+        let is_rough = document.is_rough;
         self.cards[note].change(|card| card.set_document(document.clone(), &system));
-        if let Some(open) = self.note.as_mut().filter(|open| open.note == id) {
-            open.layout = Arc::new(lay_out(document, TEXT_WIDTH, EM, &system));
+        if self.note.as_ref().is_some_and(|open| open.note == id) {
+            self.fit_open_note(cx);
+        }
+        if is_rough {
+            self.lay_out_soon(&id, cx);
         }
         self.find_anchors_in(note);
         self.save_soon(false, cx);
         cx.notify();
+    }
+
+    fn note_room(&self) -> Room<'_> {
+        Room { width: TEXT_WIDTH, em: EM, sizes: Some(&self.content.pictures.sizes), resized: None }
+    }
+
+    /// Lays out the open note again after its words or the sizes of its figures have changed.
+    pub(super) fn fit_open_note(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = self.note.as_ref().and_then(|open| self.index_of(&open.note)) else { return };
+        let layout = Arc::new(lay_out(self.cards[card].document.clone(), self.note_room(), &self.system(cx)));
+        self.note.as_mut().expect("it is open").layout = layout;
+    }
+
+    pub(super) fn open_note_text(&self) -> Option<Arc<TextLayout>> {
+        self.note.as_ref().map(|open| open.layout.clone())
     }
 
     /// Gives a docked note a place beside its document.
@@ -223,9 +242,11 @@ impl Canvas {
         let layout = open.layout.clone();
         let (painted, pressed) = (layout.clone(), layout.clone());
         let scroll = open.scroll.clone();
+        let canvas_view = cx.entity();
         let text = canvas(|_, _, _| {}, move |area, _, window, cx: &mut App| {
             let theme = *cx.global::<Theme>();
-            let painter = TextPainter { layout: &painted, origin: area.origin, scale: 1., letters: Some(1.), shifts: &[], theme: &theme };
+            let canvas = canvas_view.read(cx);
+            let painter = TextPainter { layout: &painted, origin: area.origin, scale: 1., letters: Some(1.), shifts: &[], pictures: Some(&canvas.content.pictures), theme: &theme };
             painter.paint_shapes(area, window);
             painter.paint(area, window);
         });

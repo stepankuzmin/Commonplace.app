@@ -121,7 +121,7 @@
  },
  {
   "markdown": "![pixel](asset:pixel.png)\n\n![vector](asset:mark.svg)",
-  "text": "pixelvector\n"
+  "text": "\n"
  },
  {
   "markdown": "Level 0",
@@ -333,7 +333,7 @@
  },
  {
   "markdown": "![a](asset:a.gif) ![b](asset:b.webp) ![c](asset:c.jpg)",
-  "text": "a b c\n"
+  "text": "  \n"
  },
  {
   "markdown": "# Tour\n\nRabbithole begins with reading, not organizing. A document fills the reader; a question asked at a passage becomes a neighboring document. The canvas is the same history viewed spatially.\n\nThe central object is a question asked at a place. The place may be a text range, an image region, a whole document, or the open canvas. The answer becomes another document, while the relationship remains visible and revisitable.\n\nThe product has two ways to supply answers. A local agent can listen through the MCP host, or the browser can ask a configured provider directly. They share the document rules and interface, so moving between them does not create a second product.\n\nFrozen snapshots turn a Rabbithole into an inert, portable reading experience. They preserve the shape of the exploration without carrying live credentials, provider state, or mutation controls.\n\nFor the most direct introduction, open the interactive architecture tour beside this guide. It is a real frozen Rabbithole describing the system that produced it.\n",
@@ -346,5 +346,118 @@
  {
   "markdown": "# Changelog\n\nNotable changes to Rabbithole, newest first. This project follows\n[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and a `0.MINOR.PATCH`\nscheme: releases are tagged `vX.Y.Z`, and public copy names the minor only\n(\"Rabbithole v0.4\").\n\n## v0.4.0 (unreleased)\n\n> **Draft.** Assembled from `main` since v0.3.0 for the maintainer to cut down\n> and rewrite before release.\n\n### Added\n\n- Use the Claude Code or Codex subscription already signed in on your machine instead of an API key: `npx @shlokkhemani/rabbithole bridge` pairs the web app with the local CLI over loopback.\n- Margin notes: annotate any passage in place, read and edit notes in a popover, promote a note to a card, or turn a note into an ask.\n- Every card gets a `⋯` menu with text size, note→ask, and branch actions.\n- Bring any OpenAI-compatible endpoint, including one on your local network, as a provider.\n- React to a selection with 👍 or 👎, and edit the quick questions offered above a selection.\n- A settings sheet with global theme and reading-scale preferences that persist through the host across origins.\n- Auto-tidy folds branches you have read and moved on from, so the canvas stays legible as it grows.\n- Pin cards as standalone windows that float above the canvas and stay fully interactive.\n- Mermaid diagrams render inline, open fullscreen, and can be asked about like any other passage.\n- A dedicated PDF reader workspace: full-viewport pages, a persistent branch rail, and selections aligned to real glyph geometry.\n- Canvas is home everywhere — the reader is the maximized card, reached by an anchored zoom.\n- Paste images into notes and asks, copy any code block, and scroll the canvas by dragging to its edge.\n- Delegated sub-agent branches, so an agent can hand a branch to a sub-agent and stream the answer back.\n- Ask an agent to draw or illustrate something and the picture lands in the card: AI images are off by default and can be enabled in Settings → Images; `generate_image` runs the Codex CLI's built-in image generation on your ChatGPT plan, and follow-up asks can edit the picture.\n- Rabbithole is published to npm as `@shlokkhemani/rabbithole`.\n\n### Changed\n\n- The MCP thread carries only lineage the agent has not already been sent, bounded by a budget, with a canvas map, delta notes, and `read_rabbithole` for anything omitted.\n- The blocked agent call is the one durable listener: progress keepalives hold it open, sessions survive reconnects, and there is no idle timeout.\n- Queued asks show a \"Waiting for previous answer\" card state instead of appearing to hang.\n- Fold rows carry mini-tree glyphs where a filled node is a folded node.\n- `list_rabbitholes` is bounded and searchable, and hole ids are short.\n- Faster startup, batched browser storage, and a smaller hosted bundle.\n- The synthesize-journey feature was removed.\n\n### Fixed\n\n- Ollama restart instructions, mobile canvas gestures, reduced-motion composer, and a long tail of contributor-reported canvas and settings bugs.\n- The OpenRouter key no longer vanishes between visits, and `www` canonicalizes to the apex host.\n- Pinned `fast-uri` 3.1.3 for CVE-2026-13676.\n\n## v0.3.0 — 2026-07-14\n\n- Upgraded PDF learning experience.\n- Now also on the web!\n- Bring your own key, or run it entirely on local models.\n- Free and fully open source.\n- The canvas-first web app ships at [rabbithole.ing](https://rabbithole.ing) — holes are files in a rail, documents live in your browser.\n- OpenRouter BYOK, or point Rabbithole at Ollama and keep every token on your machine.\n- PDFs open natively: select real text, clip a figure, and convert to a document only when you ask.\n- Open a URL or an arXiv link directly through the hosted fetch relay.\n- A guided recovery path when a local model endpoint is unreachable.\n\n## v0.2.0 — 2026-07-08\n\n- LaTeX math and diagrams render on the canvas.\n- `ingest_pdf` opens research papers directly in Rabbithole.\n- Images are first-class: per-hole assets, inline resize, a lightbox, and a dark-mode matte for diagrams.\n- Relative links and images in Markdown resolve against the document's source URL.\n- Fixed agent-listening timeouts — the listener rearms, re-attaches live, and keeps a grace window, so asks survive a dropped connection.\n\n## v0.1.0 — 2026-07-05\n\n- Initial launch: an infinite canvas for learning. Open a document, select any passage, ask, and the answer arrives as a child card you can branch from again.\n- An MCP server (`open_rabbithole`, `answer_branch`, `list_rabbitholes`) lets Claude Code, Codex, and any MCP client answer while the canvas stays on your machine.\n- Local-first by construction: holes are saved under `~/.rabbithole`, with no account, no telemetry, and no hosted document store.\n- A reader for the current document, a command palette, and follow-up asks on any card.\n",
   "text": "ChangelogNotable changes to Rabbithole, newest first. This project follows\nKeep a Changelog and a 0.MINOR.PATCH\nscheme: releases are tagged vX.Y.Z, and public copy names the minor only\n(\"Rabbithole v0.4\").v0.4.0 (unreleased)Draft. Assembled from main since v0.3.0 for the maintainer to cut down\nand rewrite before release.AddedUse the Claude Code or Codex subscription already signed in on your machine instead of an API key: npx @shlokkhemani/rabbithole bridge pairs the web app with the local CLI over loopback.Margin notes: annotate any passage in place, read and edit notes in a popover, promote a note to a card, or turn a note into an ask.Every card gets a ⋯ menu with text size, note→ask, and branch actions.Bring any OpenAI-compatible endpoint, including one on your local network, as a provider.React to a selection with 👍 or 👎, and edit the quick questions offered above a selection.A settings sheet with global theme and reading-scale preferences that persist through the host across origins.Auto-tidy folds branches you have read and moved on from, so the canvas stays legible as it grows.Pin cards as standalone windows that float above the canvas and stay fully interactive.Mermaid diagrams render inline, open fullscreen, and can be asked about like any other passage.A dedicated PDF reader workspace: full-viewport pages, a persistent branch rail, and selections aligned to real glyph geometry.Canvas is home everywhere — the reader is the maximized card, reached by an anchored zoom.Paste images into notes and asks, copy any code block, and scroll the canvas by dragging to its edge.Delegated sub-agent branches, so an agent can hand a branch to a sub-agent and stream the answer back.Ask an agent to draw or illustrate something and the picture lands in the card: AI images are off by default and can be enabled in Settings → Images; generate_image runs the Codex CLI's built-in image generation on your ChatGPT plan, and follow-up asks can edit the picture.Rabbithole is published to npm as @shlokkhemani/rabbithole.ChangedThe MCP thread carries only lineage the agent has not already been sent, bounded by a budget, with a canvas map, delta notes, and read_rabbithole for anything omitted.The blocked agent call is the one durable listener: progress keepalives hold it open, sessions survive reconnects, and there is no idle timeout.Queued asks show a \"Waiting for previous answer\" card state instead of appearing to hang.Fold rows carry mini-tree glyphs where a filled node is a folded node.list_rabbitholes is bounded and searchable, and hole ids are short.Faster startup, batched browser storage, and a smaller hosted bundle.The synthesize-journey feature was removed.FixedOllama restart instructions, mobile canvas gestures, reduced-motion composer, and a long tail of contributor-reported canvas and settings bugs.The OpenRouter key no longer vanishes between visits, and www canonicalizes to the apex host.Pinned fast-uri 3.1.3 for CVE-2026-13676.v0.3.0 — 2026-07-14Upgraded PDF learning experience.Now also on the web!Bring your own key, or run it entirely on local models.Free and fully open source.The canvas-first web app ships at rabbithole.ing — holes are files in a rail, documents live in your browser.OpenRouter BYOK, or point Rabbithole at Ollama and keep every token on your machine.PDFs open natively: select real text, clip a figure, and convert to a document only when you ask.Open a URL or an arXiv link directly through the hosted fetch relay.A guided recovery path when a local model endpoint is unreachable.v0.2.0 — 2026-07-08LaTeX math and diagrams render on the canvas.ingest_pdf opens research papers directly in Rabbithole.Images are first-class: per-hole assets, inline resize, a lightbox, and a dark-mode matte for diagrams.Relative links and images in Markdown resolve against the document's source URL.Fixed agent-listening timeouts — the listener rearms, re-attaches live, and keeps a grace window, so asks survive a dropped connection.v0.1.0 — 2026-07-05Initial launch: an infinite canvas for learning. Open a document, select any passage, ask, and the answer arrives as a child card you can branch from again.An MCP server (open_rabbithole, answer_branch, list_rabbitholes) lets Claude Code, Codex, and any MCP client answer while the canvas stays on your machine.Local-first by construction: holes are saved under ~/.rabbithole, with no account, no telemetry, and no hosted document store.A reader for the current document, a command palette, and follow-up asks on any card.\n"
+ },
+ {
+  "markdown": "Euler: $e^{i\\pi} + 1 = 0$, and \\(a_b\\) too.",
+  "text": "Euler: eiπ+1=0e^{i\\pi} + 1 = 0eiπ+1=0, and aba_bab​ too.\n"
+ },
+ {
+  "markdown": "costs $5 and $10, or $ 3$ and $x$2 and \\$4$",
+  "text": "costs $5 and $10, or $ 3$ and $x2and$42 and \\$42and$4\n"
+ },
+ {
+  "markdown": "text\n$$\n\\sum_{n=1}^\\infty \\frac{1}{n^2}\n\n= \\frac{\\pi^2}{6}\n$$ tail\nmore",
+  "text": "text∑n=1∞1n2=π26\n\\sum_{n=1}^\\infty \\frac{1}{n^2}\n\n= \\frac{\\pi^2}{6}\nn=1∑∞​n21​=6π2​ tail\nmore\n"
+ },
+ {
+  "markdown": "\\[ a < b \\]\n\nafter",
+  "text": "a<ba < b a<bafter\n"
+ },
+ {
+  "markdown": "bad $\\frac{1$ inline\n\n$$\\undefinedmacro{x$$",
+  "text": "bad \\frac{1 inline\\undefinedmacro{x\n"
+ },
+ {
+  "markdown": "`$x$` and **$x_1$** and *a $y$ b*\n\n```\n$x$\n```\n\n    $$ code $$",
+  "text": "$x$ and x1x_1x1​ and a yyy b$x$$$ code $$\n"
+ },
+ {
+  "markdown": "- item $x$\n- $$y$$\n  after\n\n> quoted $z$\n>\n> $$\n> a\n> b\n> $$\n",
+  "text": "item xxxyyy\nafterquoted zzzab\na\nb\nab\n"
+ },
+ {
+  "markdown": "| A | $x$ |\n|---|---|\n| $a\\|b$ | \\(c\\) |",
+  "text": "Axxxa∣ba|ba∣bccc\n"
+ },
+ {
+  "markdown": "# Title $E_K$\n\n[a $x$ b](https://example.com/$a$b) ![al$t$](https://e.org/a.png)",
+  "text": "Title EKE_KEK​a xxx b \n"
+ },
+ {
+  "markdown": "one\n$$ x = 1",
+  "text": "oneTypesetting math...\n"
+ },
+ {
+  "markdown": "one\n\\[ x",
+  "text": "oneTypesetting math...\n"
+ },
+ {
+  "markdown": "text $$x$$ mid and $$$",
+  "text": "text $$x$$ mid and $$$\n"
+ },
+ {
+  "markdown": "```show id=ab12\n<b>x</b>\n```\n\nafter\n\n```mermaid\ngraph LR\nA-->B\n```\nend",
+  "text": "afterend\n"
+ },
+ {
+  "markdown": "before\n\n```show\n<b>x",
+  "text": "beforeDrawing…\n"
+ },
+ {
+  "markdown": "before\n```mermaid\ngraph\n",
+  "text": "beforeDrawing…\n"
+ },
+ {
+  "markdown": "```check id=qu1z\n{\"question\":\"Q?\",\"options\":[\"a\",\"b\"],\"answer\":1}\n```\nafter",
+  "text": "after\n"
+ },
+ {
+  "markdown": "~~~mermaid\ngraph",
+  "text": "\n"
+ },
+ {
+  "markdown": "~~~show\n<b>\n~~~",
+  "text": "\n"
+ },
+ {
+  "markdown": "![alt](https://e.org/a.png) ![rel](x.png) ![dot](./x.png) ![as](asset:cat.png) ![pdf](asset:cat.pdf) ![d](data:image/png;base64,AA==) ![bad](javascript:x)",
+  "text": " rel   pdf  bad\n"
+ },
+ {
+  "markdown": "a ![one **two** `three`](javascript:x) b [![b](https://e.org/b.png)](https://e.org) c",
+  "text": "a one **two** `three` b  c\n"
+ },
+ {
+  "markdown": "tight $a$$b$ and $\\text{caf\\'e 漢}$ and $\\alpha$-decay",
+  "text": "tight $a$bbb and cafeˊ 漢\\text{caf\\'e 漢}cafeˊ 漢 and α\\alphaα-decay\n"
+ },
+ {
+  "markdown": "$\\{a \\mid b\\}$ then \\\\(no\\\\) and \\\\\\(x\\\\\\)",
+  "text": "{a∣b}\\{a \\mid b\\}{a∣b} then \\(no\\) and \\xx\\\\x\n"
+ },
+ {
+  "markdown": "1. a\n\n   $$x$$\n\n2. b",
+  "text": "axxxb\n"
+ },
+ {
+  "markdown": "![rel](x.png) [l](y.md) ![dot](./x.png)",
+  "base": "https://e.org/a/b.md",
+  "text": " l \n"
+ },
+ {
+  "markdown": "Inline $e^{i\\pi}+1=0$ and \\(a^2+b^2=c^2\\).\n\n$$\\int_0^1 x^2 dx=\\frac13$$\n\n\\[\\sum_{n=1}^{\\infty}n^{-2}=\\pi^2/6\\]",
+  "text": "Inline eiπ+1=0e^{i\\pi}+1=0eiπ+1=0 and a2+b2=c2a^2+b^2=c^2a2+b2=c2.∫01x2dx=13\\int_0^1 x^2 dx=\\frac13∫01​x2dx=31​∑n=1∞n−2=π2/6\\sum_{n=1}^{\\infty}n^{-2}=\\pi^2/6n=1∑∞​n−2=π2/6\n"
+ },
+ {
+  "markdown": "```show:mermaid\ngraph TD; A-->B\n```\n\n```show:html\n<div class=\"card\">Hello</div>\n```\n\n```show:unknown\nopaque payload\n```",
+  "text": "graph TD; A-->B<div class=\"card\">Hello</div>opaque payload\n"
+ },
+ {
+  "markdown": "```js\nconsole.log(`template ${1 + 1}`);\n```\n\n```python\nprint('rabbit')\n```",
+  "text": "console.log(`template ${1 + 1}`);print('rabbit')\n"
+ },
+ {
+  "markdown": "# Mermaid diagram\n\n```mermaid id=m3rmd\nflowchart LR\n  Question --> Explore --> Understand\n```",
+  "text": "Mermaid diagram\n"
  }
 ]

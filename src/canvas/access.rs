@@ -301,8 +301,15 @@ impl Canvas {
             }
         }
         for (at, block) in document.blocks.iter().enumerate().filter(|_| reads) {
-            let Some(area) = view.passage(&block.range).filter(|_| !matches!(block.kind, Kind::Choice { .. })) else { continue };
-            let text = document.text[block.range.clone()].to_string();
+            let Some(area) = view.passage(&block.range) else { continue };
+            let text = match &block.kind {
+                Kind::Check { check, state, .. } if state["revealed"] == true => format!("{}\n{}", check.question, check.explanation.as_deref().unwrap_or_default()),
+                Kind::Check { check, .. } => check.question.clone(),
+                Kind::Broken { source, reason } => format!("{reason}\n{source}"),
+                // Diagrams, pages and images have names of their own.
+                Kind::Figure if block.range.is_empty() => continue,
+                _ => document.words(&block.range),
+            };
             stops.push(match heading_level(document, block) {
                 Some(level) => over(("block", at), Role::Heading, place(area)).aria_label(text).aria_level(level).into_any_element(),
                 _ => words(("block", at), text, place(area)).into_any_element(),

@@ -46,6 +46,7 @@ impl Pin {
         (window.x, window.y, window.is_window, window.is_root, window.is_pdf) = (0., 0., true, card.is_root, card.is_pdf);
         window.tail = card.tail.clone();
         window.set_title(&node.title, system);
+        window.sizes = card.sizes.clone();
         Some(Pin { camera, card: window, has_text_size: own_size.is_some() })
     }
 
