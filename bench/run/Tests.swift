@@ -89,11 +89,15 @@ struct Result {
         return results
     }
 
-    /// Scrolls the text of a card down and back up, with the pointer resting on the card's text.
+    /// Selects a card, then scrolls its text down and back up.
     func read(_ app: App, _ screen: Screen) async throws -> [Result] {
         // 150 points below the middle, every test canvas has the text of a card.
-        CGWarpMouseCursorPosition(CGPoint(x: app.canvasCenter.x, y: app.canvasCenter.y + 150))
+        let point = CGPoint(x: app.canvasCenter.x, y: app.canvasCenter.y + 150)
+        CGWarpMouseCursorPosition(point)
         try await Task.sleep(for: .milliseconds(300))
+        app.mouse(.leftMouseDown, at: point)
+        app.mouse(.leftMouseUp, at: point)
+        try await app.settle()
         return try await smoothness("read", app, screen, seconds: 1) { time in app.scroll(0, time < 0.5 ? -6 : 6) }
     }
 

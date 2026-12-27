@@ -13,7 +13,7 @@ Recorded 2026-12-27. These requirements govern future changes. A benchmark resul
 
 ## Gestures
 
-- Only a purely vertical gesture over card text scrolls the card. Any horizontal component, including diagonal motion, pans the canvas even over text. Once panning starts, keep panning through the gesture and its momentum.
+- A gesture that starts over the text of the selected card scrolls that card, whatever its direction. Every other gesture pans the canvas, including one over a card that is not selected or whose text fits. The start of the gesture decides, and the choice holds through the gesture and its momentum.
 - Command-scroll and pinch zoom around the pointer. Keep mouse dragging available for panning.
 - Persist Trackpad pan speed in Settings under Canvas. Support 50% to 300% in 10% steps, with 100% as the original speed. Apply it to two-finger panning and momentum only. Leave card scrolling, wheel speed, dragging and zoom unchanged.
 

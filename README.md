@@ -59,6 +59,8 @@ You need an Apple silicon Mac with macOS 15 or later.
 2. Press **1** to explain it, **2** for a simpler version or **3** to go deeper. To ask something else, type your question and press **Return**.
 3. Read the answer in the new card. Press **Command+[** to go back to the card you came from.
 
+To scroll a long card, click it first. Scrolling anywhere else moves the canvas.
+
 You can change the three quick questions in Settings. To add your own thoughts,
 type them in the question box and click **Note**.
 

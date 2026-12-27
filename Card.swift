@@ -527,6 +527,18 @@ final class Card: NSView, NSTextViewDelegate {
         if let controls { controls.scroll.contentView.scroll(to:CGPoint(x:0,y:new)) } else { drawIfNeeded() }
         if !passages.isEmpty { backdrop.updateLinks(of:self) }
     }
+    /// Whether some text is outside the visible part.
+    var hasMoreText: Bool {
+        guard let controls, generation == nil else { return textHeight > shape.text.height + 1 }
+        return controls.editor.frame.height > controls.scroll.contentSize.height + 1
+    }
+    /// Scrolls the text with a gesture that belongs to this card.
+    func scrollText(with event:NSEvent,isNew:Bool) {
+        // During momentum the pointer can leave the card, which replaces its controls with the picture.
+        guard generation == nil, isNew || controls != nil else { scrollText(by:-event.scrollingDeltaY); return }
+        if isNew { board.hovered = self }
+        use().scroll.scrollText(with:event)
+    }
     func pageDown() { scrollText(by:shape.text.height-30) }
 
     @objc func enlarge() {
@@ -697,16 +709,7 @@ final class Card: NSView, NSTextViewDelegate {
     }
     override func scrollWheel(with event: NSEvent) {
         let overText = shape.text.contains(convert(event.locationInWindow,from:nil))
-        if event.modifierFlags.contains(.command) || event.scrollingDeltaX != 0 || !overText || board.continuesPan(event) {
-            board.scrollWheel(with:event)
-            return
-        }
-        board.panGesture = false
-        if generation != nil { scrollText(by:-event.scrollingDeltaY) }
-        else {
-            board.hovered = self
-            use().scroll.scrollWheel(with:event)
-        }
+        board.scroll(event,over:overText ? self : nil)
     }
 
     // A picture says nothing to VoiceOver, so the card speaks for it.

@@ -21,6 +21,7 @@ import Network
             try testFailedAnswer(file)
             try testGroupDrag()
             testPanSpeed()
+            try testScrolling()
         } catch {
             check(false, error.localizedDescription)
         }
@@ -256,6 +257,74 @@ import Network
         let middle = drag(to:below.maxX-125)
         check(middle > 100 && middle < 250 && middle % 10 == 0, "The pan speed slider moves in steps of 10%")
         window.close()
+    }
+
+    private static func testScrolling() throws {
+        let long = (1...120).map { "Paragraph \($0) with some words." }.joined(separator:"\n\n")
+        func node(_ id: String, _ x: Int, _ text: String) -> Record {
+            ["id":id, "type":"text", "text":text, "x":x, "y":0, "width":420, "height":460]
+        }
+        /// Two-finger events at points in the window, delivered to the view there, then the event for lifting the fingers.
+        func swipe(_ points: [CGPoint], _ x: Int, _ y: Int, drift: Int = 1, momentum: Bool = false) {
+            func send(_ point: CGPoint, _ x: Int, _ y: Int, _ phase: Int64) {
+                let event = CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:2,wheel1:Int32(y),wheel2:Int32(x),wheel3:0)!
+                event.location = CGPoint(x:point.x,y:NSScreen.screens[0].frame.height-point.y)
+                event.setIntegerValueField(.scrollWheelEventIsContinuous,value:1)
+                event.setIntegerValueField(momentum ? .scrollWheelEventMomentumPhase : .scrollWheelEventScrollPhase,value:phase)
+                mapWindow.contentView!.hitTest(point)!.scrollWheel(with:NSEvent(cgEvent:event)!)
+                // A trackpad sends an event every 8 ms. AppKit moves the text between them.
+                RunLoop.main.run(until: Date().addingTimeInterval(0.008))
+            }
+            for (i,point) in points.enumerated() { send(point,i == 0 ? x+drift : x,y,i == 0 ? 1 : 2) }
+            send(points.last!,0,0,momentum ? 3 : 4)
+            settle()
+        }
+        func offset(_ card: Card) -> CGFloat { card.use().scroll.contentView.bounds.minY }
+        func setUp() throws -> (selected: Card, other: Card, short: Card) {
+            try board.load(JSONSerialization.data(withJSONObject:["nodes":[node("selected",0,long),node("other",500,long),node("short",1000,"Short")], "edges":[]]))
+            settle()
+            let cards = board.cards
+            board.focus(cards[0],revealCard:false)
+            return (cards[0],cards[1],cards[2])
+        }
+        func middle(_ card: Card) -> CGPoint { card.convert(CGPoint(x:card.bounds.midX,y:card.bounds.midY),to:nil) }
+        let above = CGPoint(x:500,y:560)
+
+        // Unless drift is 0, a swipe moves one pixel sideways at the start, as fingers do.
+        var cards = try setUp(), start = board.bounds.origin
+        swipe(Array(repeating:middle(cards.selected),count:10),0,-10)
+        check(offset(cards.selected) > 80 && board.bounds.origin == start, "Scroll the selected card even when the fingers drift")
+        // AppKit ignores simulated momentum in a live scroll view, so only the canvas can be checked here.
+        swipe(Array(repeating:middle(cards.selected),count:5),0,-10,momentum:true)
+        check(board.bounds.origin == start, "Momentum over the card leaves the canvas still")
+        let before = offset(cards.selected)
+        board.hovered = nil
+        cards.selected.removeControlsIfUnused()
+        settle()
+        check(cards.selected.controls == nil, "The card is a picture once the pointer leaves it")
+        swipe(Array(repeating:above,count:5),0,-10,momentum:true)
+        check(offset(cards.selected) > before && board.bounds.origin == start, "Momentum stays with the card after the pointer leaves it")
+
+        cards = try setUp()
+        start = board.bounds.origin
+        swipe(Array(repeating:middle(cards.selected),count:10),-10,-10)
+        check(offset(cards.selected) > 80 && board.bounds.origin == start, "A diagonal swipe scrolls the selected card")
+
+        cards = try setUp()
+        start = board.bounds.origin
+        swipe(Array(repeating:middle(cards.other),count:10),0,-10,drift:0)
+        check(offset(cards.other) == 0 && board.bounds.origin.y != start.y, "A swipe over a card that is not selected moves the canvas")
+
+        cards = try setUp()
+        start = board.bounds.origin
+        swipe([above] + Array(repeating:middle(cards.selected),count:9),0,-10)
+        check(offset(cards.selected) == 0 && board.bounds.origin.y != start.y, "A swipe that starts on the canvas keeps moving the canvas")
+
+        cards = try setUp()
+        board.focus(cards.short,revealCard:false)
+        start = board.bounds.origin
+        swipe(Array(repeating:middle(cards.short),count:10),0,-10,drift:0)
+        check(board.bounds.origin.y != start.y, "A swipe over a selected card without more text moves the canvas")
     }
 
     private static func mouse(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow = mapWindow) -> NSEvent {

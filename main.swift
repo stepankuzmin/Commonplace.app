@@ -454,28 +454,37 @@ final class Board: NSView {
         bounds.origin.y += y / scale
         moved(panning:true)
     }
-    override func scrollWheel(with event: NSEvent) {
+    override func scrollWheel(with event: NSEvent) { scroll(event,over:nil) }
+
+    /// The selected card whose text the current gesture scrolls. Without one, the gesture moves the canvas.
+    private weak var scrolledCard: Card?
+    private var lastScroll: TimeInterval = 0
+
+    /// The start of a gesture decides what it moves until it ends, momentum included.
+    /// `card` is the card whose text is under the pointer.
+    func scroll(_ event: NSEvent, over card: Card?) {
         if event.modifierFlags.contains(.command) {
             let sensitivity: CGFloat = event.hasPreciseScrollingDeltas ? 0.006 : 0.1
             zoom(by: exp(event.scrollingDeltaY * sensitivity), at: event.locationInWindow)
-        } else {
-            panGesture = true
-            lastPan = event.timestamp
-            let gesture = event.hasPreciseScrollingDeltas && (!event.phase.isEmpty || !event.momentumPhase.isEmpty)
-            let speed = gesture ? CGFloat(preferences.integer(forKey:"trackpadPanSpeed")) / 100 : 1
-            pan(event.scrollingDeltaX * speed, event.scrollingDeltaY * speed)
+            return
         }
+        let isNew = startsGesture(event)
+        lastScroll = event.timestamp
+        if isNew { scrolledCard = card === focused && card?.hasMoreText == true ? card : nil }
+        if let scrolledCard {
+            scrolledCard.scrollText(with:event,isNew:isNew)
+            return
+        }
+        // Fingers that rest or lift send events without movement.
+        guard event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 else { return }
+        let gesture = event.hasPreciseScrollingDeltas && (!event.phase.isEmpty || !event.momentumPhase.isEmpty)
+        let speed = gesture ? CGFloat(preferences.integer(forKey:"trackpadPanSpeed")) / 100 : 1
+        pan(event.scrollingDeltaX * speed, event.scrollingDeltaY * speed)
     }
-
-    /// Whether the current scroll gesture pans the canvas. A gesture that pans keeps panning,
-    /// even when one of its events is purely vertical over a card.
-    var panGesture = false
-    private var lastPan: TimeInterval = 0
-    func continuesPan(_ event: NSEvent) -> Bool {
+    private func startsGesture(_ event: NSEvent) -> Bool {
         // A trackpad marks where its gestures begin. A mouse wheel does not, so a pause ends its gesture.
-        if !event.phase.isDisjoint(with: [.began, .mayBegin]) { return false }
-        if event.phase.isEmpty && event.momentumPhase.isEmpty { return event.timestamp - lastPan < Board.stillAfter }
-        return panGesture
+        if event.phase.isEmpty && event.momentumPhase.isEmpty { return event.timestamp - lastScroll >= Board.stillAfter }
+        return !event.phase.isDisjoint(with: [.began, .mayBegin])
     }
     override func magnify(with event: NSEvent) {
         zoom(by: 1 + event.magnification, at: event.locationInWindow)
@@ -1081,14 +1090,8 @@ for type in ["Text","File","Link","Group"] {
 }
 final class CardScroll: NSScrollView {
     weak var card: Card?
-    override func scrollWheel(with event: NSEvent) {
-        if event.modifierFlags.contains(.command) || event.scrollingDeltaX != 0 || board.continuesPan(event) {
-            board.scrollWheel(with: event)
-        } else {
-            board.panGesture = false
-            super.scrollWheel(with: event)
-        }
-    }
+    override func scrollWheel(with event: NSEvent) { board.scroll(event,over:card) }
+    func scrollText(with event: NSEvent) { super.scrollWheel(with: event) }
 }
 let settings = Settings()
 let library = Library()
