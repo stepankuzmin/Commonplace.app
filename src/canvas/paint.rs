@@ -297,7 +297,13 @@ impl Canvas {
             self.paint_pdf_card(look, window, cx);
         }
         if card.is_pdf {
-            return;
+            // The pages cover the lower edge and the corner.
+            return window.paint_layer(|window| {
+                window.paint_quad(quad(frame, radius, border.opacity(0.), line, border, BorderStyle::Solid));
+                if scale >= BUTTONS {
+                    paint_corner(card, look, window);
+                }
+            });
         }
         let body = camera.place_rect(card.body());
         let origin = card.text_origin();
@@ -353,14 +359,7 @@ impl Canvas {
         }
         window.paint_quad(fill(camera.place_rect(Rect { x: card.x + card.w - 35., y: card.y + (HEAD - 14.) / 2., w: 1., h: 14. }), theme.border));
         if !card.is_collapsed {
-            let (right, bottom) = (card.x + card.w, card.y + card.height());
-            let mut corner = PathBuilder::fill();
-            corner.move_to(camera.place(right - 3., bottom - 13.));
-            corner.line_to(camera.place(right - 3., bottom - 3.));
-            corner.line_to(camera.place(right - 13., bottom - 3.));
-            if let Ok(corner) = corner.build() {
-                window.paint_path(corner, theme.border_strong.opacity(0.5));
-            }
+            paint_corner(card, look, window);
         }
     }
 
@@ -425,6 +424,18 @@ pub(super) fn paint_icon(icon: &'static str, middle: Point<Pixels>, side: f32, s
     let center = middle.scale(window.scale_factor());
     let turn = TransformationMatrix::unit().translate(center).scale(size(stretch, stretch)).translate(point(-center.x, -center.y));
     let _ = window.paint_svg(bounds(middle - point(side / 2., side / 2.), size(side, side)), icon.into(), None, turn, color, cx);
+}
+
+/// The corner that changes the size of a card.
+fn paint_corner(card: &Card, Look { camera, theme, .. }: &Look, window: &mut Window) {
+    let (right, bottom) = (card.x + card.w, card.y + card.height());
+    let mut corner = PathBuilder::fill();
+    corner.move_to(camera.place(right - 3., bottom - 13.));
+    corner.line_to(camera.place(right - 3., bottom - 3.));
+    corner.line_to(camera.place(right - 13., bottom - 3.));
+    if let Ok(corner) = corner.build() {
+        window.paint_path(corner, theme.border_strong.opacity(0.5));
+    }
 }
 
 fn paint_scroll_bar(card: &Card, look: &Look, window: &mut Window) {

@@ -875,7 +875,8 @@ impl Canvas {
         let pages: Vec<(usize, Bounds<Pixels>)> = view.visible(0.).map(|page| (page, page_place(view, &ground, page, window.scale_factor()))).collect();
         window.with_content_mask(Some(ContentMask { bounds: ground.area }), |window| {
             window.paint_layer(|window| {
-                window.paint_quad(fill(ground.area, theme.background));
+                let round = if surface == Surface::Reader { px(0.) } else { px(9. * scale) };
+                window.paint_quad(fill(ground.area, theme.background).corner_radii(Corners { bottom_left: round, bottom_right: round, ..Default::default() }));
                 for (_, place) in &pages {
                     let shadow = BoxShadow { color: theme.shadow, offset: point(px(0.), px(2. * scale)), blur_radius: px(5. * scale), spread_radius: px(0.), inset: false };
                     window.paint_drop_shadows(*place, Corners::default(), &[shadow]);
