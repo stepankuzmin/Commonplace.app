@@ -14,6 +14,7 @@ async function lightbox(job) {
 
   const overlay = document.createElement("div");
   overlay.className = "rh-lightbox";
+  overlay.classList.toggle("visible", !document.hidden);
   const viewport = document.createElement("div");
   viewport.className = "rh-lightbox-viewport";
   const { content, root } = job.kind === "mermaid" ? await largeDiagram(job) : largePage(job);

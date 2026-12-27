@@ -197,6 +197,9 @@ impl Web {
         if is_shown {
             self.view.setFrame(behind.bounds());
             self.view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+            // The benchmark shows its window behind others, where WebKit would not draw at all.
+            #[cfg(feature = "bench")]
+            let _: () = unsafe { msg_send![&*self.view, _setWindowOcclusionDetectionEnabled: false] };
             behind.addSubview(&self.view);
         } else {
             self.view.removeFromSuperview();

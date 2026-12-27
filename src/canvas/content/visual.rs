@@ -248,22 +248,25 @@ impl Canvas {
         if view.layout.figures.is_empty() {
             return;
         }
-        if let Some(picked) = self.content.picked.filter(|picked| picked.card == card && picked.placed < view.layout.figures.len())
-            && let Some(drawing) = self.drawing_of(view, picked.placed, theme)
-        {
-            for line in drawing.letters.between(picked.from, picked.to).1 {
-                window.paint_quad(fill(self.part_of(view, &drawing, picked.placed, &line), theme.highlight_strong));
+        // Pictures lie above everything else of their layer.
+        window.paint_layer(|window| {
+            if let Some(picked) = self.content.picked.filter(|picked| picked.card == card && picked.placed < view.layout.figures.len())
+                && let Some(drawing) = self.drawing_of(view, picked.placed, theme)
+            {
+                for line in drawing.letters.between(picked.from, picked.to).1 {
+                    window.paint_quad(fill(self.part_of(view, &drawing, picked.placed, &line), theme.highlight_strong));
+                }
             }
-        }
-        for placed in &view.layout.figures {
-            let Some(id) = &view.layout.document.figures[placed.figure].id else { continue };
-            let count = self.branches_of_block(card, id).len();
-            let frame = frame_of(view, placed);
-            if count > 0 && frame.intersects(&view.clip) {
-                let edge = px(CHIP_EDGE * view.scale);
-                paint_chip(count, frame.origin + point(edge, edge), view.scale, theme, window, cx);
+            for placed in &view.layout.figures {
+                let Some(id) = &view.layout.document.figures[placed.figure].id else { continue };
+                let count = self.branches_of_block(card, id).len();
+                let frame = frame_of(view, placed);
+                if count > 0 && frame.intersects(&view.clip) {
+                    let edge = px(CHIP_EDGE * view.scale);
+                    paint_chip(count, frame.origin + point(edge, edge), view.scale, theme, window, cx);
+                }
             }
-        }
+        });
     }
 }
 

@@ -15,7 +15,7 @@ use crate::{
     },
     theme::{Theme, between},
 };
-use gpui::{AnyElement, Bounds, ClipboardItem, Context, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, bounds, div, point, prelude::FluentBuilder, px, size, svg};
+use gpui::{AnyElement, Bounds, ClipboardItem, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, bounds, div, point, px, size, svg};
 use pictures::Pictures;
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -54,10 +54,10 @@ impl Content {
 }
 
 /// A small button of the document, at a place in the window.
-fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, area: Bounds<Pixels>, icon: &'static str, icon_size: f32, scale: f32, theme: &Theme) -> Stateful<Div> {
-    let theme = *theme;
+fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, area: Bounds<Pixels>, (icon, icon_size): (&'static str, f32), (ink, hovered): (Hsla, Hsla), scale: f32) -> Stateful<Div> {
     div()
         .id(id)
+        .group("button")
         .role(gpui::Role::Button)
         .aria_label(label.into())
         .absolute()
@@ -72,9 +72,7 @@ fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, area: 
         .flex()
         .items_center()
         .justify_center()
-        .text_color(theme.dim)
-        .hover(move |style| style.text_color(theme.heading))
-        .child(svg().path(icon).size(px(icon_size * scale)))
+        .child(svg().path(icon).size(px(icon_size * scale)).text_color(ink).group_hover("button", move |style| style.text_color(hovered)))
 }
 
 impl Canvas {
@@ -145,12 +143,9 @@ impl Canvas {
             return None;
         }
         let (document, id, theme) = (view.layout.document.clone(), self.cards[card].id.clone(), *theme);
-        let button = button(("copy-code", index), if is_copied { "Copied" } else { "Copy code" }, area, if is_copied { "check" } else { "copy" }, 14., scale, &theme);
+        let button = button(("copy-code", index), if is_copied { "Copied" } else { "Copy code" }, area, if is_copied { ("check", 14.) } else { ("copy", 14.) }, if is_copied { (theme.success, theme.success) } else { (theme.dim, theme.heading) }, scale);
         let border = if is_copied { between(theme.border, theme.success, 0.45) } else { theme.border };
-        let button = button.bg(theme.code).border_color(border).when(is_copied, |button| button.text_color(theme.success)).hover(move |style| {
-            let style = style.bg(theme.card);
-            if is_copied { style } else { style.border_color(theme.border_strong).text_color(theme.heading) }
-        });
+        let button = button.bg(theme.code).border_color(border).hover(move |style| style.bg(theme.card).border_color(if is_copied { border } else { theme.border_strong }));
         Some(button.on_click(cx.listener(move |canvas, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(document.text[range.clone()].to_owned()));
             let now = Instant::now();
@@ -186,7 +181,7 @@ impl Canvas {
         let area = TextPainter::enlarge(view, &placed, *kind == figure::Kind::Mermaid);
         let label = if *kind == figure::Kind::Mermaid { "Open diagram fullscreen" } else { "Open visual fullscreen" };
         let (theme, key) = (*theme, placed.key);
-        let button = button(("enlarge", index), label, area, "expand", 16., view.scale, &theme).bg(theme.card).border_color(theme.text.opacity(0.22)).shadow_sm().hover(move |style| style.bg(theme.bar));
+        let button = button(("enlarge", index), label, area, ("expand", 16.), (theme.dim, theme.heading), view.scale).bg(theme.card).border_color(theme.text.opacity(0.22)).shadow_sm().hover(move |style| style.bg(theme.bar));
         (view.clip.contains(&area.origin) && view.clip.contains(&area.bottom_right())).then(|| button.on_click(cx.listener(move |canvas, _, window, cx| canvas.open_figure(card, placed.figure, key, window, cx))).into_any_element())
     }
 
