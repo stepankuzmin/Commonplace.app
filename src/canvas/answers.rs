@@ -33,7 +33,7 @@ impl Running {
 }
 
 impl Canvas {
-    fn system(&self, cx: &Context<Self>) -> WindowTextSystem {
+    pub(super) fn system(&self, cx: &Context<Self>) -> WindowTextSystem {
         WindowTextSystem::new(cx.text_system().clone())
     }
 
@@ -203,7 +203,12 @@ impl Canvas {
         self.running.drain().for_each(|(_, running)| running.stop.stop());
     }
 
-    fn receive(&mut self, id: &str, part: Part, cx: &mut Context<Self>) {
+    pub(super) fn receive(&mut self, id: &str, part: Part, cx: &mut Context<Self>) {
+        if let Some(removal) = &mut self.removal
+            && !self.running.contains_key(id)
+        {
+            return removal.keep(id, part);
+        }
         let (Some(running), Some(hole)) = (self.running.get_mut(id), &mut self.hole) else { return };
         match part {
             Part::Title(title) => {
@@ -226,10 +231,14 @@ impl Canvas {
             }
             Part::End(Err(failure)) => {
                 self.running.remove(id);
-                self.fail(id, &failure, cx);
+                match self.conversions.remove(id) {
+                    Some(note) if failure.kind != Kind::Stopped => self.restore_note(id, note, cx),
+                    _ => self.fail(id, &failure, cx),
+                }
             }
             Part::End(Ok(())) => {
                 let running = self.running.remove(id).expect("it is running");
+                self.conversions.remove(id);
                 let is_root = id == hole.root_id;
                 if is_root && running.text.trim().is_empty() {
                     return self.fail(id, &Failure::new(Kind::Provider, "The provider returned an empty document."), cx);

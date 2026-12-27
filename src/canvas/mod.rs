@@ -4,18 +4,22 @@ mod answers;
 mod library;
 mod asking;
 mod content;
+mod convert;
 mod fold;
 pub mod camera;
 pub mod card;
 pub mod edges;
 pub mod gesture;
 pub mod letters;
+mod menu;
 mod paint;
 mod panes;
 mod pdf;
 pub mod pins;
 mod place;
 mod reader;
+mod remove;
+mod rename;
 mod tail;
 mod settings_sheet;
 mod share;
@@ -49,7 +53,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-actions!(canvas, [Settings, Tidy, Copy, SelectAll, Read, Back, Alone, NextMark, LastMark, Left, Right, OpenMark, Source, LineUp, LineDown, PageUp, PageDown, Top, End]);
+actions!(canvas, [Undo, Help, Settings, Tidy, Copy, SelectAll, Read, Back, Alone, NextMark, LastMark, Left, Right, OpenMark, Source, LineUp, LineDown, PageUp, PageDown, Top, End]);
 
 /// The keys of the canvas and the reader.
 pub fn keys() -> Vec<KeyBinding> {
@@ -78,9 +82,10 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-down", End, READER),
     ];
     for context in [CANVAS, READER] {
-        keys.extend([KeyBinding::new("cmd-,", Settings, context), KeyBinding::new("cmd-c", Copy, context), KeyBinding::new("cmd-a", SelectAll, context)]);
+        keys.extend([KeyBinding::new("cmd-,", Settings, context), KeyBinding::new("cmd-c", Copy, context), KeyBinding::new("cmd-a", SelectAll, context), KeyBinding::new("cmd-z", Undo, context), KeyBinding::new("?", Help, context)]);
     }
     keys.extend(library::keys());
+    keys.extend(rename::keys());
     keys
 }
 
@@ -139,6 +144,8 @@ pub enum Part {
     Unpin,
     /// The place of a pinned card on the canvas.
     Origin,
+    /// The button that opens the menu.
+    Menu,
     /// The corner that changes the size.
     Corner,
 }
@@ -147,7 +154,7 @@ pub struct Canvas {
     library: library::Library,
     /// The open menu of the taskbar, with the keyboard.
     menu: Option<(library::Menu, FocusHandle)>,
-    toast: Option<toast::Toast>,
+    toasts: Vec<toast::Toast>,
     hole: Option<Hole>,
     settings: settings_sheet::Sheet,
     store: Store,
@@ -188,6 +195,12 @@ pub struct Canvas {
     layouts: HashMap<String, Task<()>>,
     content: content::Content,
     popup: Option<asking::Popup>,
+    card_menu: Option<menu::Menu>,
+    renaming: Option<rename::Rename>,
+    /// Notes that became questions and have no answer yet, as they were.
+    conversions: HashMap<String, crate::hole::Node>,
+    /// The branch that can be brought back.
+    removal: Option<remove::Removal>,
     reader: reader::Reader,
     tabs: panes::TabTitles,
     /// The document the person was in last, by its id.
@@ -207,7 +220,7 @@ impl Canvas {
             hole: None,
             library: Default::default(),
             menu: None,
-            toast: None,
+            toasts: vec![],
             settings: Default::default(),
             store,
             saver,
@@ -236,6 +249,10 @@ impl Canvas {
             layouts: HashMap::new(),
             content: Default::default(),
             popup: None,
+            card_menu: None,
+            renaming: None,
+            conversions: HashMap::new(),
+            removal: None,
             reader: reader::Reader::new(),
             tabs: Default::default(),
             current: String::new(),
@@ -249,23 +266,19 @@ impl Canvas {
     /// Replaces everything on the canvas and returns to where the person was.
     pub fn show(&mut self, hole: Hole, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_library(window, cx);
+        self.drop_toast(true);
+        self.finish_removal();
         self.stop_all_answers();
         self.save();
-        self.popup = None;
+        (self.popup, self.card_menu, self.renaming) = (None, None, None);
+        self.conversions.clear();
         self.content = Default::default();
         self.layouts.clear();
         self.drawers.clear();
-        let index: HashMap<&str, usize> = cards.iter().enumerate().map(|(i, card)| (card.id.as_str(), i)).collect();
-        self.parents = cards.iter().map(|card| card.parent.as_deref().and_then(|parent| index.get(parent).copied())).collect();
-        self.children = vec![vec![]; cards.len()];
-        for (child, parent) in self.parents.iter().enumerate() {
-            if let Some(parent) = parent {
-                self.children[*parent].push(child);
-            }
-        }
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
         self.pins = self.order.iter().copied().filter(|i| cards[*i].pin.is_some()).collect();
         self.cards = cards;
+        self.link_cards();
         let view = &hole.view_state["view"];
         let part = |name: &str| view[name].as_f64().map(|part| part as f32);
         let camera = (|| Some(Camera { x: part("x")?, y: part("y")?, scale: part("scale")? }))();
@@ -319,6 +332,8 @@ impl Canvas {
 
     /// Stops all answers and returns when everything is on disk.
     pub fn close(&mut self) {
+        self.drop_toast(true);
+        self.finish_removal();
         self.stop_all_answers();
         self.save();
         self.saver.flush();
@@ -500,6 +515,8 @@ impl Canvas {
         let (x, y) = self.camera_of(card).to_canvas(event.position.x.into(), event.position.y.into());
         self.raise(card);
         match part {
+            Part::Head if event.click_count == 2 && self.is_on_title(card, event.position) => self.rename(card, window, cx),
+            Part::Menu => self.toggle_card_menu(card, window, cx),
             Part::Head if event.click_count == 2 => {
                 let id = self.cards[card].id.clone();
                 self.open_in_reader(&id, window, cx);
@@ -673,6 +690,7 @@ impl Canvas {
             self.scroll.end();
             return self.zoom(event.position, (delta.1 * 0.01).exp(), cx);
         }
+        self.card_menu = None;
         let phase = match event.touch_phase {
             TouchPhase::Started => Phase::Started,
             TouchPhase::Moved => Phase::Moved,
@@ -714,7 +732,7 @@ impl Canvas {
 
     fn zoom(&mut self, at: Point<Pixels>, factor: f32, cx: &mut Context<Self>) {
         let at = at - self.area.origin;
-        self.glide = None;
+        (self.glide, self.card_menu) = (None, None);
         let before = self.camera;
         self.camera.zoom_at(at.x.into(), at.y.into(), factor.max(0.01));
         (self.zoomed_at, self.active_at) = (Some(Instant::now()), Instant::now());
@@ -737,6 +755,24 @@ impl Canvas {
         }
     }
 
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.removal.is_some() {
+            self.drop_toast(true);
+            self.undo_removal(window, cx);
+        }
+    }
+
+    fn help(&mut self, cx: &mut Context<Self>) {
+        self.show_toast(
+            if self.reader.is_shown {
+                "j / k — walk the highlights · ↵ open · ← / → move along the trail · f — read alone · esc — close"
+            } else {
+                "space — open the current card · t tidy"
+            },
+            cx,
+        );
+    }
+
     fn cursor(&self, position: Point<Pixels>) -> CursorStyle {
         match (&self.drag, self.hit(position)) {
             (Drag::Pan { .. } | Drag::Cards { .. } | Drag::Window { .. }, _) => CursorStyle::ClosedHand,
@@ -745,7 +781,7 @@ impl Canvas {
             (Drag::None, Some((card, Part::Body))) => {
                 self.text_cursor(card, position)
             }
-            (Drag::None, Some((_, Part::Tail | Part::Fold | Part::Open | Part::Locate | Part::Unpin | Part::Origin))) => CursorStyle::PointingHand,
+            (Drag::None, Some((_, Part::Tail | Part::Fold | Part::Open | Part::Menu | Part::Locate | Part::Unpin | Part::Origin))) => CursorStyle::PointingHand,
             _ => CursorStyle::OpenHand,
         }
     }
@@ -852,6 +888,8 @@ impl Render for Canvas {
             .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(true, cx)))
             .on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.open_settings(window, cx)))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(|canvas, _: &Undo, window, cx| canvas.undo(window, cx)))
+            .on_action(cx.listener(|canvas, _: &Help, _, cx| canvas.help(cx)))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(|canvas, _: &Read, window, cx| {
                 let id = canvas.current.clone();
@@ -894,12 +932,14 @@ impl Render for Canvas {
             .children(reader)
             .children(reader_content)
             .children(popup)
+            .children(self.title_field(cx))
+            .children(self.card_menu_panel(cx))
             .child(self.taskbar(cx))
             .map(|view| self.library_events(view, cx))
             .children(self.library_overlay(cx))
             .children(self.open_menu(cx))
             .children(self.settings_sheet(cx))
-            .children(self.toast(cx))
+            .children(self.toasts(cx))
     }
 }
 

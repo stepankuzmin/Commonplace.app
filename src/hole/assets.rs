@@ -50,10 +50,10 @@ pub fn attachments(value: &Value) -> Vec<String> {
     names.take(MOST_ATTACHMENTS).map(str::to_string).collect()
 }
 
-/// Every file a card needs.
-pub fn references(node: &Node) -> BTreeSet<String> {
+/// The images a text shows.
+pub fn images_in(markdown: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let text = node.markdown.to_ascii_lowercase();
+    let text = markdown.to_ascii_lowercase();
     for (at, _) in text.match_indices("asset:") {
         let is_word_start = !text[..at].bytes().next_back().is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
         let rest = &text[at + "asset:".len()..];
@@ -66,6 +66,12 @@ pub fn references(node: &Node) -> BTreeSet<String> {
             }
         }
     }
+    names
+}
+
+/// Every file a card needs.
+pub fn references(node: &Node) -> BTreeSet<String> {
+    let mut names = images_in(&node.markdown);
     let pdf = &node.extensions.get("pdf").unwrap_or(&Value::Null);
     let pages = pdf["pages"].as_array().into_iter().flatten().map(|page| &page["asset"]);
     let named = pages.chain([&node.origin["crop_asset"], &pdf["source"]["asset"]]);

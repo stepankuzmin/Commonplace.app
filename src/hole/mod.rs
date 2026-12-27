@@ -295,6 +295,29 @@ impl Hole {
         Ok(())
     }
 
+    /// Whether a note can become a question. A note that something branched from has to stay.
+    pub fn can_become_question(&self, id: &str) -> bool {
+        self.node(id).is_some_and(|node| node.is_note() && !node.is_reaction() && !node.markdown.trim().is_empty()) && self.children(id).next().is_none()
+    }
+
+    /// Makes a note the question it asks. A docked note needs a place of its own for the answer.
+    pub fn turn_into_question(&mut self, id: &str, question: &str, place: Option<(f64, f64)>, now: &str) {
+        let Some(note) = self.nodes.get(id).cloned() else { return };
+        let ask = Ask {
+            node_id: id.to_string(),
+            parent_id: note.parent_id.clone(),
+            selected_text: note.origin["selected_text"].as_str().unwrap_or_default().to_string(),
+            question: question.to_string(),
+            anchor: note.origin["anchor"].clone(),
+            is_followup: note.origin["anchor"].is_null(),
+            attachments: assets::images_in(question).into_iter().take(assets::MOST_ATTACHMENTS).collect(),
+            position: place.unwrap_or(note.position),
+            size: note.size,
+            ..Default::default()
+        };
+        self.ask(ask, now).expect("the parent is in the document");
+    }
+
     /// Adds a note or a finished document.
     pub fn create(&mut self, new: New, now: &str) -> Result<()> {
         let what = if new.is_note { "Note" } else { "Answer" };
@@ -391,13 +414,24 @@ impl Hole {
         apply_frontmatter(node);
     }
 
-    /// Removes nodes and returns them. Without a list, removes one node and everything below it.
-    pub fn delete(&mut self, ids: Vec<String>) -> Result<Vec<Arc<Node>>> {
+    /// Removes nodes and returns them with the places they had.
+    pub fn take(&mut self, ids: &[String]) -> Result<Vec<(usize, Arc<Node>)>> {
         if ids.contains(&self.root_id) {
             bail!("The starting document can't be removed");
         }
         ids.iter().for_each(|id| drop(self.runs.remove(id)));
-        Ok(ids.iter().filter_map(|id| self.nodes.shift_remove(id)).collect())
+        let mut places: Vec<usize> = ids.iter().filter_map(|id| self.nodes.get_index_of(id)).collect();
+        places.sort();
+        let mut taken: Vec<_> = places.into_iter().rev().filter_map(|at| Some((at, self.nodes.shift_remove_index(at)?.1))).collect();
+        taken.reverse();
+        Ok(taken)
+    }
+
+    /// Brings back what was taken, at the same places.
+    pub fn put_back(&mut self, taken: Vec<(usize, Arc<Node>)>) {
+        for (at, node) in taken {
+            self.nodes.shift_insert(at.min(self.nodes.len()), node.id.clone(), node);
+        }
     }
 
     pub fn update(&mut self, id: &str, update: Update) {
@@ -449,8 +483,8 @@ impl Hole {
     }
 
     /// Files that only the removed nodes needed.
-    pub fn orphaned_assets(&self, removed: &[Arc<Node>]) -> Vec<String> {
-        let mut names: std::collections::BTreeSet<String> = removed.iter().flat_map(|node| assets::references(node)).collect();
+    pub fn orphaned_assets(&self, removed: &[(usize, Arc<Node>)]) -> Vec<String> {
+        let mut names: std::collections::BTreeSet<String> = removed.iter().flat_map(|(_, node)| assets::references(node)).collect();
         if !names.is_empty() {
             for name in self.nodes.values().flat_map(|node| assets::references(node)) {
                 names.remove(&name);

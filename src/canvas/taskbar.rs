@@ -75,11 +75,20 @@ impl Canvas {
 
     /// Changes the size of the current document's text, on its card too.
     fn change_text_size(&mut self, by: f64, _: &mut Window, cx: &mut Context<Self>) {
-        let id = self.current.clone();
-        let (Some(index), Some(hole)) = (self.index_of(&id), &mut self.hole) else { return };
-        let size = ((self.cards[index].text_scale + by).clamp(0.7, 2.4) * 100.).round() / 100.;
+        if let Some(card) = self.index_of(&self.current) {
+            self.set_text_size(card, self.cards[card].text_scale + by, cx);
+        }
+    }
+
+    pub(super) fn set_text_size(&mut self, card: usize, size: f64, cx: &mut Context<Self>) {
+        let size = (size.clamp(0.7, 2.4) * 100.).round() / 100.;
+        if self.cards[card].pin.is_some() && !self.reader.is_shown {
+            return self.set_window_text_size(card, size, cx);
+        }
+        let id = self.cards[card].id.clone();
+        let Some(hole) = &mut self.hole else { return };
         hole.update(&id, Update { font_scale: Some(size), ..Default::default() });
-        self.cards[index].text_scale = size;
+        self.cards[card].text_scale = size;
         self.lay_out_soon(&id, cx);
         self.save_soon(false, cx);
         cx.notify();

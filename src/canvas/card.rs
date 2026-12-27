@@ -196,7 +196,9 @@ impl Card {
     pub fn buttons(&self) -> impl Iterator<Item = (Part, &'static str, f32)> + use<> {
         let locate = self.is_window.then_some((Part::Locate, "locate"));
         let fold = (Part::Fold, if self.is_collapsed { "restore" } else { "collapse" });
-        locate.into_iter().chain([(Part::Open, "expand"), fold]).enumerate().map(|(at, (part, icon))| (part, icon, 31. + 24. * at as f32))
+        // A line stands between the menu and the others.
+        let others = locate.into_iter().chain([(Part::Open, "expand"), fold]).enumerate().map(|(at, (part, icon))| (part, icon, 62. + 24. * at as f32));
+        std::iter::once((Part::Menu, "more", 31.)).chain(others)
     }
 
     /// The part of the card at a point of the canvas, if the point is on the card.

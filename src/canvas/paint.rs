@@ -302,6 +302,7 @@ impl Canvas {
         for (_, icon, from_right) in card.buttons() {
             paint_icon(icon, camera.place(card.x + card.w - from_right + 12., y), 16., scale, color, window, cx);
         }
+        window.paint_quad(fill(camera.place_rect(Rect { x: card.x + card.w - 35., y: card.y + (HEAD - 14.) / 2., w: 1., h: 14. }), theme.border));
         if !card.is_collapsed {
             let (right, bottom) = (card.x + card.w, card.y + card.height());
             let mut corner = PathBuilder::fill();

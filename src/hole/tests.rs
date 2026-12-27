@@ -81,7 +81,7 @@ fn apply(hole: &mut Hole, event: &Value, now: &str) -> Result<()> {
         }
         "delete_node" => {
             let listed: Vec<String> = event["node_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-            return hole.delete(if listed.is_empty() { hole.subtree(&id) } else { listed }).map(drop);
+            return hole.take(&if listed.is_empty() { hole.subtree(&id) } else { listed }).map(drop);
         }
         "node_update" => hole.update(&id, update(event)),
         "nodes_update" => {
@@ -202,6 +202,28 @@ fn files_of_removed_cards_are_removed_unless_another_card_shows_them() {
     let root = hole.root_id.clone();
     let note = |id: &str, markdown: &str| New { id: id.into(), parent_id: Some(root.clone()), markdown: markdown.into(), is_note: true, ..Default::default() };
     hole.create(note("n", "![](asset:a.png) ![](asset:b.png) xasset:c.png"), "now").unwrap();
-    let removed = hole.delete(hole.subtree("n")).unwrap();
+    hole.create(note("m", "after it"), "now").unwrap();
+    let before = hole.clone();
+    let removed = hole.take(&hole.subtree("n")).unwrap();
     assert_eq!(hole.orphaned_assets(&removed), ["b.png"]);
+    hole.put_back(removed);
+    assert_eq!(hole.nodes.keys().collect::<Vec<_>>(), before.nodes.keys().collect::<Vec<_>>());
+    assert_eq!(hole, before);
+}
+
+#[test]
+fn a_note_becomes_the_question_it_asks() {
+    let mut hole = Hole::new("t", "one two", None);
+    let root = hole.root_id.clone();
+    let anchor = json!({ "offset_start": 4, "offset_end": 7 });
+    let note = |id: &str, parent: &str, anchor: &Value| New { id: id.into(), parent_id: Some(parent.into()), markdown: "Why?".into(), is_note: true, is_docked: true, anchor: anchor.clone(), selected_text: "two".into(), ..Default::default() };
+    hole.create(note("n", &root, &anchor), "now").unwrap();
+    hole.create(note("whole", &root, &Value::Null), "now").unwrap();
+    hole.create(note("below", "whole", &Value::Null), "now").unwrap();
+    assert!(hole.can_become_question("n") && !hole.can_become_question("whole") && !hole.can_become_question(&root));
+    hole.turn_into_question("n", "Why? ![](asset:paste-1.png)", Some((5., 6.)), "now");
+    let node = hole.node("n").unwrap();
+    assert!(node.is_pending && !node.is_note() && !node.is_followup() && node.markdown.is_empty());
+    assert_eq!((node.position, &node.origin["selected_text"], &node.origin["anchor"]), ((5., 6.), &"two".into(), &anchor));
+    assert_eq!(node.origin["attachment_assets"], json!(["paste-1.png"]));
 }

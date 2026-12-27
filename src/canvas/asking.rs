@@ -19,6 +19,12 @@ pub(super) struct Popup {
     _events: Subscription,
 }
 
+impl Popup {
+    pub fn is_on(&self, card: &str) -> bool {
+        self.card == card
+    }
+}
+
 /// The field below a card. It keeps what was written when it is closed.
 pub(super) struct Drawer {
     composer: Entity<Composer>,
