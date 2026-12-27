@@ -28,6 +28,22 @@ pub fn flight(share: f32) -> f32 {
     bezier((0.4, 0., 0.2, 1.), share.clamp(0., 1.))
 }
 
+/// How high something that hops is at a share of its hop, in pixels, and how tall it is drawn.
+pub fn hop(share: f32) -> (f32, f32) {
+    let step = |from: f32, to: f32, curve| bezier(curve, ((share - from) / (to - from)).clamp(0., 1.));
+    match share {
+        ..0.18 => {
+            let up = step(0., 0.18, (0.24, 0.72, 0.22, 1.));
+            (3. * up, 1. + 0.02 * up)
+        }
+        ..0.34 => {
+            let down = step(0.18, 0.34, (0.42, 0., 0.65, 0.34));
+            (3. * (1. - down), 1.02 - 0.1 * down)
+        }
+        _ => (0., 0.92 + 0.08 * step(0.34, 0.42, (0.2, 0.8, 0.2, 1.))),
+    }
+}
+
 /// The usual curve of a web page, for colors and for what appears and goes away.
 fn ease(share: f32) -> f32 {
     bezier((0.25, 0.1, 0.25, 1.), share.clamp(0., 1.))
@@ -81,6 +97,12 @@ mod tests {
             assert!(curve(0.) < 0.001 && curve(1.) > 0.999);
         }
         assert!(ease_out(0.3) > 0.8 && ease_in_out(0.3) < 0.2);
+    }
+
+    #[test]
+    fn a_hop_leaves_the_ground_and_comes_back() {
+        let near = |(rise, stretch): (f32, f32), other: (f32, f32)| (rise - other.0).abs() < 0.01 && (stretch - other.1).abs() < 0.001;
+        assert!(near(hop(0.), (0., 1.)) && near(hop(0.18), (3., 1.02)) && near(hop(0.34), (0., 0.92)) && near(hop(0.42), (0., 1.)) && near(hop(0.99), (0., 1.)));
     }
 
     #[test]

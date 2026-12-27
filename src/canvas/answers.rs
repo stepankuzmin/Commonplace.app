@@ -331,7 +331,8 @@ impl Canvas {
     fn fail(&mut self, id: &str, failure: &Failure, cx: &mut Context<Self>) {
         let system = self.system(cx);
         if let Some(index) = self.index_of(id) {
-            self.cards[index].change(|card| card.tail = card::unanswered(&failure.message, card.w, &system));
+            let words = if failure.kind == Kind::Stopped { card::unanswered } else { card::failed };
+            self.cards[index].change(|card| card.tail = words(&failure.message, card.w, &system));
         }
         self.save_soon(false, cx);
         cx.notify();

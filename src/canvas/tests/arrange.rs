@@ -241,3 +241,19 @@ fn the_question_lights_up_and_leads_to_its_source(cx: &mut TestAppContext) {
     cx.simulate_click(strip, Modifiers::none());
     canvas.read_with(cx, |canvas, _| assert_eq!(canvas.current, "answer"));
 }
+
+#[gpui::test]
+fn the_question_above_an_answer_names_its_quick_question(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let root = canvas.index_of(&canvas.current).map(|card| canvas.parents[card].unwrap()).unwrap();
+        canvas.ask(root, Some(crate::canvas::asking::Passage::Text(0..7)), "Really?", Some("eli5"), window, cx);
+        canvas.ask(root, None, "Really?", Some("eli5"), window, cx);
+        let strips: Vec<String> = canvas.cards[canvas.cards.len() - 2..].iter().map(|card| card.id.clone()).collect::<Vec<_>>().iter().map(|id| {
+            canvas.open_in_reader(id, window, cx);
+            canvas.reader.panes.last().unwrap().strip.as_ref().unwrap().document.text.clone()
+        }).collect();
+        let name = cx.global::<Questions>().find(true, "eli5").unwrap().label.to_uppercase();
+        assert_eq!(strips, [format!("FROM  “Rabbits” — {name}  →"), format!("FOLLOW-UP  {name}  Really?")]);
+    });
+}

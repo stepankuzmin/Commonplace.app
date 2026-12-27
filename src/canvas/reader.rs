@@ -405,7 +405,7 @@ impl Canvas {
             layout,
             width,
             em,
-            strip: strip(&node.origin, asked(node).as_deref(), width, system),
+            strip: strip(node, width, system),
             attached: card::attached(node),
             is_strip_open: false,
             scroll: self.reader.places.get(id).copied().unwrap_or(0.),
@@ -444,7 +444,7 @@ impl Canvas {
             let layout = Arc::new(lay_out(document.clone(), Room { width: column, em, sizes: Some(&self.content.pictures.sizes), resized: Some(&pane.resized) }, &system));
             let node = self.hole.as_ref().and_then(|hole| hole.node(&pane.id));
             if pane.width != column {
-                pane.strip = node.and_then(|node| strip(&node.origin, asked(node).as_deref(), column, &system));
+                pane.strip = node.and_then(|node| strip(node, column, &system));
             }
             pane.set_layout(layout, column, em);
         }
@@ -783,33 +783,27 @@ impl Pane {
     }
 }
 
-fn asked(node: &Node) -> Option<String> {
-    questions::asked(node).or_else(|| card::words_for_pictures(node).map(str::to_string))
-}
-
-/// `From “passage” — question` or `Follow-up question`, in one paragraph.
-fn strip(origin: &Value, question: Option<&str>, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
-    let selected = origin["selected_text"].as_str().unwrap_or_default();
-    if selected.is_empty() && question.is_none() {
-        return None;
-    }
+/// `From “passage” — question` or `Follow-up question`, in one paragraph. A passage with a quick question shows only its name, as in the original.
+fn strip(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
+    let selected = node.origin["selected_text"].as_str().unwrap_or_default();
     let words = Style { face: Face::Ui, ink: Ink::Dim, ..BODY };
     let label = Style { size: 0.8, ink: Ink::Faint, tracking: 0.08, ..words };
-    let quick = Style { size: 0.76, weight: Weight::Semibold, ink: Ink::Link, tracking: 0.07, ..words };
-    let is_quick = origin["lens"].is_string() && origin["question"].as_str().unwrap_or_default().trim().is_empty();
+    let badge = Style { size: 0.76, weight: Weight::Semibold, ink: Ink::Link, tracking: 0.07, ..words };
+    let quick = questions::quick(node).map(|name| (name.to_uppercase(), badge));
+    let typed = questions::typed(node).or_else(|| card::words_for_pictures(node).filter(|_| quick.is_none())).map(|question| (question.to_string(), words));
     let mut parts: Vec<(String, Style)> = vec![];
-    let asked = |text: &str| if is_quick { (text.to_uppercase(), quick) } else { (text.to_string(), words) };
-    if selected.is_empty() {
-        parts.push(("FOLLOW-UP  ".into(), label));
-        parts.extend(question.map(asked));
-    } else {
-        parts.push(("FROM  ".into(), label));
-        parts.push((format!("“{}”", crate::hole::shorten(selected, 200)), words));
-        if let Some(question) = question {
-            parts.push((" — ".into(), words));
-            parts.push(asked(question));
+    if !selected.is_empty() {
+        parts.extend([("FROM  ".into(), label), (format!("“{}”", crate::hole::shorten(selected, 200)), words)]);
+        if let Some(asked) = quick.or(typed) {
+            parts.extend([(" — ".into(), words), asked]);
         }
         parts.push(("  →".into(), label));
+    } else if quick.is_some() || typed.is_some() {
+        parts.push(("FOLLOW-UP  ".into(), label));
+        let between = (quick.is_some() && typed.is_some()).then(|| ("  ".to_string(), words));
+        parts.extend(quick.into_iter().chain(between).chain(typed));
+    } else {
+        return None;
     }
     let mut document = Document::default();
     for (text, style) in parts {

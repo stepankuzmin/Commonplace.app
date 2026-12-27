@@ -48,10 +48,16 @@ pub enum Tail {
     Agent { words: &'static str, since: Instant, is_away: bool },
     /// Why there is no answer. A button below it asks again.
     Unanswered(Arc<TextLayout>),
+    /// What went wrong, in a box with a title and a button that asks again.
+    Failed(Arc<TextLayout>),
 }
 
 const GAP: f32 = 12.;
 pub const RETRY: f32 = 26.;
+/// The space inside the box of a failure, the height of its title with the space below it, and the size of its button.
+pub(super) const BOX: f32 = 13.;
+pub(super) const BOX_TITLE: f32 = 21.;
+pub(super) const BOX_RETRY: (f32, f32) = (60., 33.);
 
 impl Tail {
     /// How much it adds to the height of the text.
@@ -61,6 +67,7 @@ impl Tail {
             Tail::Writing(_) | Tail::Agent { .. } if is_empty => 122.,
             Tail::Writing(_) | Tail::Agent { .. } => GAP + 20.,
             Tail::Unanswered(reason) => reason.height + GAP + RETRY + self.above(is_empty),
+            Tail::Failed(reason) => 2. * BOX + BOX_TITLE + reason.height + 10. + BOX_RETRY.1 + self.above(is_empty),
         }
     }
 
@@ -84,6 +91,7 @@ impl Tail {
             Tail::None | Tail::Agent { .. } => None,
             Tail::Writing(_) => Some(Rect { x: width - 40., y: 0., w: 40., h: 22. }),
             Tail::Unanswered(reason) => Some(Rect { x: 0., y: reason.height + GAP, w: 58., h: RETRY }),
+            Tail::Failed(reason) => Some(Rect { x: BOX, y: BOX + BOX_TITLE + reason.height + 10., w: BOX_RETRY.0, h: BOX_RETRY.1 }),
         }
     }
 }
@@ -456,6 +464,10 @@ impl Card {
 
 pub fn unanswered(reason: &str, card_width: f32, system: &WindowTextSystem) -> Tail {
     Tail::Unanswered(Arc::new(plain(in_style(reason.to_string(), Style { face: Face::Ui, ink: Ink::Dim, ..BODY }), 12., text_width(card_width), system)))
+}
+
+pub fn failed(reason: &str, card_width: f32, system: &WindowTextSystem) -> Tail {
+    Tail::Failed(Arc::new(plain(in_style(reason.to_string(), Style { face: Face::Ui, ..BODY }), 13., text_width(card_width) - 2. * BOX, system)))
 }
 
 /// The person's own reading size, which applies to every document. Every thread that lays out text needs it.

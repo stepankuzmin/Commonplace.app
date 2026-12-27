@@ -3,11 +3,11 @@
 use super::{
     BUTTONS,
     camera::Rect,
-    card::{RETRY, Tail},
+    card::{BOX, BOX_TITLE, RETRY, Tail},
     view::TextView,
 };
-use crate::theme::Theme;
-use gpui::{App, BorderStyle, Bounds, FontWeight, Hsla, Pixels, Point, SharedString, TextAlign, TextRun, Window, bounds, fill, font, point, px, quad, size};
+use crate::{motion::hop, theme::Theme};
+use gpui::{App, BorderStyle, Bounds, FontWeight, Hsla, Pixels, Point, SharedString, TextAlign, TextRun, TransformationMatrix, Window, bounds, fill, font, point, px, quad, size};
 use std::time::Duration;
 
 const BREATH: f32 = 1.15;
@@ -40,16 +40,34 @@ impl TailPainter {
     }
 
     /// Paints words of the app and returns how wide they are.
-    pub(super) fn words(&self, words: impl Into<SharedString>, (x, y): (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) -> f32 {
-        let words = words.into();
+    pub(super) fn words(&self, words: impl Into<SharedString>, at: (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) -> f32 {
+        self.words_in(FontWeight::MEDIUM, words.into(), at, size, line, color, window, cx)
+    }
+
+    fn bold(&self, words: &'static str, at: (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) {
+        self.words_in(FontWeight::BOLD, words.into(), at, size, line, color, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn words_in(&self, weight: FontWeight, words: SharedString, (x, y): (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) -> f32 {
         let mut face = font(".SystemUIFont");
-        face.weight = FontWeight::MEDIUM;
+        face.weight = weight;
         let run = TextRun { len: words.len(), font: face, color, background_color: None, underline: None, strikethrough: None };
         let shaped = window.text_system().shape_line(words, px(size * self.scale), &[run], None);
         let width = f32::from(shaped.width()) / self.scale;
         // Words that cannot be drawn leave a gap, as letters do everywhere else.
         let _ = shaped.paint(self.place(Rect { x, y, w: 0., h: 0. }).origin, px(line * self.scale), TextAlign::Left, None, window, cx);
         width
+    }
+
+    /// The rabbit that hops in front of the words while there is no answer yet.
+    fn rabbit(&self, time: Duration, window: &mut Window, cx: &mut App) {
+        const HOP: f32 = 1.45;
+        let (rise, stretch) = hop(time.as_secs_f32() / HOP % 1.);
+        let place = self.place(Rect { x: 1., y: 1. - rise, w: 20., h: 20. });
+        let feet = point(place.center().x, place.bottom()).scale(window.scale_factor());
+        let turn = TransformationMatrix::unit().translate(feet).scale(size(1., stretch)).translate(point(-feet.x, -feet.y));
+        let _ = window.paint_svg(place, "bunny".into(), None, turn, self.theme.dim, cx);
     }
 
     pub fn paint(&self, tail: &Tail, is_empty: bool, window: &mut Window, cx: &mut App) {
@@ -59,12 +77,17 @@ impl TailPainter {
         match tail {
             Tail::None => {}
             Tail::Writing(since) | Tail::Agent { since, .. } => {
+                let left = if is_empty { 31. } else { 0. };
+                if is_empty {
+                    let hops = !matches!(tail, Tail::Agent { is_away: true, .. }) && !cx.reduce_motion();
+                    self.rabbit(if hops { since.elapsed() } else { Duration::ZERO }, window, cx);
+                }
                 if has_words {
                     let (words, color) = match tail {
                         Tail::Agent { words, is_away, .. } => (*words, if *is_away { theme.faint } else { theme.dim }),
                         _ => (if is_empty { "Thinking" } else { "Writing" }, theme.dim),
                     };
-                    let width = self.words(words, (0., 0.), 12., 22., color, window, cx);
+                    let width = left + self.words(words, (left, 0.), 12., 22., color, window, cx);
                     self.words(waited(since.elapsed()), (width + 9., 0.), 11., 22., theme.faint, window, cx);
                     if let Some(stop) = tail.button(self.width) {
                         self.words("Stop", (stop.x + 12., stop.y), 12., 22., theme.accent, window, cx);
@@ -86,6 +109,22 @@ impl TailPainter {
                 let retry = tail.button(self.width).expect("a question without an answer can be asked again");
                 window.paint_quad(fill(self.place(retry), theme.highlight).corner_radii(px(8. * self.scale)));
                 self.words("Retry", (retry.x + 13., retry.y), 12., RETRY, theme.accent, window, cx);
+            }
+            Tail::Failed(reason) => {
+                let edge = px(self.scale.max(0.5));
+                let frame = self.place(Rect { x: 0., y: 0., w: self.width, h: tail.height(true) });
+                window.paint_quad(quad(frame, px(8. * self.scale), theme.warn.opacity(0.1), edge, theme.warn, BorderStyle::Solid));
+                let retry = tail.button(self.width).expect("a failed question can be asked again");
+                window.paint_quad(quad(self.place(retry), px(6. * self.scale), theme.bar, edge, theme.border, BorderStyle::Solid));
+                if has_words {
+                    self.bold("Provider request failed", (BOX, BOX), 13., 16., theme.heading, window, cx);
+                    let mut y = BOX + BOX_TITLE;
+                    for line in &reason.lines {
+                        self.words(reason.document.text[line.range.clone()].trim_end().to_string(), (BOX, y), 13., line.height, theme.text, window, cx);
+                        y += line.height;
+                    }
+                    self.bold("Retry", (retry.x + 12., retry.y), 13., retry.h, theme.text, window, cx);
+                }
             }
             Tail::Unanswered(_) => {}
         }

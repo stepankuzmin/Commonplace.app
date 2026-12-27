@@ -54,13 +54,20 @@ static NAMES: RwLock<Vec<(bool, &str, String)>> = RwLock::new(vec![]);
 
 /// What was asked, as the person sees it: their own words, or the name of the quick question.
 pub fn asked(node: &Node) -> Option<String> {
-    let own = node.origin["question"].as_str().map(str::trim).filter(|question| !question.is_empty());
-    let named = || {
-        let (is_selection, key) = (!node.is_followup(), node.origin["lens"].as_str()?);
-        let names = NAMES.read().expect("no thread panics with it");
-        names.iter().find(|(selection, known, _)| *selection == is_selection && *known == key).map(|(.., name)| name.clone())
-    };
-    own.map(str::to_string).or_else(named).or_else(|| node.question().map(str::to_string))
+    typed(node).map(str::to_string).or_else(|| quick(node))
+}
+
+/// The person's own words.
+pub fn typed(node: &Node) -> Option<&str> {
+    node.origin["question"].as_str().map(str::trim).filter(|question| !question.is_empty())
+}
+
+/// The name of the quick question.
+pub fn quick(node: &Node) -> Option<String> {
+    let (is_selection, key) = (!node.is_followup(), node.origin["lens"].as_str().filter(|key| !key.is_empty())?);
+    let names = NAMES.read().expect("no thread panics with it");
+    let named = names.iter().find(|(selection, known, _)| *selection == is_selection && *known == key).map(|(.., name)| name.clone());
+    Some(named.unwrap_or_else(|| LENSES.iter().find(|(known, ..)| *known == key).map_or(key, |(_, name, _)| name).to_string()))
 }
 
 impl Default for Questions {
