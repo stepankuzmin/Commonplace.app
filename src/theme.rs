@@ -1,0 +1,102 @@
+//! The colors of the original Rabbithole, from its src/design/tokens.css.
+
+use crate::text::markdown::Ink;
+use gpui::{Global, Hsla, Rgba, WindowAppearance, rgb, rgba};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Theme {
+    pub is_dark: bool,
+    pub background: Hsla,
+    pub grid: Hsla,
+    pub text: Hsla,
+    pub heading: Hsla,
+    pub dim: Hsla,
+    pub faint: Hsla,
+    pub border: Hsla,
+    pub border_strong: Hsla,
+    pub card: Hsla,
+    pub card_head: Hsla,
+    pub note: Hsla,
+    pub note_head: Hsla,
+    pub note_border: Hsla,
+    pub bar: Hsla,
+    pub code: Hsla,
+    pub accent: Hsla,
+    pub edge: Hsla,
+    pub edge_anchor: Hsla,
+    pub edge_active: Hsla,
+    pub highlight: Hsla,
+    pub highlight_strong: Hsla,
+    pub mark_line: Hsla,
+    pub note_highlight: Hsla,
+    pub note_line: Hsla,
+    pub shadow: Hsla,
+}
+
+impl Global for Theme {}
+
+/// CSS `color-mix(in srgb, a share, b)`.
+fn mix(a: Rgba, share: f32, b: Rgba) -> Rgba {
+    let blend = |a: f32, b: f32| a * share + b * (1. - share);
+    Rgba { r: blend(a.r, b.r), g: blend(a.g, b.g), b: blend(a.b, b.b), a: blend(a.a, b.a) }
+}
+
+impl Theme {
+    pub fn for_appearance(appearance: WindowAppearance) -> Self {
+        match appearance {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
+        }
+    }
+
+    pub fn ink(&self, ink: Ink) -> Hsla {
+        match ink {
+            Ink::Text => self.text,
+            Ink::Heading => self.heading,
+            Ink::Dim => self.dim,
+            Ink::Faint => self.faint,
+            Ink::Link => self.accent,
+        }
+    }
+
+    pub fn dark() -> Self {
+        Self::new(true, [0x1a1918, 0x262422, 0xcfccc4, 0xefece5, 0x94908a, 0x6d6963, 0x2e2c29, 0x4c4945, 0x201f1d, 0x262523, 0x1e1d1b, 0x151412, 0x8faaf0, 0x3d3b37], 0.16, 0.30, rgba(0x00000073))
+    }
+
+    pub fn light() -> Self {
+        Self::new(false, [0xf5f3ee, 0xe5e2da, 0x3b3833, 0x191713, 0x7c776d, 0xa9a498, 0xe4e1d8, 0xb9b4a8, 0xfdfcfa, 0xf7f5f0, 0xfaf9f5, 0xf1eee7, 0x3b5bcc, 0xcdc9be], 0.10, 0.22, rgba(0x1c191214))
+    }
+
+    fn new(is_dark: bool, colors: [u32; 14], highlight: f32, highlight_strong: f32, shadow: Rgba) -> Self {
+        let [background, grid, text, heading, dim, faint, border, border_strong, card, card_head, bar, code, accent, edge] = colors.map(rgb);
+        let note_ink = mix(text, 0.7, background);
+        Self {
+            is_dark,
+            background: background.into(),
+            grid: grid.into(),
+            text: text.into(),
+            heading: heading.into(),
+            dim: dim.into(),
+            faint: faint.into(),
+            border: border.into(),
+            border_strong: border_strong.into(),
+            card: card.into(),
+            card_head: card_head.into(),
+            note: mix(note_ink, 0.06, card).into(),
+            note_head: mix(note_ink, 0.14, card_head).into(),
+            note_border: mix(note_ink, 0.32, border).into(),
+            bar: bar.into(),
+            code: code.into(),
+            accent: accent.into(),
+            edge: edge.into(),
+            edge_anchor: mix(accent, 0.65, edge).into(),
+            edge_active: mix(accent, 0.45, edge).into(),
+            highlight: Hsla::from(accent).opacity(highlight),
+            highlight_strong: Hsla::from(accent).opacity(highlight_strong),
+            mark_line: Hsla::from(accent).opacity(0.6),
+            note_highlight: Hsla::from(text).opacity(0.08),
+            note_line: Hsla::from(note_ink).opacity(0.65),
+            shadow: shadow.into(),
+        }
+    }
+}

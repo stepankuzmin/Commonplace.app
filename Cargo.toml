@@ -1,0 +1,36 @@
+[workspace]
+members = ["bench"]
+
+[package]
+name = "rabbithole"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+# Records input, frames that reached the display and main-thread work. Only for scripts/bench.sh.
+bench = ["dep:block2", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-core-foundation", "dep:objc2-foundation", "dep:objc2-metal", "dep:objc2-quartz-core"]
+
+[dependencies]
+anyhow = "1"
+futures = "0.3"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+image = { version = "0.25", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false }
+rustc-hash = "2"
+serde_json = { version = "1", features = ["preserve_order"] }
+smallvec = "1"
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
+
+block2 = { version = "0.6", optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", optional = true }
+objc2-core-foundation = { version = "0.3", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
+objc2-metal = { version = "0.3", optional = true }
+objc2-quartz-core = { version = "0.3", optional = true }
+
+[profile.release]
+debug = "line-tables-only"

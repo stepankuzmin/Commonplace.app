@@ -1,0 +1,196 @@
+//! Compiled only into the benchmark build. It writes down three things, all in seconds of the same clock:
+//!
+//!   event ID SENT RECEIVED TYPE     an input reached the app
+//!   shown ID TIME DRAWN STATE...    the display showed a frame that was drawn after input ID was handled
+//!   busy START END LONGEST          the main thread worked, and its longest step in that time
+//!
+//! GPUI does not say when a frame reached the display. Every frame it draws starts with `-[CAMetalLayer nextDrawable]`,
+//! so this replaces that one method and asks each drawable for its presentation time.
+
+use block2::RcBlock;
+use objc2::{
+    encode::{Encode, Encoding},
+    ffi, msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, Imp, Sel},
+    sel,
+};
+use objc2_app_kit::{NSEvent, NSEventMask};
+use objc2_core_foundation::{CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, kCFRunLoopCommonModes};
+use objc2_quartz_core::CACurrentMediaTime;
+use std::{
+    cell::{Cell, RefCell},
+    fmt::Write as _,
+    io::Write as _,
+    ptr::NonNull,
+    sync::{Mutex, OnceLock, mpsc},
+};
+
+static LOG: OnceLock<Mutex<mpsc::Sender<String>>> = OnceLock::new();
+static NEXT_DRAWABLE: OnceLock<Imp> = OnceLock::new();
+
+thread_local! {
+    static LAST_EVENT: Cell<u64> = const { Cell::new(0) };
+    static STATE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// When the current stretch of work began, when its current step began, and its longest step.
+    static WORK: Cell<(f64, f64, f64)> = const { Cell::new((0., 0., 0.)) };
+}
+
+fn write(line: String) {
+    if let Some(log) = LOG.get() {
+        let _ = log.lock().expect("the log is not poisoned").send(line);
+    }
+}
+
+pub fn now() -> f64 {
+    CACurrentMediaTime()
+}
+
+/// What the frame that is being drawn shows. The runner uses it to tell a frame that moved from one that did not.
+pub fn drawing(state: impl FnOnce(&mut String)) {
+    let mut text = String::new();
+    state(&mut text);
+    STATE.set(Some(text));
+}
+
+pub fn note(line: String) {
+    write(line);
+}
+
+#[repr(transparent)]
+struct Activity(CFRunLoopActivity);
+unsafe impl Encode for Activity {
+    const ENCODING: Encoding = Encoding::ULong;
+}
+
+unsafe extern "C-unwind" fn next_drawable(layer: *mut AnyObject, selector: Sel) -> *mut AnyObject {
+    let original = NEXT_DRAWABLE.get().expect("the method was replaced");
+    // SAFETY: This is the method that was replaced, which has this signature.
+    let original: unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject = unsafe { std::mem::transmute(*original) };
+    let drawable = unsafe { original(layer, selector) };
+    if !drawable.is_null()
+        && std::env::var_os("RABBITHOLE_BENCH_NO_FRAMES").is_none()
+        && let Some(state) = STATE.take()
+    {
+        let (id, drawn) = (LAST_EVENT.get(), now());
+        let shown = RcBlock::new(move |drawable: NonNull<AnyObject>| {
+            // SAFETY: Metal passes a live drawable to its presented handler.
+            let time: f64 = unsafe { msg_send![drawable.as_ref(), presentedTime] };
+            write(format!("shown {id} {time:.6} {drawn:.6} {state}"));
+        });
+        // SAFETY: The object is a CAMetalDrawable, and Metal copies the block.
+        unsafe {
+            let _: () = msg_send![drawable, addPresentedHandler: &*shown];
+        }
+    }
+    drawable
+}
+
+/// Starts writing to the file in RABBITHOLE_BENCH_LOG.
+pub fn install() {
+    let Some(path) = std::env::var_os("RABBITHOLE_BENCH_LOG") else { return };
+    let mut file = std::fs::File::create(path).expect("the benchmark log can be written");
+    let (sender, lines) = mpsc::channel::<String>();
+    let _ = LOG.set(Mutex::new(sender));
+    // Writing happens on its own thread, so that it costs the main thread almost nothing.
+    std::thread::spawn(move || {
+        while let Ok(first) = lines.recv() {
+            let mut text = first + "\n";
+            lines.try_iter().for_each(|line| text += &(line + "\n"));
+            file.write_all(text.as_bytes()).expect("the benchmark log can be written");
+        }
+    });
+    let start = now();
+    WORK.set((start, start, 0.));
+    write(format!("start {start:.6}"));
+
+    let class = AnyClass::get(c"CAMetalLayer").expect("QuartzCore is loaded");
+    let method = class.instance_method(sel!(nextDrawable)).expect("CAMetalLayer hands out drawables");
+    let _ = NEXT_DRAWABLE.set(method.implementation());
+    // SAFETY: The replacement has the signature of the original and calls it.
+    unsafe {
+        let replacement: Imp = std::mem::transmute(next_drawable as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject);
+        ffi::method_setImplementation(method as *const _ as *mut _, replacement);
+    }
+
+    let mask = NSEventMask::ScrollWheel | NSEventMask::LeftMouseDown | NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp | NSEventMask::Magnify | NSEventMask::KeyDown;
+    let monitor = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit passes a live event.
+        let live = unsafe { event.as_ref() };
+        let id = LAST_EVENT.get() + 1;
+        LAST_EVENT.set(id);
+        write(format!("event {id} {:.6} {:.6} {}", live.timestamp(), now(), live.r#type().0));
+        event.as_ptr()
+    });
+    // SAFETY: The block returns the event it was given.
+    let monitor: Option<Retained<AnyObject>> = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &monitor) };
+    std::mem::forget(monitor);
+
+    // The main thread is busy from the moment the run loop wakes until it is about to sleep again. In between it works
+    // in steps, and it can react to input only between two of them. The orders put both observers outside
+    // Core Animation's own, so the time to draw and commit counts.
+    let wakes = RcBlock::new(|_: *mut CFRunLoopObserver, _: Activity| {
+        let time = now();
+        WORK.set((time, time, 0.));
+    });
+    let steps = RcBlock::new(|_: *mut CFRunLoopObserver, activity: Activity| {
+        let (began, step, longest) = WORK.get();
+        if began == 0. {
+            return;
+        }
+        let time = now();
+        let longest = longest.max(time - step);
+        WORK.set((began, time, longest));
+        if activity.0 == CFRunLoopActivity::BeforeWaiting {
+            write(format!("busy {began:.6} {time:.6} {longest:.6}"));
+            WORK.set((0., 0., 0.));
+        }
+    });
+    let ends = CFRunLoopActivity::Entry | CFRunLoopActivity::BeforeTimers | CFRunLoopActivity::BeforeWaiting;
+    for (activities, order, block) in [(CFRunLoopActivity::AfterWaiting, isize::MIN, &wakes), (ends, isize::MAX, &steps)] {
+        // SAFETY: The block has the signature CoreFoundation expects, and CoreFoundation copies it.
+        unsafe {
+            let observer = CFRunLoopObserver::with_handler(None, activities.0, true, order, Some(std::mem::transmute(&**block)));
+            CFRunLoop::main().expect("there is a main run loop").add_observer(observer.as_deref(), kCFRunLoopCommonModes);
+        }
+    }
+}
+
+/// The parts of a state, separated by spaces.
+pub fn numbers(text: &mut String, numbers: &[f32]) {
+    for number in numbers {
+        let _ = write!(text, "{number} ");
+    }
+}
+
+/// Moves the canvas without real input and prints how long the main thread takes for each frame.
+/// It says nothing about the display. It finds slow code without taking over the pointer.
+pub fn print_costs(window: gpui::WindowHandle<crate::canvas::Canvas>, cx: &mut gpui::App) {
+    if std::env::var_os("RABBITHOLE_BENCH_COSTS").is_none() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+        for kind in ["pan", "pan-far", "zoom", "drag", "scroll"] {
+            let mut costs = vec![];
+            for step in 0..120 {
+                let cost = gpui::AnyWindowHandle::from(window).update(cx, |view, window, cx| {
+                    let started = now();
+                    let view = view.downcast::<crate::canvas::Canvas>().expect("the window shows a canvas");
+                    view.update(cx, |canvas, cx| canvas.bench_step(kind, step, cx));
+                    window.draw(cx).clear(cx);
+                    (now() - started) * 1000.
+                });
+                costs.push(cost.expect("the window is open"));
+                cx.background_executor().timer(std::time::Duration::from_millis(4)).await;
+            }
+            let first = costs[0];
+            let slowest = (0..costs.len()).max_by(|a, b| costs[*a].total_cmp(&costs[*b])).expect("there are costs");
+            let slow: Vec<_> = costs.iter().enumerate().filter(|(_, cost)| **cost > 8.).map(|(step, cost)| (step, cost.round())).collect();
+            costs.sort_by(f64::total_cmp);
+            println!("{kind:<8} ms per frame: median {:.2}, p95 {:.2}, worst {:.2}, first {first:.2}, slowest was step {slowest}, steps over 8 ms: {slow:?}", costs[60], costs[114], costs[119]);
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}

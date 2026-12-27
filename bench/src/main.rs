@@ -1,0 +1,282 @@
+//! Measures the running app against the limits in CONSTRAINTS.md.
+//! Usage: rabbithole-bench APP [TEST...]
+//!        rabbithole-bench canvases FOLDER     only writes the test canvases
+
+mod app;
+mod canvases;
+mod score;
+
+use anyhow::{Result, bail};
+use app::{App, now, wait_until};
+use canvases::{CARD, STEP, Size};
+use objc2_core_foundation::CGPoint;
+use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayMode, CGEvent, CGEventType, CGMainDisplayID, CGPreflightPostEventAccess, CGWarpMouseCursorPosition};
+use score::Motion;
+use std::{collections::BTreeMap, path::PathBuf};
+
+const TESTS: [&str; 8] = ["launch", "open", "pan", "pan-far", "zoom", "drag", "scroll", "select"];
+const RUNS: usize = 5;
+/// The zoom the movements start from.
+const SCALE: f64 = 0.9;
+/// Twice as many inputs as refreshes, as a fast trackpad sends.
+const INPUTS_PER_REFRESH: f64 = 2.;
+
+/// One measurement of all runs: the test, the canvas and what was measured.
+type Key = (usize, &'static str, &'static str);
+
+struct Limit {
+    value: f64,
+    /// How the runs are judged.
+    by: By,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    Median,
+    P99,
+    Worst,
+}
+
+struct Bench {
+    bundle: PathBuf,
+    folder: PathBuf,
+    interval: f64,
+    results: BTreeMap<Key, Vec<f64>>,
+}
+
+fn main() {
+    let result = run();
+    if let Err(error) = &result {
+        eprintln!("{error:#}");
+    }
+    std::process::exit(if matches!(result, Ok(true)) { 0 } else { 1 });
+}
+
+fn run() -> Result<bool> {
+    let mut arguments = std::env::args().skip(1);
+    let Some(bundle) = arguments.next() else { bail!("Usage: rabbithole-bench APP [TEST...]\nTests: {}", TESTS.join(" ")) };
+    let selected: Vec<String> = arguments.collect();
+    if bundle == "canvases" {
+        let folder = PathBuf::from(selected.first().map_or(".", String::as_str));
+        return Size::ALL.iter().try_for_each(|size| canvases::write(*size, None, &folder).map(drop)).map(|()| true);
+    }
+    if let Some(unknown) = selected.iter().find(|test| !TESTS.contains(&test.as_str())) {
+        bail!("There is no test called {unknown}. Tests: {}", TESTS.join(" "));
+    }
+    if !CGPreflightPostEventAccess() {
+        bail!("Allow your terminal app in System Settings > Privacy & Security > Accessibility, then restart it.");
+    }
+    let is_selected = |test: &str| selected.is_empty() || selected.iter().any(|name| name == test);
+    let rate = refresh_rate();
+    let folder = std::env::temp_dir().join(format!("rabbithole-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&folder)?;
+    let pointer = CGEvent::location(CGEvent::new(None).as_deref());
+    let mut bench = Bench { bundle: bundle.into(), folder: folder.clone(), interval: 1. / rate, results: BTreeMap::new() };
+    let result = (1..=RUNS).try_for_each(|run| {
+        eprintln!("Run {run} of {RUNS}");
+        bench.run(&is_selected)
+    });
+    CGWarpMouseCursorPosition(pointer);
+    std::fs::remove_dir_all(&folder)?;
+    result?;
+    Ok(bench.report(rate))
+}
+
+/// The rate the display runs at now, which can be lower than the most it can do.
+fn refresh_rate() -> f64 {
+    let mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+    let rate = CGDisplayMode::refresh_rate(mode.as_deref());
+    if rate > 0. { rate } else { 60. }
+}
+
+impl Bench {
+    fn add(&mut self, test: &str, canvas: &'static str, measure: &'static str, values: impl IntoIterator<Item = f64>) {
+        let at = TESTS.iter().position(|name| *name == test).expect("a known test");
+        self.results.entry((at, canvas, measure)).or_default().extend(values);
+    }
+
+    fn run(&mut self, is_selected: &impl Fn(&str) -> bool) -> Result<()> {
+        if is_selected("launch") || is_selected("open") {
+            let small = canvases::write(Size::Small, None, &self.folder)?;
+            let (app, requested) = App::launch(&self.bundle, &small, &self.folder)?;
+            app.settle()?;
+            app.check_focus()?;
+            self.ready("launch", Size::Small, &app, requested)?;
+            if is_selected("open") {
+                let large = canvases::write(Size::Large, None, &self.folder)?;
+                let requested = app.open(&large)?;
+                app.settle()?;
+                self.ready("open", Size::Large, &app, requested)?;
+            }
+            app.quit()?;
+        }
+        for size in Size::ALL {
+            let near: Vec<&str> = ["pan", "zoom", "drag", "scroll", "select"].into_iter().filter(|test| is_selected(test)).collect();
+            for (tests, camera) in [(near, Some(self.camera(size))), (["pan-far"].into_iter().filter(|test| is_selected(test)).collect(), None)] {
+                if tests.is_empty() {
+                    continue;
+                }
+                let file = canvases::write(size, camera, &self.folder)?;
+                let (app, _) = App::launch(&self.bundle, &file, &self.folder)?;
+                for test in tests {
+                    app.settle()?;
+                    app.check_focus()?;
+                    self.movement(test, size, &app)?;
+                    app.check_focus()?;
+                }
+                app.quit()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the middle card in the middle of the default window.
+    fn camera(&self, size: Size) -> (f64, f64, f64) {
+        let (column, row) = size.middle();
+        let center = (column as f64 * STEP.0 + CARD.0 / 2., row as f64 * STEP.1 + CARD.1 / 2.);
+        (640. - center.0 * SCALE, 400. - center.1 * SCALE, SCALE)
+    }
+
+    /// Ready means that the display shows every card and the main thread is free to react.
+    fn ready(&mut self, test: &str, size: Size, app: &App, requested: f64) -> Result<()> {
+        let log = app.log()?;
+        let is_whole = |frame: &&app::Frame| frame.shown > requested && frame.state.last() == Some(&(size.cards() as f64));
+        let Some(frame) = log.frames.iter().find(is_whole) else { bail!("The display never showed the whole canvas during {test}.") };
+        let free = log.busy.iter().find(|busy| busy.start <= frame.shown && busy.end >= frame.shown).map_or(frame.shown, |busy| busy.end);
+        self.add(test, size.name(), "ready, ms", [(free - requested) * 1000.]);
+        self.add(test, size.name(), "longest block, ms", [score::longest_block(&log, requested, free)]);
+        Ok(())
+    }
+
+    fn movement(&mut self, test: &str, size: Size, app: &App) -> Result<()> {
+        let log = app.log()?;
+        let state = log.frames.last().map(|frame| frame.state.clone()).unwrap_or_default();
+        // The window has a title bar of 32 points above the canvas.
+        let content = app.size().1 - 32.;
+        let (column, row) = size.middle();
+        let corner = (column as f64 * STEP.0, row as f64 * STEP.1);
+        let place = |x: f64, y: f64| app.place(&state, content, corner.0 + x, corner.1 + y);
+        let (start, end) = match test {
+            "pan" => {
+                app.point(place(CARD.0 + 32., 100.)); // Empty canvas between two cards.
+                self.inputs(1., |time, step, count| {
+                    let angle = time * std::f64::consts::TAU;
+                    app.scroll((14. * angle.cos()).round() as i32, (14. * angle.sin()).round() as i32, phase(step, count));
+                })
+            }
+            "pan-far" => {
+                app.point(app.place(&state, content, -20., -20.)); // Empty canvas outside of the first card.
+                self.inputs(1., |time, step, count| {
+                    let angle = time * std::f64::consts::TAU;
+                    app.scroll((14. * angle.cos()).round() as i32, (14. * angle.sin()).round() as i32, phase(step, count));
+                })
+            }
+            "zoom" => {
+                app.point(place(CARD.0 / 2., CARD.1 / 2.));
+                // Out until every card is a few letters wide, then back in.
+                let each = (6f64.ln() / (0.6 / self.interval * INPUTS_PER_REFRESH)).exp();
+                self.inputs(1.2, |time, step, count| app.pinch(if time < 0.6 { 1. / each - 1. } else { each - 1. }, phase(step, count)))
+            }
+            "drag" | "select" => {
+                let from = if test == "drag" { place(CARD.0 / 2., 16.) } else { place(60., 80.) };
+                app.point(from);
+                app.mouse(CGEventType::LeftMouseDown, from);
+                let mut at = from;
+                let times = self.inputs(0.9, |time, _, _| {
+                    let angle = time / 0.9 * std::f64::consts::TAU;
+                    at = if test == "drag" {
+                        CGPoint { x: at.x + 5. * angle.cos(), y: at.y + 5. * angle.sin() }
+                    } else {
+                        CGPoint { x: from.x + 100. + 100. * (angle * 3.).sin(), y: from.y + 250. * time / 0.9 }
+                    };
+                    app.mouse(CGEventType::LeftMouseDragged, at);
+                });
+                app.mouse(CGEventType::LeftMouseUp, at);
+                times
+            }
+            _ => {
+                app.point(place(CARD.0 / 2., 250.));
+                self.inputs(1., |time, step, count| app.scroll(0, if time < 0.5 { -8 } else { 8 }, phase(step, count)))
+            }
+        };
+        app.settle()?;
+        let log = app.log()?;
+        let Some(motion) = score::motion(&log, start, end, self.interval) else { bail!("Nothing moved during {test}.") };
+        if motion.frames < 20 {
+            bail!("Only {} frames moved during {test} on the {} canvas, so the input did not reach what it should move.", motion.frames, size.name());
+        }
+        let Motion { missed, nothing_due, late, worst_gap, delays, delays_from_sent, .. } = motion;
+        let canvas = size.name();
+        let refreshes: Vec<f64> = delays.iter().map(|delay| (delay / 1000. / self.interval).round()).collect();
+        self.add(test, canvas, "missed refreshes", [missed as f64]);
+        self.add(test, canvas, "worst gap, refreshes", [worst_gap]);
+        self.add(test, canvas, "late, ms per s", [late]);
+        self.add(test, canvas, "delay, refreshes", refreshes);
+        self.add(test, canvas, "delay, ms", delays);
+        self.add(test, canvas, "delay from sending, ms", delays_from_sent);
+        self.add(test, canvas, "refreshes without input", [nothing_due as f64]);
+        self.add(test, canvas, "longest block, ms", [score::longest_block(&log, start, end)]);
+        Ok(())
+    }
+
+    /// Sends inputs at an even pace and returns when the first and the last were sent.
+    fn inputs(&self, seconds: f64, mut send: impl FnMut(f64, usize, usize)) -> (f64, f64) {
+        let pace = self.interval / INPUTS_PER_REFRESH;
+        let count = (seconds / pace).round() as usize;
+        let start = now() + 0.01;
+        for step in 0..count {
+            wait_until(start + step as f64 * pace);
+            send(step as f64 * pace, step, count);
+        }
+        (start - 0.001, now() + 0.001)
+    }
+
+    /// Prints every measurement. Returns whether all limits hold.
+    fn report(&self, rate: f64) -> bool {
+        println!("Display at {rate:.0} Hz. {RUNS} runs. Canvases of {} and {} cards, {} bytes of Markdown per card.", Size::Small.cards(), Size::Large.cards(), canvases::answer("1-1").len());
+        println!("{:<8} {:<6} {:<24} {:>8} {:>8} {:>8} {:>14}", "TEST", "CANVAS", "MEASURE", "MEDIAN", "P99", "WORST", "LIMIT");
+        let mut is_good = true;
+        for ((test, canvas, measure), values) in &self.results {
+            let mut values = values.clone();
+            values.sort_by(f64::total_cmp);
+            let (median, worst) = (values[values.len() / 2], values[values.len() - 1]);
+            let p99 = values[((values.len() as f64 * 0.99).ceil() as usize).max(1) - 1];
+            let verdict = limit(TESTS[*test], measure).map(|limit| {
+                let (judged, by) = match limit.by {
+                    By::Median => (median, "median"),
+                    By::P99 => (p99, "p99"),
+                    By::Worst => (worst, "worst"),
+                };
+                let holds = judged <= limit.value;
+                is_good &= holds;
+                format!("{by} {:>5} {}", limit.value, if holds { "ok" } else { "MISS" })
+            });
+            println!("{:<8} {:<6} {:<24} {:>8.1} {:>8.1} {:>8.1} {:>14}", TESTS[*test], canvas, measure, median, p99, worst, verdict.unwrap_or_default());
+        }
+        is_good
+    }
+}
+
+/// The limits of CONSTRAINTS.md.
+fn limit(test: &str, measure: &str) -> Option<Limit> {
+    let (value, by) = match (test, measure) {
+        ("launch", "ready, ms") => (250., By::Median),
+        ("open", "ready, ms") => (320., By::Median),
+        (_, "missed refreshes") => (0., By::Worst),
+        (_, "late, ms per s") => (5., By::Median),
+        (_, "worst gap, refreshes") => (1.5, By::Worst),
+        (_, "delay, refreshes") => (2., By::P99),
+        (_, "delay, ms") => (33., By::P99),
+        _ => return None,
+    };
+    Some(Limit { value, by })
+}
+
+/// A gesture starts with one phase, goes on with another and ends with a third.
+fn phase(step: usize, count: usize) -> i64 {
+    match step {
+        0 => 1,
+        step if step + 1 == count => 4,
+        _ => 2,
+    }
+}
