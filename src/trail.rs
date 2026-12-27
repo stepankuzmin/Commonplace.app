@@ -85,9 +85,9 @@ pub fn frames(p: f32, tabs: &[f32], spine: f32, extra: f32, metrics: &Metrics) -
         let mut free = vec![(own.x.max(0.), (own.x + width).min(right))];
         for other in frames.iter().filter(|other| other.z > own.z) {
             let (from, to) = (other.x, other.x + width);
-            free = free.into_iter().flat_map(|(a, b)| if to <= a || from >= b { [(a, b), (0., 0.)] } else { [(a, from.max(a)), (to.min(b), b)] }).collect();
+            free = free.into_iter().flat_map(|(a, b)| [(a, b.min(from)), (a.max(to), b)]).filter(|(a, b)| a < b).collect();
         }
-        frames[i].exposed = free.iter().map(|(a, b)| (b - a).max(0.)).sum();
+        frames[i].exposed = free.iter().map(|(a, b)| b - a).sum();
     }
     frames
 }
@@ -370,6 +370,16 @@ mod tests {
         assert_eq!(round(&frames(1., &[40.; 3], 40., 20., &metrics)), [(0, 3, 40), (40, 4, 620), (660, 5, 620)]);
         assert_eq!(round(&frames(0.5, &[40.; 3], 40., 20., &metrics)), [(0, 3, 330), (330, 4, 620), (950, 5, 330)]);
         assert_eq!(Metrics::new(1000.).shape(2, false), (1, 40., 40.));
+    }
+
+    #[test]
+    fn a_long_trail_takes_no_longer_than_a_frame_allows() {
+        let started = Instant::now();
+        let metrics = Metrics::new(1280.);
+        let (_, spine, extra) = metrics.shape(24, false);
+        let frames = frames(22., &[spine; 24], spine, extra, &metrics);
+        assert!(started.elapsed() < Duration::from_millis(2), "{:?}", started.elapsed());
+        assert!((frames.iter().map(|frame| frame.exposed).sum::<f32>() - 1280.).abs() < 0.1);
     }
 
     #[test]

@@ -59,13 +59,15 @@ impl Canvas {
             window.request_animation_frame();
         }
         let veil = if is_current || fold > 0.5 { 0. } else if self.reader.hovered == Some(index) { 0.22 } else { 0.45 };
-        let content = div()
+        let opacity = (1. - (fold * 1.15).min(1.)) * entering;
+        // The text under a tab cannot be seen, so it is not drawn.
+        let content = (fold * 1.15 < 1.).then(|| div()
             .absolute()
             .size_full()
-            .opacity((1. - (fold * 1.15).min(1.)) * entering)
+            .opacity(opacity)
             .child(PaneText { canvas: cx.entity(), index })
             .child(self.bar(index, theme, cx))
-            .children(is_current.then(|| self.foot(index, frame, cx)).flatten());
+            .children(is_current.then(|| self.foot(index, frame, cx)).flatten()));
         div()
             .absolute()
             .left(px(frame.x))
@@ -76,7 +78,7 @@ impl Canvas {
             .overflow_hidden()
             .bg(theme.background)
             .when(index > 0, |pane| pane.border_l_1().border_color(theme.border))
-            .child(content)
+            .children(content)
             .when(veil > 0., |pane| pane.child(div().absolute().size_full().bg(theme.background.opacity(veil))))
             .when(fold > 0.01, |pane| pane.child(self.tab(index, frame, fold, theme, window, cx)))
             .into_any_element()

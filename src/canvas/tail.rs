@@ -1,6 +1,7 @@
 //! Paints what stands below a text while its answer arrives, and when there is none.
 
 use super::{
+    BUTTONS,
     camera::Rect,
     card::{RETRY, Tail},
     view::TextView,
@@ -53,7 +54,7 @@ impl TailPainter {
 
     pub fn paint(&self, tail: &Tail, is_empty: bool, window: &mut Window, cx: &mut App) {
         // Words this small cannot be read. The skeleton still shows that something is to come.
-        let has_words = self.scale >= 0.3;
+        let has_words = self.scale >= BUTTONS;
         let theme = &self.theme;
         match tail {
             Tail::None => {}

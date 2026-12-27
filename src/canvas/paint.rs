@@ -1,7 +1,7 @@
 //! Paints the canvas. Only what is on the screen is painted.
 
 use super::{
-    Canvas, Drag, IDLE, ZOOM_REST,
+    BUTTONS, Canvas, Drag, IDLE, ZOOM_REST,
     camera::Rect,
     card::{Card, EM, HEAD, Tail, em_for, text_width},
     edges,
@@ -265,7 +265,7 @@ impl Canvas {
     /// The buttons of a card: one folds it, one opens it in the reader. The corner changes its size.
     fn paint_buttons(&self, card: &Card, index: usize, theme: &Theme, window: &mut Window, cx: &App) {
         let scale = self.camera.scale;
-        if scale < 0.3 {
+        if scale < BUTTONS {
             return;
         }
         // Icons are drawn at a few sizes only and stretched a little, so that a zoom does not draw them anew for each frame.

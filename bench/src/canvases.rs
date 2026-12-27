@@ -37,15 +37,15 @@ impl Size {
     }
 }
 
-/// A folder like the app's own, in which one canvas was open last.
-pub fn store(size: Size, camera: Option<(f64, f64, f64)>, folder: &Path) -> Result<PathBuf> {
+/// A folder like the app's own, in which one canvas was open last. `provider` is the address that answers questions.
+pub fn store(size: Size, camera: Option<(f64, f64, f64)>, provider: &str, folder: &Path) -> Result<PathBuf> {
     let store = folder.join(format!("store-{}", size.name()));
     let _ = std::fs::remove_dir_all(&store);
     std::fs::create_dir_all(&store)?;
     let hole = hole(size, camera);
     let id = hole["hole_id"].as_str().expect("the canvas has an id");
     std::fs::write(store.join(format!("{id}.json")), hole.to_string())?;
-    std::fs::write(store.join("preferences.json"), json!({ "version": 1, "values": { "last-hole": id } }).to_string())?;
+    std::fs::write(store.join("preferences.json"), json!({ "version": 1, "values": { "last-hole": id, "provider": "custom", "custom-address": provider, "custom-model": "bench" } }).to_string())?;
     Ok(store)
 }
 

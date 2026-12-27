@@ -79,6 +79,8 @@ const ZOOM_REST: Duration = Duration::from_millis(120);
 const IDLE: Duration = Duration::from_millis(200);
 /// Changes are saved when nothing has changed for this long.
 const SAVE_PAUSE: Duration = Duration::from_millis(400);
+/// Below this zoom, the buttons on cards are too small to see, and cards have none.
+const BUTTONS: f32 = 0.3;
 /// How long the canvas takes to move to a card.
 const GLIDE: Duration = Duration::from_millis(270);
 /// How long a passage or a card stands out after a jump to it.
@@ -239,9 +241,16 @@ impl Canvas {
         let state = hole.view_state.clone();
         self.hole = Some(hole);
         self.restore_reader(&state, window, cx);
+        let timer = cx.background_executor().timer(Duration::from_secs(1));
         let composer = cx.new(|cx| Composer::new(7, window, cx));
         let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.reader_event(event, window, cx));
         self.reader.composer = Some((composer, events));
+        // The first sideways title takes 22 ms, because AppKit prepares its fonts. Later ones take 0.1 ms.
+        cx.background_spawn(async move {
+            timer.await;
+            crate::sideways::draw("A", 12., gpui::black(), 40., 40., 2.);
+        })
+        .detach();
         cx.notify();
     }
 
@@ -308,18 +317,20 @@ impl Canvas {
 
     /// The front card at a point of the canvas, and the part of it that is there.
     fn hit(&self, x: f32, y: f32) -> Option<(usize, Part)> {
+        let has_buttons = self.camera.scale >= BUTTONS;
         self.order.iter().rev().find_map(|&i| {
             let frame = self.cards[i].frame();
             let from_right = frame.right() - x;
             let part = if y < frame.y + card::HEAD || self.cards[i].is_collapsed {
                 match from_right {
+                    _ if !has_buttons => Part::Head,
                     7.0..31. => Part::Open,
                     31.0..55. => Part::Fold,
                     _ => Part::Head,
                 }
-            } else if from_right < 16. && frame.bottom() - y < 16. {
+            } else if has_buttons && from_right < 16. && frame.bottom() - y < 16. {
                 Part::Corner
-            } else if self.cards[i].tail_button().is_some_and(|button| button.contains(x, y)) {
+            } else if has_buttons && self.cards[i].tail_button().is_some_and(|button| button.contains(x, y)) {
                 Part::Tail
             } else {
                 Part::Body

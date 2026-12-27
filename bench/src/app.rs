@@ -32,7 +32,7 @@ pub fn wait_until(time: f64) {
 }
 
 /// Waits, and lets macOS tell this process which apps are running and which is in front.
-fn pause(seconds: f64) {
+pub fn pause(seconds: f64) {
     // SAFETY: The mode is a constant of CoreFoundation.
     CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, seconds, false);
     std::thread::sleep(Duration::from_secs_f64(seconds));
@@ -75,6 +75,9 @@ pub struct Log {
     /// When changes reached the disk.
     pub saves: Vec<f64>,
 }
+
+/// The key with the 1.
+pub const ONE: u16 = 18;
 
 pub struct App {
     process: Retained<NSRunningApplication>,
@@ -260,6 +263,26 @@ impl App {
         CGEvent::set_double_value_field(event, CGEventField(113), magnification);
         CGEvent::set_integer_value_field(event, CGEventField(132), phase);
         CGEvent::post(CGEventTapLocation::HIDEventTap, event);
+    }
+
+    pub fn double_click(&self, at: CGPoint) {
+        for count in 1..=2 {
+            for kind in [CGEventType::LeftMouseDown, CGEventType::LeftMouseUp] {
+                let event = CGEvent::new_mouse_event(None, kind, at, CGMouseButton::Left);
+                CGEvent::set_flags(event.as_deref(), CGEventFlags(0));
+                CGEvent::set_integer_value_field(event.as_deref(), CGEventField::MouseEventClickState, count);
+                CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
+                pause(0.01);
+            }
+        }
+    }
+
+    pub fn press(&self, key: u16) {
+        for is_down in [true, false] {
+            let event = CGEvent::new_keyboard_event(None, key, is_down);
+            CGEvent::set_flags(event.as_deref(), CGEventFlags(0));
+            CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
+        }
     }
 
     pub fn mouse(&self, kind: CGEventType, at: CGPoint) {

@@ -5,17 +5,19 @@
 mod app;
 mod canvases;
 mod score;
+mod server;
 
 use anyhow::{Result, bail};
-use app::{App, now, wait_until};
+use app::{App, ONE, now, pause, wait_until};
 use canvases::{CARD, STEP, Size};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGEvent, CGEventType, CGMainDisplayID, CGPreflightPostEventAccess, CGWarpMouseCursorPosition};
 use score::Motion;
+use server::Server;
 use std::{collections::BTreeMap, path::PathBuf};
 
-/// "pan-save" pans while the app saves a change, "pan-far" starts from a view of as many cards as fit, and "zoom-full" uses a window that fills the display.
-const TESTS: [&str; 10] = ["launch", "open", "pan", "pan-save", "pan-far", "zoom", "zoom-full", "drag", "scroll", "select"];
+/// "stream" watches an answer arrive, and "pan-stream" pans meanwhile. "pan-save" pans while the app saves a change, "pan-far" starts from a view of as many cards as fit, and "zoom-full" uses a window that fills the display.
+const TESTS: [&str; 12] = ["launch", "open", "pan", "pan-save", "pan-far", "zoom", "zoom-full", "drag", "scroll", "select", "stream", "pan-stream"];
 const RUNS: usize = 5;
 /// The zoom the movements start from.
 const SCALE: f64 = 0.9;
@@ -42,6 +44,7 @@ struct Bench {
     bundle: PathBuf,
     folder: PathBuf,
     interval: f64,
+    server: Server,
     results: BTreeMap<Key, Vec<f64>>,
 }
 
@@ -75,7 +78,7 @@ fn run() -> Result<bool> {
     std::fs::create_dir_all(&folder)?;
     let folder = folder.canonicalize()?;
     let pointer = CGEvent::location(CGEvent::new(None).as_deref());
-    let mut bench = Bench { bundle: bundle.into(), folder, interval: 1. / rate, results: BTreeMap::new() };
+    let mut bench = Bench { bundle: bundle.into(), folder, interval: 1. / rate, server: Server::start()?, results: BTreeMap::new() };
     let result = (1..=RUNS).try_for_each(|run| {
         eprintln!("Run {run} of {RUNS}");
         bench.run(&is_selected)
@@ -100,7 +103,7 @@ impl Bench {
 
     fn run(&mut self, is_selected: &impl Fn(&str) -> bool) -> Result<()> {
         if is_selected("launch") || is_selected("open") {
-            let small = canvases::store(Size::Small, None, &self.folder)?;
+            let small = canvases::store(Size::Small, None, &self.server.address, &self.folder)?;
             let (app, requested) = App::launch(&self.bundle, &small, &self.folder, false)?;
             app.settle()?;
             app.check_focus()?;
@@ -116,7 +119,7 @@ impl Bench {
         for size in Size::ALL {
             let display = CGDisplayBounds(CGMainDisplayID()).size;
             let views: [(&[&str], _, _); 3] = [
-                (&["pan", "pan-save", "zoom", "drag", "scroll", "select"], Some(self.camera(size, 1280., 800.)), false),
+                (&["pan", "pan-save", "zoom", "drag", "scroll", "select", "stream", "pan-stream"], Some(self.camera(size, 1280., 800.)), false),
                 (&["pan-far"], None, false),
                 (&["zoom-full"], Some(self.camera(size, display.width, display.height)), true),
             ];
@@ -125,13 +128,13 @@ impl Bench {
                 if tests.is_empty() {
                     continue;
                 }
-                let store = canvases::store(size, camera, &self.folder)?;
+                let store = canvases::store(size, camera, &self.server.address, &self.folder)?;
                 let (mut app, _) = App::launch(&self.bundle, &store, &self.folder, is_full)?;
                 for test in tests {
                     app.settle()?;
                     app.check_focus()?;
                     app.find_window();
-                    self.movement(test, size, &app)?;
+                    if test == "stream" { self.stream(size, &app)? } else { self.movement(test, size, &app)? }
                     app.check_focus()?;
                 }
                 app.quit()?;
@@ -158,16 +161,58 @@ impl Bench {
         Ok(())
     }
 
-    fn movement(&mut self, test: &str, size: Size, app: &App) -> Result<()> {
-        let log = app.log()?;
-        let state = log.frames.last().map(|frame| frame.state.clone()).unwrap_or_default();
-        // The window has a title bar of 32 points above the canvas.
-        let content = app.size().1 - 32.;
+    /// Asks a quick question about a word of the middle card, and returns when the answer starts to arrive.
+    fn ask(&self, app: &App, word: CGPoint) -> Result<f64> {
+        self.server.forget();
+        app.point(word);
+        app.double_click(word);
+        pause(0.3);
+        app.press(ONE);
+        let deadline = now() + 5.;
+        loop {
+            if let (Some(start), _) = self.server.times() {
+                return Ok(start);
+            }
+            if now() > deadline {
+                bail!("The app asked nothing, so no answer could be measured.");
+            }
+            pause(0.01);
+        }
+    }
+
+    /// Watches an answer from its first letter to its last. Nobody touches the app meanwhile.
+    fn stream(&mut self, size: Size, app: &App) -> Result<()> {
+        let start = self.ask(app, self.on_middle_card(size, app, 60., 80.)?)?;
+        let deadline = now() + 30.;
+        let end = loop {
+            if let (_, Some(end)) = self.server.times() {
+                break end;
+            }
+            if now() > deadline {
+                bail!("The answer did not end within 30 s.");
+            }
+            pause(0.05);
+        };
+        app.settle()?;
+        // The last part is laid out after the answer has ended.
+        self.add("stream", size.name(), "longest block, ms", [score::longest_block(&app.log()?, start, end + 0.2)]);
+        Ok(())
+    }
+
+    /// Where a point of the middle card is on the screen.
+    fn on_middle_card(&self, size: Size, app: &App, x: f64, y: f64) -> Result<CGPoint> {
+        let state = app.log()?.frames.last().map(|frame| frame.state.clone()).unwrap_or_default();
         let (column, row) = size.middle();
-        let corner = (column as f64 * STEP.0, row as f64 * STEP.1);
-        let place = |x: f64, y: f64| app.place(&state, content, corner.0 + x, corner.1 + y);
+        // The window has a title bar of 32 points above the canvas.
+        Ok(app.place(&state, app.size().1 - 32., column as f64 * STEP.0 + x, row as f64 * STEP.1 + y))
+    }
+
+    fn movement(&mut self, test: &str, size: Size, app: &App) -> Result<()> {
+        let corner = self.on_middle_card(size, app, 0., 0.)?;
+        let unit = self.on_middle_card(size, app, 1., 0.)?.x - corner.x;
+        let place = |x: f64, y: f64| CGPoint { x: corner.x + x * unit, y: corner.y + y * unit };
         let (start, end) = match test {
-            "pan" | "pan-save" | "pan-far" => {
+            "pan" | "pan-save" | "pan-far" | "pan-stream" => {
                 if test == "pan-save" {
                     // A moved card is saved 0.4 s later, which is in the middle of the pan.
                     let head = place(CARD.0 / 2., 16.);
@@ -178,6 +223,9 @@ impl Bench {
                         wait_until(now() + self.interval);
                     }
                     app.mouse(CGEventType::LeftMouseUp, CGPoint { x: head.x, y: head.y + 8. });
+                }
+                if test == "pan-stream" {
+                    self.ask(app, place(60., 80.))?;
                 }
                 app.point(place(CARD.0 + 32., 100.)); // Empty canvas between two cards.
                 self.inputs(1., |time, step, count| {
@@ -213,6 +261,9 @@ impl Bench {
                 self.inputs(1., |time, step, count| app.scroll(0, if time < 0.5 { -8 } else { 8 }, phase(step, count)))
             }
         };
+        if test == "pan-stream" && self.server.times().1.is_some() {
+            bail!("The answer ended before the pan did.");
+        }
         app.settle()?;
         let log = app.log()?;
         if test == "pan-save" && !log.saves.iter().any(|save| (start..end).contains(save)) {
@@ -251,7 +302,7 @@ impl Bench {
     /// Prints every measurement. Returns whether all limits hold.
     fn report(&self, rate: f64) -> bool {
         println!("Display at {rate:.0} Hz. {RUNS} runs. Canvases of {} and {} cards, {} bytes of Markdown per card.", Size::Small.cards(), Size::Large.cards(), canvases::answer("1-1").len());
-        println!("{:<8} {:<6} {:<24} {:>8} {:>8} {:>8} {:>14}", "TEST", "CANVAS", "MEASURE", "MEDIAN", "P99", "WORST", "LIMIT");
+        println!("{:<10} {:<6} {:<24} {:>8} {:>8} {:>8} {:>14}", "TEST", "CANVAS", "MEASURE", "MEDIAN", "P99", "WORST", "LIMIT");
         let mut is_good = true;
         for ((test, canvas, measure), values) in &self.results {
             let mut values = values.clone();
@@ -268,7 +319,7 @@ impl Bench {
                 is_good &= holds;
                 format!("{by} {:>5} {}", limit.value, if holds { "ok" } else { "MISS" })
             });
-            println!("{:<8} {:<6} {:<24} {:>8.1} {:>8.1} {:>8.1} {:>14}", TESTS[*test], canvas, measure, median, p99, worst, verdict.unwrap_or_default());
+            println!("{:<10} {:<6} {:<24} {:>8.1} {:>8.1} {:>8.1} {:>14}", TESTS[*test], canvas, measure, median, p99, worst, verdict.unwrap_or_default());
         }
         is_good
     }
@@ -278,6 +329,7 @@ impl Bench {
 fn limit(test: &str, measure: &str) -> Option<Limit> {
     let (value, by) = match (test, measure) {
         ("launch", "ready, ms") => (250., By::Median),
+        ("stream" | "pan-stream", "longest block, ms") => (16.7, By::Median),
         ("open", "ready, ms") => (320., By::Median),
         (_, "missed refreshes") => (0., By::Worst),
         (_, "late, ms per s") => (5., By::Median),
