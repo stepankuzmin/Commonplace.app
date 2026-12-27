@@ -10,6 +10,7 @@ pub mod menu_bar;
 pub mod motion;
 pub mod search;
 pub mod settings;
+pub mod settings_sheet;
 pub mod sideways;
 pub mod store;
 pub mod text;

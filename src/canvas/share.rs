@@ -7,7 +7,7 @@ use crate::{
     settings::questions::Questions,
     theme::Theme,
 };
-use gpui::{AnyElement, AppContext, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
+use gpui::{AnyElement, AppContext, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 
 /// The original project, from which this app is rebuilt.
 const PROJECT: &str = "https://github.com/shlokkhemani/rabbithole";
@@ -112,12 +112,7 @@ impl Canvas {
             .p(px(6.))
             .on_action(move |_: &controls::Next, window, cx| controls::step_focus(&next, false, window, cx))
             .on_action(move |_: &controls::Last, window, cx| controls::step_focus(&last, true, window, cx))
-            .on_key_down(cx.listener(|canvas, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    canvas.close_menu(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_menu(window, cx)))
             .flex()
             .flex_col();
         let item = |id: &'static str, label: &'static str, picture: Option<&'static str>, action: fn(&mut Canvas, &mut Context<Canvas>)| {
@@ -144,9 +139,10 @@ impl Canvas {
                     .child(item("github", "The original on GitHub", None, |_, cx| cx.open_url(PROJECT)).child(div().flex_1()).child(div().text_size(px(10.)).text_color(theme.faint).child("↗")))
             }
         };
-        let place = div().absolute().top(px(60.)).on_mouse_down_out(cx.listener(|canvas, _, window, cx| canvas.close_menu(window, cx))).child(body);
+        let place = div().absolute().top(px(60.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(body);
         let place = if *menu == Menu::Share { place.right(px(14.)) } else { place.left(px(14.)) };
-        Some(place.into_any_element())
+        // A click beside the menu closes it and does nothing else.
+        Some(div().absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| canvas.close_menu(window, cx))).child(place).into_any_element())
     }
 }
 

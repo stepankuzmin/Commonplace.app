@@ -6,7 +6,10 @@ use objc2_foundation::{
     NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
     NSURLSessionDataDelegate, NSURLSessionDataTask, NSURLSessionDelegate, NSURLSessionResponseDisposition, NSURLSessionTask, NSURLSessionTaskDelegate,
 };
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::{
+    sync::mpsc::{Receiver, Sender, channel},
+    time::Duration,
+};
 
 enum Message {
     /// The status, the content type and the address after redirects.
@@ -66,6 +69,8 @@ pub struct Request<'a> {
     /// With a body it is a POST, without one a GET.
     pub body: Option<Vec<u8>>,
     pub follows_redirects: bool,
+    /// How long the server may be silent.
+    pub patience: Duration,
 }
 
 pub struct Response {
@@ -90,14 +95,16 @@ impl Cancel {
     }
 }
 
-/// A server may think for a long time before the next word.
-const SILENCE: f64 = 300.;
+/// A model may think for a long time before the next word.
+pub const THINKING: Duration = Duration::from_secs(300);
+/// Everything else should answer soon.
+pub const SOON: Duration = Duration::from_secs(15);
 
 /// Sends a request and waits for the start of the response. `started` gets the way to cancel it before that.
 pub fn send(request: Request, started: impl FnOnce(Cancel)) -> Result<Response> {
     let Some(url) = NSURL::URLWithString(&NSString::from_str(request.address)) else { bail!("{} is not an address.", request.address) };
     let native = NSMutableURLRequest::requestWithURL(&url);
-    native.setTimeoutInterval(SILENCE);
+    native.setTimeoutInterval(request.patience.as_secs_f64());
     for (name, value) in &request.headers {
         native.setValue_forHTTPHeaderField(Some(&NSString::from_str(value)), &NSString::from_str(name));
     }
@@ -111,7 +118,7 @@ pub fn send(request: Request, started: impl FnOnce(Cancel)) -> Result<Response> 
     let listener: Retained<Listener> = unsafe { msg_send![super(listener), init] };
     // An ephemeral session keeps no cookies and writes nothing to the disk.
     let configuration = NSURLSessionConfiguration::ephemeralSessionConfiguration();
-    configuration.setTimeoutIntervalForRequest(SILENCE);
+    configuration.setTimeoutIntervalForRequest(request.patience.as_secs_f64());
     // SAFETY: Without a queue, the session calls the listener on a queue of its own, one call after another.
     let session = unsafe { NSURLSession::sessionWithConfiguration_delegate_delegateQueue(&configuration, Some(ProtocolObject::from_ref(&*listener)), None) };
     let cancel = Cancel(session.clone());

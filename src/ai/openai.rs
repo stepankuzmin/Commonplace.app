@@ -31,7 +31,7 @@ pub fn stream(server: &Server, messages: &Value, temperature: f64, started: impl
     if address.starts_with("https://openrouter.ai/") {
         headers.push(("X-Title", "Rabbithole".to_string()));
     }
-    let request = Request { address: &address, headers, body: Some(body.to_string().into_bytes()), follows_redirects: false };
+    let request = Request { address: &address, headers, body: Some(body.to_string().into_bytes()), follows_redirects: false, patience: web::THINKING };
     let network = |error: anyhow::Error| Failure::new(Kind::Network, error.to_string());
     let mut response = web::send(request, started).map_err(network)?;
     if !(200..300).contains(&response.status) {
@@ -119,7 +119,7 @@ pub fn models(address: &str, key: Option<&str>) -> Result<Vec<Model>, Failure> {
     let mut headers = vec![("Accept", "application/json".to_string())];
     headers.extend(key.map(|key| ("Authorization", format!("Bearer {key}"))));
     let network = |error: anyhow::Error| Failure::new(Kind::Network, error.to_string());
-    let response = web::send(Request { address: &format!("{base}/models"), headers, body: None, follows_redirects: false }, |_| {}).map_err(network)?;
+    let response = web::send(Request { address: &format!("{base}/models"), headers, body: None, follows_redirects: false, patience: web::SOON }, |_| {}).map_err(network)?;
     let status = response.status;
     let body = response.all(32 * 1024 * 1024).map_err(network)?;
     if status != 200 {

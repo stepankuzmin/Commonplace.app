@@ -7,13 +7,14 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputEditorStyle, InputState, Textarea, TextareaState};
 
-actions!(controls, [Next, Last]);
+actions!(controls, [Next, Last, Close]);
 
 /// The keys that move between the controls of a dialog or a menu.
 pub fn keys() -> Vec<KeyBinding> {
     let mut keys = vec![KeyBinding::new("down", Next, Some("Menu")), KeyBinding::new("up", Last, Some("Menu"))];
-    for context in ["Dialog", "Menu"] {
-        keys.extend([KeyBinding::new("tab", Next, Some(context)), KeyBinding::new("shift-tab", Last, Some(context))]);
+    // A field has its own meaning for these keys, and here the one of the dialog wins.
+    for context in ["Dialog", "Dialog > Input", "Menu"] {
+        keys.extend([KeyBinding::new("tab", Next, Some(context)), KeyBinding::new("shift-tab", Last, Some(context)), KeyBinding::new("escape", Close, Some(context))]);
     }
     keys
 }
@@ -46,14 +47,20 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
 
 /// Something that can be pressed with the pointer or the keyboard. It has no look of its own but the ring of the keyboard.
 pub fn press(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
-    let ring = vec![BoxShadow { color: theme.accent, offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false }];
+    let ring = vec![BoxShadow { color: theme.accent, offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: true }];
     div().id(id).role(Role::Button).aria_label(label).tab_index(0).cursor_pointer().flex().items_center().focus_visible(move |style| style.shadow(ring.clone()))
 }
 
 /// A quiet button with words, such as Reset.
 pub fn quiet(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
-    let (label, hover, bold) = (label.into(), theme.highlight, theme.heading);
-    press(id, label.clone(), theme).justify_center().flex_none().h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.dim).hover(move |style| style.bg(hover).text_color(bold)).child(label)
+    let label = label.into();
+    quiet_as(id, label.clone(), label, theme)
+}
+
+/// A quiet button whose words are too short to say what it does.
+pub fn quiet_as(id: impl Into<ElementId>, label: impl Into<SharedString>, words: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
+    let (hover, bold) = (theme.highlight, theme.heading);
+    press(id, label, theme).justify_center().flex_none().h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.dim).hover(move |style| style.bg(hover).text_color(bold)).child(words.into())
 }
 
 /// The main button of a dialog.
@@ -119,23 +126,23 @@ fn editor_style(theme: &Theme) -> InputEditorStyle {
     InputEditorStyle { foreground: theme.text, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() }
 }
 
-fn frame(theme: &Theme, has_focus: bool) -> Div {
+pub fn frame(theme: &Theme, has_focus: bool) -> Div {
     let glow = vec![BoxShadow { color: theme.accent.opacity(0.14), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }];
-    div().min_w_0().rounded(px(8.)).border_1().border_color(if has_focus { theme.focus } else { theme.border }).bg(theme.background.opacity(0.55)).px(px(10.)).py(px(7.)).text_color(theme.text).when(has_focus, |field| field.shadow(glow))
+    div().min_w_0().rounded(px(8.)).border_1().border_color(if has_focus { theme.focus } else { theme.border }).bg(theme.card.blend(theme.background.opacity(0.55))).px(px(10.)).py(px(7.)).text_color(theme.text).when(has_focus, |field| field.shadow(glow))
 }
 
 /// A field for one line.
 pub fn field(state: &Entity<InputState>, theme: &Theme, window: &Window, cx: &mut App) -> Div {
-    let has_focus = bare_field(state, theme, window, cx);
+    use gpui::Focusable;
+    bare_field(state, theme, cx);
+    let has_focus = state.focus_handle(cx).contains_focused(window, cx);
     frame(theme, has_focus).child(Input::new(state))
 }
 
-/// Colors a field that has its frame elsewhere. Returns whether it has the keyboard.
-pub fn bare_field(state: &Entity<InputState>, theme: &Theme, window: &Window, cx: &mut App) -> bool {
-    use gpui::Focusable;
+/// Colors a field that has its frame elsewhere.
+pub fn bare_field(state: &Entity<InputState>, theme: &Theme, cx: &mut App) {
     let style = editor_style(theme);
     state.update(cx, |state, _| state.set_editor_style(style));
-    state.focus_handle(cx).contains_focused(window, cx)
 }
 
 /// A field for many lines.

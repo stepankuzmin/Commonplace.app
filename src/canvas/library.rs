@@ -1,10 +1,11 @@
 //! Starting and switching documents, including on an empty canvas.
 use super::{
     Canvas,
+    setup::After,
     card::read_cards,
     taskbar::{button, icon, pill},
 };
-use crate::{hole::Hole, ingest, store::Store, theme::Theme};
+use crate::{hole::Hole, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
 use anyhow::{Result, ensure};
 use gpui::{
     AnyElement, AppContext, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton,
@@ -94,6 +95,14 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Starts another Rabbithole, or first the setup without which nobody could answer in it.
+    pub(super) fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup.is_ready == Some(false) {
+            return self.open_setup(Purpose::Setup, Some(After::New), window, cx);
+        }
+        self.show_page(Page::Start, window, cx);
+    }
+
     fn submit_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((field, _)) = &self.library.field else { return };
         let text = field.read(cx).value().to_string();
@@ -173,7 +182,7 @@ impl Canvas {
                 canvas.open_path(path.clone(), window, cx);
             }
         }))
-        .on_action(cx.listener(|canvas, _: &NewDocument, window, cx| canvas.show_page(Page::Start, window, cx)))
+        .on_action(cx.listener(|canvas, _: &NewDocument, window, cx| canvas.new_document(window, cx)))
         .on_action(cx.listener(|canvas, _: &OpenFile, window, cx| canvas.choose_file(window, cx)))
         .on_action(cx.listener(|canvas, _: &Dismiss, window, cx| canvas.dismiss_library(window, cx)))
     }

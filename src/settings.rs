@@ -1,8 +1,9 @@
 //! Who answers, as the person has chosen it. Keys are only in the Keychain.
+pub mod key;
 pub mod questions;
 
 use crate::{
-    ai::{Provider, agents::Agent, openai::Server},
+    ai::{Failure, Kind, Provider, agents::Agent, openai::Server},
     store::Store,
 };
 use security_framework::passwords;
@@ -30,17 +31,17 @@ impl Choice {
         }
     }
 
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::OpenRouter => "OpenRouter",
             Self::Claude => Agent::Claude.name(),
             Self::Codex => Agent::Codex.name(),
             Self::Ollama => "Ollama",
-            Self::Custom => "Custom",
+            Self::Custom => "Custom endpoint",
         }
     }
 
-    pub(crate) fn agent(self) -> Option<Agent> {
+    pub fn agent(self) -> Option<Agent> {
         match self {
             Self::Claude => Some(Agent::Claude),
             Self::Codex => Some(Agent::Codex),
@@ -48,85 +49,126 @@ impl Choice {
         }
     }
 
-    pub(crate) fn validate(self, address: &str) -> anyhow::Result<()> {
-        if self.agent().is_some() {
-            return Ok(());
-        }
-        let url = url::Url::parse(address).map_err(|_| anyhow::anyhow!("Enter a full provider URL."))?;
-        anyhow::ensure!(
-            matches!(url.scheme(), "http" | "https") && url.host().is_some(),
-            "Use an HTTP or HTTPS address."
-        );
-        anyhow::ensure!(
-            url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none(),
-            "Enter only the base URL. Put credentials in the API key field."
-        );
-        Ok(())
-    }
-
-    pub(crate) fn save(self, store: &Store, address: &str, model: &str, reasoning: &str) -> anyhow::Result<()> {
-        self.validate(address)?;
-        for (field, value) in [("address", address), ("model", model), ("reasoning", reasoning)] {
-            if field == "address" && !matches!(self, Self::Custom | Self::Ollama) {
-                continue;
-            }
-            store.set_preference(&format!("{}-{field}", self.key()), Some(value))?;
-        }
-        store.set_preference("provider", Some(self.key()))
-    }
-
-    fn defaults(self) -> (&'static str, &'static str) {
+    /// What the person reads below the name.
+    pub fn detail(self) -> &'static str {
         match self {
-            Choice::OpenRouter => ("https://openrouter.ai/api/v1", "anthropic/claude-sonnet-5"),
-            Choice::Ollama => ("http://localhost:11434/v1", "llama3.2"),
-            _ => ("", ""),
+            Self::OpenRouter => "Hundreds of models · your API key",
+            Self::Claude => "Your Claude plan",
+            Self::Codex => "Your ChatGPT plan",
+            Self::Ollama => "Models on this computer",
+            Self::Custom => "Any OpenAI-compatible server",
         }
     }
+
+    pub fn has_key(self) -> bool {
+        matches!(self, Self::OpenRouter | Self::Custom)
+    }
+
+    /// The address, the model that answers and the model that reads pages of a PDF, while the person has chosen none.
+    fn defaults(self) -> [&'static str; 3] {
+        match self {
+            Choice::OpenRouter => [OPENROUTER, "anthropic/claude-sonnet-5", "google/gemini-2.5-flash"],
+            Choice::Ollama => ["http://localhost:11434/v1", "llama3.2", "llama3.2"],
+            _ => ["", "", ""],
+        }
+    }
+}
+
+const OPENROUTER: &str = "https://openrouter.ai/api/v1";
+
+/// The address of OpenRouter. Only the benchmark build may use a stand-in.
+pub fn openrouter() -> String {
+    #[cfg(feature = "bench")]
+    if let Ok(address) = std::env::var("RABBITHOLE_BENCH_OPENROUTER") {
+        return address;
+    }
+    OPENROUTER.to_string()
+}
+
+pub fn check_address(address: &str) -> anyhow::Result<()> {
+    let url = url::Url::parse(address).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
+    let url = url.ok_or_else(|| anyhow::anyhow!("Enter a full URL, like https://api.example.com/v1."))?;
+    let is_bare = url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none();
+    anyhow::ensure!(is_bare, "Enter only the address. A key belongs in the field for the key.");
+    Ok(())
 }
 
 /// Reads one setting of a provider, or what it is without a choice.
-pub(crate) fn setting(store: &Store, choice: Choice, name: &str) -> String {
-    if choice == Choice::OpenRouter && name == "address" { return choice.defaults().0.to_string(); }
-    let saved = store
-        .preferences()
-        .get(&format!("{}-{name}", choice.key()))
-        .and_then(|value| value.as_str())
-        .map(str::to_string);
-    saved.unwrap_or_else(|| {
-        let (address, model) = choice.defaults();
-        match name {
-            "address" => address.to_string(),
-            "model" => model.to_string(),
-            _ => String::new(),
-        }
+pub fn setting(store: &Store, choice: Choice, name: &str) -> String {
+    if choice == Choice::OpenRouter && name == "address" {
+        return openrouter();
+    }
+    let saved = store.preferences().get(&format!("{}-{name}", choice.key())).and_then(|value| value.as_str()).map(str::to_string);
+    let [address, model, reader] = choice.defaults();
+    saved.unwrap_or_else(|| match name {
+        "address" => address.to_string(),
+        "model" => model.to_string(),
+        "transcribe-model" => reader.to_string(),
+        _ => String::new(),
     })
 }
 
-pub fn chosen(store: &Store) -> Option<Choice> {
-    let name = store.preferences().get("provider")?.as_str()?.to_string();
-    CHOICES.into_iter().find(|choice| choice.key() == name)
+pub fn set(store: &Store, choice: Choice, name: &str, value: &str) -> anyhow::Result<()> {
+    store.set_preference(&format!("{}-{name}", choice.key()), Some(value))
+}
+
+/// Who answers. As in the original, it is OpenRouter until the person takes another one.
+pub fn chosen(store: &Store) -> Choice {
+    let name = store.preferences().get("provider").and_then(|name| name.as_str()).unwrap_or_default().to_string();
+    CHOICES.into_iter().find(|choice| choice.key() == name).unwrap_or(Choice::OpenRouter)
+}
+
+pub fn choose(store: &Store, choice: Choice) -> anyhow::Result<()> {
+    store.set_preference("provider", Some(choice.key()))
+}
+
+const SETUP: &str = "setup";
+
+/// Whether the person has finished setting up the provider that answers. It may ask the Keychain, so it is not for the main thread.
+pub fn is_ready(store: &Store) -> bool {
+    let choice = chosen(store);
+    let has = |name: &str| !setting(store, choice, name).trim().is_empty();
+    let is_finished = store.preferences().get(SETUP).is_some_and(|name| name == choice.key());
+    is_finished && has("model") && (choice.agent().is_some() || has("address")) && (choice != Choice::OpenRouter || key(store, choice).is_some())
+}
+
+pub fn set_ready(store: &Store, is_ready: bool) -> anyhow::Result<()> {
+    store.set_preference(SETUP, is_ready.then(|| chosen(store).key()))
 }
 
 /// The provider for the next question.
-pub fn provider(store: &Store) -> Option<Provider> {
-    let choice = chosen(store)?;
+pub fn provider(store: &Store) -> Result<Provider, Failure> {
+    provider_with(store, "model")
+}
+
+/// The provider that turns pages of a PDF into text. It is the same one, often with another model.
+pub fn transcriber(store: &Store) -> Result<Provider, Failure> {
+    provider_with(store, "transcribe-model")
+}
+
+fn provider_with(store: &Store, model: &str) -> Result<Provider, Failure> {
+    let choice = chosen(store);
     let text = |name: &str| setting(store, choice, name);
     let agent = |agent: Agent| Provider::Agent {
         agent,
-        model: text("model"),
+        model: text(model),
         reasoning: text("reasoning"),
         home: store.folder().join("codex"),
     };
-    Some(match choice {
-        Choice::Claude => agent(Agent::Claude),
-        Choice::Codex => agent(Agent::Codex),
-        Choice::OpenRouter | Choice::Ollama | Choice::Custom => Provider::Server(Server {
-            address: text("address"),
-            key: key(store, choice),
-            model: text("model"),
-            reasoning: text("reasoning"),
-        }),
-    })
+    if let Some(tool) = choice.agent() {
+        return Ok(agent(tool));
+    }
+    let server = Server { address: text("address"), key: key(store, choice), model: text(model), reasoning: text("reasoning") };
+    if server.address.trim().is_empty() {
+        return Err(Failure::new(Kind::Settings, "Enter the address of your endpoint in the settings."));
+    }
+    if choice == Choice::OpenRouter && server.key.is_none() {
+        return Err(Failure::new(Kind::Key, "Add your provider key to keep asking."));
+    }
+    if server.model.trim().is_empty() {
+        return Err(Failure::new(Kind::Settings, "Choose a model in the settings."));
+    }
+    Ok(Provider::Server(server))
 }
 
 /// The app's own entries in the Keychain. A copy with another data folder has entries of its own.
@@ -146,11 +188,11 @@ fn account(choice: Choice, address: &str) -> String {
     }
 }
 
-pub(crate) fn set_key(store: &Store, choice: Choice, address: &str, key: Option<&str>) -> anyhow::Result<()> {
-    choice.validate(address)?;
+pub fn set_key(store: &Store, choice: Choice, address: &str, key: Option<&str>) -> anyhow::Result<()> {
     let (service, account) = (service(store), account(choice, address));
     match key {
         Some(value) => passwords::set_generic_password(&service, &account, value.as_bytes())?,
+        None if key_for(store, choice, address).is_none() => {}
         None => passwords::delete_generic_password(&service, &account)?,
     }
     Ok(())
@@ -160,8 +202,8 @@ pub fn key(store: &Store, choice: Choice) -> Option<String> {
     key_for(store, choice, &setting(store, choice, "address"))
 }
 
-pub(crate) fn key_for(store: &Store, choice: Choice, address: &str) -> Option<String> {
-    if !matches!(choice, Choice::Custom | Choice::OpenRouter) {
+pub fn key_for(store: &Store, choice: Choice, address: &str) -> Option<String> {
+    if !choice.has_key() {
         return None;
     }
     let bytes = passwords::get_generic_password(&service(store), &account(choice, address)).ok()?;
@@ -176,6 +218,23 @@ pub fn reading_scale(store: &Store) -> f32 {
         .filter(|v| v.is_finite())
         .unwrap_or(1.);
     (value.clamp(0.8, 1.4) * 100.).round() / 100.
+}
+
+/// Seconds until a branch that the person has left folds itself.
+pub const TIDY_DELAYS: [u32; 5] = [30, 60, 120, 300, 600];
+pub const TIDY_DELAY: u32 = 120;
+
+/// Whether branches fold themselves, and after how many seconds.
+pub fn auto_tidy(store: &Store) -> (bool, u32) {
+    let preferences = store.preferences();
+    let text = |name: &str| preferences.get(name).and_then(|value| value.as_str());
+    let delay = text("rh-auto-tidy-grace").and_then(|value| value.trim().parse::<f64>().ok()).filter(|value| value.is_finite());
+    (text("rh-auto-tidy") == Some("on"), delay.map_or(TIDY_DELAY, |value| value.round().clamp(5., 900.) as u32))
+}
+
+/// Whether an agent that uses Rabbithole may draw pictures.
+pub fn draws_images(store: &Store) -> bool {
+    store.preferences().get("rh-ai-images").is_some_and(|value| value == "on")
 }
 
 #[cfg(test)]
@@ -194,19 +253,43 @@ mod tests {
     }
 
     #[test]
-    fn provider_profiles_keep_their_own_models() {
+    fn auto_tidy_is_off_and_waits_two_minutes_until_someone_changes_it() {
         let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
+        assert_eq!((auto_tidy(&store), draws_images(&store)), ((false, 120), false));
+        store.set_preference("rh-auto-tidy", Some("on")).unwrap();
+        for (value, seconds) in [("300", 300), ("1", 5), ("9999", 900), ("soon", 120)] {
+            store.set_preference("rh-auto-tidy-grace", Some(value)).unwrap();
+            assert_eq!(auto_tidy(&store), (true, seconds));
+        }
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn every_provider_keeps_its_own_settings() {
+        let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
+        assert_eq!((chosen(&store), setting(&store, Choice::OpenRouter, "transcribe-model").as_str()), (Choice::OpenRouter, "google/gemini-2.5-flash"));
         store.set_preference("openrouter-address", Some("http://localhost")).unwrap();
         assert_eq!(setting(&store, Choice::OpenRouter, "address"), "https://openrouter.ai/api/v1");
         assert_ne!(account(Choice::Custom, "https://a.example"), account(Choice::Custom, "https://b.example"));
-        Choice::Codex.save(&store, "", "model-a", "low").unwrap();
-        Choice::Claude.save(&store, "", "model-b", "").unwrap();
-        assert_eq!(chosen(&store), Some(Choice::Claude));
-        assert_eq!(setting(&store, Choice::Codex, "model"), "model-a");
-        assert_eq!(setting(&store, Choice::Codex, "reasoning"), "low");
-        assert!(Choice::Custom.save(&store, "https://user:password@localhost", "chat", "").is_err());
-        assert!(Choice::Custom.save(&store, "https://example.org/v1?key=abc", "chat", "").is_err());
-        assert_eq!(chosen(&store), Some(Choice::Claude));
+        set(&store, Choice::Codex, "model", "model-a").unwrap();
+        set(&store, Choice::Claude, "model", "model-b").unwrap();
+        choose(&store, Choice::Codex).unwrap();
+        assert!(matches!(provider(&store), Ok(Provider::Agent { model, .. }) if model == "model-a"));
+        assert!(!is_ready(&store));
+        set_ready(&store, true).unwrap();
+        assert!(is_ready(&store));
+        // Another provider needs a setup of its own.
+        choose(&store, Choice::Custom).unwrap();
+        assert!(!is_ready(&store));
+        assert_eq!(provider(&store).unwrap_err().kind, Kind::Settings);
         std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn an_address_carries_no_secrets() {
+        assert!(check_address("https://api.example.com/v1").is_ok() && check_address("http://192.168.1.5:8080/v1").is_ok());
+        for address in ["api.example.com", "ftp://example.com", "https://user:password@localhost", "https://example.org/v1?key=abc"] {
+            assert!(check_address(address).is_err(), "{address}");
+        }
     }
 }

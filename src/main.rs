@@ -9,7 +9,7 @@ use rabbithole::{
     composer, controls,
     hole::Hole,
     icons::Icons,
-    settings,
+    settings, settings_sheet,
     store::{Saver, Store},
     theme::Theme,
 };
@@ -53,6 +53,7 @@ fn main() {
         cx.bind_keys(composer::keys());
         cx.bind_keys(canvas::keys());
         cx.bind_keys(controls::keys());
+        cx.bind_keys(settings_sheet::keys());
         let window_size = size(px(1280.), px(800.));
         // The benchmark can also measure a window that fills the display.
         #[cfg(feature = "bench")]

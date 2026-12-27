@@ -1,0 +1,247 @@
+//! The settings over the canvas, and what the app does when nobody can answer.
+
+use super::{Canvas, card};
+use crate::{
+    ai::{Failure, Kind, agents},
+    settings::{self, Choice, questions::Questions},
+    settings_sheet::{Event, Purpose, Section, Sheet},
+    theme::Theme,
+};
+use gpui::{AnyWindowHandle, AppContext, Context, Entity, Focusable, Subscription, Window};
+use std::collections::HashSet;
+
+/// What waits until somebody can answer.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum After {
+    Answer(String),
+    New,
+}
+
+#[derive(Default)]
+pub(super) struct Setup {
+    window: Option<AnyWindowHandle>,
+    _appearance: Option<Subscription>,
+    sheet: Option<(Entity<Sheet>, Subscription)>,
+    after: Vec<After>,
+    /// Whether somebody can answer. It is known after a look into the Keychain.
+    pub is_ready: Option<bool>,
+    /// The answers that were tried again with another model.
+    retried: HashSet<String>,
+}
+
+impl Setup {
+    pub fn is_open(&self) -> bool {
+        self.sheet.is_some()
+    }
+
+    pub fn sheet(&self) -> Option<Entity<Sheet>> {
+        self.sheet.as_ref().map(|(sheet, _)| sheet.clone())
+    }
+}
+
+/// What a person can do about a failure.
+#[derive(Debug, PartialEq)]
+enum Help {
+    /// The settings, which say what is missing. The question is asked again afterwards.
+    Settings,
+    /// Another model of the same tool.
+    OtherModel,
+    Toast { message: String, action: &'static str, opens_settings: bool },
+    None,
+}
+
+fn help_for(choice: Choice, failure: &Failure, was_retried: bool) -> Help {
+    match (failure.kind, choice.agent()) {
+        (Kind::Key | Kind::Settings | Kind::Missing | Kind::SignedOut, _) => Help::Settings,
+        (Kind::Model, Some(_)) if !was_retried => Help::OtherModel,
+        (Kind::Provider | Kind::Network, Some(agent)) => Help::Toast { message: format!("{} could not finish the answer.", agent.name()), action: "Try again", opens_settings: false },
+        (Kind::Provider | Kind::Network, None) if choice == Choice::Ollama => Help::Toast { message: failure.message.clone(), action: "Troubleshoot", opens_settings: true },
+        _ => Help::None,
+    }
+}
+
+impl Canvas {
+    /// Follows the theme that the person has chosen, or the one of the Mac.
+    pub(super) fn sync_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup._appearance.is_none() {
+            cx.set_global(Questions::load(&self.store));
+            self.setup.window = Some(window.window_handle());
+            self.setup._appearance = Some(cx.observe_window_appearance(window, |canvas, window, cx| canvas.apply_theme(window, cx)));
+            self.apply_theme(window, cx);
+            self.read_auto_tidy(cx);
+        }
+    }
+
+    fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
+        let preferences = self.store.preferences();
+        let theme = match preferences.get("rh-theme").and_then(|theme| theme.as_str()) {
+            Some("dark") => Theme::dark(),
+            Some("light") => Theme::light(),
+            _ => Theme::for_appearance(window.appearance()),
+        };
+        if theme.is_dark != cx.global::<Theme>().is_dark {
+            cx.set_global(theme);
+            cx.refresh_windows();
+        }
+    }
+
+    /// Commits to light or dark, also when the app followed the system until now.
+    pub(super) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if cx.global::<Theme>().is_dark { "light" } else { "dark" };
+        if let Err(error) = self.store.set_preference("rh-theme", Some(next)) {
+            self.show_toast(format!("The theme could not be saved. {error:#}"), cx);
+        }
+        self.apply_theme(window, cx);
+    }
+
+    /// Lays out every document again in another size.
+    fn set_reading_scale(&mut self, scale: f32, window: &mut Window, cx: &mut Context<Self>) {
+        card::set_reading_scale(scale);
+        self.fit_panes(window);
+        let ids: Vec<String> = self.cards.iter().map(|card| card.id.clone()).collect();
+        ids.iter().for_each(|id| self.lay_out_soon(id, cx));
+    }
+
+    pub(super) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup.sheet.is_some() { self.close_settings(window, cx) } else { self.open_sheet(Section::Appearance, Purpose::Settings, window, cx) }
+    }
+
+    /// Opens the settings of the model. `after` happens when somebody can answer.
+    pub(super) fn open_setup(&mut self, purpose: Purpose, after: Option<After>, window: &mut Window, cx: &mut Context<Self>) {
+        let wants_key = matches!(&purpose, Purpose::Recovery(_)) && settings::chosen(&self.store).has_key();
+        self.open_sheet(Section::Model, purpose, window, cx);
+        self.setup.after.extend(after);
+        if let Some((sheet, _)) = self.setup.sheet.as_ref().filter(|_| wants_key) {
+            sheet.update(cx, |sheet, cx| sheet.focus_key(window, cx));
+        }
+    }
+
+    fn open_sheet(&mut self, section: Section, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((sheet, _)) = &self.setup.sheet {
+            return sheet.clone().update(cx, |sheet, cx| sheet.show_model(purpose, window, cx));
+        }
+        let store = self.store.clone();
+        let sheet = cx.new(|cx| Sheet::new(store, section, purpose, window, cx));
+        window.focus(&sheet.focus_handle(cx), cx);
+        let events = cx.subscribe_in(&sheet, window, |canvas, _, event, window, cx| match event {
+            Event::Theme => canvas.apply_theme(window, cx),
+            Event::AutoTidy => canvas.read_auto_tidy(cx),
+            Event::ReadingSize(scale) => canvas.set_reading_scale(*scale, window, cx),
+            Event::Provider => canvas.look_if_ready(cx),
+            Event::Close => canvas.close_settings(window, cx),
+            Event::Ready => {
+                let after = std::mem::take(&mut canvas.setup.after);
+                canvas.close_settings(window, cx);
+                canvas.setup.is_ready = Some(true);
+                for waiting in after {
+                    match waiting {
+                        After::New => canvas.new_document(window, cx),
+                        After::Answer(id) => canvas.try_again(&id, cx),
+                    }
+                }
+            }
+        });
+        self.setup.sheet = Some((sheet, events));
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.setup.sheet = None;
+        self.setup.after.clear();
+        window.focus(&self.focus, cx);
+        self.look_if_ready(cx);
+        cx.notify();
+    }
+
+    /// Finds out in the background whether somebody can answer.
+    pub(super) fn look_if_ready(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let look = cx.background_spawn(async move { settings::is_ready(&store) });
+        cx.spawn(async move |canvas, cx| {
+            let is_ready = look.await;
+            let _ = canvas.update(cx, |canvas, cx| {
+                canvas.setup.is_ready = Some(is_ready);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn try_again(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(title) = self.hole.as_ref().and_then(|hole| hole.node(id)).filter(|node| node.is_pending).map(|node| node.title.clone()) {
+            self.show_toast(format!("Retrying “{}”.", if title.is_empty() { "ask" } else { &title }), cx);
+            self.start_answer(id, cx);
+        }
+    }
+
+    /// Offers what can be done about an answer that did not come.
+    pub(super) fn help_after(&mut self, id: &str, failure: Failure, cx: &mut Context<Self>) {
+        let choice = settings::chosen(&self.store);
+        let id = id.to_string();
+        let help = help_for(choice, &failure, self.setup.retried.contains(&id));
+        // A note that became a question is a note again, so there is no question to repeat.
+        if help != Help::Settings && !self.hole.as_ref().and_then(|hole| hole.node(&id)).is_some_and(|node| node.is_pending) {
+            return;
+        }
+        match help {
+            Help::None => {}
+            Help::Settings => {
+                if failure.kind == Kind::Key {
+                    // The next Rabbithole must not start before the key works.
+                    self.setup.is_ready = Some(false);
+                    let store = self.store.clone();
+                    cx.background_spawn(async move { drop(settings::set_ready(&store, false)) }).detach();
+                }
+                self.recover(failure.message, id, cx);
+            }
+            Help::Toast { message, action, opens_settings } => {
+                let reason = message.clone();
+                let again = move |canvas: &mut Canvas, _: &mut Window, cx: &mut Context<Canvas>| if opens_settings { canvas.recover(reason.clone(), id.clone(), cx) } else { canvas.try_again(&id, cx) };
+                self.show_toast_with(message, action, again, cx);
+            }
+            Help::OtherModel => {
+                self.setup.retried.insert(id.clone());
+                let (store, agent) = (self.store.clone(), choice.agent().expect("only a tool has this failure"));
+                let work = cx.background_spawn(async move {
+                    let models = agents::models(agent, &store.folder().join("codex")).ok()?;
+                    let current = settings::setting(&store, choice, "model");
+                    let other = models.iter().find(|model| model.id != current)?;
+                    settings::set(&store, choice, "model", &other.id).ok()?;
+                    settings::set(&store, choice, "reasoning", &other.default_reasoning).ok()
+                });
+                cx.spawn(async move |canvas, cx| {
+                    if work.await.is_some() {
+                        let _ = canvas.update(cx, |canvas, cx| canvas.try_again(&id, cx));
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn recover(&mut self, reason: String, id: String, cx: &mut Context<Self>) {
+        let (Some(window), canvas) = (self.setup.window, cx.entity().downgrade()) else { return };
+        // The answer ends outside of any window, so the settings open at the next turn.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| canvas.update(cx, |canvas, cx| canvas.open_setup(Purpose::Recovery(reason), Some(After::Answer(id)), window, cx)));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_failure_leads_to_what_helps() {
+        let help = |choice, kind, was_retried| help_for(choice, &Failure::new(kind, "It failed."), was_retried);
+        assert_eq!(help(Choice::OpenRouter, Kind::Key, false), Help::Settings);
+        assert_eq!(help(Choice::Claude, Kind::SignedOut, false), Help::Settings);
+        assert_eq!(help(Choice::Codex, Kind::Missing, false), Help::Settings);
+        assert_eq!((help(Choice::Claude, Kind::Model, false), help(Choice::Claude, Kind::Model, true)), (Help::OtherModel, Help::None));
+        assert!(matches!(help(Choice::Codex, Kind::Provider, false), Help::Toast { opens_settings: false, .. }));
+        assert!(matches!(help(Choice::Ollama, Kind::Network, false), Help::Toast { opens_settings: true, .. }));
+        // The card itself says why, and nothing in the settings would change it.
+        assert_eq!((help(Choice::OpenRouter, Kind::Network, false), help(Choice::Claude, Kind::Stopped, false)), (Help::None, Help::None));
+    }
+}

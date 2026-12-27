@@ -4,8 +4,9 @@
 //! waits to be read or is in use, and when the person has been busy elsewhere on the canvas for a while.
 
 use super::{Canvas, Drag, card::Card, fold};
+use crate::settings;
 use gpui::{Context, Task, Window};
-use serde_json::{Map, Value, json};
+use serde_json::json;
 use std::{
     collections::HashMap,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -72,17 +73,11 @@ fn is_busy(first: usize, children: &[Vec<usize>], is_docked: impl Fn(usize) -> b
     false
 }
 
-/// Reads from the preferences how long to wait. `rh-auto-tidy` is on or not there, and the seconds are between 5 and 900.
-fn grace(preferences: &Map<String, Value>) -> Option<Duration> {
-    let text = |name: &str| preferences.get(name).and_then(|value| value.as_str()).unwrap_or_default().trim();
-    let seconds = text("rh-auto-tidy-grace").parse::<f64>().ok().filter(|seconds| seconds.is_finite()).unwrap_or(120.);
-    (text("rh-auto-tidy") == "on").then(|| Duration::from_secs(seconds.round().clamp(5., 900.) as u64))
-}
-
 impl Canvas {
     /// Takes over the preference when a document opens and when the settings change.
     pub(super) fn read_auto_tidy(&mut self, cx: &mut Context<Self>) {
-        let grace = grace(&self.store.preferences());
+        let (is_on, seconds) = settings::auto_tidy(&self.store);
+        let grace = is_on.then(|| Duration::from_secs(seconds.into()));
         let was_on = std::mem::replace(&mut self.auto_tidy.grace, grace).is_some();
         if grace.is_none() {
             self.auto_tidy.sweeping = None;
@@ -143,7 +138,7 @@ impl Canvas {
 
     fn sweep(&mut self, cx: &mut Context<Self>) {
         let Some(grace) = self.auto_tidy.grace else { return };
-        if self.auto_tidy.paused_at.is_some() || !matches!(self.drag, Drag::None) || self.settings.is_open() {
+        if self.auto_tidy.paused_at.is_some() || !matches!(self.drag, Drag::None) || self.setup.is_open() {
             return;
         }
         self.start_clocks(false);
@@ -220,14 +215,5 @@ mod tests {
         tidy.set_paused(true, start + 30 * second);
         tidy.set_paused(false, start + 60 * second);
         assert_eq!(tidy.cold_since["b"], start + 40 * second);
-    }
-
-    #[test]
-    fn the_wait_is_kept_within_the_limits_of_the_original() {
-        let wait = |preferences: Value| grace(preferences.as_object().unwrap()).map(|wait| wait.as_secs());
-        assert_eq!((wait(json!({})), wait(json!({ "rh-auto-tidy": "on" }))), (None, Some(120)));
-        for (text, seconds) in [("1", 5), ("61", 61), ("9999", 900), ("x", 120)] {
-            assert_eq!(wait(json!({ "rh-auto-tidy": "on", "rh-auto-tidy-grace": text })), Some(seconds));
-        }
     }
 }

@@ -1,6 +1,7 @@
 //! Gets answers from AI providers.
 
 pub mod agents;
+pub mod ollama;
 pub mod openai;
 pub mod prompts;
 pub mod title;
@@ -97,12 +98,13 @@ impl Stop {
 
 /// Asks on a thread of its own and hands every part to `receive`. With a fallback title, the first line may be `TITLE: …`.
 /// `provider` runs on that thread too, because the Keychain takes 30 ms to hand out a key.
-pub fn ask(provider: impl FnOnce() -> Option<Provider> + Send + 'static, messages: Value, temperature: f64, fallback_title: Option<String>, receive: impl Fn(Part) + Send + 'static) -> Stop {
+pub fn ask(provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static, messages: Value, temperature: f64, fallback_title: Option<String>, receive: impl Fn(Part) + Send + 'static) -> Stop {
     let stop = Stop::default();
     let stopping = stop.clone();
     std::thread::Builder::new().name("answer".into()).spawn(move || {
-        let Some(provider) = provider() else {
-            return receive(Part::End(Err(Failure::new(Kind::Settings, "Choose who answers in the settings."))));
+        let provider = match provider() {
+            Ok(provider) => provider,
+            Err(failure) => return receive(Part::End(Err(failure))),
         };
         let mut title = fallback_title.as_deref().map(TitleReader::new);
         let mut has_title = false;

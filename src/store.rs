@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -227,6 +227,9 @@ impl Store {
 
     /// Changes one choice, or removes it.
     pub fn set_preference(&self, name: &str, value: Option<&str>) -> Result<()> {
+        // Each change reads the file and writes it again, so two at once would lose one.
+        static CHANGING: Mutex<()> = Mutex::new(());
+        let _changing = CHANGING.lock();
         let mut values = self.preferences();
         match value {
             Some(value) => drop(values.insert(name.to_string(), value.into())),
@@ -306,7 +309,7 @@ fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow:
 mod tests {
     use super::*;
     use crate::hole::Update;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     pub fn temporary() -> Store {
         Store::at(std::env::temp_dir().join(format!("rabbithole-test-{}", ids::short())))

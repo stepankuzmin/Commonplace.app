@@ -243,6 +243,7 @@ impl Canvas {
                     Some(note) if failure.kind != Kind::Stopped => self.restore_note(id, note, cx),
                     _ => self.fail(id, &failure, cx),
                 }
+                self.help_after(id, failure, cx);
             }
             Part::End(Ok(())) => {
                 let running = self.running.remove(id).expect("it is running");

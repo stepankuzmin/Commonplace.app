@@ -101,7 +101,7 @@ impl Canvas {
         match found {
             Found::Command(Command::Fit, ..) => self.show_all(true, cx),
             Found::Command(Command::Tidy, ..) => self.tidy(true, cx),
-            Found::Command(Command::Settings, ..) => self.open_settings(window, cx),
+            Found::Command(Command::Settings, ..) => self.toggle_settings(window, cx),
             Found::Card(id) => {
                 let Some(card) = self.index_of(&id) else { return };
                 if self.cards[card].is_collapsed && !self.cards[card].is_note {

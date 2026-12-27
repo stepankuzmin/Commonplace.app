@@ -28,7 +28,7 @@ mod reader;
 mod remove;
 mod rename;
 mod tail;
-mod settings_sheet;
+mod setup;
 mod share;
 mod taskbar;
 mod tidy;
@@ -173,7 +173,7 @@ pub struct Canvas {
     menu: Option<(library::Menu, FocusHandle)>,
     toasts: Vec<toast::Toast>,
     hole: Option<Hole>,
-    settings: settings_sheet::Sheet,
+    setup: setup::Setup,
     store: Store,
     saver: Saver,
     /// Waits for a pause in the changes, then saves them.
@@ -253,7 +253,7 @@ impl Canvas {
             library: Default::default(),
             menu: None,
             toasts: vec![],
-            settings: Default::default(),
+            setup: Default::default(),
             store,
             saver,
             saving: None,
@@ -955,7 +955,7 @@ impl Focusable for Canvas {
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_settings(window, cx);
+        self.sync_theme(window, cx);
         self.area = Bounds { origin: Point::default(), size: window.viewport_size() };
         if self.reader.is_shown {
             let current = self.reader.index_of(&self.current).unwrap_or(0);
@@ -982,7 +982,7 @@ impl Render for Canvas {
             .key_context(if self.reader.is_shown { "Reader" } else { "Canvas" })
             .track_focus(&self.focus)
             .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(true, cx)))
-            .on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.open_settings(window, cx)))
+            .on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.toggle_settings(window, cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(|canvas, _: &Undo, window, cx| canvas.undo(window, cx)))
             .on_action(cx.listener(|canvas, _: &Help, _, cx| canvas.help(cx)))
@@ -1040,7 +1040,7 @@ impl Render for Canvas {
             .map(|view| self.library_events(view, cx))
             .children(self.library_overlay(cx))
             .children(self.open_menu(cx))
-            .children(self.settings_sheet(cx))
+            .children(self.setup.sheet())
             .children(self.toasts(cx))
             .children(self.palette(cx))
             .children(self.agent_banner(cx))
