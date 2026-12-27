@@ -186,6 +186,9 @@ impl Canvas {
         }
         self.show_in_trail(id, None, !was_shown, window, cx);
         self.set_current(id, window, cx);
+        if let Some(card) = self.index_of(id) {
+            self.engage(card, cx);
+        }
         if !was_shown {
             // Every document opens where its card was read to.
             for index in 0..self.reader.panes.len() {
@@ -219,6 +222,7 @@ impl Canvas {
         if let Some(card) = self.index_of(&self.current) {
             self.raise(card);
         }
+        self.warm(self.current.clone());
         self.reader.changed_at = Some(Instant::now());
         window.focus(&self.focus, cx);
         self.save_soon(true, cx);

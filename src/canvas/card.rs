@@ -108,6 +108,10 @@ pub struct Card {
     pub pin: Option<Box<Pin>>,
     /// Whether this is such a window.
     pub is_window: bool,
+    /// How far from its place the card started to slide there, and when.
+    pub slide: Option<(f32, f32, Instant)>,
+    /// When the card appeared, if it is new.
+    pub entered_at: Option<Instant>,
 }
 
 /// Words of the app itself, in one paragraph.
@@ -177,6 +181,8 @@ impl Card {
             has_letters: false,
             pin: None,
             is_window: false,
+            slide: None,
+            entered_at: None,
             document,
             layout,
         }

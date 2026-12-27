@@ -3,8 +3,10 @@
 mod answers;
 mod library;
 mod asking;
+mod auto_tidy;
 mod content;
 mod convert;
+mod edge_scroll;
 mod fold;
 pub mod camera;
 pub mod card;
@@ -13,6 +15,7 @@ pub mod gesture;
 pub mod letters;
 mod menu;
 mod paint;
+mod palette;
 mod panes;
 mod pdf;
 pub mod pins;
@@ -86,6 +89,7 @@ pub fn keys() -> Vec<KeyBinding> {
     }
     keys.extend(library::keys());
     keys.extend(rename::keys());
+    keys.extend(palette::keys());
     keys
 }
 
@@ -201,6 +205,7 @@ pub struct Canvas {
     conversions: HashMap<String, crate::hole::Node>,
     /// The branch that can be brought back.
     removal: Option<remove::Removal>,
+    palette: Option<palette::Palette>,
     reader: reader::Reader,
     tabs: panes::TabTitles,
     /// The document the person was in last, by its id.
@@ -210,6 +215,11 @@ pub struct Canvas {
     /// The card or passage that stands out since then.
     flash: Option<(usize, Instant)>,
     drawers: HashMap<String, asking::Drawer>,
+    /// Cards slide or appear until then.
+    moves_until: Option<Instant>,
+    auto_tidy: auto_tidy::AutoTidy,
+    /// The last step of the canvas under a card that is dragged to the edge of the window.
+    edge_scrolled_at: Option<Instant>,
     /// Frames keep coming until then, even when nothing changes.
     awake_until: Option<Instant>,
 }
@@ -253,12 +263,16 @@ impl Canvas {
             renaming: None,
             conversions: HashMap::new(),
             removal: None,
+            palette: None,
             reader: reader::Reader::new(),
             tabs: Default::default(),
             current: String::new(),
             glide: None,
             flash: None,
             drawers: HashMap::new(),
+            moves_until: None,
+            auto_tidy: Default::default(),
+            edge_scrolled_at: None,
             awake_until: None,
         }
     }
@@ -272,6 +286,7 @@ impl Canvas {
         self.save();
         (self.popup, self.card_menu, self.renaming) = (None, None, None);
         self.conversions.clear();
+        self.palette = None;
         self.content = Default::default();
         self.layouts.clear();
         self.drawers.clear();
@@ -292,6 +307,7 @@ impl Canvas {
         let state = hole.view_state.clone();
         self.hole = Some(hole);
         self.restore_reader(&state, window, cx);
+        self.warm(self.current.clone());
         let timer = cx.background_executor().timer(Duration::from_secs(1));
         let composer = cx.new(|cx| Composer::new(7, window, cx));
         let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.reader_event(event, window, cx));
@@ -472,6 +488,11 @@ impl Canvas {
         self.flash = Some((card, Instant::now()));
     }
 
+    /// Shows new frames while cards slide or appear.
+    fn cards_move_for(&mut self, time: Duration) {
+        self.moves_until = self.moves_until.max(Some(Instant::now() + time));
+    }
+
     fn is_flashing(&self, card: usize) -> bool {
         self.flash.is_some_and(|(flashing, at)| flashing == card && at.elapsed() < FLASH)
     }
@@ -490,7 +511,9 @@ impl Canvas {
         if self.flash.is_some_and(|(_, at)| at.elapsed() > FLASH) {
             self.flash = None;
         }
-        self.step_reader(window, cx) | self.glide.is_some() | self.flash.is_some() | (!cx.reduce_motion() && self.shows_writing())
+        self.moves_until = self.moves_until.filter(|until| *until > Instant::now());
+        self.pause_auto_tidy(window);
+        self.step_reader(window, cx) | self.step_edge_scroll(window, cx) | self.moves_until.is_some() | self.glide.is_some() | self.flash.is_some() | (!cx.reduce_motion() && self.shows_writing())
     }
 
     /// Whether an answer is arriving on the screen. Its caret moves, so every frame is new.
@@ -514,6 +537,9 @@ impl Canvas {
         };
         let (x, y) = self.camera_of(card).to_canvas(event.position.x.into(), event.position.y.into());
         self.raise(card);
+        if part != Part::Origin {
+            self.engage(card, cx);
+        }
         match part {
             Part::Head if event.click_count == 2 && self.is_on_title(card, event.position) => self.rename(card, window, cx),
             Part::Menu => self.toggle_card_menu(card, window, cx),
@@ -581,41 +607,47 @@ impl Canvas {
         if !event.dragging() {
             self.drag = Drag::None; // The button may have been released outside the window.
         }
-        match &self.drag {
-            Drag::None => {
-                // The field below a card belongs to it.
-                let below = self.hovered.filter(|card| {
-                    let (x, y) = self.camera_of(*card).to_canvas(event.position.x.into(), event.position.y.into());
-                    self.below_card(*card, cx).is_some_and(|below| below.contains(x, y))
-                });
-                let hovered = below.or_else(|| self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card));
-                let before = std::mem::replace(&mut self.hovered, hovered);
-                if before != hovered {
-                    if let Some(card) = before {
-                        self.left_card(card, window, cx);
-                    }
-                    cx.notify();
+        if matches!(self.drag, Drag::None) {
+            // The field below a card belongs to it.
+            let below = self.hovered.filter(|card| {
+                let (x, y) = self.camera_of(*card).to_canvas(event.position.x.into(), event.position.y.into());
+                self.below_card(*card, cx).is_some_and(|below| below.contains(x, y))
+            });
+            let hovered = below.or_else(|| self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card));
+            let before = std::mem::replace(&mut self.hovered, hovered);
+            if before != hovered {
+                if let Some(card) = before {
+                    self.left_card(card, window, cx);
                 }
-                return;
+                cx.notify();
             }
+            return;
+        }
+        self.drag_to(event.position, window, cx);
+    }
+
+    /// Moves what the pointer holds to where the pointer is.
+    fn drag_to(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        match &self.drag {
+            Drag::None => return,
             Drag::Pan { from, camera } => {
-                let moved = event.position - *from;
+                let moved = at - *from;
                 self.camera = Camera { x: camera.x + f32::from(moved.x), y: camera.y + f32::from(moved.y), ..*camera };
                 self.save_soon(true, cx);
             }
             Drag::Cards { grab, origins } => {
-                let (x, y) = self.to_canvas(event.position);
+                let (x, y) = self.to_canvas(at);
                 let (dx, dy) = (x - grab.0, y - grab.1);
                 for (card, from_x, from_y) in origins {
                     (self.cards[*card].x, self.cards[*card].y) = (from_x + dx, from_y + dy);
                 }
             }
             Drag::Corner { card, grab } => {
-                let (x, y) = self.camera_of(*card).to_canvas(event.position.x.into(), event.position.y.into());
+                let (x, y) = self.camera_of(*card).to_canvas(at.x.into(), at.y.into());
                 self.resize(*card, x - grab.0, y - grab.1, window);
             }
-            Drag::Window { card, grab } => self.move_window(*card, f32::from(event.position.x) - grab.0, f32::from(event.position.y) - grab.1),
-            Drag::Select => self.select_to(event.position, cx),
+            Drag::Window { card, grab } => self.move_window(*card, f32::from(at.x) - grab.0, f32::from(at.y) - grab.1),
+            Drag::Select => self.select_to(at, cx),
         }
         self.active_at = Instant::now();
         cx.notify();
@@ -703,7 +735,13 @@ impl Canvas {
                 self.camera.y += delta.1;
                 delta != (0., 0.)
             }
-            Target::Card(card) => self.scroll_card(card, event.position, delta),
+            Target::Card(card) => {
+                let has_moved = self.scroll_card(card, event.position, delta);
+                if has_moved {
+                    self.engage(card, cx);
+                }
+                has_moved
+            }
         };
         if has_moved {
             self.save_soon(true, cx);
@@ -922,6 +960,7 @@ impl Render for Canvas {
             .size_full()
             .relative()
             .bg(cx.global::<Theme>().background)
+            .on_action(cx.listener(|canvas, _: &palette::Toggle, window, cx| canvas.toggle_palette(window, cx)))
             .child(keys)
             .when(shows_canvas, |view| view.child(div().absolute().size_full().child(paint::Surface(cx.entity()))))
             .children(canvas_content)
@@ -940,6 +979,7 @@ impl Render for Canvas {
             .children(self.open_menu(cx))
             .children(self.settings_sheet(cx))
             .children(self.toasts(cx))
+            .children(self.palette(cx))
     }
 }
 

@@ -19,6 +19,12 @@ pub(super) struct Sheet {
     status: String,
 }
 
+impl Sheet {
+    pub fn is_open(&self) -> bool {
+        self.focus.is_some()
+    }
+}
+
 fn row() -> Div {
     div().flex().flex_wrap().items_center().gap(px(8.))
 }
@@ -47,6 +53,7 @@ impl Canvas {
         let preferences = self.store.preferences();
         let text = |key| preferences.get(key).and_then(|v| v.as_str()).unwrap_or_default();
         self.settings.theme = text("rh-theme").to_string();
+        self.read_auto_tidy(cx);
         self.settings.appearance = Some(cx.observe_window_appearance(window, |canvas, window, cx| canvas.apply_theme(window, cx)));
         self.apply_theme(window, cx);
     }
@@ -97,6 +104,7 @@ impl Canvas {
 
     fn preference(&mut self, key: &str, value: Option<&str>, cx: &mut Context<Self>) {
         self.settings.status = self.store.set_preference(key, value).err().map(|error| error.to_string()).unwrap_or_default();
+        self.read_auto_tidy(cx);
         cx.notify();
     }
 

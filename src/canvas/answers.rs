@@ -3,6 +3,7 @@
 use super::{
     Canvas,
     camera::Rect,
+    paint,
     card::{self, Card, CHILD_SIZE, EM, Tail, em_for, text_width, utf16_from_bytes},
     place::place_child,
 };
@@ -137,7 +138,7 @@ impl Canvas {
         self.add_card(&id, cx);
     }
 
-    /// Shows a node that has just been added to the document.
+    /// Shows a node that has just been added to the document. A new card rises into its place.
     pub(super) fn add_card(&mut self, id: &str, cx: &mut Context<Self>) {
         let system = self.system(cx);
         let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(id)) else { return };
@@ -145,6 +146,10 @@ impl Canvas {
         let parent = node.parent_id.as_deref().and_then(|parent| self.index_of(parent));
         card.find_anchor(node, parent.map(|parent| &*self.cards[parent].document));
         let index = self.cards.len();
+        if !card.is_docked && !cx.reduce_motion() {
+            card.entered_at = Some(Instant::now());
+            self.cards_move_for(paint::ENTER);
+        }
         if !card.is_docked {
             self.order.push(index);
             self.pins.extend(card.pin.is_some().then_some(index));

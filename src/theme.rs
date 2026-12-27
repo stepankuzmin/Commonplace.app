@@ -6,6 +6,8 @@ use gpui::{Global, Hsla, Rgba, WindowAppearance, rgb, rgba};
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub is_dark: bool,
+    /// Below 1 while what is painted appears or goes away.
+    opacity: f32,
     pub background: Hsla,
     pub grid: Hsla,
     pub text: Hsla,
@@ -69,8 +71,21 @@ impl Theme {
             Ink::Dim => self.dim,
             Ink::Faint => self.faint,
             Ink::Link => self.accent,
-            Ink::Syntax(light, dark) => rgb(if self.is_dark { dark } else { light }).into(),
+            Ink::Syntax(light, dark) => Hsla::from(rgb(if self.is_dark { dark } else { light })).opacity(self.opacity),
         }
+    }
+
+    /// The same colors for something that can only be seen in part.
+    pub fn faded(mut self, opacity: f32) -> Theme {
+        self.opacity *= opacity;
+        let colors = [
+            &mut self.background, &mut self.grid, &mut self.text, &mut self.heading, &mut self.dim, &mut self.faint, &mut self.border, &mut self.border_strong, &mut self.card, &mut
+            self.card_head, &mut self.note, &mut self.note_head, &mut self.note_border, &mut self.bar, &mut self.code, &mut self.accent, &mut self.edge, &mut self.edge_anchor, &mut
+            self.edge_active, &mut self.highlight, &mut self.highlight_strong, &mut self.mark_line, &mut self.note_highlight, &mut self.note_line, &mut self.shadow, &mut self.focus,
+            &mut self.tab, &mut self.tab_active, &mut self.skeleton,
+        ];
+        colors.into_iter().for_each(|color| *color = color.opacity(opacity));
+        self
     }
 
     pub fn dark() -> Self {
@@ -86,6 +101,7 @@ impl Theme {
         let note_ink = mix(text, 0.7, background);
         Self {
             is_dark,
+            opacity: 1.,
             background: background.into(),
             grid: grid.into(),
             text: text.into(),

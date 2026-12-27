@@ -1,6 +1,7 @@
 //! Paints the canvas. Only what is on the screen is painted.
 
 use super::{
+    auto_tidy::SLIDE,
     BUTTONS, Canvas, Drag, IDLE, ZOOM_REST,
     camera::{Camera, Rect},
     card::{Card, EM, HEAD, Tail, em_for, text_width},
@@ -10,6 +11,7 @@ use super::{
     view::TextView,
 };
 use crate::{
+    motion::ease_out,
     text::layout::{Line, MarkKind, Paint, Span, TextLayout},
     theme::Theme,
 };
@@ -18,7 +20,11 @@ use gpui::{
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Style, TransformationMatrix, Window, bounds, fill, point,
     px, quad, relative, size,
 };
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::Range,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// How a card is painted: where it is on the screen, at which sizes its letters are drawn, and its colors.
 pub(super) struct Look {
@@ -32,6 +38,8 @@ pub(super) struct Look {
 pub struct Surface(pub Entity<Canvas>);
 
 const GRID: f32 = 26.;
+/// How long a new card takes to appear.
+pub(super) const ENTER: Duration = Duration::from_millis(160);
 /// The most letters that one frame adds to what the frame before it showed.
 const NEW_LETTERS: usize = 20_000;
 
@@ -211,14 +219,24 @@ impl Canvas {
                 let shown = (card.body().h / card.layout.height.max(1.)).min(1.);
                 new_letters += (card.layout.glyphs.len() as f32 * shown) as usize;
             }
-            let look = Look { index, camera: self.camera, levels, theme: *theme };
-            window.paint_layer(|window| {
-                self.paint_card(&self.cards[index], &look, window, cx);
-                if self.cards[index].pin.is_some() {
-                    self.paint_origin(&self.cards[index], theme, window, cx);
-                }
-            });
+            let (camera, theme) = self.on_its_way(index, theme);
+            let look = Look { index, camera, levels, theme };
+            window.paint_layer(|window| self.paint_card(&self.cards[index], &look, window, cx));
+            if self.cards[index].pin.is_some() {
+                window.paint_layer(|window| self.paint_origin(&self.cards[index], &theme, window, cx));
+            }
         }
+    }
+
+    /// Where a card is drawn and with which colors while it slides to its place or appears.
+    fn on_its_way(&self, card: usize, theme: &Theme) -> (Camera, Theme) {
+        let card = &self.cards[card];
+        let left = |since: Instant, time: Duration| 1. - ease_out(since.elapsed().as_secs_f32() / time.as_secs_f32());
+        let (dx, dy) = card.slide.map_or((0., 0.), |(dx, dy, since)| (dx * left(since, SLIDE), dy * left(since, SLIDE)));
+        let unseen = card.entered_at.map_or(0., |since| left(since, ENTER));
+        let scale = self.camera.scale;
+        let camera = Camera { x: self.camera.x + dx * scale, y: self.camera.y + (dy + 8. * unseen) * scale, scale };
+        (camera, if unseen > 0. { theme.faded(1. - unseen) } else { *theme })
     }
 
     fn readable_scale(&self) -> f32 {

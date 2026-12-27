@@ -99,7 +99,13 @@ impl Canvas {
         }
     }
 
+    /// Whether something is written below a card that was not sent.
+    pub(super) fn has_draft(&self, id: &str, cx: &Context<Self>) -> bool {
+        self.drawers.get(id).is_some_and(|drawer| !drawer.composer.read(cx).draft(cx).is_empty())
+    }
+
     pub(super) fn open_drawer(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.engage(card, cx);
         let id = self.cards[card].id.clone();
         let drawer = self.drawers.entry(id.clone()).or_insert_with(|| {
             let composer = cx.new(|cx| Composer::new(4, window, cx));
@@ -182,7 +188,7 @@ impl Canvas {
     fn handle(&self, card: usize, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let theme = *cx.global::<Theme>();
         let scale = self.camera_of(card).scale;
-        let has_draft = self.drawers.get(&self.cards[card].id).is_some_and(|drawer| !drawer.composer.read(cx).draft(cx).is_empty());
+        let has_draft = self.has_draft(&self.cards[card].id, cx);
         div()
             .id("ask-or-note")
             .role(gpui::Role::Button)
