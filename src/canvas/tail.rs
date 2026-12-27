@@ -40,7 +40,7 @@ impl TailPainter {
     }
 
     /// Paints words of the app and returns how wide they are.
-    fn words(&self, words: impl Into<SharedString>, (x, y): (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) -> f32 {
+    pub(super) fn words(&self, words: impl Into<SharedString>, (x, y): (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) -> f32 {
         let words = words.into();
         let mut face = font(".SystemUIFont");
         face.weight = FontWeight::MEDIUM;

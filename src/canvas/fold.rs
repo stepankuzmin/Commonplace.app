@@ -1,120 +1,149 @@
-use super::{Canvas, Hole, Update};
-use gpui::Context;
-use serde_json::{Value, json};
+//! Folds a card, a card with everything below it, or only what is below it.
+//!
+//! A folded branch becomes a stack. The card at its top keeps where every card was, and gives the places back when one of them opens.
+
+use super::{Canvas, card::COLLAPSED};
+use crate::hole::{Hole, Node, Update};
+use gpui::{Context, Pixels, Point};
+use serde_json::{Map, Value, json};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Scope {
     Card,
     Branch,
+    Children,
 }
 
-fn stack(node: &crate::hole::Node) -> Option<&serde_json::Map<String, Value>> {
+const GAP: f64 = 12.;
+const INDENT: f64 = 24.;
+/// Deeper cards are not indented further.
+const MOST_INDENTS: usize = 3;
+
+fn stack(node: &Node) -> Option<&Map<String, Value>> {
     let stack = &node.extension("canvas")["collapse_stack"];
     (stack["version"] == 1).then(|| stack["positions"].as_object()).flatten()
 }
 
+fn point(position: &Value) -> Option<(f64, f64)> {
+    position["x"].as_f64().zip(position["y"].as_f64())
+}
+
+/// Moves the place that a stack keeps for a card, because the person has dragged the card.
 pub(super) fn translate(hole: &mut Hole, id: &str, (dx, dy): (f64, f64)) {
     for node in hole.nodes.values_mut() {
-        let Some(position) = stack(node).and_then(|positions| positions.get(id)) else {
-            continue;
-        };
-        let (Some(x), Some(y)) = (position["x"].as_f64(), position["y"].as_f64()) else {
-            continue;
-        };
-        std::sync::Arc::make_mut(node).extensions["canvas"]["collapse_stack"]["positions"][id] = json!({"x": x + dx, "y": y + dy});
+        if let Some((x, y)) = stack(node).and_then(|positions| point(positions.get(id)?)) {
+            Arc::make_mut(node).extensions["canvas"]["collapse_stack"]["positions"][id] = json!({ "x": x + dx, "y": y + dy });
+        }
     }
 }
 
-fn restore(hole: &mut Hole, targets: &[(String, usize)]) {
-    let owners: Vec<_> = hole
-        .nodes
-        .values()
-        .filter(|node| stack(node).is_some_and(|positions| targets.iter().any(|(id, _)| positions.contains_key(id))))
-        .cloned()
-        .collect();
+pub(super) fn forget_stacks(hole: &mut Hole) {
+    for node in hole.nodes.values_mut().filter(|node| stack(node).is_some()) {
+        Arc::make_mut(node).extensions["canvas"].as_object_mut().expect("it holds a stack").shift_remove("collapse_stack");
+    }
+}
+
+/// Opens every stack that holds one of these cards.
+fn restore(hole: &mut Hole, cards: &[(String, usize)]) {
+    let holds_one = |node: &&Arc<Node>| stack(node).is_some_and(|positions| cards.iter().any(|(id, _)| positions.contains_key(id)));
+    let owners: Vec<Arc<Node>> = hole.nodes.values().filter(holds_one).cloned().collect();
     for owner in owners {
-        for (id, position) in stack(&owner).unwrap() {
-            if let (Some(x), Some(y)) = (position["x"].as_f64(), position["y"].as_f64()) {
-                hole.update(
-                    id,
-                    Update {
-                        position: Some((x, y)),
-                        ..Default::default()
-                    },
-                );
+        for (id, position) in stack(&owner).expect("it holds a stack") {
+            if let Some(position) = point(position) {
+                hole.update(id, Update { position: Some(position), ..Default::default() });
             }
         }
         let mut view = owner.extension("canvas").clone();
-        view.as_object_mut().unwrap().shift_remove("collapse_stack");
+        view.as_object_mut().expect("it holds a stack").shift_remove("collapse_stack");
         hole.set_extension(&owner.id, "canvas", view);
     }
 }
 
-fn toggle(hole: &mut Hole, root: &str, scope: Scope) {
-    let mut targets = vec![];
-    let mut pending = vec![(root.to_owned(), 0usize)];
-    let mut seen = std::collections::HashSet::new();
+/// A card and the cards below it, each before its own branches, with how deep they are.
+fn branch(hole: &Hole, root: &str) -> Vec<(String, usize)> {
+    let mut found: Vec<(String, usize)> = vec![];
+    let mut pending = vec![(root.to_string(), 0)];
     while let Some((id, depth)) = pending.pop() {
-        if !seen.insert(id.clone()) {
+        if found.iter().any(|(known, _)| *known == id) {
             continue;
         }
-        if scope == Scope::Branch {
-            let children: Vec<_> = hole
-                .children(&id)
-                .filter(|child| !child.is_docked())
-                .map(|child| (child.id.clone(), depth + 1))
-                .collect();
-            pending.extend(children.into_iter().rev());
+        let mut children: Vec<(String, usize)> = hole.children(&id).filter(|child| !child.is_docked()).map(|child| (child.id.clone(), depth + 1)).collect();
+        children.reverse();
+        pending.extend(children);
+        found.push((id, depth));
+    }
+    found
+}
+
+/// Whether the cards that a person means are folded already, so that the next step opens them.
+pub(super) fn is_folded(hole: &Hole, root: &str, scope: Scope) -> bool {
+    let is_folded = |id: &str| hole.node(id).is_some_and(|node| node.collapsed);
+    match scope {
+        Scope::Card => is_folded(root),
+        Scope::Branch => branch(hole, root).iter().all(|(id, _)| is_folded(id)),
+        // What is deeper does not count, because the person sees the cards right below as one shut row.
+        Scope::Children => {
+            let mut children = hole.children(root).filter(|child| !child.is_docked()).peekable();
+            children.peek().is_some() && children.all(|child| child.collapsed)
         }
-        targets.push((id, depth));
     }
-    let collapse = targets.iter().any(|(id, _)| !hole.nodes[id].collapsed);
-    if !collapse || scope == Scope::Branch {
-        restore(hole, &targets);
+}
+
+pub(super) fn set_folded(hole: &mut Hole, root: &str, scope: Scope, folds: bool) {
+    let mut cards = if scope == Scope::Card { vec![(root.to_string(), 0)] } else { branch(hole, root) };
+    if scope == Scope::Children {
+        cards.remove(0);
     }
-    let compact = collapse && targets.len() > 1;
-    let (x, y) = hole.nodes[root].position;
-    let mut positions = serde_json::Map::new();
-    for (row, (id, depth)) in targets.iter().enumerate() {
-        let position = compact.then(|| {
+    if !folds || scope == Scope::Branch {
+        restore(hole, &cards);
+    }
+    for (id, _) in &cards {
+        hole.update(id, Update { collapsed: Some(folds), ..Default::default() });
+    }
+    if folds && scope == Scope::Branch && cards.len() > 1 {
+        let (x, y) = hole.nodes[root].position;
+        let mut positions = Map::new();
+        for (row, (id, depth)) in cards.iter().enumerate() {
             let (old_x, old_y) = hole.nodes[id].position;
-            positions.insert(id.clone(), json!({"x":old_x,"y":old_y}));
-            (x + 24. * (*depth).min(3) as f64, y + row as f64 * (super::card::COLLAPSED as f64 + 12.))
-        });
-        hole.update(
-            id,
-            Update {
-                collapsed: Some(collapse),
-                position,
-                ..Default::default()
-            },
-        );
-    }
-    if compact {
+            positions.insert(id.clone(), json!({ "x": old_x, "y": old_y }));
+            let place = (x + INDENT * (*depth).min(MOST_INDENTS) as f64, y + row as f64 * (f64::from(COLLAPSED) + GAP));
+            hole.update(id, Update { position: Some(place), ..Default::default() });
+        }
         let mut view = hole.nodes[root].extension("canvas").as_object().cloned().unwrap_or_default();
-        view.insert("collapse_stack".into(), json!({"version":1,"positions":positions}));
+        view.insert("collapse_stack".into(), json!({ "version": 1, "positions": positions }));
         hole.set_extension(root, "canvas", view.into());
     }
 }
 
 impl Canvas {
-    pub(super) fn fold(&mut self, index: usize, scope: Scope, cx: &mut Context<Self>) {
+    /// Folds what the person means, or opens it if all of it is folded.
+    pub(super) fn fold(&mut self, card: usize, scope: Scope, cx: &mut Context<Self>) {
         let Some(hole) = &mut self.hole else { return };
-        toggle(hole, &self.cards[index].id, scope);
-        for card in &mut self.cards {
-            if let Some(node) = hole.node(&card.id) {
-                card.is_collapsed = node.collapsed;
-                (card.x, card.y) = (node.position.0 as f32, node.position.1 as f32);
-            }
-        }
+        let id = &self.cards[card].id;
+        let folds = !is_folded(hole, id, scope);
+        set_folded(hole, id, scope, folds);
+        self.glide = None;
+        self.show_folds();
         self.save_soon(false, cx);
         cx.notify();
     }
 
-    pub(super) fn fold_at(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
-        let (x, y) = self.to_canvas(position);
-        if let Some((index, super::Part::Fold)) = self.hit(x, y) {
-            self.fold(index, Scope::Branch, cx);
+    /// Takes over from the document which cards are folded and where they are.
+    pub(super) fn show_folds(&mut self) {
+        let Some(hole) = &self.hole else { return };
+        for card in &mut self.cards {
+            if let Some(node) = hole.node(&card.id) {
+                (card.x, card.y) = (node.position.0 as f32, node.position.1 as f32);
+                card.change(|card| card.is_collapsed = node.collapsed);
+            }
+        }
+    }
+
+    /// The other mouse button folds the whole branch.
+    pub(super) fn fold_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((card, super::Part::Fold)) = self.hit(position) {
+            self.fold(card, Scope::Branch, cx);
         }
     }
 }
@@ -124,31 +153,42 @@ mod tests {
     use super::*;
     use crate::hole::{New, format};
 
-    #[test]
-    fn expanding_one_card_restores_the_dragged_stack_after_reopening() {
+    fn tree() -> Hole {
         let mut hole = Hole::new("Root", "root", None);
         let root = hole.root_id.clone();
         for (id, parent) in [("a", &*root), ("b", &*root), ("c", "a")] {
             hole.create(
-                New {
-                    id: id.into(),
-                    parent_id: Some(parent.into()),
-                    markdown: id.into(),
-                    position: (500., 200.),
-                    ..Default::default()
-                },
+                New { id: id.into(), parent_id: Some(parent.into()), markdown: id.into(), position: (500., 200.), ..Default::default() },
                 "now",
             )
             .unwrap();
         }
+        hole
+    }
+
+    #[test]
+    fn children_fold_where_they_are_and_leave_their_card_open() {
+        let mut hole = tree();
+        let root = hole.root_id.clone();
+        set_folded(&mut hole, &root, Scope::Children, true);
+        assert!(!hole.nodes[&root].collapsed && ["a", "b", "c"].iter().all(|id| hole.nodes[*id].collapsed && hole.nodes[*id].position == (500., 200.)));
+        assert!(is_folded(&hole, &root, Scope::Children) && !is_folded(&hole, &root, Scope::Branch));
+        set_folded(&mut hole, "c", Scope::Card, false);
+        assert!(is_folded(&hole, &root, Scope::Children), "only the cards right below count");
+    }
+
+    #[test]
+    fn expanding_one_card_restores_the_dragged_stack_after_reopening() {
+        let mut hole = tree();
+        let root = hole.root_id.clone();
         hole.set_extension(&root, "canvas", json!({"other": 1}));
         let (x, y) = hole.node(&root).unwrap().position;
-        toggle(&mut hole, &root, Scope::Branch);
+        set_folded(&mut hole, &root, Scope::Branch, true);
         assert_eq!(hole.node("c").unwrap().position, (x + 48., y + 96.));
         assert_eq!(hole.node("b").unwrap().position, (x + 24., y + 144.));
         translate(&mut hole, "a", (12., -5.));
         let mut hole = format::read(format::write(&hole, &hole.updated_at)).unwrap();
-        toggle(&mut hole, "a", Scope::Card);
+        set_folded(&mut hole, "a", Scope::Card, false);
         assert_eq!(hole.node("a").unwrap().position, (512., 195.));
         assert!(!hole.node("a").unwrap().collapsed);
         assert!(hole.node("b").unwrap().collapsed);

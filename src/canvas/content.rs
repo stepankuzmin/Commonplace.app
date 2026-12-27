@@ -24,7 +24,7 @@ impl Canvas {
         let active = if self.reader.is_shown {
             self.reader.hovered.and_then(|i| self.reader.panes.get(i)).and_then(|pane| self.index_of(&pane.id)).or_else(|| self.index_of(&self.current))
         } else {
-            self.hovered.filter(|i| !self.cards[*i].is_collapsed && self.camera.scale >= super::BUTTONS)
+            self.hovered.filter(|i| !self.cards[*i].is_collapsed && self.camera_of(*i).scale >= super::BUTTONS)
         };
         let Some(index) = active else { return controls };
         let view = self.text_view(index);

@@ -13,11 +13,13 @@ pub mod letters;
 mod paint;
 mod panes;
 mod pdf;
+pub mod pins;
 mod place;
 mod reader;
 mod tail;
 mod settings_sheet;
 mod taskbar;
+mod tidy;
 mod view;
 mod wake;
 
@@ -88,6 +90,8 @@ const IDLE: Duration = Duration::from_millis(200);
 const SAVE_PAUSE: Duration = Duration::from_millis(400);
 /// Below this zoom, the buttons on cards are too small to see, and cards have none.
 const BUTTONS: f32 = 0.3;
+/// How far down the buttons at the top of the window reach.
+const TASKBAR: f32 = 40.;
 /// How long the canvas takes to move to a card.
 const GLIDE: Duration = Duration::from_millis(270);
 /// How long a passage or a card stands out after a jump to it.
@@ -111,6 +115,8 @@ enum Drag {
     Cards { grab: (f32, f32), origins: Vec<(usize, f32, f32)> },
     /// The corner of a card keeps its distance to the pointer.
     Corner { card: usize, grab: (f32, f32) },
+    /// A pinned window keeps its distance to the pointer in the window of the app.
+    Window { card: usize, grab: (f32, f32) },
     Select,
 }
 
@@ -125,6 +131,12 @@ pub enum Part {
     Fold,
     /// The button that opens the document in the reader.
     Open,
+    /// The button of a pinned window that shows the place of its card on the canvas.
+    Locate,
+    /// The pin that closes a pinned window.
+    Unpin,
+    /// The place of a pinned card on the canvas.
+    Origin,
     /// The corner that changes the size.
     Corner,
 }
@@ -144,6 +156,8 @@ pub struct Canvas {
     pub cards: Vec<Card>,
     /// Cards from back to front.
     order: Vec<usize>,
+    /// Pinned cards from back to front.
+    pins: Vec<usize>,
     /// For each card, the cards that branched from it.
     children: Vec<Vec<usize>>,
     parents: Vec<Option<usize>>,
@@ -195,6 +209,7 @@ impl Canvas {
             has_moved_view: false,
             cards: vec![],
             order: vec![],
+            pins: vec![],
             children: vec![],
             parents: vec![],
             camera: Camera { x: 0., y: 0., scale: 1. },
@@ -242,6 +257,7 @@ impl Canvas {
             }
         }
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
+        self.pins = self.order.iter().copied().filter(|i| cards[*i].pin.is_some()).collect();
         self.cards = cards;
         let view = &hole.view_state["view"];
         let part = |name: &str| view[name].as_f64().map(|part| part as f32);
@@ -303,7 +319,7 @@ impl Canvas {
 
     fn view_state(&self) -> Value {
         let Camera { x, y, scale } = self.camera;
-        let cards: Map<String, Value> = self.cards.iter().filter(|card| card.scroll > 0.).map(|card| (card.id.clone(), card.scroll.into())).collect();
+        let cards: Map<String, Value> = self.cards.iter().map(Card::live).filter(|card| card.scroll > 0.).map(|card| (card.id.clone(), card.scroll.into())).collect();
         let mut state = json!({ "node_id": self.current, "cards": cards });
         self.reader_state(&mut state);
         if self.has_moved_view {
@@ -312,11 +328,36 @@ impl Canvas {
         state
     }
 
+    /// The part of the canvas that no buttons cover.
+    fn clear_area(&self) -> Rect {
+        let (w, h) = (f32::from(self.area.size.width), f32::from(self.area.size.height));
+        Rect { x: 0., y: TASKBAR, w, h: h - TASKBAR }
+    }
+
+    /// Where all cards can be seen.
+    fn camera_for_all(&self) -> Option<Camera> {
+        let content = self.order.iter().map(|i| self.cards[*i].frame()).reduce(|all, frame| all.union(&frame))?;
+        let clear = self.clear_area();
+        let camera = Camera::framing(content, clear.w, clear.h);
+        Some(Camera { x: camera.x + clear.x, y: camera.y + clear.y, ..camera })
+    }
+
     fn frame_all(&mut self) {
-        let frames = self.order.iter().map(|i| self.cards[*i].frame());
-        if let Some(content) = frames.reduce(|all, frame| all.union(&frame)) {
-            self.camera = Camera::framing(content, self.area.size.width.into(), self.area.size.height.into());
+        self.camera = self.camera_for_all().unwrap_or(self.camera);
+    }
+
+    fn show_all(&mut self, is_instant: bool, cx: &mut Context<Self>) {
+        if let Some(camera) = self.camera_for_all() {
+            self.fly_to(camera, is_instant, cx);
         }
+    }
+
+    /// Moves the canvas. What the keyboard asks for is there at once, and only the pointer gets a movement to follow.
+    fn fly_to(&mut self, to: Camera, is_instant: bool, cx: &mut Context<Self>) {
+        self.glide = None;
+        if is_instant || cx.reduce_motion() { self.camera = to } else { self.glide = Some((self.camera, to, Instant::now())) }
+        self.save_soon(true, cx);
+        cx.notify();
     }
 
     /// A point of the window on the canvas.
@@ -330,34 +371,31 @@ impl Canvas {
         Rect { x, y, w: f32::from(self.area.size.width) / self.camera.scale, h: f32::from(self.area.size.height) / self.camera.scale }
     }
 
-    /// The front card at a point of the canvas, and the part of it that is there.
-    fn hit(&self, x: f32, y: f32) -> Option<(usize, Part)> {
-        let has_buttons = self.camera.scale >= BUTTONS;
-        self.order.iter().rev().find_map(|&i| {
-            let frame = self.cards[i].frame();
-            let from_right = frame.right() - x;
-            let part = if y < frame.y + card::HEAD || self.cards[i].is_collapsed {
-                match from_right {
-                    _ if !has_buttons => Part::Head,
-                    7.0..31. => Part::Open,
-                    31.0..55. => Part::Fold,
-                    _ => Part::Head,
-                }
-            } else if has_buttons && from_right < 16. && frame.bottom() - y < 16. {
-                Part::Corner
-            } else if has_buttons && self.cards[i].tail_button().is_some_and(|button| button.contains(x, y)) {
-                Part::Tail
-            } else {
-                Part::Body
-            };
-            frame.contains(x, y).then_some((i, part))
+    /// The front card at a point of the window, and the part of it that is there. Pinned cards are before all others.
+    fn hit(&self, at: Point<Pixels>) -> Option<(usize, Part)> {
+        let part = |card: &Card, camera: Camera| {
+            let (x, y) = camera.to_canvas(at.x.into(), at.y.into());
+            card.part_at(x, y, camera.scale >= BUTTONS)
+        };
+        let pinned = self.pins.iter().rev().find_map(|&i| Some((i, part(self.cards[i].live(), self.camera_of(i))?)));
+        pinned.or_else(|| {
+            self.order.iter().rev().find_map(|&i| {
+                let part = part(&self.cards[i], self.camera)?;
+                Some((i, if self.cards[i].pin.is_some() { Part::Origin } else { part }))
+            })
         })
     }
 
+    /// Where a card is on the screen: a pinned one stays while the canvas moves.
+    fn camera_of(&self, card: usize) -> Camera {
+        self.cards[card].pin.as_ref().map_or(self.camera, |pin| pin.camera)
+    }
+
     fn raise(&mut self, card: usize) {
-        if self.order.last() != Some(&card) {
-            self.order.retain(|other| *other != card);
-            self.order.push(card);
+        let order = if self.cards[card].pin.is_some() { &mut self.pins } else { &mut self.order };
+        if order.last() != Some(&card) {
+            order.retain(|other| *other != card);
+            order.push(card);
         }
     }
 
@@ -368,9 +406,9 @@ impl Canvas {
         {
             return self.pane_view(pane);
         }
-        let card = &self.cards[card];
+        let (card, camera) = (self.cards[card].live(), self.camera_of(card));
         let (x, y) = card.text_origin();
-        TextView { layout: &card.layout, shifts: &card.shifts, origin: self.place(x, y), scale: self.camera.scale, clip: self.place_rect(card.body()) }
+        TextView { layout: &card.layout, shifts: &card.shifts, origin: camera.place(x, y), scale: camera.scale, clip: camera.place_rect(card.body()) }
     }
 
     /// The letter, word or paragraph at a point of the window.
@@ -396,18 +434,20 @@ impl Canvas {
         };
     }
 
-    /// Moves the canvas until a card can be read. With the keyboard it is there at once.
-    fn dive_to(&mut self, card: usize, is_instant: bool, cx: &mut Context<Self>) {
+    /// Where a card can be read.
+    fn camera_for(&self, card: usize) -> Camera {
         let frame = self.cards[card].frame();
         let (w, h) = (f32::from(self.area.size.width), f32::from(self.area.size.height));
         let scale = ((w - 120.) / frame.w).min((h - 120.) / frame.h).clamp(0.75, 1.);
         let (x, y) = frame.center();
-        let to = Camera { x: w / 2. - x * scale, y: h / 2. - y * scale, scale };
-        if is_instant || cx.reduce_motion() { self.camera = to } else { self.glide = Some((self.camera, to, Instant::now())) }
+        Camera { x: w / 2. - x * scale, y: h / 2. - y * scale, scale }
+    }
+
+    /// Moves the canvas until a card can be read.
+    fn dive_to(&mut self, card: usize, is_instant: bool, cx: &mut Context<Self>) {
+        self.fly_to(self.camera_for(card), is_instant, cx);
         self.raise(card);
         self.flash = Some((card, Instant::now()));
-        self.save_soon(true, cx);
-        cx.notify();
     }
 
     fn is_flashing(&self, card: usize) -> bool {
@@ -445,17 +485,21 @@ impl Canvas {
         window.focus(&self.focus, cx);
         (self.popup, self.glide) = (None, None);
         self.active_at = Instant::now();
-        let (x, y) = self.to_canvas(event.position);
-        let Some((card, part)) = self.hit(x, y) else {
+        let Some((card, part)) = self.hit(event.position) else {
             self.selection = None;
             self.drag = Drag::Pan { from: event.position, camera: self.camera };
             return cx.notify();
         };
+        let (x, y) = self.camera_of(card).to_canvas(event.position.x.into(), event.position.y.into());
         self.raise(card);
         match part {
             Part::Head if event.click_count == 2 => {
                 let id = self.cards[card].id.clone();
                 self.open_in_reader(&id, window, cx);
+            }
+            Part::Head if self.cards[card].pin.is_some() => {
+                let camera = self.camera_of(card);
+                self.drag = Drag::Window { card, grab: (f32::from(event.position.x) - camera.x, f32::from(event.position.y) - camera.y) };
             }
             Part::Head => {
                 let moving = if event.modifiers.shift { self.branch(card) } else { vec![card] };
@@ -467,9 +511,12 @@ impl Canvas {
                 self.open_in_reader(&id, window, cx);
             }
             Part::Fold => self.fold(card, fold::Scope::Card, cx),
+            Part::Unpin => self.set_pinned(card, false, window, cx),
+            Part::Locate => self.show_origin(card, false, cx),
+            Part::Origin => {}
             Part::Corner => {
-                let frame = self.cards[card].frame();
-                self.drag = Drag::Corner { card, grab: (x - frame.w, y - self.cards[card].max_h) };
+                let card_shown = self.cards[card].live();
+                self.drag = Drag::Corner { card, grab: (x - card_shown.w, y - card_shown.max_h) };
             }
             Part::Tail => {
                 let id = self.cards[card].id.clone();
@@ -490,7 +537,7 @@ impl Canvas {
     fn resize(&mut self, card: usize, w: f32, h: f32, window: &Window) {
         let system = window.text_system().clone();
         if let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(&self.cards[card].id)) {
-            self.cards[card].resize(node, w.max(240.), h.max(160.), &system);
+            self.cards[card].live_mut().resize(node, w.max(240.), h.max(160.), &system);
         }
     }
 
@@ -507,15 +554,17 @@ impl Canvas {
 
     fn mouse_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
-        let (x, y) = self.to_canvas(event.position);
         if !event.dragging() {
             self.drag = Drag::None; // The button may have been released outside the window.
         }
         match &self.drag {
             Drag::None => {
                 // The field below a card belongs to it.
-                let below = self.hovered.filter(|card| self.below_card(*card, cx).is_some_and(|below| below.contains(x, y)));
-                let hovered = below.or_else(|| self.hit(x, y).map(|(card, _)| card));
+                let below = self.hovered.filter(|card| {
+                    let (x, y) = self.camera_of(*card).to_canvas(event.position.x.into(), event.position.y.into());
+                    self.below_card(*card, cx).is_some_and(|below| below.contains(x, y))
+                });
+                let hovered = below.or_else(|| self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card));
                 let before = std::mem::replace(&mut self.hovered, hovered);
                 if before != hovered {
                     if let Some(card) = before {
@@ -531,12 +580,17 @@ impl Canvas {
                 self.save_soon(true, cx);
             }
             Drag::Cards { grab, origins } => {
+                let (x, y) = self.to_canvas(event.position);
                 let (dx, dy) = (x - grab.0, y - grab.1);
                 for (card, from_x, from_y) in origins {
                     (self.cards[*card].x, self.cards[*card].y) = (from_x + dx, from_y + dy);
                 }
             }
-            Drag::Corner { card, grab } => self.resize(*card, x - grab.0, y - grab.1, window),
+            Drag::Corner { card, grab } => {
+                let (x, y) = self.camera_of(*card).to_canvas(event.position.x.into(), event.position.y.into());
+                self.resize(*card, x - grab.0, y - grab.1, window);
+            }
+            Drag::Window { card, grab } => self.move_window(*card, f32::from(event.position.x) - grab.0, f32::from(event.position.y) - grab.1),
             Drag::Select => self.select_to(event.position, cx),
         }
         self.active_at = Instant::now();
@@ -567,7 +621,7 @@ impl Canvas {
         let past = f32::from((at.y - view.clip.top()).min(px(0.)) + (at.y - view.clip.bottom()).max(px(0.))) * 0.2 / view.scale;
         match self.reader.index_of(&self.cards[card].id).filter(|_| self.reader.is_shown) {
             Some(pane) => drop(self.scroll_pane(pane, past, cx)),
-            None => drop(self.cards[card].scroll_by(past)),
+            None => drop(self.cards[card].live_mut().scroll_by(past)),
         }
         let unit = self.unit_at(card, at, clicks);
         let selection = self.selection.as_mut().expect("there is a selection");
@@ -578,6 +632,7 @@ impl Canvas {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match &drag {
             Drag::Cards { origins, .. } => self.keep_positions(origins, cx),
+            Drag::Window { card, .. } | Drag::Corner { card, .. } if self.cards[*card].pin.is_some() => self.keep_window(*card, cx),
             Drag::Corner { card, .. } => {
                 let card = &self.cards[*card];
                 if let Some(hole) = &mut self.hole {
@@ -616,8 +671,7 @@ impl Canvas {
             TouchPhase::Moved => Phase::Moved,
             TouchPhase::Ended | TouchPhase::Cancelled => Phase::Ended,
         };
-        let (x, y) = self.to_canvas(event.position);
-        let under = self.hit(x, y).map(|(card, _)| card);
+        let under = self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card);
         let has_moved = match self.scroll.target(phase, Instant::now(), || under) {
             Target::Canvas => {
                 self.camera.x += delta.0;
@@ -633,10 +687,10 @@ impl Canvas {
     }
 
     fn scroll_card(&mut self, card: usize, at: Point<Pixels>, delta: (f32, f32)) -> bool {
-        let scale = self.camera.scale;
+        let scale = self.camera_of(card).scale;
         // A swipe that is mostly sideways moves the code block or the table under the pointer.
         let wide = self.text_view(card).wide_at(at);
-        let card = &mut self.cards[card];
+        let card = self.cards[card].live_mut();
         if let Some(wide) = wide.filter(|_| delta.0.abs() > delta.1.abs()) {
             let before = card.shifts[wide];
             card.shifts[wide] = (before - delta.0 / scale).clamp(0., card.layout.wides[wide].overflow);
@@ -677,15 +731,14 @@ impl Canvas {
     }
 
     fn cursor(&self, position: Point<Pixels>) -> CursorStyle {
-        let (x, y) = self.to_canvas(position);
-        match (&self.drag, self.hit(x, y)) {
-            (Drag::Pan { .. } | Drag::Cards { .. }, _) => CursorStyle::ClosedHand,
+        match (&self.drag, self.hit(position)) {
+            (Drag::Pan { .. } | Drag::Cards { .. } | Drag::Window { .. }, _) => CursorStyle::ClosedHand,
             (Drag::Corner { .. }, _) | (Drag::None, Some((_, Part::Corner))) => CursorStyle::ResizeUpLeftDownRight,
             (Drag::Select, _) => CursorStyle::IBeam,
             (Drag::None, Some((card, Part::Body))) => {
                 self.text_cursor(card, position)
             }
-            (Drag::None, Some((_, Part::Tail | Part::Fold | Part::Open))) => CursorStyle::PointingHand,
+            (Drag::None, Some((_, Part::Tail | Part::Fold | Part::Open | Part::Locate | Part::Unpin | Part::Origin))) => CursorStyle::PointingHand,
             _ => CursorStyle::OpenHand,
         }
     }
@@ -776,13 +829,20 @@ impl Render for Canvas {
         let reader = self.reader(window, cx);
         // The canvas is not drawn behind the reader.
         let shows_canvas = !self.reader.is_shown || self.reader.changed_at.is_some();
-        let fields = self.fields(window, cx);
+        let (fields, pinned_fields) = self.fields(cx);
+        let popup = self.popup_field(window, cx);
+        // The controls of a text stand right above its surface.
+        let mut content = [vec![], vec![], vec![]];
+        let surface = if self.reader.is_shown { 2 } else { usize::from(self.hovered.is_some_and(|card| self.cards[card].pin.is_some())) };
+        content[surface] = self.content(cx);
+        let [canvas_content, pinned_content, reader_content] = content;
+        let pins = (shows_canvas && !self.pins.is_empty()).then(|| div().absolute().size_full().child(pins::Windows(cx.entity())));
         let page = f32::from(self.reader_area().size.height) * 0.85;
         // The keys belong to an element beside the fields, not around them, so that a letter typed in a field is only a letter.
         let keys = div()
             .key_context(if self.reader.is_shown { "Reader" } else { "Canvas" })
             .track_focus(&self.focus)
-            .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(cx)))
+            .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(true, cx)))
             .on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.open_settings(window, cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::select_all))
@@ -819,9 +879,14 @@ impl Render for Canvas {
             .bg(cx.global::<Theme>().background)
             .child(keys)
             .when(shows_canvas, |view| view.child(div().absolute().size_full().child(paint::Surface(cx.entity()))))
-            .children(reader)
-            .children(self.content(cx))
+            .children(canvas_content)
             .children(fields)
+            .children(pins)
+            .children(pinned_content)
+            .children(pinned_fields)
+            .children(reader)
+            .children(reader_content)
+            .children(popup)
             .child(self.taskbar(cx))
             .map(|view| self.library_events(view, cx))
             .children(self.library_overlay(cx))

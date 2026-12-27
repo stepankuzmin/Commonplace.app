@@ -1,6 +1,6 @@
 //! One card: a document at a place on the canvas.
 
-use super::{camera::Rect, letters::ReadyLevels};
+use super::{Part, camera::Rect, letters::ReadyLevels, pins::Pin};
 use crate::{
     hole::{Hole, Node},
     text::{
@@ -96,6 +96,10 @@ pub struct Card {
     pub ready: [ReadyLevels; 3],
     /// Whether the last frame showed letters and not bars.
     pub has_letters: bool,
+    /// The window that shows the card while it is pinned. The card itself then only marks its place on the canvas.
+    pub pin: Option<Box<Pin>>,
+    /// Whether this is such a window.
+    pub is_window: bool,
 }
 
 /// Words of the app itself, in one paragraph.
@@ -132,11 +136,19 @@ impl Card {
         let (default_w, default_h) = if is_root { ROOT_SIZE } else { CHILD_SIZE };
         let (w, max_h) = node.size.map_or((default_w, default_h), |(w, h)| (w as f32, h as f32));
         let document = Arc::new(markdown::parse_with_state(&node.markdown, node.extension("learn")));
-        let layout = Arc::new(lay_out(document.clone(), text_width(w), em_for(EM, node.font_scale), system));
+        let mut card = Card::sized(node, document, (w, max_h), node.font_scale, system);
+        card.is_root = is_root;
+        card.set_title(&node.title, system);
+        card.pin = Pin::read(node, &card, system).map(Box::new);
+        card
+    }
+
+    pub fn sized(node: &Node, document: Arc<Document>, (w, max_h): (f32, f32), text_scale: f64, system: &WindowTextSystem) -> Card {
+        let layout = Arc::new(lay_out(document.clone(), text_width(w), em_for(EM, text_scale), system));
         Card {
             id: node.id.clone(),
             parent: node.parent_id.clone(),
-            title: title_layout(&node.title, w - 78., system),
+            title: Arc::default(),
             question: question_layout(node, text_width(w), system),
             tail: if node.is_pending { unanswered("This question has no answer yet.", w, system) } else { Tail::None },
             shifts: vec![0.; layout.wides.len()],
@@ -144,8 +156,8 @@ impl Card {
             y: node.position.1 as f32,
             w,
             max_h,
-            text_scale: node.font_scale,
-            is_root,
+            text_scale,
+            is_root: false,
             is_note: node.is_note(),
             is_docked: node.is_docked(),
             is_collapsed: node.collapsed,
@@ -155,13 +167,67 @@ impl Card {
             scroll: 0.,
             ready: Default::default(),
             has_letters: false,
+            pin: None,
+            is_window: false,
             document,
             layout,
         }
     }
 
     pub fn set_title(&mut self, title: &str, system: &WindowTextSystem) {
-        (self.title, self.ready[0]) = (title_layout(title, self.w - 78., system), ReadyLevels::default());
+        let width = self.w - self.title_left() - self.buttons().last().map_or(0., |(.., from_right)| from_right + 11.);
+        (self.title, self.ready[0]) = (title_layout(title, width, system), ReadyLevels::default());
+    }
+
+    /// Where the title starts. The first document has a rabbit before it, and a window its pin.
+    pub fn title_left(&self) -> f32 {
+        13. + if self.is_root { 21. } else { 0. } + if self.is_window { 23. } else { 0. }
+    }
+
+    /// The buttons in the head from right to left: what each does, its icon and where it starts, counted from the right edge.
+    pub fn buttons(&self) -> impl Iterator<Item = (Part, &'static str, f32)> + use<> {
+        let locate = self.is_window.then_some((Part::Locate, "locate"));
+        let fold = (Part::Fold, if self.is_collapsed { "restore" } else { "collapse" });
+        locate.into_iter().chain([(Part::Open, "expand"), fold]).enumerate().map(|(at, (part, icon))| (part, icon, 31. + 24. * at as f32))
+    }
+
+    /// The part of the card at a point of the canvas, if the point is on the card.
+    pub fn part_at(&self, x: f32, y: f32, has_buttons: bool) -> Option<Part> {
+        let frame = self.frame();
+        if !frame.contains(x, y) {
+            return None;
+        }
+        let (left, from_right) = (x - frame.x, frame.right() - x);
+        let is_head = y < frame.y + HEAD || self.is_collapsed;
+        Some(if !has_buttons {
+            if is_head { Part::Head } else { Part::Body }
+        } else if is_head {
+            let button = self.buttons().find(|(.., start)| from_right <= *start && from_right > start - 24.);
+            button.map_or(if self.is_window && (11.0..31.).contains(&left) { Part::Unpin } else { Part::Head }, |(part, ..)| part)
+        } else if from_right < 16. && frame.bottom() - y < 16. {
+            Part::Corner
+        } else if self.tail_button().is_some_and(|button| button.contains(x, y)) {
+            Part::Tail
+        } else {
+            Part::Body
+        })
+    }
+
+    /// The card as the person reads it: in its window while it is pinned.
+    pub fn live(&self) -> &Card {
+        self.pin.as_ref().map_or(self, |pin| &pin.card)
+    }
+
+    pub fn live_mut(&mut self) -> &mut Card {
+        if self.pin.is_some() { &mut self.pin.as_mut().expect("it is pinned").card } else { self }
+    }
+
+    /// Changes the card and its window in the same way.
+    pub fn change(&mut self, change: impl Fn(&mut Card)) {
+        change(self);
+        if let Some(pin) = &mut self.pin {
+            change(&mut pin.card);
+        }
     }
 
     /// Replaces the text. A card that is scrolled down stays where it is, if it is still long enough.
@@ -212,7 +278,7 @@ impl Card {
         if self.is_collapsed {
             return COLLAPSED;
         }
-        if self.is_root || (self.is_note && self.parent.is_none()) {
+        if self.is_root || self.is_window || (self.is_note && self.parent.is_none()) {
             return self.max_h;
         }
         (HEAD + 1. + self.content_height() + 2. * INSET.2).min(self.max_h)
@@ -312,7 +378,8 @@ pub fn read_cards(hole: &Hole, text_system: &Arc<gpui::TextSystem>) -> Vec<Card>
     let texts: HashMap<String, Arc<Document>> = cards.iter().map(|card| (card.id.clone(), card.document.clone())).collect();
     for (card, node) in cards.iter_mut().zip(&nodes) {
         card.find_anchor(node, node.parent_id.as_ref().and_then(|parent| texts.get(parent)).map(|text| &**text));
-        card.scroll_by(hole.view_state["cards"][&card.id].as_f64().unwrap_or(0.) as f32);
+        let scroll = hole.view_state["cards"][&card.id].as_f64().unwrap_or(0.) as f32;
+        card.live_mut().scroll_by(scroll);
     }
     cards
 }

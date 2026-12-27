@@ -134,49 +134,48 @@ impl Canvas {
 
     /// The space below a card that belongs to it, on the canvas.
     pub(super) fn below_card(&self, card: usize, cx: &Context<Self>) -> Option<Rect> {
-        let frame = self.cards[card].frame();
+        let frame = self.cards[card].live().frame();
         if self.cards[card].is_collapsed {
             return None;
         }
         Some(match self.drawers.get(&self.cards[card].id).filter(|drawer| drawer.is_open) {
-            Some(drawer) => Rect { y: frame.bottom(), h: f32::from(drawer.composer.read(cx).height) / self.camera.scale + DRAWER_REACH, ..frame },
+            Some(drawer) => Rect { y: frame.bottom(), h: f32::from(drawer.composer.read(cx).height) / self.camera_of(card).scale + DRAWER_REACH, ..frame },
             None => Rect { x: frame.center().0 - HANDLE.0 / 2., y: frame.bottom(), w: HANDLE.0, h: HANDLE.1 },
         })
     }
 
-    /// The fields and tabs that are on the screen now.
-    pub(super) fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut fields = vec![];
+    /// The fields and tabs that are on the screen now: those of cards on the canvas, and those of pinned windows.
+    pub(super) fn fields(&mut self, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        let (mut fields, mut pinned) = (vec![], vec![]);
         let visible = self.visible();
-        let scale = self.camera.scale;
         for index in 0..if self.reader.is_shown { 0 } else { self.cards.len() } {
             let is_hovered = self.hovered == Some(index);
-            let card = &self.cards[index];
+            let (card, camera) = (self.cards[index].live(), self.camera_of(index));
+            let scale = camera.scale;
             let open = self.drawers.get(&card.id).filter(|drawer| drawer.is_open).map(|drawer| drawer.composer.clone());
-            if (!is_hovered && open.is_none()) || card.is_docked || card.is_collapsed || card.is_pending || !card.frame().grown(200.).intersects(&visible) {
+            if (!is_hovered && open.is_none()) || card.is_docked || card.is_collapsed || card.is_pending || (!card.is_window && !card.frame().grown(200.).intersects(&visible)) {
                 continue;
             }
             let frame = card.frame();
             let field = match open {
                 Some(composer) => {
                     composer.update(cx, |composer, _| composer.scale = scale);
-                    let at = self.place(frame.x, frame.bottom() + 5.);
+                    let at = camera.place(frame.x, frame.bottom() + 5.);
                     div().absolute().left(at.x).top(at.y).w(px(frame.w * scale)).child(composer).into_any_element()
                 }
                 None => {
-                    let at = self.place(frame.center().0 - HANDLE.0 / 2., frame.bottom());
+                    let at = camera.place(frame.center().0 - HANDLE.0 / 2., frame.bottom());
                     self.handle(index, cx).left(at.x).top(at.y).into_any_element()
                 }
             };
-            fields.push(field);
+            if self.cards[index].pin.is_some() { &mut pinned } else { &mut fields }.push(field);
         }
-        fields.extend(self.popup_field(window, cx));
-        fields
+        (fields, pinned)
     }
 
     fn handle(&self, card: usize, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let theme = *cx.global::<Theme>();
-        let scale = self.camera.scale;
+        let scale = self.camera_of(card).scale;
         let has_draft = self.drawers.get(&self.cards[card].id).is_some_and(|drawer| !drawer.composer.read(cx).draft(cx).is_empty());
         div()
             .id("ask-or-note")
@@ -208,7 +207,7 @@ impl Canvas {
     }
 
     /// Below the selected text, or above it when there is no room. It fades away with text that is scrolled out of sight.
-    fn popup_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn popup_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         const GAP: f32 = 8.;
         const EDGE: f32 = 12.;
         let popup = self.popup.as_ref()?;

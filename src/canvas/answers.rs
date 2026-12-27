@@ -147,6 +147,7 @@ impl Canvas {
         let index = self.cards.len();
         if !card.is_docked {
             self.order.push(index);
+            self.pins.extend(card.pin.is_some().then_some(index));
         }
         self.cards.push(card);
         self.children.push(vec![]);
@@ -171,8 +172,11 @@ impl Canvas {
             }
         };
         hole.progress(id, "", None);
-        self.cards[index].set_text(Arc::default(), Arc::default());
-        self.cards[index].tail = Tail::Writing(Instant::now());
+        let now = Instant::now();
+        self.cards[index].change(|card| {
+            card.set_text(Arc::default(), Arc::default());
+            card.tail = Tail::Writing(now);
+        });
         let (sender, mut parts) = futures::channel::mpsc::unbounded();
         let store = self.store.clone();
         let stop = ai::ask(move || settings::provider(&store), messages, temperature, fallback, move |part| drop(sender.unbounded_send(part)));
@@ -205,7 +209,7 @@ impl Canvas {
             Part::Title(title) => {
                 let system = WindowTextSystem::new(cx.text_system().clone());
                 if let Some(card) = self.cards.iter_mut().find(|card| card.id == id) {
-                    card.set_title(&title, &system);
+                    card.change(|card| card.set_title(&title, &system));
                 }
                 running.title = Some(title);
                 cx.notify();
@@ -238,8 +242,10 @@ impl Canvas {
                 }
                 let system = self.system(cx);
                 if let Some(index) = self.index_of(id) {
-                    self.cards[index].is_pending = false;
-                    self.cards[index].set_title(&title, &system);
+                    self.cards[index].change(|card| {
+                        card.is_pending = false;
+                        card.set_title(&title, &system);
+                    });
                 }
                 self.lay_out_soon(id, cx);
                 self.save_soon(false, cx);
@@ -250,7 +256,7 @@ impl Canvas {
     fn fail(&mut self, id: &str, failure: &Failure, cx: &mut Context<Self>) {
         let system = self.system(cx);
         if let Some(index) = self.index_of(id) {
-            self.cards[index].tail = card::unanswered(&failure.message, self.cards[index].w, &system);
+            self.cards[index].change(|card| card.tail = card::unanswered(&failure.message, card.w, &system));
         }
         self.save_soon(false, cx);
         cx.notify();
@@ -267,6 +273,7 @@ impl Canvas {
         let learn = node.extension("learn").clone();
         let (width, em, text_system) = (text_width(self.cards[index].w), em_for(EM, self.cards[index].text_scale), cx.text_system().clone());
         let pane = self.pane_measure(id);
+        let window = self.cards[index].pin.as_ref().map(|pin| (pin.card.w, pin.card.text_scale));
         let id = id.to_string();
         let own_id = id.clone();
         let work = cx.background_spawn(async move {
@@ -274,14 +281,18 @@ impl Canvas {
             let system = WindowTextSystem::new(text_system);
             let layout = Arc::new(lay_out(document.clone(), width, em, &system));
             let pane = pane.map(|(width, em)| (Arc::new(lay_out(document.clone(), width, em, &system)), width, em));
-            (markdown, learn, document, layout, pane)
+            let window = window.map(|(w, text_scale)| Arc::new(lay_out(document.clone(), text_width(w), em_for(EM, text_scale), &system)));
+            (markdown, learn, document, layout, pane, window)
         });
         let task = cx.spawn(async move |canvas, cx| {
-            let (markdown, learn, document, layout, pane) = work.await;
+            let (markdown, learn, document, layout, pane, window) = work.await;
             let _ = canvas.update(cx, |canvas, cx| {
                 canvas.layouts.remove(&own_id);
                 let Some(index) = canvas.index_of(&own_id) else { return };
-                canvas.cards[index].set_text(document, layout);
+                canvas.cards[index].set_text(document.clone(), layout);
+                if let (Some(pin), Some(layout)) = (&mut canvas.cards[index].pin, window) {
+                    pin.card.set_text(document, layout);
+                }
                 if let (Some((layout, width, em)), Some(index)) = (pane, canvas.reader.index_of(&own_id)) {
                     canvas.reader.panes[index].set_layout(layout, width, em);
                 }
@@ -290,7 +301,7 @@ impl Canvas {
                 if !is_current {
                     canvas.lay_out_soon(&own_id, cx);
                 } else if !canvas.cards[index].is_pending {
-                    canvas.cards[index].tail = Tail::None;
+                    canvas.cards[index].change(|card| card.tail = Tail::None);
                 }
                 cx.notify();
             });

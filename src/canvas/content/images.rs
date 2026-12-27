@@ -79,7 +79,7 @@ impl Canvas {
         for card in &mut self.cards {
             if self.reader.is_shown {
                 if self.reader.index_of(&card.id).is_none() { continue; }
-            } else if card.is_collapsed || card.is_docked || !card.frame().intersects(&visible) {
+            } else if card.is_collapsed || card.is_docked || (card.pin.is_none() && !card.frame().intersects(&visible)) {
                 continue;
             }
             let Some(node) = hole.node(&card.id) else { continue };
@@ -119,11 +119,13 @@ impl Canvas {
             if let Some(doc) = next {
                 let doc = Arc::new(doc);
                 let system = gpui::WindowTextSystem::new(cx.text_system().clone());
-                let layout = lay_out(doc.clone(), text_width(card.w), em_for(EM, card.text_scale), &system);
-                if card.scroll > 0. {
-                    card.scroll = layout.height_of(card.layout.place_at(card.scroll));
-                }
-                card.set_text(doc, Arc::new(layout));
+                card.change(|card| {
+                    let layout = lay_out(doc.clone(), text_width(card.w), em_for(EM, card.text_scale), &system);
+                    if card.scroll > 0. {
+                        card.scroll = layout.height_of(card.layout.place_at(card.scroll));
+                    }
+                    card.set_text(doc.clone(), Arc::new(layout));
+                });
                 cx.notify();
             }
         }

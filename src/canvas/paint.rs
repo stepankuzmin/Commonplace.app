@@ -2,11 +2,12 @@
 
 use super::{
     BUTTONS, Canvas, Drag, IDLE, ZOOM_REST,
-    camera::Rect,
+    camera::{Camera, Rect},
     card::{Card, EM, HEAD, Tail, em_for, text_width},
     edges,
     tail::{TailPainter, paint_caret},
     letters::{Level, Letters, level_for, readable_scale, scale_of},
+    view::TextView,
 };
 use crate::{
     text::layout::{Line, MarkKind, Paint, Span, TextLayout},
@@ -18,6 +19,15 @@ use gpui::{
     px, quad, relative, size,
 };
 use std::{ops::Range, sync::Arc};
+
+/// How a card is painted: where it is on the screen, at which sizes its letters are drawn, and its colors.
+pub(super) struct Look {
+    pub index: usize,
+    pub camera: Camera,
+    /// For the title, the text and the question. Without letters, each line is a bar.
+    pub levels: [Option<Level>; 3],
+    pub theme: Theme,
+}
 
 pub struct Surface(pub Entity<Canvas>);
 
@@ -109,11 +119,11 @@ impl Surface {
 impl Canvas {
     /// Where a point of the canvas is in the window.
     pub(super) fn place(&self, x: f32, y: f32) -> Point<Pixels> {
-        self.area.origin + point(px(x * self.camera.scale + self.camera.x), px(y * self.camera.scale + self.camera.y))
+        self.camera.place(x, y)
     }
 
     pub(super) fn place_rect(&self, rect: Rect) -> Bounds<Pixels> {
-        bounds(self.place(rect.x, rect.y), size(px(rect.w * self.camera.scale), px(rect.h * self.camera.scale)))
+        self.camera.place_rect(rect)
     }
 
     /// The dots stay where they are while the canvas moves, as in the original.
@@ -201,7 +211,13 @@ impl Canvas {
                 let shown = (card.body().h / card.layout.height.max(1.)).min(1.);
                 new_letters += (card.layout.glyphs.len() as f32 * shown) as usize;
             }
-            window.paint_layer(|window| self.paint_card(&self.cards[index], index, levels, theme, window, cx));
+            let look = Look { index, camera: self.camera, levels, theme: *theme };
+            window.paint_layer(|window| {
+                self.paint_card(&self.cards[index], &look, window, cx);
+                if self.cards[index].pin.is_some() {
+                    self.paint_origin(&self.cards[index], theme, window, cx);
+                }
+            });
         }
     }
 
@@ -209,33 +225,37 @@ impl Canvas {
         readable_scale(self.area.size.width.into(), self.area.size.height.into())
     }
 
-    fn paint_card(&self, card: &Card, index: usize, levels: [Option<Level>; 3], theme: &Theme, window: &mut Window, cx: &mut App) {
-        let scale = self.camera.scale;
-        let frame = self.place_rect(card.frame());
+    pub(super) fn paint_card(&self, card: &Card, look: &Look, window: &mut Window, cx: &mut App) {
+        let Look { index, camera, levels, theme } = look;
+        let (index, scale) = (*index, camera.scale);
+        let frame = camera.place_rect(card.frame());
         let radius = px(10. * scale);
         let (paper, head, border) = if card.is_note { (theme.note, theme.note_head, theme.note_border) } else { (theme.card, theme.card_head, theme.border) };
         let border = if card.is_root || card.id == self.current { theme.border_strong } else { border };
-        let (drop, blur) = if theme.is_dark { (6., 12.) } else { (4., 9.) };
+        // A window is glass above the canvas.
+        let head = if card.is_window { theme.bar } else { head };
+        let (drop, blur) = if card.is_window { (16., 20.) } else if theme.is_dark { (6., 12.) } else { (4., 9.) };
         let shadow = BoxShadow { color: theme.shadow, offset: point(px(0.), px(drop * scale)), blur_radius: px(blur * scale), spread_radius: px(0.), inset: false };
         window.paint_drop_shadows(frame, Corners::all(radius), &[shadow]);
         let line = px(scale.max(0.5));
         window.paint_quad(quad(frame, radius, paper, line, border, BorderStyle::Solid));
-        let head_area = self.place_rect(Rect { h: if card.is_collapsed { card.height() } else { HEAD }, ..card.frame() });
+        let head_area = camera.place_rect(Rect { h: if card.is_collapsed { card.height() } else { HEAD }, ..card.frame() });
         let corners = if card.is_collapsed { Corners::all(radius) } else { Corners { top_left: radius, top_right: radius, bottom_left: px(0.), bottom_right: px(0.) } };
         window.paint_quad(quad(head_area, corners, head, line, border, BorderStyle::Solid));
 
-        let title = TextPainter { layout: &card.title, origin: self.place(card.x + 13., card.y + 9.), scale, letters: levels[0].map(scale_of), shifts: &[], theme };
+        let title = TextPainter { layout: &card.title, origin: camera.place(card.x + card.title_left(), card.y + 9.), scale, letters: levels[0].map(scale_of), shifts: &[], theme };
         title.paint(frame, window);
-        self.paint_buttons(card, index, theme, window, cx);
+        self.paint_head(card, look, window, cx);
         if self.is_flashing(index) {
             window.paint_quad(quad(frame, radius, theme.accent.opacity(0.), px(2. * scale), theme.accent, BorderStyle::Solid));
         }
         if card.is_collapsed {
             return;
         }
-        let body = self.place_rect(card.body());
+        let body = camera.place_rect(card.body());
         let origin = card.text_origin();
-        let text = TextPainter { layout: &card.layout, origin: self.place(origin.0, origin.1), scale, letters: levels[1].map(scale_of), shifts: &card.shifts, theme };
+        let view = TextView { layout: &card.layout, shifts: &card.shifts, origin: camera.place(origin.0, origin.1), scale, clip: body };
+        let text = TextPainter { layout: &card.layout, origin: view.origin, scale, letters: levels[1].map(scale_of), shifts: &card.shifts, theme };
         window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
             text.paint_shapes(body, window);
             for &child in &self.children[index] {
@@ -244,67 +264,54 @@ impl Canvas {
                     text.paint_highlight(&anchor.range, body, self.cards[child].is_note, is_active, window);
                 }
             }
-            if let Some(selection) = self.selection.as_ref().filter(|selection| selection.card == index) {
+            if let Some(selection) = self.selection.as_ref().filter(|selection| selection.card == index && card.pin.is_none()) {
                 text.fill(&selection.range, body, theme.highlight_strong, window);
             }
             text.paint(body, window);
             if let Some(question) = &card.question {
                 let (x, y) = card.question_origin();
-                window.paint_quad(fill(self.place_rect(Rect { x: x - 11., y, w: 2., h: question.height }), theme.border_strong));
-                TextPainter { layout: question, origin: self.place(x, y), scale, letters: levels[2].map(scale_of), shifts: &[], theme }.paint(body, window);
+                window.paint_quad(fill(camera.place_rect(Rect { x: x - 11., y, w: 2., h: question.height }), theme.border_strong));
+                TextPainter { layout: question, origin: camera.place(x, y), scale, letters: levels[2].map(scale_of), shifts: &[], theme }.paint(body, window);
             }
             if let Tail::Writing(since) = card.tail
                 && !card.is_empty()
             {
-                paint_caret(&self.text_view(index), since, em_for(EM, card.text_scale), !cx.reduce_motion(), theme, window);
+                paint_caret(&view, since, em_for(EM, card.text_scale), !cx.reduce_motion(), theme, window);
             }
             let (x, y) = card.tail_origin();
-            TailPainter { origin: self.place(x, y), width: text_width(card.w), scale, theme: *theme }.paint(&card.tail, card.is_empty(), window, cx);
+            TailPainter { origin: camera.place(x, y), width: text_width(card.w), scale, theme: *theme }.paint(&card.tail, card.is_empty(), window, cx);
         });
-        self.paint_scroll_bar(card, theme, window);
+        paint_scroll_bar(card, look, window);
     }
 
-    /// The buttons of a card: one folds it, one opens it in the reader. The corner changes its size.
-    fn paint_buttons(&self, card: &Card, index: usize, theme: &Theme, window: &mut Window, cx: &App) {
-        let scale = self.camera.scale;
+    /// What stands in the head of a card beside its title, and the corner that changes its size.
+    fn paint_head(&self, card: &Card, look: &Look, window: &mut Window, cx: &mut App) {
+        let Look { index, camera, theme, .. } = look;
+        let scale = camera.scale;
         if scale < BUTTONS {
             return;
         }
-        // Icons are drawn at a few sizes only and stretched a little, so that a zoom does not draw them anew for each frame.
-        let drawn = scale_of(level_for(scale, true));
-        let stretch = scale / drawn;
-        let color = if self.hovered == Some(index) { theme.dim } else { theme.faint };
-        for (icon, from_right) in [(if card.is_collapsed { "restore" } else { "collapse" }, 51.), ("expand", 27.)] {
-            let middle = self.place(card.x + card.w - from_right + 8., card.y + HEAD / 2.);
-            let side = px(16. * drawn);
-            let area = bounds(middle - point(side / 2., side / 2.), size(side, side));
-            let center = middle.scale(window.scale_factor());
-            let turn = TransformationMatrix::unit().translate(center).scale(size(stretch, stretch)).translate(point(-center.x, -center.y));
-            let _ = window.paint_svg(area, icon.into(), None, turn, color, cx);
+        let y = card.y + HEAD / 2.;
+        if card.is_window {
+            paint_icon("pin-active", camera.place(card.x + 21., y), 13., scale, theme.accent, window, cx);
+        }
+        if card.is_root {
+            paint_icon("bunny", camera.place(card.x + card.title_left() - 14., y), 14., scale, theme.dim, window, cx);
+        }
+        let color = if self.hovered == Some(*index) { theme.dim } else { theme.faint };
+        for (_, icon, from_right) in card.buttons() {
+            paint_icon(icon, camera.place(card.x + card.w - from_right + 12., y), 16., scale, color, window, cx);
         }
         if !card.is_collapsed {
             let (right, bottom) = (card.x + card.w, card.y + card.height());
             let mut corner = PathBuilder::fill();
-            corner.move_to(self.place(right - 3., bottom - 13.));
-            corner.line_to(self.place(right - 3., bottom - 3.));
-            corner.line_to(self.place(right - 13., bottom - 3.));
+            corner.move_to(camera.place(right - 3., bottom - 13.));
+            corner.line_to(camera.place(right - 3., bottom - 3.));
+            corner.line_to(camera.place(right - 13., bottom - 3.));
             if let Ok(corner) = corner.build() {
                 window.paint_path(corner, theme.border_strong.opacity(0.5));
             }
         }
-    }
-
-    fn paint_scroll_bar(&self, card: &Card, theme: &Theme, window: &mut Window) {
-        let overflow = card.overflow();
-        if overflow <= 0. {
-            return;
-        }
-        let body = card.body();
-        let length = (body.h * body.h / (body.h + overflow)).max(24.);
-        let y = body.y + (body.h - length) * card.scroll / overflow;
-        let bar = self.place_rect(Rect { x: body.right() - 7.5, y: y + 2.5, w: 5., h: length - 5. });
-        let color = theme.text.opacity(0.18);
-        window.paint_quad(quad(bar, bar.size.width / 2., color, px(0.), color, BorderStyle::Solid));
     }
 
     /// Draws letters that will be needed soon. Returns whether there is more to do.
@@ -359,6 +366,28 @@ impl Canvas {
             crate::bench::numbers(text, &[self.camera.x, self.camera.y, self.camera.scale, x, y, hovered, from as f32, to as f32, self.cards.len() as f32]);
         });
     }
+}
+
+/// Paints an icon around a point. Icons are drawn at a few sizes only and stretched a little, so that a zoom does not draw them anew for each frame.
+pub(super) fn paint_icon(icon: &'static str, middle: Point<Pixels>, side: f32, scale: f32, color: Hsla, window: &mut Window, cx: &App) {
+    let drawn = scale_of(level_for(scale, true));
+    let (stretch, side) = (scale / drawn, px(side * drawn));
+    let center = middle.scale(window.scale_factor());
+    let turn = TransformationMatrix::unit().translate(center).scale(size(stretch, stretch)).translate(point(-center.x, -center.y));
+    let _ = window.paint_svg(bounds(middle - point(side / 2., side / 2.), size(side, side)), icon.into(), None, turn, color, cx);
+}
+
+fn paint_scroll_bar(card: &Card, look: &Look, window: &mut Window) {
+    let overflow = card.overflow();
+    if overflow <= 0. {
+        return;
+    }
+    let body = card.body();
+    let length = (body.h * body.h / (body.h + overflow)).max(24.);
+    let y = body.y + (body.h - length) * card.scroll / overflow;
+    let bar = look.camera.place_rect(Rect { x: body.right() - 7.5, y: y + 2.5, w: 5., h: length - 5. });
+    let color = look.theme.text.opacity(0.18);
+    window.paint_quad(quad(bar, bar.size.width / 2., color, px(0.), color, BorderStyle::Solid));
 }
 
 /// A picture of the dots of the original: one in the middle of each square.

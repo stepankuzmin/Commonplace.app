@@ -1,5 +1,7 @@
 //! Where the canvas is on the screen. A point of the canvas is shown at `point * scale + (x, y)`.
 
+use gpui::{Bounds, Pixels, Point, bounds, point, px, size};
+
 pub const MIN_SCALE: f32 = 0.15;
 pub const MAX_SCALE: f32 = 2.5;
 
@@ -46,6 +48,15 @@ impl Rect {
 impl Camera {
     pub fn to_canvas(self, x: f32, y: f32) -> (f32, f32) {
         ((x - self.x) / self.scale, (y - self.y) / self.scale)
+    }
+
+    /// Where a point of the canvas is in the window.
+    pub fn place(self, x: f32, y: f32) -> Point<Pixels> {
+        point(px(x * self.scale + self.x), px(y * self.scale + self.y))
+    }
+
+    pub fn place_rect(self, rect: Rect) -> Bounds<Pixels> {
+        bounds(self.place(rect.x, rect.y), size(px(rect.w * self.scale), px(rect.h * self.scale)))
     }
 
     /// Changes the scale and keeps the canvas point under (`x`, `y`) where it is.
