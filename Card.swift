@@ -664,7 +664,11 @@ final class Card: NSView, NSTextViewDelegate {
     }
     @objc func connect() { board.choose(self) }
 
+    /// The cards that move with this one during a drag: for a group, those fully inside it when the drag starts.
+    private var carried: [Card] = []
+
     override func mouseDown(with event: NSEvent) {
+        carried = group ? board.cards.filter { $0 !== self && frame.contains($0.frame) } : []
         guard controls == nil else { board.navigate(self); return }
         let point = convert(event.locationInWindow,from:nil)
         if generation != nil {
@@ -681,11 +685,14 @@ final class Card: NSView, NSTextViewDelegate {
         } else { board.navigate(self) }
     }
     override func mouseDragged(with event: NSEvent) {
-        frame.origin.x += event.deltaX / board.scale
-        frame.origin.y -= event.deltaY / board.scale
-        data["x"] = Int(frame.minX.rounded())
-        data["y"] = Int(-frame.maxY.rounded())
-        backdrop.updateLinks(of:self)
+        for card in [self] + carried {
+            card.frame.origin.x += event.deltaX / board.scale
+            card.frame.origin.y -= event.deltaY / board.scale
+            card.data["x"] = Int(card.frame.minX.rounded())
+            card.data["y"] = Int(-card.frame.maxY.rounded())
+            backdrop.updateLinks(of:card)
+        }
+        if !carried.isEmpty { board.showNearbyCards() }
         board.saveChanges()
     }
     override func scrollWheel(with event: NSEvent) {

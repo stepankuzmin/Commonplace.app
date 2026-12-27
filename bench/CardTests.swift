@@ -19,6 +19,7 @@ import Network
             try test(file)
             try testNewCanvas(file)
             try testFailedAnswer(file)
+            try testGroupDrag()
         } catch {
             check(false, error.localizedDescription)
         }
@@ -186,6 +187,49 @@ import Network
         reopened.controls!.editor.insertText("My words", replacementRange:NSRange(location:0,length:0))
         reopened.toggle()
         check(!reopened.canRetry, "Editing the text keeps it from being replaced")
+    }
+
+    private static func testGroupDrag() throws {
+        func node(_ id: String, _ type: String, _ x: Int, _ y: Int, _ width: Int, _ height: Int) -> Record {
+            ["id":id, "type":type, fields[type]!:id, "x":x, "y":y, "width":width, "height":height]
+        }
+        let nodes = [node("outer","group",0,0,900,700), node("inner","group",20,100,400,500), node("in inner","text",40,200,300,300),
+                     node("inside","text",500,200,300,300), node("half inside","text",800,300,300,300), node("outside","text",1200,0,300,300)]
+        let link: Record = ["id":"link", "fromNode":"in inner", "toNode":"inside"]
+        try board.load(JSONSerialization.data(withJSONObject:["nodes":nodes, "edges":[link]]))
+        settle()
+        let start = board.cards.map(\.frame.origin)
+        func drag(_ card: Card, _ x: Int, _ y: Int) {
+            let point = card.convert(CGPoint(x:card.bounds.midX,y:card.bounds.maxY-20),to:nil)
+            let view = mapWindow.contentView!.hitTest(point)!
+            view.mouseDown(with:mouse(.leftMouseDown,at:point))
+            let event = CGEvent(mouseEventSource:nil,mouseType:.leftMouseDragged,mouseCursorPosition:.zero,mouseButton:.left)!
+            event.setIntegerValueField(.mouseEventDeltaX,value:Int64(x))
+            event.setIntegerValueField(.mouseEventDeltaY,value:Int64(y))
+            view.mouseDragged(with:NSEvent(cgEvent:event)!)
+            settle()
+        }
+        func moved() -> [String] {
+            zip(board.cards,start).filter { $0.frame.origin != $1 }.map { $0.0.id }
+        }
+
+        drag(board.cards[0],60,30)
+        check(moved() == ["outer","inner","in inner","inside"], "A group carries the cards that are fully inside it")
+        let steps = zip(board.cards,start).prefix(4).map { CGSize(width:$0.frame.minX-$1.x,height:$0.frame.minY-$1.y) }
+        check(steps.allSatisfy { abs($0.width-steps[0].width) < 0.01 && abs($0.height-steps[0].height) < 0.01 }, "Carried cards keep their places in the group")
+        check(board.cards.allSatisfy { $0.data["x"] as? Int == Int($0.frame.minX.rounded()) && $0.data["y"] as? Int == Int(-$0.frame.maxY.rounded()) },
+              "Save the new places of carried cards")
+
+        // Dropping the group over another card does not pick that card up.
+        let outside = board.cards[5], place = outside.frame.origin
+        drag(board.cards[0],Int((outside.frame.minX-100-board.cards[0].frame.minX)*board.scale),0)
+        check(outside.frame.origin == place, "Cards on the way stay where they are")
+
+        board.fit()
+        settle()
+        let inside = board.cards[3], group = board.cards[0].frame
+        drag(inside,20,0)
+        check(board.cards[0].frame == group, "Dragging a card leaves its group alone")
     }
 
     private static func mouse(_ type: NSEvent.EventType, at point: CGPoint) -> NSEvent {
