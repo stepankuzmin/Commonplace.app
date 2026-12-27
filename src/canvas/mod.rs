@@ -41,13 +41,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-actions!(canvas, [Copy, SelectAll, Read, Back, Alone, NextMark, LastMark, Left, Right, OpenMark, Source, LineUp, LineDown, PageUp, PageDown, Top, End]);
+actions!(canvas, [Tidy, Copy, SelectAll, Read, Back, Alone, NextMark, LastMark, Left, Right, OpenMark, Source, LineUp, LineDown, PageUp, PageDown, Top, End]);
 
 /// The keys of the canvas and the reader.
 pub fn keys() -> Vec<KeyBinding> {
     const CANVAS: Option<&str> = Some("Canvas");
     const READER: Option<&str> = Some("Reader");
     let mut keys = vec![
+        KeyBinding::new("t", Tidy, CANVAS),
         KeyBinding::new("space", Read, CANVAS),
         KeyBinding::new("escape", Back, READER),
         KeyBinding::new("f", Alone, READER),
@@ -767,6 +768,7 @@ impl Render for Canvas {
         let keys = div()
             .key_context(if self.reader.is_shown { "Reader" } else { "Canvas" })
             .track_focus(&self.focus)
+            .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(|canvas, _: &Read, window, cx| {
