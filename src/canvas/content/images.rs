@@ -82,9 +82,10 @@ fn pixels(mut frames: Vec<Frame>, (w, h): (u32, u32)) -> Image {
 
 /// The pictures of an image that moves.
 fn moving(bytes: &[u8], format: ImageFormat) -> Option<Vec<Frame>> {
+    let fits = |(width, height): (u32, u32)| width.max(height) <= MOST;
     let frames = match format {
-        ImageFormat::Gif => GifDecoder::new(Cursor::new(bytes)).ok()?.into_frames(),
-        ImageFormat::WebP => WebPDecoder::new(Cursor::new(bytes)).ok().filter(WebPDecoder::has_animation)?.into_frames(),
+        ImageFormat::Gif => GifDecoder::new(Cursor::new(bytes)).ok().filter(|decoder| fits(decoder.dimensions()))?.into_frames(),
+        ImageFormat::WebP => WebPDecoder::new(Cursor::new(bytes)).ok().filter(|decoder| decoder.has_animation() && fits(decoder.dimensions()))?.into_frames(),
         _ => return None,
     };
     let (mut kept, mut size) = (vec![], 0);
@@ -174,6 +175,15 @@ mod tests {
         image::codecs::gif::GifEncoder::new(&mut bytes).encode_frames([frame(0), frame(255)]).unwrap();
         let Image::Pixels(image, size) = decode(&bytes).unwrap() else { panic!("a GIF has pixels") };
         assert_eq!((image.frame_count(), size), (2, (3., 2.)));
+    }
+
+    #[test]
+    fn a_wide_animation_shows_a_smaller_first_picture() {
+        let mut bytes = Vec::new();
+        let frame = |shade| Frame::new(image::RgbaImage::from_pixel(MOST + 1, 2, image::Rgba([shade, 0, 0, 255])));
+        image::codecs::gif::GifEncoder::new(&mut bytes).encode_frames([frame(0), frame(255)]).unwrap();
+        let Image::Pixels(image, size) = decode(&bytes).unwrap() else { panic!("a GIF has pixels") };
+        assert_eq!((image.frame_count(), edge::size_without(&image).0, size), (1, MOST as f32, ((MOST + 1) as f32, 2.)));
     }
 
     #[test]
