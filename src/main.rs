@@ -29,6 +29,13 @@ const LAST: &str = "last-hole";
 const FIRST_FRAME: Duration = Duration::from_millis(100);
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        if let Err(error) = rabbithole::mcp::run(&Store::standard(), std::io::stdin().lock(), std::io::stdout().lock()) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(feature = "bench")]
     rabbithole::bench::install();
     // Finding the graphics processor takes a while, and GPUI does it when the window opens. By then it is known.

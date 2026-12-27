@@ -14,3 +14,4 @@ pub mod theme;
 pub mod trail;
 pub mod ingest;
 pub mod pdf;
+pub mod mcp;
