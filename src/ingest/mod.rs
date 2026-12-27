@@ -8,6 +8,11 @@ pub fn open(store: &Store, path: &Path) -> Result<Hole> {
     let metadata = path.metadata()?;
     ensure!(metadata.is_file(), "Choose a file.");
     match extension.as_str() {
+        "pdf" => {
+            ensure!(metadata.len() <= crate::pdf::MAX_BYTES as u64, "PDF file exceeds the 100 MB limit.");
+            let title = path.file_stem().unwrap_or_default().to_string_lossy();
+            crate::pdf::import_pdf(store, fs::read(path)?, &title, None)
+        }
         "md" | "markdown" | "txt" => {
             ensure!(metadata.len() <= 16 * 1024 * 1024, "Import failed: file exceeds 16 MB.");
             let text = fs::read_to_string(path)?;

@@ -28,11 +28,13 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 objc2-metal = "0.3"
+objc2-pdf-kit = "=0.3.2"
 pulldown-cmark = { version = "0.13", default-features = false }
 raw-window-handle = "0.6"
 rustc-hash = "2"
 security-framework = "3"
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "=0.11.3"
 smallvec = "1"
 unicode-linebreak = "0.1"
 unicode-segmentation = "1"
