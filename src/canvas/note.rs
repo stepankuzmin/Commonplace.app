@@ -255,6 +255,7 @@ impl Canvas {
             .max_h(px(264.))
             .overflow_y_scroll()
             .track_scroll(&open.scroll)
+            .tooltip(controls::tip("Double-click to edit"))
             .px(px(16.))
             .py(px(14.))
             .child(div().h(px(layout.height)).w(px(TEXT_WIDTH)).child(text.size_full()))
@@ -289,6 +290,7 @@ impl Canvas {
                 button("delete-note", "Delete note")
                     .text_color(theme.dim)
                     .hover(move |style| style.text_color(warn))
+                    .tooltip(controls::tip("Delete note"))
                     .child(controls::icon("delete", 16., theme.dim))
                     .on_click(cx.listener(move |canvas, _, window, cx| canvas.delete_note(note, window, cx))),
             )

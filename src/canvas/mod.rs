@@ -407,10 +407,11 @@ impl Canvas {
         state
     }
 
-    /// The part of the canvas that no buttons cover.
+    /// The part of the canvas that no buttons and no list cover.
     fn clear_area(&self) -> Rect {
         let (w, h) = (f32::from(self.area.size.width), f32::from(self.area.size.height));
-        Rect { x: 0., y: TASKBAR, w, h: h - TASKBAR }
+        let list = self.library.width();
+        Rect { x: list, y: TASKBAR, w: w - list, h: h - TASKBAR }
     }
 
     /// Where all cards can be seen.

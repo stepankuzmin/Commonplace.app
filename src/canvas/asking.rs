@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     composer::{self, Composer, HINT},
+    controls::tip,
     theme::Theme,
 };
 use gpui::{
@@ -245,6 +246,7 @@ impl Canvas {
             .text_color(theme.dim)
             .cursor_pointer()
             .hover(move |style| style.text_color(theme.heading))
+            .tooltip(tip("Ask or note about this document"))
             .child(div().text_size(px(13. * scale)).text_color(theme.accent).child("+"))
             .child("Ask or note")
             .when(has_draft, |handle| handle.child(div().size(px(4. * scale)).rounded_full().bg(theme.accent)))

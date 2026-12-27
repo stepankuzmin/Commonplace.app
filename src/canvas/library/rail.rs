@@ -15,6 +15,8 @@ use jiff::Timestamp;
 
 actions!(rail, [Search]);
 
+pub(super) const WIDTH: f32 = 224.;
+
 pub(super) fn keys() -> Vec<KeyBinding> {
     let mut keys = vec![KeyBinding::new("cmd-f", Search, Some("Rail"))];
     for context in ["Rail", "Rail > Input"] {
@@ -305,7 +307,7 @@ impl Canvas {
             .child(field)
             .when(!words.is_empty(), |body| body.child(div().px(px(16.)).py(px(7.)).text_size(px(12.)).text_color(theme.faint).child(words)))
             .child(list.track_scroll(&rail.list).flex_1().min_h_0().px(px(8.)).pb(px(12.)));
-        let place = div().w(px(224.)).h_full().child(body);
+        let place = div().w(px(WIDTH)).h_full().child(body);
         Some(div().absolute().top(px(68.)).bottom(px(14.)).left(px(14.)).child(controls::enter("rail-in", place, px(8.), cx)).into_any_element())
     }
 }

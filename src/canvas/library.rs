@@ -57,6 +57,11 @@ pub(super) struct Library {
 }
 
 impl Library {
+    /// How much of the window the list covers.
+    pub fn width(&self) -> f32 {
+        if self.rail.is_open { rail::WIDTH } else { 0. }
+    }
+
     /// Forgets what was being opened, because something is open now.
     pub fn end(&mut self) {
         (self.status, self.loading) = (None, None);

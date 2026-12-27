@@ -196,6 +196,10 @@ impl Canvas {
             let hint = div().id("head").absolute().left(px(0.)).top(px(0.)).w(area.size.width).h(head(0., 0.).size.height).tooltip(tip("Drag to move card · Shift-drag to move branch"));
             let words = Bounds { size: size(px((card.title.lines.first().map_or(0., |line| line.width)) * camera.scale), head(left, over_buttons).size.height), ..head(left, over_buttons) };
             element = element.child(hint).child(over("name", Role::Label, words).tooltip(tip(title)));
+            if card.is_root {
+                let rabbit = inside(Rect { x: card.x + left - 21., y: card.y + (HEAD - 14.) / 2., w: 14., h: 14. });
+                element = element.child(over("rabbit", Role::Label, rabbit).tooltip(tip("Where this Rabbithole begins")));
+            }
         }
         // Buttons read from left to right.
         let mut buttons: Vec<_> = card.buttons().collect();
@@ -326,7 +330,7 @@ impl Canvas {
         if let (Some(strip), Some((area, more))) = (&pane.strip, super::reader::strip_place(pane, &view)) {
             let (own, source) = (canvas.clone(), pane.id.clone());
             let go = move |window: &mut Window, cx: &mut App| own.update(cx, |canvas, cx| canvas.jump_to_source(&source, true, window, cx));
-            stops.push(stop(over("source", Role::Link, place(area)), "See this in its original context", &theme, go).aria_description(strip.document.text.clone()).into_any_element());
+            stops.push(stop(over("source", Role::Link, place(area)), "See this in its original context", &theme, go).tooltip(tip("See this in its original context")).aria_description(strip.document.text.clone()).into_any_element());
             if pane.is_cut() {
                 let own = canvas.clone();
                 let toggle = move |_: &mut Window, cx: &mut App| {

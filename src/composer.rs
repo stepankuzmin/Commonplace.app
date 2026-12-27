@@ -1,6 +1,7 @@
 //! The field in which a person writes a question or a note, with the buttons below it.
 
 use crate::{
+    controls::tip,
     hole::assets::MOST_ATTACHMENTS,
     pictures::{self, Picture, Raw},
     settings::questions::{Questions, THUMBS},
@@ -330,14 +331,14 @@ impl Render for Composer {
         let buttons = div().flex().gap(px(2. * scale)).p(px(5. * scale)).border_t(px(scale)).border_color(theme.border).bg(theme.text.opacity(0.025));
         let buttons = if has_draft || self.is_note {
             buttons
-                .child(self.button("note", "Note", "↵", has_draft && self.can_note && !self.is_busy(), &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
-                .when(self.has_ask, |buttons| buttons.child(self.button("ask", "Ask", "⌘↵", self.can_ask && has_draft && !self.is_busy(), &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)))))
+                .child(self.button("note", "Note", "↵", has_draft && self.can_note && !self.is_busy(), &theme).flex_1().tooltip(tip(if self.can_note { "Save note (Enter)" } else { "Visual selections can be asked about" })).on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
+                .when(self.has_ask, |buttons| buttons.child(self.button("ask", "Ask", "⌘↵", self.can_ask && has_draft && !self.is_busy(), &theme).flex_1().tooltip(tip("Ask (Command+Enter)")).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)))))
         } else {
             let presets = cx.global::<Questions>();
             buttons.flex_wrap().justify_between().children(presets.visible(self.selection).enumerate().map(|(index, preset)| {
                 let key = preset.key;
                 self.button(key, preset.label.clone(), ["1", "2", "3"][index], self.can_ask, &theme)
-                    .max_w_full().overflow_hidden().tooltip(crate::controls::tip(preset.instruction.clone())).on_click(cx.listener(move |composer, _, _, cx| composer.quick(index, cx)))
+                    .max_w_full().overflow_hidden().tooltip(tip(preset.instruction.clone())).on_click(cx.listener(move |composer, _, _, cx| composer.quick(index, cx)))
             })).when(self.selection, |buttons| buttons.children(THUMBS.map(|(key,glyph,_)| {
                 self.button(key, glyph, if key=="up" {"↑"} else {"↓"}, self.can_note, &theme)
                     .aria_label(if key=="up" {"Thumbs up"} else {"Thumbs down"})
