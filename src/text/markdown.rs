@@ -63,6 +63,7 @@ pub enum Kind {
     Text,
     /// Lines that never wrap, in a box.
     Code { language: String },
+    Image { source: std::sync::Arc<str>, picture: Option<std::sync::Arc<gpui::RenderImage>> },
     Choice { id: String, option: Option<usize>, answer: usize, enabled: bool, result: Option<bool> },
     /// A line across the page.
     Rule,
@@ -378,8 +379,16 @@ impl Builder<'_> {
                 });
                 self.with(|style| style.link = link.or(style.link));
             }
-            // The text of an image describes it.
-            Tag::Image { .. } => self.with(|_| {}),
+            Tag::Image { dest_url, .. } => {
+                if self.table.is_none() {
+                    if self.is_open && self.document.blocks.last().is_some_and(|b| b.range.start == self.document.text.len()) {
+                        self.document.blocks.last_mut().unwrap().kind = Kind::Image { source: dest_url.as_ref().into(), picture: None };
+                    } else {
+                        self.open(Kind::Image { source: dest_url.as_ref().into(), picture: None }, BODY_LINE);
+                    }
+                }
+                self.with(|_| {});
+            }
             _ => {}
         }
     }
@@ -426,7 +435,7 @@ impl Builder<'_> {
                 // The original keeps the spaces after a paragraph.
                 let last = self.source[range].trim_end_matches('\n');
                 let spaces = last.len() - last.trim_end_matches(' ').len();
-                self.push(&" ".repeat(spaces));
+                if spaces != 0 { self.push(&" ".repeat(spaces)); }
                 self.close();
                 self.margin(0.85);
             }
@@ -513,7 +522,11 @@ impl Builder<'_> {
                     self.push("~");
                 }
             }
-            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Link | TagEnd::Image => drop(self.styles.pop()),
+            TagEnd::Image => {
+                self.styles.pop();
+                if self.table.is_none() { self.close(); }
+            }
+            TagEnd::Emphasis | TagEnd::Strong | TagEnd::Link => drop(self.styles.pop()),
             _ => {}
         }
     }

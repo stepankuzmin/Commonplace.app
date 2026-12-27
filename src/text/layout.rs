@@ -59,6 +59,7 @@ pub struct Wide {
 pub enum Paint {
     CodeBox,
     Choice(Option<bool>),
+    Image(usize),
     InlineCode,
     QuoteBar,
     Rule,
@@ -164,7 +165,7 @@ pub fn lay_out(document: Arc<Document>, width: f32, em: f32, system: &WindowText
             index += count;
             continue;
         }
-        y = builder.block(block, y);
+        y = builder.block(block, index, y);
         index += 1;
     }
     tops.push(y);
@@ -180,7 +181,7 @@ pub fn lay_out(document: Arc<Document>, width: f32, em: f32, system: &WindowText
 }
 
 impl Builder<'_> {
-    fn block(&mut self, block: &Block, y: f32) -> f32 {
+    fn block(&mut self, block: &Block, index: usize, y: f32) -> f32 {
         let left = block.left * self.em;
         let column = left..self.width.max(left + 20.);
         match &block.kind {
@@ -191,6 +192,16 @@ impl Builder<'_> {
                 y + 1.
             }
             Kind::Code { .. } => self.code(block, column, y),
+            Kind::Image { picture: Some(image), .. } => {
+                let dimensions = image.size(0);
+                let actual = dimensions.width.0 as f32;
+                let width = actual.min(column.end - left);
+                let height = dimensions.height.0 as f32 * width / actual;
+                let x = left + (column.end - left - width) / 2.;
+                self.layout.shapes.push(Shape { x, y, w: width, h: height, paint: Paint::Image(index), wide: None });
+                y + height
+            }
+            Kind::Image { picture: None, .. } => self.paragraph(block, column, y, None),
             Kind::Choice { result, .. } => {
                 let inside = column.start + 0.75 * self.em..column.end - 0.75 * self.em;
                 let bottom = self.paragraph(block, inside, y + 0.45 * self.em, None) + 0.45 * self.em;

@@ -428,6 +428,12 @@ impl TextPainter<'_> {
             self.within(shape.wide, window, |window| {
                 window.paint_quad(match shape.paint {
                     Paint::CodeBox => quad(area, px(8. * self.scale), theme.code, hairline, theme.border, BorderStyle::Solid),
+                    Paint::Image(index) => {
+                        if let crate::text::markdown::Kind::Image { picture: Some(image), .. } = &self.layout.document.blocks[index].kind {
+                            let _ = window.paint_image(area, area, Corners::all(px(5. * self.scale)), image.clone(), 0, false);
+                        }
+                        return;
+                    }
                     Paint::Choice(result) => {
                         let color = match result {
                             Some(true) => gpui::rgb(0x349e55).into(),

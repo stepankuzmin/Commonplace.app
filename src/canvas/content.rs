@@ -1,4 +1,5 @@
 //! Controls that sit over a document in both the canvas and the reader.
+mod images;
 use super::Canvas;
 use crate::{hole::Hole, text::{layout::Paint, markdown::Kind}};
 use serde_json::json;
@@ -8,11 +9,16 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Content {
+    images: images::Images,
     copied: Option<(String, usize, Instant)>,
 }
 
 impl Canvas {
-    pub(super) fn content(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn content(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.load_images(cx);
+        if let Some(lightbox) = self.lightbox(cx) {
+            return vec![lightbox];
+        }
         let mut controls = vec![];
         let theme = *cx.global::<Theme>();
         let active = if self.reader.is_shown {
@@ -22,6 +28,7 @@ impl Canvas {
         };
         let Some(index) = active else { return controls };
         let view = self.text_view(index);
+        controls.extend(self.image_controls(&view, cx));
         let id = &self.cards[index].id;
         for (i, wide) in view.layout.wides.iter().enumerate() {
             let Some(range) = &wide.code else { continue };

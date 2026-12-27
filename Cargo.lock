@@ -4020,6 +4020,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "pulldown-cmark",
  "raw-window-handle",
+ "resvg",
  "rustc-hash 2.1.5",
  "scraper",
  "security-framework",
