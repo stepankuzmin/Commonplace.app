@@ -1,201 +1,198 @@
 # MindMap performance handoff
 
-Updated 26 December 2026. Project folder is `~/Developer/16.31`. The app is native Swift and AppKit.
+Updated 27 December 2026. Project folder is `~/Developer/16.31`. The app is native Swift and AppKit.
 
-## Goal and acceptance criteria
+## Goal and status
 
-**Zero dropped frames during continuous motion, even on a real 120 Hz display.** The app must respond immediately to user actions. Prioritize how quickly the user sees the result of a scroll, pinch, drag, click or keystroke. Keep the native Mac interaction quality of Things and iA Writer. Stay with native macOS frameworks. The owner ruled out writing a custom Metal renderer.
+The original goal was **zero dropped frames during continuous motion, even on a real 120 Hz display**, with every input visible within two refreshes. The app must stay on native macOS frameworks. The owner ruled out a custom Metal renderer. Keep the native Mac interaction quality of Things and iA Writer.
 
-**The goal is still open.** The last unlocked tests ran at 60 Hz. A 120 Hz input generator or an offscreen loop cannot prove 120 Hz presentation.
+The owner then narrowed the goal: **zero dropped frames at 60 Hz. Some dropped frames at 120 Hz are acceptable.**
 
-- At 120 Hz a refresh takes 8.33 ms. At 60 Hz it takes 16.67 ms. The app gets only part of that interval when input arrives late. Leave time for Core Animation and the compositor.
-- Require zero missed refreshes in **every** measured run with continuous, visibly changing input. Report the worst run as well as the median. A median of zero can hide stutters. Verify the display really ran at the requested rate and independently confirm presentation before claiming success.
-- Keep the two-refresh input-to-visible-response target. That is about 16.7 ms at 120 Hz and 33.3 ms at 60 Hz. The existing runner uses a fixed 33 ms p99 threshold. Report the actual distribution, including the worst input. Never trade responsiveness for smoothness by sleeping, buffering input, dropping deltas or reducing the refresh rate.
-- Test both 9 and 525 cards, including continuous panning, direction reversals, Cmd-scroll zoom, pinch, dragging after hover, vertical card scrolling, Tab, typing and interaction during streaming and saving. Preserve sharp Markdown, native text selection and editing, keyboard focus, connector positions and file integrity. No blank cards or delayed first response.
-- Vertical scrolling over a card body scrolls its contents. Any horizontal component, including diagonal motion, pans the canvas. Cmd-scroll zooms around the pointer.
+- **60 Hz: met.** In the last full suite every pan, zoom, drag and card-scroll run missed zero refreshes, on 9 and 525 cards. Every scroll, Tab and keystroke appeared exactly two refreshes after the app received it.
+- **120 Hz: not reached and not verifiable on this Mac.** The section "Why the 120 Hz goal cannot be reached" explains both parts.
 
-## Start here
+All changes from this pass are **uncommitted** on top of `c1d920f`. The section "Changes in the working tree" lists them.
 
-The strongest new lead is a reproducible **nine-card pan stall about 0.75 seconds into the one-second circle**. Investigate it separately from the many shorter gaps. The cause of either is unconfirmed.
+## Why the 120 Hz goal cannot be reached
 
-1. Reproduce the small pan with an unlocked screen. Record the input send time, AppKit receipt, event deltas, movement, hover changes, card activation, layer commit and displayed image on a shared monotonic clock. Keep instrumentation light and buffer the trace in memory.
-2. Vary the starting angle by a quarter turn, reverse the circle, then vary duration while keeping the path fixed. Repeat with the pointer over empty space and over a card. If the stall follows elapsed time, inspect timers and delayed work. If it follows position or direction, inspect hit testing, controls, card visibility and the synthetic scroll path. Compare a cold first pan with consecutive pans in the same process.
-3. Independently trace shorter gaps. Determine whether two inputs were delivered together, the app missed the commit deadline, the compositor repeated an image, or capture missed a change. Check actual presentation timing alongside the recording. Compare the same gestures with capture disabled using an independent trace. Do not claim a scheduling cause from the capture alone.
-4. Isolate one cause per experiment. Alternate baseline and candidate on the same display. Check first response, p99, worst gap, missed refreshes, final position and preview coverage. Keep changes only if the visible result improves. Finish with the full suite, real trackpad momentum and a physical 120 Hz run.
+There are two separate reasons. The first stops anyone from proving 120 Hz on this Mac. The second predicts that some 120 Hz refreshes will be missed even on a real 120 Hz display, as long as the native-only rule holds.
+
+### 1. This Mac cannot show or measure 120 Hz
+
+- The only physical display is a 60 Hz Studio Display. `NSScreen.maximumFramesPerSecond` reports 60.
+- A virtual display made with CoreGraphics' private `CGVirtualDisplay` class accepts a 120 Hz mode and reports 120 Hz. A display link on it still fired every 16.67 ms, which is 60 Hz. Input reached the app every 16.6 ms. Every Metal present on it reported a presentation time of 0. It cannot stand in for a real panel. The virtual display was removed.
+- An offscreen loop or a 120 Hz input generator measures handler time, not presentation. It cannot prove that the display showed a new image every 8.33 ms.
+
+Proof needs a real 120 Hz panel, such as a MacBook Pro ProMotion display or an external 120 Hz monitor, and a full `make bench` run on it.
+
+### 2. Some AppKit work takes longer than one 120 Hz refresh
+
+At 120 Hz one refresh is 8.33 ms. macOS shows a response two refreshes after the app receives an input, so the app gets less than one refresh to handle the event and commit. Core Animation and the window server need part of that time too.
+
+The steady part of each motion fits. These moments do not:
+
+| Moment | Measured main-thread cost | Why it stays on the main thread |
+| --- | ---: | --- |
+| A card's live text and buttons appear (`Card.use()` creates `CardControls`: an NSScrollView with a TextKit 1 NSTextView) | 12.2–12.5 ms median, offscreen loop that creates and commits controls | AppKit views must be created, laid out and drawn on the main thread |
+| Leaving edit mode | 13.3 ms | Same: NSTextView teardown and the preview swap |
+| Entering edit mode | about 20 ms, measured before the last fixes and not remeasured | Same |
+| Streaming an answer on the 525-card canvas | longest block 7.8 ms median, 8.3 ms worst | Leaves no room inside 8.33 ms for the commit |
+
+When does that hit continuous motion? `Card.scrollWheel` in `Card.swift` calls `use()` inside the scroll event when the pointer starts a vertical scroll over a card's text before the 40 ms rest timer in `main.swift` has created its controls. On a 120 Hz display that first scroll event costs at least 12 ms, so it misses at least one refresh. Clicks into a card and Tab navigation have the same cost, but they are single inputs, not continuous motion.
+
+Already tried and rejected, so the cost stays:
+
+- Drawing the controls asynchronously made creation slower: 20.5 ms median against 15.7 ms.
+- Reusing a pool of controls left `use()` at about 9 ms, still over 8.33 ms.
+- TextKit 2 made no difference to card scrolling.
+- Lazy non-contiguous layout, `prepareContent`, an opaque scroll view, a dedicated or 8-bit editor layer and responsive-scrolling compatibility gave no gain.
+- Replacing the four NSButtons in the header with drawn views cut creation from 14.5–14.9 to 12.2–12.5 ms. That change is kept. NSButton's SF Symbol rasterization was most of the drawing cost.
+
+The one remaining way around it breaks a constraint. The card would scroll its background-drawn picture and create the NSTextView later, when the pointer rests. That loses AppKit's scroll bar, rubber-band bounce and live text selection during that scroll. The owner required native interaction quality, so this was not built.
+
+### What probably fits 120 Hz, unverified
+
+These are measured at 60 Hz or offscreen. They are not proof of 120 Hz presentation.
+
+- A pan step takes 0.43 ms with 9 cards and 0.88 ms with 525 cards offscreen. On screen without the probe, motion steps run about 0.7–2 ms.
+- Card text scrolling uses 3.8 ms of main-thread CPU per refresh, measured with `CLOCK_THREAD_CPUTIME_ID`.
+- After this pass a keystroke's commit takes about 2.1 ms. The first keystroke's handling takes 3.3–4.0 ms.
+
+### The benchmark needs changes before a 120 Hz run means anything
+
+- The probe in `bench/Presented.swift` adds about 2.3 ms per main-thread step. That is 28% of a 120 Hz refresh, so a 120 Hz run with it is pessimistic. Its synchronous Metal commit occasionally waits up to 19 ms.
+- `Tests.smoothness` in `bench/run/Tests.swift` always sends 120 inputs per second. On a 120 Hz display that is one per refresh, and sender jitter leaves some refreshes without input. The scorer counts only refreshes that had input due, so those refreshes go untested. Send at twice the refresh rate.
+- The "input delay, ms" rows still come from ScreenCaptureKit and still show MISS at times. The section "How presentation is measured" explains why those numbers are unreliable.
+
+## Changes in the working tree
+
+All uncommitted.
+
+### App changes, as the user sees them
+
+1. **A pan no longer stalls when it passes over a card.** A trackpad or wheel pan that reversed horizontally produced one merged event with no horizontal movement. The app routed that event to the card's text scrolling, created the card's controls for 10–27 ms and stopped the pan. The board now latches a pan gesture. Every event of the same gesture keeps panning. For trackpads that means until the next began phase. For a mouse wheel it means until 0.1 s without input (`Board.stillAfter`). Code: `Board.continuesPan` and `panGesture` in `main.swift`, routing in `Card.scrollWheel` and `CardScroll.scrollWheel`.
+2. **Typing is lighter.** The card title is now a drawn `TitleLabel` view, not an NSTextField. It no longer re-lays out the header on each keystroke. Commit per key fell from 2.96 to 2.12 ms.
+3. **The first keystroke after launch is faster.** The app creates `NSSpellChecker.shared` one second after launch. First-key handling fell from 12–16 ms to 3.3–4.0 ms.
+4. **The window's edited mark appears one run-loop turn after the first edit.** `Files.changed()` sets `isDocumentEdited` from a zero-delay timer, so the keystroke's own commit goes first. The first keystroke's commit fell from about 6 ms to 3.1–4.7 ms.
+5. **Leaving edit mode is faster.** While editing, the card formats its Markdown preview in the background (`formatDraft`). Leaving edit mode reuses it when the text and size still match. Leaving fell from 18.9 to 13.3 ms.
+6. **Card header buttons are drawn views.** Port, edit, ask and expand are now `CardButton`, drawn with the same code as the card picture (`CardDrawing.drawSymbol` in `Picture.swift`). Controls appear in 12.2–12.5 ms instead of 14.5–14.9 ms. A pressed or disabled button now shows its icon at 40% opacity instead of AppKit's highlight. Click, tooltip and accessibility press were checked in an offscreen harness. Real VoiceOver was not tested.
+
+### Benchmark changes
+
+- `bench/Presented.swift` (new, benchmark build only) adds the real-presentation probe. `bench/Hooks.swift` installs it. The `Makefile` compiles `bench/*.swift` into the benchmark build.
+- `bench/run/App.swift` reads the probe log.
+- `bench/run/Tests.swift` adds the scorer and a new test called "read". It warps the pointer 150 pt below the canvas centre, waits 300 ms, then scrolls a card's text for 0.5 s each way.
+- `bench/run/main.swift` drops the "dropped frames" and "late frames" rows. It adds "missed refreshes", target 0, judged on the worst run. It adds "shown after, refreshes", target 2, judged at p99.
+
+## Latest full suite
+
+Mac mini M4 (Mac16,10), macOS 27.4 build 26D5036l, one 60 Hz Studio Display. Five runs per test. The last column is the longest main-thread step the busy log saw in any run. That figure includes settling after input and overstates real work. See "How presentation is measured".
+
+| Test | Canvas | Measure | Median | Worst | Target | Longest step, ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| launch | small | ready, s | 0.25 | 0.26 | 0.25 | 36.8 |
+| open | large | ready, s | 0.13 | 0.13 | 0.32 | 39.8 |
+| pan | small / large | missed refreshes | 0 / 0 | 0 / 0 | 0 | 11.8 / 10.3 |
+| zoom | small / large | missed refreshes | 0 / 0 | 0 / 0 | 0 | 11.1 / 13.9 |
+| drag | small / large | missed refreshes | 0 / 0 | 0 / 0 | 0 | 21.4 / 17.4 |
+| read | small / large | missed refreshes | 0 / 0 | 0 / 0 | 0 | 15.7 / 17.3 |
+| pan, scroll, zoom, drag, read, tab, type | both | shown after, refreshes | 2 | 2 | 2 | |
+| stream | small / large | longest block, ms | 3.1 / 7.8 | 5.4 / 8.3 | 16.7 | |
+
+Other checks that passed:
+
+- Panning while an answer streams in, 10 runs, and panning while an autosave runs, 10 runs, missed zero refreshes. These used a temporary runner that is not in the repository.
+- About 80 extra pan, zoom and drag runs in suite order missed zero refreshes.
+- `CI=1 make` built the app, and `codesign --verify --strict build/MindMap.app` passed.
+
+Not tested: any 120 Hz display, real trackpad momentum, real pinch, a first scroll over a card without the 40 ms rest, and real VoiceOver.
+
+## How presentation is measured
+
+### ScreenCaptureKit is not a frame clock
+
+The older runner counted gaps between changed ScreenCaptureKit (SCK) frames. A trivial control app that moves one layer per event showed the same false gaps. SCK display times ran about 26 ms ahead of real presentation and were 11–22 ms apart at 60 Hz. Gaps in a recording do not mean the display missed a refresh. The earlier SCK-based tables and gap counts are no longer evidence.
+
+### The probe
+
+`bench/Presented.swift` puts a 1×1 `CAMetalLayer` with `presentsWithTransaction = true` in the window. For every scroll, mouse-down, drag, magnify and key event it presents a drawable inside that event's Core Animation transaction. The drawable's presented handler reports when the transaction reached the display. The log lines are:
+
+- `event ID RECEIVED SENT TYPE`
+- `shown ID TIME`, where TIME is 0 if a later present replaced this one
+
+Known quirks:
+
+- After a pause, the first one to three presents report 0 or impossibly early times. The scorer drops leading events whose delay is below the median minus half a refresh.
+- The probe costs about 2.3 ms per main-thread step and sometimes waits up to 19 ms.
+
+### The scorer
+
+The median delay from receipt to presentation sets the on-time delay. Each received event makes the refresh at receipt plus that delay due. A missed refresh is a due refresh with no presentation. "Shown after, refreshes" is each event's delay divided by the refresh interval, rounded.
+
+### What macOS itself does
+
+Synthetic scroll events reach the app coalesced to one per refresh, at a fixed phase. Receipt to display is exactly two refreshes (32.7 ms at 60 Hz), even for the trivial control app. Two refreshes is therefore the floor, not a slack target.
+
+### The busy log overstates
+
+The run-loop busy log in `bench/Hooks.swift` reported 8.45–8.6 ms steps during card scrolling. The main thread used only 3.8 ms of CPU per refresh. Use thread CPU time or a profile before you blame a long step on app code.
 
 ## Checkout and build
-
-The three local commits on main at handoff are listed oldest first. Nothing was pushed in this optimization pass.
-
-| Commit | What changed |
-| --- | --- |
-| `bb8da21` | Native background card previews, nearby views, pan buffer, sidebar and editing improvements |
-| `fc1db75` | Update affected connector visibility without repositioning the background on every card update |
-| `27b75b3` | Background autosave for existing files, preserving edits made during a write |
-
-The working tree also contains an **uncommitted** change in `bench/run/Tests.swift`. The last benchmark used a 1.0 s zoom instead of 1.1 s to avoid counting time spent against the 25% minimum. Reproduce that duration when comparing runs. The handoff, skill directories and skills lock file were untracked. Preserve unrelated work. Check status and history before editing.
 
 ```sh
 cd ~/Developer/16.31
 git status --short
-git log -4 --oneline
+git log -3 --oneline
 ```
 
-Build and verify the optimized app without changing file associations. Use the bundle in build, since another bundle exists at the project root.
+Build and verify without changing file associations. Use the bundle in `build`, since another bundle exists at the project root.
 
 ```sh
 CI=1 make
 codesign --verify --strict build/MindMap.app
 ```
 
-## Latest unlocked results
-
-Mac mini M4, model Mac16,10, macOS 27.4 build 26D5036l. One 60 Hz display. Five runs of the full suite at the revision and working-tree settings above. Motion figures are the runner's estimates from changed images. Each cell gives the median and worst run.
-
-| Motion | 9 cards, drops | 525 cards, drops | 9 cards, late ms/s | 525 cards, late ms/s |
-| --- | --- | --- | --- | --- |
-| Pan, 1 s | 9 / 13 | 2 / 3 | 136.2 / 180.4 | 32.7 / 50.7 |
-| Zoom, 1 s | 6 / 11 | 4 / 7 | 103.8 / 181.8 | 66.5 / 114.9 |
-| Drag, 0.8 s | 5 / 8 | 0 / 1 | 106.5 / 159.3 | 0 / 11.0 |
-
-Input delay in milliseconds, measured to the first changed capture. Each cell gives median / p99 / worst across 100 inputs.
-
-| Action | 9 cards | 525 cards |
-| --- | --- | --- |
-| Horizontal scroll | 16.7 / 29.9 / 30.5 | 19.1 / 35.0 / 37.8 |
-| Tab | 16.9 / 30.1 / 30.6 | 17.9 / 31.8 / 33.3 |
-| Typing | 21.8 / 35.9 / 38.4 | 22.7 / 35.5 / 39.7 |
-
-Launch took 0.27 s against 0.25 s. Opening 525 cards took 0.13 s against 0.32 s. The median longest main-thread step during streaming was 1.1 ms on small and 8.3 ms on large, with worst runs of 1.3 and 8.9 ms. The old streaming threshold is 16.7 ms. The large result leaves little room at 120 Hz. The longest main-thread steps around Tab reached 45.9 and 31.4 ms. This metric includes settling after input.
-
-## What the separate timing trace actually showed
-
-A second five-run series recorded pan, zoom and drag in that order. Each run used both canvas sizes. This was a temporary instrumented runner. Its median estimated drops were 7 / 3 for pan, 6 / 4 for zoom and 8 / 0 for drag, small / large. Keep these separate from the full suite.
-
-| Test | Gaps | Complete capture inside gap | Nearby step over 8.33 ms | Nearby step over 16.67 ms | Worst step during motion, ms |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Small pan | 43 | 42 | 6 | 5 | 20.24 |
-| Small zoom | 31 | 31 | 0 | 0 | 6.11 |
-| Small drag | 28 | 28 | 0 | 0 | 7.18 |
-| Large pan | 18 | 17 | 5 | 0 | 13.72 |
-| Large zoom | 14 | 14 | 0 | 0 | 6.16 |
-| Large drag | 1 | 0 | 0 | 0 | 7.20 |
-| Total | 135 | 132 | 11 | 5 | |
-
-In all 135 gaps the runner had attempted at least two inputs in the preceding time window. In 132 gaps ScreenCaptureKit supplied a complete sample without a retained new image. Three gaps had no intermediate sample. Only five gaps overlapped a busy interval with a step longer than one 60 Hz refresh. **These are gap counts.** A single long step can overlap two gaps and a gap can span multiple refreshes. The data cannot establish how many frames the physical display missed.
-
-The small pan was especially consistent. The first step over 8.33 ms began at the following offsets from gesture start.
-
-| Run | Start, ms | Step, ms | Nearby changed-image gaps, ms from start |
-| --- | ---: | ---: | --- |
-| 1 | 759.2 | 20.24 | 736–766 and 766–802 |
-| 2 | 759.4 | 15.48 | 731–765 |
-| 3 | 753.1 | 18.54 | 742–796 |
-| 4 | 758.8 | 19.87 | 750–805 |
-| 5 | 752.6 | 18.73 | 742–773 |
-
-Four distinct steps exceeded 16.67 ms. The first overlapped two gaps. At 0.75 s the synthetic circle is also near a horizontal direction reversal. The runner replaces a rounded zero horizontal delta with 1 to keep the gesture on the canvas. Test that boundary explicitly. Most other gaps remain unexplained.
-
 ## Reproduce the measurements
 
-Warn the owner before running on-screen tests. They move the pointer and take keyboard focus. The terminal needs Accessibility and Screen Recording access. Use an unlocked Mac, keep other windows off the test area and avoid concurrent workloads. The benchmark uses its own bundle identifier, temporary canvases and a local mock server. It takes about five minutes. Earlier system alerts about a deleted small.canvas covered the pointer. Those were dismissed. Check again if clicks fail. A run that loses focus to loginwindow is invalid.
-
-Run the motion subset first.
+Warn the owner first. The tests move the pointer and take keyboard focus for about 6 minutes. The terminal needs Accessibility and Screen Recording access. Use an unlocked Mac and keep other windows off the test area. The benchmark uses its own bundle identifier, temporary canvases and a local mock server.
 
 ```sh
-make bench TESTS="pan zoom drag"
+make bench TESTS="pan zoom drag read"
 ```
-
-Finish with all tests. Tests in each launch share state. A previous bug only appeared when zoom preceded drag.
 
 ```sh
 make bench
 ```
 
-Check the displays. The maximum rate is only a capability. Record the actual refresh intervals during the run, especially on variable-refresh displays.
+On a 120 Hz display, first make the two benchmark changes from "The benchmark needs changes before a 120 Hz run means anything". Then confirm the rate the panel actually runs at. The maximum rate is only a capability.
 
 ```sh
 swift -e 'import AppKit; print(NSScreen.screens.map { $0.maximumFramesPerSecond })'
 ```
 
-### How to recreate the diagnostic trace
-
-The extra logging and offscreen experiments ran in temporary copies. They are absent from the repository. The following recipe gives the parameters needed to reproduce them without those files.
-
-1. Copy the Swift files from `bench/run` into a temporary directory. In `Tests.smoothness`, record the monotonic start, each timestamp immediately before calling the input closure, the end, and the changed-frame timestamps. The input timestamps represent attempted sends. Instrument app receipt separately. Subtract the same start time everywhere.
-2. In `Screen.stream`, log display time and status under the existing lock before filtering status and duplicate pixels. Convert display time with the same host clock conversion the runner uses. Read a locked copy. Record reasons for discarded samples, especially missing buffers and identical pixels.
-3. Include the busy intervals reported by `App.busy()` whose start falls during motion. Each row from `bench/Hooks.swift` contains wake time, end time and longest step. Preserve raw series per run, size and gesture. Keep the original scorer unchanged for comparison.
-4. For the historical 60 Hz diagnostic, take consecutive changed times a and b more than 25 ms apart, with b no later than the final attempted input. Count sends strictly between a minus 17 ms and b minus 17 ms. Look for raw samples strictly between a plus 3 ms and b minus 3 ms. Count a gap once per threshold if a busy interval overlaps the period from a minus 17 ms to b and its longest step exceeds that threshold. This is a correlation window, not precise attribution. Use measured periods for new 120 Hz analysis.
-5. Compile the temporary runner from its directory. Build the benchmark bundle first using the project Makefile. Run the temporary executable against that bundle.
-
-```sh
-swiftc -swift-version 6 -target arm64-apple-macos15.0 -O *.swift -o run
-```
-
-```sh
-./run ~/Developer/16.31/build/bench/MindMap.app pan zoom drag
-```
-
-### Measurement limits to fix
-
-- `bench/run/Tests.swift` schedules 120 synthetic inputs per second. It computes expected intervals from the main screen's maximum refresh rate. At 60 Hz, two input attempts per refresh are normal. Actual receipt, coalescing, gesture phases and momentum are unknown. At 120 Hz, sender jitter alone can leave a refresh without any input. Log it.
-- `Screen.swift` captures the window at 1024 by 732, ignores the cursor, skips incomplete samples and removes identical pixel buffers. A changed image could be a caret, hover effect or scrollbar. Measure motion in a stable region and track distance as well as time. Check for catch-up jumps after a repeated image.
-- The scorer counts a gap above 1.5 expected intervals, rounding excess time into estimated lost frames. It can miss initial and trailing stalls when at least one change occurs during motion. A single change 900 ms into a one-second movement can score zero if there is no other sample. Record first response, last input to final position, and interruptions throughout. Separate a stopped gesture from a missed update.
-- The long-step summary can include settling and autosave. The diagnostic table instead uses busy intervals beginning during motion. Neither identifies a render-server deadline. Do not equate time spent inside a handler or returning from a commit with time presented.
-- The last environment had Command Line Tools only. Xcode Instruments and xctrace were unavailable. Recheck before profiling. If available, use Time Profiler and animation hitch traces with signposts for event receipt, view changes and transaction commits. Correlate with independent display timing. Otherwise use sample, vmmap, run-loop observers and monotonic phase timestamps. Sampling itself slowed these runs. Collect clean timing separately.
-
-```sh
-xcrun xctrace list templates
-```
-
-For a separate diagnostic run, substitute the benchmark app's PID.
-
-```sh
-sample <pid> 20 1 -file /tmp/mindmap-stacks.txt
-```
-
-```sh
-vmmap -summary <pid>
-```
-
 ## Where the app spends time
 
-- `main.swift` owns Board, pan, zoom, focus, visibility, navigation, file handling and the 400 ms autosave delay. Board.moved snaps to backing pixels, drops unused hover controls unless a mouse button is down, follows the backdrop and updates nearby cards. During pan it preloads a quarter viewport beyond the visible area and keeps attached cards out to three quarters. At rest both margins return to half a viewport. After 100 ms of inactivity it sharpens pictures and dots and checks hover.
-- `Card.swift` keeps a layer-backed view per nearby card. Card.use creates AppKit text and buttons after 40 ms of pointer rest or on direct interaction. Preserve the pressed view through a drag. A previous version discarded it and lost the drag. Reader prevents unwanted read-only scrolling to the insertion point. Editing skips a hidden preview and redundant layout. Text changes and dragging still schedule saves.
-- `Picture.swift` shares CardLayout between previews and live controls. CardDrawing draws into IOSurface in the background. `Markdown.swift` formats the content. Verify stale results cannot overwrite current text during fast edits, zoom and streaming. Take care with attributed text and mutable table attributes if considering reuse across threads.
-- `Backdrop.swift` moves the dot grid and connector layers. A changed card reshapes its connected edges and updates their visibility. It still scans the link list to locate them. Full movement checks the viewport against all curves. `Library.swift` uses NSTableView, updates the edited sidebar title in place and reuses formatted content in reading mode.
-- Existing-file autosave takes a copy-on-write JSON snapshot, encodes it, checks the original on disk and writes atomically on a background queue. Explicit saves, opening another file and closing can wait for an in-flight write. First draft creation still uses synchronous saving. Preserve edits made during saves and the external-change check. The snapshot assumes JSON values remain immutable or are replaced. Revisit that assumption before adding mutable references.
+- `main.swift` owns Board, pan, zoom, focus, visibility, navigation, file handling and the 400 ms autosave delay. `Board.moved` snaps to backing pixels, drops unused hover controls unless a mouse button is down, moves the backdrop and updates nearby cards. During a pan it preloads a quarter viewport beyond the visible area and keeps attached cards out to three quarters. At rest both margins return to half a viewport. After `Board.stillAfter` (0.1 s) without input it sharpens pictures and dots and checks hover. After 40 ms of pointer rest over a card it creates that card's controls.
+- `Card.swift` keeps a layer-backed view per nearby card, showing an IOSurface picture drawn in the background. `Card.use()` creates the live AppKit text and buttons. Keep the pressed view through a drag. An earlier version discarded it and lost the drag. `Reader` prevents unwanted read-only scrolling to the insertion point.
+- `Picture.swift` shares CardLayout between previews and live controls. CardDrawing draws into IOSurface in the background and now also draws the title and header buttons of live controls. `Markdown.swift` formats the content.
+- `Backdrop.swift` moves the dot grid and connector layers. `Library.swift` is the sidebar.
+- Autosave of an existing file takes a copy-on-write JSON snapshot, encodes it and writes atomically on a background queue. Explicit saves, opening another file and closing wait for a write in flight.
 
-## What worked and what failed
+## Earlier experiments
 
-The following are controlled experiments or earlier observations, not promises of visible speed on different hardware.
+These came before this pass and are kept for context. They are offscreen or SCK-based observations, not presentation measurements.
 
 | Experiment | Observation and decision |
 | --- | --- |
-| Early rendering redesign | Earlier measurements on 525 cards reported open time falling from 2.93 to 0.13 s, pan drops from 51 to 3, zoom from 42 to 0 and drag from 29 to 0. Those zeros did not consistently repeat. Keep the AppKit architecture. |
-| Background previews and dots | Earlier profiling attributed 36% of zoom work to copying CGImage previews, about 15 ms to grid redraws and 60% of a zoom commit to one hovered card's icons in separate tests. IOSurface, background dots and removing idle controls addressed those costs. |
-| Sidebar | With 525 cards, a synthetic title-change and layout test fell from 10.55 to 0.20 ms. With 9 cards it fell from 5.33 to 0.13 ms. This isolates sidebar work. Typing latency remains higher. |
-| Link refresh | On 504 links, updating nearby passage connectors fell from 3.52 to 1.06 ms median. Single linked-card movement fell from 0.031 to 0.016 ms. Geometry checks covered movement, connecting, fitting and panning. |
-| Autosave | Moving encoding alone left disk work on the main thread. In ten synthetic saves of 525 cards, the longest directly timed main-thread callback fell from 18.33 to 1.10 ms with background writes. Run-loop intervals were noisier. Total file write latency was not measured by that figure. |
-| Fixed view membership | With 525 cards, freezing the attached set reduced pan p99 from 4.09 to 1.07 ms. Zoom fell from 4.85 to 4.48 ms while its median rose. This diagnostic can omit newly visible cards. Never ship it. |
-| Smaller preload area | Memory snapshots fell from 120.2 to 93.5 MB. Motion did not improve consistently. Rejected. |
-| Three offscreen changes per event | Helped some pan times but left 30 blank preview observations in 13,694 visible checks during diagonal travel. Rejected. |
-| Separate preload and retention margins | Kept. In two comparisons, circular pan p99 fell from 4.38 and 4.03 to 3.14 and 3.02 ms. Median rose from about 0.24 to 0.53–0.58 ms. Diagonal p99 fell from 4.27 and 4.55 to 3.40 and 3.57 ms. No blanks in 44,190 card checks. These are offscreen observations, not distinct displayed frames. |
-| Skipping scans | One early version cut tiny pan calculations from 0.122 to 0.028 ms but the visible benchmark worsened. Reverting did not fully restore prior results. A later cache increased the worst diagonal step to 7.16 ms. Rejected. |
-| Deliberate sleeps and display-link scheduling | Earlier tests found sleeps changed drop counts in both directions. Applying motion immediately in a display-link callback added about 13 ms of latency without eliminating drops. Applying it 30% into the frame raised latency from 21 to 47 ms. Do not repeat unchanged or add sleeps to win a benchmark. |
-| Layer experiments | A single transaction and individually removing links, shadows, borders or pictures did not isolate the remaining drops. Keep shadow paths off translucent groups. |
-
-## Continuing while locked
-
-Build optimized copies outside the checkout. Use the existing synthetic Canvas generator and isolated settings, never the owner's open file. Replace the temporary copy's startup from mapWindow.center() onward with a test loop. Use a fresh temporary working directory for fixtures. Allow initial background drawing to settle.
-
-- Run five 120-step repetitions per gesture. Use the circle and zoom formulas in Tests.swift. For diagonal travel use 26 horizontal and minus 17 vertical per step for 60 steps and reverse both for 60. Allow the run loop to service background completions between steps. Compare baseline and candidate in alternating order. Time movement, layout/display and explicit transaction flush separately. Keep forced flushes out of production.
-- In the initial offscreen trial, 3,599 of 3,600 measured updates fit 8.33 ms. One simulated drag took 11.68 ms. It moved the card and updated links directly. This omits real input delivery and physical display. In one 525-card run, the slowest twelve zoom steps averaged 2.04 ms in movement, 0.45 ms in layout/display and 3.04 ms in commit.
-- Count every intersecting nonhidden card and require its view to be attached and preview present when controls are absent. Repeat with reversals, different zoom levels and resize. Check final card positions, selection, text offsets, Markdown and connector endpoints.
-- For save races inject a delay only into a temporary writer. Wait for save state instead of relying on fixed sleeps. Edit during the write, explicitly save, open a second file, change the file externally, and recover to a separate file. Verify actual JSON contents. All five scenarios passed three optimized runs and a Thread Sanitizer run. Temporary tests are not part of make bench.
+| Early rendering redesign | Opening 525 cards fell from 2.93 to 0.13 s. Keep the AppKit architecture. |
+| Background previews and dots | IOSurface previews, background dots and removing idle controls addressed copying CGImage previews and grid redraws. Kept. |
+| Sidebar | A title-change and layout test fell from 10.55 to 0.20 ms on 525 cards. Kept. |
+| Link refresh | Updating nearby connectors on 504 links fell from 3.52 to 1.06 ms median. Kept. |
+| Autosave | The longest main-thread callback in ten saves of 525 cards fell from 18.33 to 1.10 ms with background writes. Kept. |
+| Fixed view membership | Can omit newly visible cards. Never ship it. |
+| Smaller preload area, three offscreen changes per event, skipping scans | No consistent gain, or blank previews. Rejected. |
+| Sleeps and display-link scheduling | Applying motion in a display-link callback added about 13 ms of latency without removing drops. Do not add sleeps to win a benchmark. |
 
 ## Remaining behavior checks
 
-Earlier simulated tests covered selection, editing, undo, notes, linking, dragging, expanding, scrolling and streaming. Real trackpad gestures, VoiceOver, automatic tidying, resizing, very long documents, sustained memory pressure, and clicking Stop during streaming still need dedicated validation. Earlier preview comparisons found one-pixel shifts around 97% zoom. Undo history belongs to live controls and can disappear when they are removed. A streaming preview cannot be selected until the answer finishes.
-
-Report the hardware and observed refresh rate, revision and any working-tree differences, raw per-run counts, latency distribution, failures and remaining uncertainties. A successful build, a faster offscreen loop and a median of zero are each insufficient to close the 120 Hz goal.
+Real trackpad gestures with momentum and pinch, VoiceOver on the new drawn buttons and title, automatic tidying, resizing, very long documents, memory pressure and clicking Stop during streaming still need manual validation. Undo history belongs to live controls and can disappear when they are removed. A streaming preview cannot be selected until the answer finishes.

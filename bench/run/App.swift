@@ -61,6 +61,35 @@ struct Failure: LocalizedError {
         }
     }
 
+    /// An input event as MindMap received it, and when the display showed the response. See bench/Presented.swift.
+    struct Shown {
+        let sent: Double
+        let received: Double
+        let type: Int
+        /// When the transaction that handled the event reached the display. Zero if a later transaction in the same refresh replaced it.
+        var time: Double?
+    }
+
+    func motion(_ kind: String, during range: ClosedRange<Double>) throws -> [Double] {
+        try String(contentsOf: log.appendingPathExtension("frames"), encoding: .utf8).split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: " ")
+            guard parts.count == 2, parts[0] == kind, let t = Double(parts[1]), range.contains(t) else { return nil }
+            return t
+        }
+    }
+
+    func shown() throws -> [Shown] {
+        var events: [Int: Shown] = [:]
+        for line in try String(contentsOf: log.appendingPathExtension("frames"), encoding: .utf8).split(separator: "\n") {
+            let parts = line.split(separator: " ")
+            guard parts.count >= 3, let id = Int(parts[1]) else { continue }
+            if parts[0] == "event", parts.count == 5, let received = Double(parts[2]), let sent = Double(parts[3]), let type = Int(parts[4]) {
+                events[id] = Shown(sent: sent, received: received, type: type)
+            } else if parts[0] == "shown" { events[id]?.time = Double(parts[2]) }
+        }
+        return events.keys.sorted().map { events[$0]! }
+    }
+
     /// Waits until the main thread has done nothing but blink a caret for half a second, which is longer than the autosave delay.
     func settle(timeout: Double = 60) async throws {
         let start = CACurrentMediaTime()

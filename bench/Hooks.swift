@@ -15,6 +15,7 @@ import AppKit
         }
         Router.endpoint = endpoint
         Router.sessionKey = "bench"
+        Presented.install(in:mapWindow.contentView!,log:path + ".frames")
 
         // The main thread is busy from the moment the run loop wakes until it is about to sleep again.
         // While busy it works in steps, and it can react to input only between two of them.
@@ -38,6 +39,7 @@ import AppKit
                 stepSince = now
                 guard activity == .beforeWaiting else { return }
                 write("\(now) \(longestStep)\n")
+                Presented.sampleMotion(now)
                 busy = false
             }
         }

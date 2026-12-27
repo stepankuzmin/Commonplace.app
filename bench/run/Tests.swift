@@ -12,9 +12,9 @@ struct Result {
     let bundle: URL
     let server: Server
     let folder: URL
-    let interval = 1 / Double(NSScreen.main!.maximumFramesPerSecond)
+    let interval = NSScreen.main!.minimumRefreshInterval
 
-    static let names = ["launch", "open", "pan", "scroll", "zoom", "drag", "tab", "type", "stream"]
+    static let names = ["launch", "open", "pan", "scroll", "zoom", "drag", "read", "tab", "type", "stream"]
 
     // MARK: Launch and open
 
@@ -53,7 +53,7 @@ struct Result {
 
     func pan(_ app: App, _ screen: Screen) async throws -> [Result] {
         CGWarpMouseCursorPosition(app.canvasCenter)
-        return try await smoothness(app, screen, seconds: 1) { time in
+        return try await smoothness("pan", app, screen, seconds: 1) { time in
             // A circle, so the canvas moves at the same speed in every frame.
             let angle = time * 2 * .pi
             let dx = Int32((10 * cos(angle)).rounded())
@@ -63,7 +63,7 @@ struct Result {
 
     func zoom(_ app: App, _ screen: Screen) async throws -> [Result] {
         CGWarpMouseCursorPosition(app.canvasCenter)
-        return try await smoothness(app, screen, seconds: 1) { time in
+        return try await smoothness("zoom", app, screen, seconds: 1) { time in
             // In for 0.35 s, then out at half the speed.
             app.scroll(0, time < 0.35 ? 2 : -1, command: true)
         }
@@ -76,7 +76,7 @@ struct Result {
         try await Task.sleep(for: .milliseconds(300)) // Let the pointer arrive before it presses.
         app.mouse(.leftMouseDown, at: point)
         defer { app.mouse(.leftMouseUp, at: point) }
-        let results = try await smoothness(app, screen, seconds: 0.8) { time in
+        let results = try await smoothness("drag", app, screen, seconds: 0.8) { time in
             let angle = time * 2 * .pi
             let dx = (6 * cos(angle)).rounded(), dy = (6 * sin(angle)).rounded()
             point.x += dx
@@ -89,14 +89,22 @@ struct Result {
         return results
     }
 
+    /// Scrolls the text of a card down and back up, with the pointer resting on the card's text.
+    func read(_ app: App, _ screen: Screen) async throws -> [Result] {
+        // 150 points below the middle, every test canvas has the text of a card.
+        CGWarpMouseCursorPosition(CGPoint(x: app.canvasCenter.x, y: app.canvasCenter.y + 150))
+        try await Task.sleep(for: .milliseconds(300))
+        return try await smoothness("read", app, screen, seconds: 1) { time in app.scroll(0, time < 0.5 ? -6 : 6) }
+    }
+
     private func positions(_ file: URL) throws -> [String: [Int]] { try positions(Data(contentsOf: file)) }
     private func positions(_ canvas: Data) throws -> [String: [Int]] {
         let nodes = (try JSONSerialization.jsonObject(with: canvas) as! [String: Any])["nodes"] as! [[String: Any]]
         return Dictionary(uniqueKeysWithValues: nodes.map { ($0["id"] as! String, [$0["x"] as! Int, $0["y"] as! Int]) })
     }
 
-    /// Sends 120 inputs a second and looks for refreshes of the display that got no new picture.
-    private func smoothness(_ app: App, _ screen: Screen, seconds: Double, input: (Double) -> Void) async throws -> [Result] {
+    /// Check for continuous state changes and report marker timing separately.
+    private func smoothness(_ kind: String, _ app: App, _ screen: Screen, seconds: Double, input: (Double) -> Void) async throws -> [Result] {
         let start = CACurrentMediaTime()
         for step in 0..<Int(seconds * 120) {
             input(Double(step) / 120)
@@ -104,15 +112,41 @@ struct Result {
         }
         let end = CACurrentMediaTime()
         try await app.settle() // Includes the autosave that follows a change.
-        let shown = screen.frames.map(\.time).filter { $0 > start }
-        guard let first = shown.first else { throw Failure("The canvas did not move.") }
-        // If nothing new appeared until the movement was over, all of it was late.
-        let times = (first > end ? [start] : []) + shown.filter { $0 <= end } + shown.filter { $0 > end }.prefix(1)
-        let gaps = zip(times, times.dropFirst()).map { $1 - $0 }
-        let late = gaps.map { max(0, $0 - interval) }.filter { $0 > interval / 2 }
+        guard screen.frames.contains(where: { $0.time > start }) else { throw Failure("The canvas did not move.") }
+        let all = try shown(app, start...end)
+        let changes = try app.motion(kind, during: start...end)
+        guard !changes.isEmpty else { throw Failure("No \(kind) movement recorded.") }
+        let samples = [start] + changes + [end]
+        let gap = zip(samples, samples.dropFirst()).map { $1 - $0 }.max()!
+        // A stopped gesture is an invalid trial even if its marker kept presenting.
+        guard gap < seconds / 4 else { throw Failure("\(kind) stopped moving for \(Int(gap * 1000)) ms.") }
         let block = try longestBlock(app, start...CACurrentMediaTime())
-        return [Result(measure: "dropped frames", samples: [late.reduce(0) { $0 + ($1 / interval).rounded() }], longestBlock: block),
-                Result(measure: "late frames, ms/s", samples: [late.reduce(0, +) * 1000 / (times.last! - start)], longestBlock: block)]
+        let state = Result(measure: "motion gap, ms", samples: [gap * 1000], longestBlock: block)
+        // Estimate the normal presentation phase for the marker.
+        let delays = all.filter { $0.time! > 0 }.map { $0.time! - $0.received }.sorted()
+        guard !delays.isEmpty else { throw Failure("The display reported no input as shown. Check bench/Presented.swift.") }
+        let onTime = delays[delays.count / 2]
+        // The marker may initially report zero or an implausibly early timestamp.
+        let events = Array(all.drop { $0.time! - $0.received < onTime - interval / 2 })
+        let times = events.map(\.time!).filter { $0 > 0 }
+        func refresh(_ time: Double) -> Int { Int(((time - times[0]) / interval).rounded()) }
+        // Compare due and observed marker refreshes separately from actual motion.
+        let missed = Set(events.map { refresh($0.received + onTime) }).subtracting(times.map(refresh)).count
+        return [state, Result(measure: "marker misses", samples: [Double(missed)], longestBlock: block), refreshes(events, block)]
+    }
+
+    /// The input events that MindMap received in a time range. Each has the time the display showed its response.
+    private func shown(_ app: App, _ time: ClosedRange<Double>) throws -> [App.Shown] {
+        let events = try app.shown().filter { time.contains($0.sent) }
+        guard !events.isEmpty, events.allSatisfy({ $0.time != nil }) else {
+            throw Failure("MindMap did not report when the display showed each input. Check bench/Presented.swift.")
+        }
+        return events
+    }
+
+    /// Rounded intervals between receipt and a positive marker timestamp.
+    private func refreshes(_ events: [App.Shown], _ block: Double) -> Result {
+        Result(measure: "marker, refreshes", samples: events.filter { $0.time! > 0 }.map { (($0.time! - $0.received) / interval).rounded() }, longestBlock: block)
     }
 
     // MARK: Input delay
@@ -149,8 +183,10 @@ struct Result {
             // A random pause, so inputs land at every point between two refreshes.
             try await Task.sleep(for: .milliseconds(Int.random(in: 30...50)))
         }
+        let end = CACurrentMediaTime()
         try await app.settle()
-        return [Result(measure: "input delay, ms", samples: samples, longestBlock: try longestBlock(app, start...CACurrentMediaTime()))]
+        let block = try longestBlock(app, start...CACurrentMediaTime())
+        return [Result(measure: "input delay, ms", samples: samples, longestBlock: block), refreshes(try shown(app, start...end), block)]
     }
 
     // MARK: Streaming

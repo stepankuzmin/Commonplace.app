@@ -33,27 +33,96 @@ final class Reader: NSTextView {
     }
 }
 
+/// The title of a card with controls. A text field would lay out the whole header, buttons included, each time the title changes while typing.
+final class TitleLabel: NSView {
+    var stringValue = "" { didSet { if stringValue != oldValue { needsDisplay = true } } }
+    override func draw(_ dirtyRect:NSRect) { CardDrawing.drawTitle(stringValue,in:bounds) }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    override func accessibilityValue() -> Any? { stringValue }
+}
+
+/// A header button of a card with controls. Each NSButton lays out and renders its symbol again whenever a card gets controls,
+/// which made showing them take several milliseconds.
+final class CardButton: NSView {
+    weak var target: AnyObject?
+    var action: Selector?
+    private var symbol = "", shape = NSImage.SymbolConfiguration(scale:.medium), tint = stone
+    var isEnabled = true { didSet { needsDisplay = true } }
+    private var isPressed = false { didSet { needsDisplay = true } }
+
+    func show(_ symbol:String,_ tip:String,tint:NSColor = stone,shape:NSImage.SymbolConfiguration = .init(scale:.medium)) {
+        guard symbol != self.symbol || tint != self.tint || tip != toolTip || shape != self.shape else { return }
+        (self.symbol,self.tint,self.shape) = (symbol,tint,shape)
+        toolTip = tip
+        needsDisplay = true
+    }
+
+    // Cache the small set of header icons. Draw directly at high zoom to keep edges sharp.
+    private struct Icon: Hashable {
+        let symbol: String
+        let tint: NSColor
+        let shape: NSImage.SymbolConfiguration
+        let appearance: NSAppearance.Name
+    }
+    private static var icons: [Icon:NSImage] = [:]
+
+    override func draw(_ dirtyRect:NSRect) {
+        let opacity: CGFloat = isEnabled && !isPressed ? 1 : 0.4
+        if board.scale > 1 {
+            CardDrawing.drawSymbol(symbol,in:bounds,tint.withAlphaComponent(opacity),shape)
+            return
+        }
+        let key = Icon(symbol:symbol,tint:tint,shape:shape,appearance:effectiveAppearance.name)
+        if Self.icons[key] == nil {
+            let image = NSImage(size:bounds.size)
+            image.lockFocus()
+            CardDrawing.drawSymbol(symbol,in:bounds,tint,shape)
+            image.unlockFocus()
+            Self.icons[key] = image
+        }
+        Self.icons[key]?.draw(in:bounds,from:.zero,operation:.sourceOver,fraction:opacity)
+    }
+
+    override func mouseDown(with event:NSEvent) {
+        guard isEnabled else { return }
+        isPressed = true
+        window?.trackEvents(matching:[.leftMouseDragged,.leftMouseUp],timeout:.infinity,mode:.eventTracking) { [weak self] event,stop in
+            guard let self, let event else { return }
+            let inside = bounds.contains(convert(event.locationInWindow,from:nil))
+            isPressed = inside && event.type == .leftMouseDragged
+            if event.type == .leftMouseUp {
+                stop.pointee = true
+                if inside { press() }
+            }
+        }
+    }
+
+    private func press() { NSApp.sendAction(action!,to:target,from:self) }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { toolTip }
+    override func isAccessibilityEnabled() -> Bool { isEnabled }
+    override func accessibilityPerformPress() -> Bool { guard isEnabled else { return false }; press(); return true }
+}
+
 /// The real text and buttons of a card. A card has them only while someone uses it.
 final class CardControls: NSView {
     let editor = Reader(usingTextLayoutManager:false)
-    let port = NSButton()
-    let edit = NSButton()
-    let ask = NSButton()
-    let expand = NSButton()
-    let title = NSTextField(labelWithString:"")
+    let port = CardButton()
+    let edit = CardButton()
+    let ask = CardButton()
+    let expand = CardButton()
+    let title = TitleLabel()
     let scroll = CardScroll()
     let undo = UndoManager()
 
     init(_ card:Card) {
         super.init(frame:card.bounds)
-        title.font = .systemFont(ofSize:13,weight:.semibold)
-        title.textColor = ink
-        title.lineBreakMode = .byTruncatingTail
         addSubview(title)
-        icon(port,"circle.fill","Connect two cards")
-        port.contentTintColor = blue
-        port.image = port.image?.withSymbolConfiguration(.init(pointSize:8,weight:.medium))
-        icon(expand,"arrow.up.left.and.arrow.down.right","Expand or restore card")
+        port.show("circle.fill","Connect two cards",tint:blue,shape:.init(pointSize:8,weight:.medium))
+        expand.show("arrow.up.left.and.arrow.down.right","Expand or restore card")
         for (button,action) in [(port,#selector(Card.connect)),(edit,#selector(Card.toggle)),(ask,#selector(Card.ask)),(expand,#selector(Card.enlarge))] {
             button.target = card
             button.action = action
@@ -123,7 +192,34 @@ final class Card: NSView, NSTextViewDelegate {
     var textSize: CGFloat { readingSize * CGFloat(data["mindMapReadingSize"] as? Int ?? 100)/100 }
     var shape: CardLayout { CardLayout(size:bounds.size,group:group) }
     /// The text as the card shows it. The background drawing has usually formatted it already.
-    var formatted: NSAttributedString { drawnText ?? CardDrawing.text(raw,isMarkdown:isText && !editing,size:textSize) }
+    var formatted: NSAttributedString {
+        preparedText ?? CardDrawing.text(raw,isMarkdown:isText && !editing,size:textSize)
+    }
+    private var preparedText: NSAttributedString? {
+        if let drawnText { return drawnText }
+        guard !editing, let draft = formattedDraft, draft.raw == raw, draft.size == textSize else { return nil }
+        return draft.text
+    }
+    /// The Markdown being edited, formatted in the background, so leaving the editor does not format it on the main thread.
+    private var formattedDraft: (raw:String,size:CGFloat,text:NSAttributedString)?
+    private var isFormattingDraft = false
+
+    private func formatDraft() {
+        guard isText, editing, !isFormattingDraft, formattedDraft?.raw != raw || formattedDraft?.size != textSize else { return }
+        isFormattingDraft = true
+        let raw = raw, size = textSize
+        Task.detached(priority:.utility) {
+            let text = CardDrawing.Formatted(text:CardDrawing.text(raw,isMarkdown:true,size:size))
+            await self.finishDraft(raw,size,text)
+        }
+    }
+
+    private func finishDraft(_ raw:String,_ size:CGFloat,_ formatted:CardDrawing.Formatted) {
+        isFormattingDraft = false
+        guard editing else { return }
+        formattedDraft = (raw,size,formatted.text)
+        formatDraft()
+    }
     /// False while the background is still formatting the text.
     var isFormatted: Bool { drawnText != nil || superview == nil }
     var name: String {
@@ -220,7 +316,9 @@ final class Card: NSView, NSTextViewDelegate {
         isOutdated = false
         pictureScale = scale
         let area = scale == 0 ? .zero : pixelAligned(scale)
-        let drawing = CardDrawing(layout:shape,raw:raw,isMarkdown:isText && !editing,kind:data["type"] as! String,textSize:textSize,
+        // Zoom and scrolling change the pixels, but keep the same formatted document.
+        let prepared = preparedText.map { CardDrawing.Formatted(text:$0) }
+        let drawing = CardDrawing(layout:shape,raw:raw,prepared:prepared,isMarkdown:isText && !editing,kind:data["type"] as! String,textSize:textSize,
                                   passages:passages,generating:generation != nil,offset:textOffset,area:area,pixelsPerPoint:scale,
                                   appearance:effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) ?? .aqua)
         Task.detached(priority:board.visibleRect.intersects(frame) ? .userInitiated : .utility) {
@@ -330,10 +428,9 @@ final class Card: NSView, NSTextViewDelegate {
         }
         editor.sizeToFit()
         controls.scroll.contentView.scroll(to:position)
-        icon(controls.edit,editing ? "checkmark.circle.fill" : "pencil",editing ? "Read formatted Markdown" : "Edit Markdown")
-        if editing { controls.edit.contentTintColor = blue }
+        controls.edit.show(editing ? "checkmark.circle.fill" : "pencil",editing ? "Read formatted Markdown" : "Edit Markdown",tint:editing ? blue : stone)
         controls.edit.isEnabled = generation == nil
-        icon(controls.ask,generation == nil ? "bubble.left" : "stop.circle.fill",generation == nil ? "Ask about this card" : "Stop generating")
+        controls.ask.show(generation == nil ? "bubble.left" : "stop.circle.fill",generation == nil ? "Ask about this card" : "Stop generating")
         updateTitle()
     }
 
@@ -350,8 +447,8 @@ final class Card: NSView, NSTextViewDelegate {
 
     /// Shows the card's current content.
     func render() {
-        updateControls()
         redraw()
+        updateControls()
     }
 
     func addPassage(_ passage:String) {
@@ -408,10 +505,12 @@ final class Card: NSView, NSTextViewDelegate {
         forgetPicture()
         if editing {
             if controls == nil { use() } else { updateControls() }
+            formatDraft()
             board.focus(self,revealCard:false)
             window?.makeFirstResponder(controls?.editor)
         } else {
             render()
+            formattedDraft = nil
             board.navigate(self)
         }
     }
@@ -478,6 +577,7 @@ final class Card: NSView, NSTextViewDelegate {
         guard editing, let editor = controls?.editor else { return }
         data[field] = editor.string
         forgetPicture()
+        formatDraft()
         updateTitle()
         board.saveChanges()
         library.textChanged(self)
@@ -521,8 +621,12 @@ final class Card: NSView, NSTextViewDelegate {
     }
     override func scrollWheel(with event: NSEvent) {
         let overText = shape.text.contains(convert(event.locationInWindow,from:nil))
-        if event.modifierFlags.contains(.command) || event.scrollingDeltaX != 0 || !overText { board.scrollWheel(with:event) }
-        else if generation != nil { scrollText(by:-event.scrollingDeltaY) }
+        if event.modifierFlags.contains(.command) || event.scrollingDeltaX != 0 || !overText || board.continuesPan(event) {
+            board.scrollWheel(with:event)
+            return
+        }
+        board.panGesture = false
+        if generation != nil { scrollText(by:-event.scrollingDeltaY) }
         else {
             board.hovered = self
             use().scroll.scrollWheel(with:event)

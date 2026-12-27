@@ -2,8 +2,8 @@ import AppKit
 
 let runs = 5
 let warmUps = 4
-/// Each target applies to the median of the runs, or for delays to 99% of all inputs.
-let targets = ["ready, s": 0, "dropped frames": 0, "late frames, ms/s": 5, "input delay, ms": 33, "longest block, ms": 16.7]
+/// Each target applies to the median of the runs, to 99% of all inputs for delays, and to every run for motion gaps and marker misses.
+let targets = ["ready, s": 0, "marker misses": 0, "marker, refreshes": 2, "input delay, ms": 33, "longest block, ms": 16.7]
 let readyTargets = ["launch": 0.25, "open": 0.32]
 
 @MainActor func measure() async throws {
@@ -56,6 +56,7 @@ let readyTargets = ["launch": 0.25, "open": 0.32]
                 case "scroll": try await tests.scroll(app, screen)
                 case "zoom": try await tests.zoom(app, screen)
                 case "drag": try await tests.drag(app, screen, canvas: canvas)
+                case "read": try await tests.read(app, screen)
                 case "tab": try await tests.tab(app, screen)
                 case "type": try await tests.type(app, screen)
                 default: try await tests.stream(app, screen)
@@ -95,7 +96,7 @@ let readyTargets = ["launch": 0.25, "open": 0.32]
 
 @MainActor func position(_ key: String) -> Int {
     let parts = key.split(separator: "|")
-    return Tests.names.firstIndex(of: String(parts[0]))! * 10 + (parts[1] == "small" ? 0 : 5) + (parts[2].hasPrefix("late") ? 1 : 0)
+    return Tests.names.firstIndex(of: String(parts[0]))! * 10 + (parts[1] == "small" ? 0 : 5) + (parts[2] == "marker, refreshes" ? 2 : parts[2] == "marker misses" ? 1 : 0)
 }
 
 @MainActor func row(_ key: String, _ results: [Result]) -> String {
@@ -103,11 +104,12 @@ let readyTargets = ["launch": 0.25, "open": 0.32]
     let samples = results.flatMap(\.samples).sorted()
     let median = samples[samples.count / 2]
     let p99 = samples[Int((Double(samples.count) * 0.99).rounded(.up)) - 1]
-    let target = readyTargets[parts[0]] ?? targets[parts[2]]!
-    let isDelay = parts[2].hasPrefix("input delay")
+    let target = parts[2] == "motion gap, ms" ? 1500 * NSScreen.main!.minimumRefreshInterval : readyTargets[parts[0]] ?? targets[parts[2]]!
+    let isDelay = parts[2].hasPrefix("input delay") || parts[2] == "marker, refreshes"
+    let judged = isDelay ? p99 : ["marker misses", "motion gap, ms"].contains(parts[2]) ? samples.last! : median
     func text(_ value: Double) -> String { String(format: parts[2] == "ready, s" ? "%.2f" : "%.1f", value) }
     return line(parts + [text(median), isDelay ? text(p99) : "", text(samples.last!), text(target),
-                         (isDelay ? p99 : median) <= target ? "ok" : "MISS", String(format: "%.1f", results.map(\.longestBlock).max()!)])
+                         judged <= target ? "ok" : "MISS", String(format: "%.1f", results.map(\.longestBlock).max()!)])
 }
 
 func line(_ cells: [String]) -> String {

@@ -41,6 +41,7 @@ struct Bitmap: @unchecked Sendable {
 struct CardDrawing: Sendable {
     let layout: CardLayout
     let raw: String
+    let prepared: Formatted?
     let isMarkdown: Bool
     let kind: String
     let textSize: CGFloat
@@ -60,6 +61,9 @@ struct CardDrawing: Sendable {
         let passages: [String:CGFloat]
     }
 
+    /// Formatted text made in the background. Nothing changes it after it is made.
+    struct Formatted: @unchecked Sendable { let text: NSAttributedString }
+
     static var link: [NSAttributedString.Key:Any] { [.foregroundColor:blue,.underlineStyle:1] }
 
     static func text(_ raw:String, isMarkdown:Bool, size:CGFloat) -> NSAttributedString {
@@ -78,7 +82,7 @@ struct CardDrawing: Sendable {
     }
 
     private func drawInAppearance() -> Picture {
-        let text = Self.text(raw,isMarkdown:isMarkdown,size:textSize)
+        let text = prepared?.text ?? Self.text(raw,isMarkdown:isMarkdown,size:textSize)
         let storage = NSTextStorage(attributedString:text)
         let manager = NSLayoutManager()
         let container = NSTextContainer(size:CGSize(width:layout.text.width-2*CardLayout.inset.width,height:.greatestFiniteMagnitude))
@@ -118,13 +122,18 @@ struct CardDrawing: Sendable {
         return Picture(text:text,image:image,textHeight:height,passages:found)
     }
 
+    /// Draws a card title in its place in the header. The picture and the live controls both draw it this way.
+    static func drawTitle(_ title:String,in frame:CGRect) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        title.draw(in:frame.insetBy(dx:2,dy:0),withAttributes:[.font:NSFont.systemFont(ofSize:13,weight:.semibold),
+                                                                .foregroundColor:ink,.paragraphStyle:paragraph])
+    }
+
     private func drawHeader(_ title:String) {
         rule.setFill()
         layout.line.fill()
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        title.draw(in:layout.title.insetBy(dx:2,dy:0),withAttributes:[.font:NSFont.systemFont(ofSize:13,weight:.semibold),
-                                                                       .foregroundColor:ink,.paragraphStyle:paragraph])
+        Self.drawTitle(title,in:layout.title)
         symbol("circle.fill",layout.port,blue,.init(pointSize:8,weight:.medium))
         symbol("arrow.up.left.and.arrow.down.right",layout.button("expand"),stone)
         guard isMarkdown else { return }
@@ -133,6 +142,11 @@ struct CardDrawing: Sendable {
     }
 
     private func symbol(_ name:String,_ frame:CGRect,_ color:NSColor,_ shape:NSImage.SymbolConfiguration = .init(scale:.medium)) {
+        Self.drawSymbol(name,in:frame,color,shape)
+    }
+
+    /// Draws a symbol in the middle of a header button. The picture and the live buttons both draw it this way.
+    static func drawSymbol(_ name:String,in frame:CGRect,_ color:NSColor,_ shape:NSImage.SymbolConfiguration = .init(scale:.medium)) {
         guard let image = NSImage(systemSymbolName:name,accessibilityDescription:nil)?.withSymbolConfiguration(shape),
               let context = NSGraphicsContext.current?.cgContext else { return }
         let place = CGRect(x:frame.midX-image.size.width/2,y:frame.midY-image.size.height/2,width:image.size.width,height:image.size.height)

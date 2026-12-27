@@ -10,7 +10,7 @@ private typealias PreferenceState<Value> = SwiftUI.State<Value>
         self.defaults = defaults
         super.init()
         defaults.register(defaults: [
-            "theme": "System", "readingSize": 100, "autoTidy": false, "foldMinutes": 2,
+            "theme": "System", "readingSize": 100, "trackpadPanSpeed": 100, "autoTidy": false, "foldMinutes": 2,
             "provider": "OpenRouter", "model": "deepseek/deepseek-v4-flash",
             "sameQuestions": true, "questions": promptNames, "followQuestions": promptNames
         ])
@@ -51,6 +51,7 @@ private struct Preferences: View {
     let defaults: UserDefaults
     @AppStorage("theme") private var theme = "System"
     @AppStorage("readingSize") private var size = 100
+    @AppStorage("trackpadPanSpeed") private var panSpeed = 100
     @AppStorage("autoTidy") private var tidy = false
     @AppStorage("foldMinutes") private var minutes = 2
     @AppStorage("sameQuestions") private var same = true
@@ -73,6 +74,8 @@ private struct Preferences: View {
                 Stepper("Reading size     \(size)%", value: live($size), in: 50...250, step: 5)
             }
             Section("Canvas") {
+                Stepper("Trackpad pan speed     \(panSpeed)%", value: $panSpeed, in: 50...300, step: 10)
+                    .help("Adjust two-finger canvas movement without changing scrolling inside cards.")
                 Toggle("Tidy the canvas automatically", isOn: live($tidy))
                 Stepper("Fold after \(minutes) \(minutes == 1 ? "minute" : "minutes")",
                         value: live($minutes), in: 1...60)

@@ -235,6 +235,8 @@ final class Board: NSView {
     // MARK: Showing only what is near
 
     private var pause: Timer?
+    /// The canvas counts as still once it has not moved for this long.
+    static let stillAfter: TimeInterval = 0.1
 
     /// Call after any change to the visible part of the canvas.
     func moved(panning:Bool = false) {
@@ -248,10 +250,11 @@ final class Board: NSView {
             hovered = nil
             card.removeControlsIfUnused()
         }
+        rest?.invalidate()
         backdrop.follow()
         showNearbyCards(panning:panning)
         pause?.invalidate()
-        pause = Timer.scheduledTimer(withTimeInterval:0.1,repeats:false) { [weak self] _ in
+        pause = Timer.scheduledTimer(withTimeInterval:Board.stillAfter,repeats:false) { [weak self] _ in
             MainActor.assumeIsolated {
                 if panning { self?.showNearbyCards() }
                 self?.settled()
@@ -294,6 +297,7 @@ final class Board: NSView {
 
     weak var hovered: Card?
     private var rest: Timer?
+    private var restPoint = CGPoint.zero
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -301,8 +305,11 @@ final class Board: NSView {
         addTrackingArea(NSTrackingArea(rect:.zero,options:[.mouseMoved,.mouseEnteredAndExited,.activeInKeyWindow,.inVisibleRect],owner:self))
     }
     override func mouseMoved(with event:NSEvent) {
-        // The pointer has to rest on a card for a moment, so crossing the canvas costs nothing.
-        if let hovered, hovered === card(at:event.locationInWindow) { return }
+        // Small pointer adjustments should not postpone loading the card indefinitely.
+        let point = event.locationInWindow
+        if let hovered, hovered === card(at:point) { rest?.invalidate(); return }
+        if rest?.isValid == true && hypot(point.x-restPoint.x,point.y-restPoint.y) < 8 { return }
+        restPoint = point
         rest?.invalidate()
         rest = Timer.scheduledTimer(withTimeInterval:0.04,repeats:false) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateHover() }
@@ -318,6 +325,7 @@ final class Board: NSView {
 
     /// Gives real controls to the card under the pointer and takes them from the one it left.
     func updateHover() {
+        rest?.invalidate()
         guard let window, NSEvent.pressedMouseButtons == 0 else { return }
         let old = hovered, new = window.isKeyWindow ? card(at:window.mouseLocationOutsideOfEventStream) : nil
         hovered = new
@@ -449,8 +457,23 @@ final class Board: NSView {
             let sensitivity: CGFloat = event.hasPreciseScrollingDeltas ? 0.006 : 0.1
             zoom(by: exp(event.scrollingDeltaY * sensitivity), at: event.locationInWindow)
         } else {
-            pan(event.scrollingDeltaX, event.scrollingDeltaY)
+            panGesture = true
+            lastPan = event.timestamp
+            let gesture = event.hasPreciseScrollingDeltas && (!event.phase.isEmpty || !event.momentumPhase.isEmpty)
+            let speed = gesture ? CGFloat(preferences.integer(forKey:"trackpadPanSpeed")) / 100 : 1
+            pan(event.scrollingDeltaX * speed, event.scrollingDeltaY * speed)
         }
+    }
+
+    /// Whether the current scroll gesture pans the canvas. A gesture that pans keeps panning,
+    /// even when one of its events is purely vertical over a card.
+    var panGesture = false
+    private var lastPan: TimeInterval = 0
+    func continuesPan(_ event: NSEvent) -> Bool {
+        // A trackpad marks where its gestures begin. A mouse wheel does not, so a pause ends its gesture.
+        if !event.phase.isDisjoint(with: [.began, .mayBegin]) { return false }
+        if event.phase.isEmpty && event.momentumPhase.isEmpty { return event.timestamp - lastPan < Board.stillAfter }
+        return panGesture
     }
     override func magnify(with event: NSEvent) {
         zoom(by: 1 + event.magnification, at: event.locationInWindow)
@@ -894,7 +917,13 @@ mapWindow.contentView!.addSubview(status)
     func changed() {
         if saving != nil { editedDuringSave = true }
         dirty = true
-        mapWindow.isDocumentEdited = true
+        // Marking the window redraws its title bar, which would delay showing the edit itself.
+        // A timer runs after the run loop has committed the edit to the screen.
+        if !mapWindow.isDocumentEdited {
+            Timer.scheduledTimer(withTimeInterval:0,repeats:false) { [weak self] _ in
+                MainActor.assumeIsolated { if self?.dirty == true { mapWindow.isDocumentEdited = true } }
+            }
+        }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval:0.4,repeats:false) { [weak self] _ in
             MainActor.assumeIsolated { self?.autosave() }
@@ -999,6 +1028,8 @@ mapWindow.contentView!.addSubview(status)
         }
         if url == nil { mapWindow.makeFirstResponder(welcome.input) }
         board.saveChanges = { [weak self] in self?.changed() }
+        // The first keystroke in a text view creates the shared spell checker, which takes about 10 ms. Create it while idle.
+        DispatchQueue.main.asyncAfter(deadline:.now() + 1) { _ = NSSpellChecker.shared }
     }
     func windowShouldClose(_ sender:NSWindow) -> Bool { flush() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
@@ -1023,9 +1054,10 @@ for type in ["Text","File","Link","Group"] {
 final class CardScroll: NSScrollView {
     weak var card: Card?
     override func scrollWheel(with event: NSEvent) {
-        if event.modifierFlags.contains(.command) || event.scrollingDeltaX != 0 {
+        if event.modifierFlags.contains(.command) || event.scrollingDeltaX != 0 || board.continuesPan(event) {
             board.scrollWheel(with: event)
         } else {
+            board.panGesture = false
             super.scrollWheel(with: event)
         }
     }
