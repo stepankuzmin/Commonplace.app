@@ -4,6 +4,8 @@ mod model;
 mod picker;
 mod questions;
 mod simple;
+#[cfg(test)]
+mod tests;
 
 pub use model::Purpose;
 

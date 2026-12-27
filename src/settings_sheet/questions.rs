@@ -13,7 +13,7 @@ use gpui_base::input::{InputEvent, InputState, TextareaState};
 pub(super) struct Editor {
     is_selection: bool,
     key: &'static str,
-    label: Entity<InputState>,
+    pub label: Entity<InputState>,
     instruction: Entity<TextareaState>,
     _events: [Subscription; 2],
 }
@@ -23,7 +23,7 @@ fn thumb_name(key: &str) -> &'static str {
 }
 
 impl Sheet {
-    fn change_questions(&mut self, edit: impl FnOnce(&mut Questions), cx: &mut Context<Self>) {
+    pub(super) fn change_questions(&mut self, edit: impl FnOnce(&mut Questions), cx: &mut Context<Self>) {
         let mut questions = cx.global::<Questions>().clone();
         edit(&mut questions);
         let result = questions.save(&self.store);
@@ -31,7 +31,7 @@ impl Sheet {
         self.keep(result, cx);
     }
 
-    fn open_editor(&mut self, is_selection: bool, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_editor(&mut self, is_selection: bool, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         // A second click on the same button closes its editor.
         if self.editor.as_ref().is_some_and(|editor| (editor.is_selection, editor.key) == (is_selection, key)) {
             return self.close_editor(window, cx);
@@ -84,7 +84,7 @@ impl Sheet {
         }
     }
 
-    fn add_question(&mut self, is_selection: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_question(&mut self, is_selection: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.change_questions(|questions| questions.edit(is_selection, "custom", "New question", "Ask a focused question about this."), cx);
         self.editor = None;
         self.open_editor(is_selection, "custom", window, cx);
@@ -112,7 +112,8 @@ impl Sheet {
         };
         let warn = theme.warn;
         let remove = (!is_reaction).then(|| {
-            quiet("remove-question", "Remove", theme).text_color(theme.faint).hover(move |style| style.bg(warn.opacity(0.1)).text_color(warn)).on_click(cx.listener(move |sheet, _, window, cx| {
+            let button = press("remove-question", "Remove", theme).h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.faint);
+            button.hover(move |style| style.bg(warn.opacity(0.1)).text_color(warn)).child("Remove").on_click(cx.listener(move |sheet, _, window, cx| {
                 sheet.close_editor(window, cx);
                 sheet.change_questions(|questions| questions.remove(is_selection, key, true), cx);
             }))

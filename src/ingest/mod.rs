@@ -113,6 +113,31 @@ mod tests {
     }
 
     #[test]
+    fn a_model_writes_pasted_text_again_or_nothing_is_kept() {
+        use crate::ai::openai::Server;
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v1", listener.local_addr().unwrap());
+        let serving = std::thread::spawn(move || {
+            for answer in ["200 OK\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"# Mills\\n\\nWater\"}}]}\n\ndata: [DONE]\n\n", "500 Oops\r\n\r\nout of order"] {
+                let (mut client, _) = listener.accept().unwrap();
+                let _ = client.read(&mut [0; 65536]);
+                let _ = client.write_all(format!("HTTP/1.1 {}", answer.replacen("\r\n", "\r\nConnection: close\r\n", 1)).as_bytes());
+            }
+        });
+        let provider = |address: &str| {
+            let server = Server { address: address.into(), key: None, model: "m".into(), reasoning: String::new() };
+            move || Ok(Provider::Server(server))
+        };
+        let said = std::cell::RefCell::new(vec![]);
+        let hole = improve(provider(&address), "mills water", &|words| said.borrow_mut().push(words)).unwrap();
+        assert_eq!((hole.title.as_str(), hole.node(&hole.root_id).unwrap().markdown.as_str()), ("Mills", "# Mills\n\nWater"));
+        assert_eq!(said.borrow().last().map(String::as_str), Some("Improving structure… 14 characters"));
+        assert!(improve(provider(&address), "mills water", &|_| {}).unwrap_err().to_string().contains("HTTP 500"));
+        serving.join().unwrap();
+    }
+
+    #[test]
     fn addresses_of_files_have_other_letters_in_them() {
         assert_eq!(decode("/a%20b/%C3%A9.md").as_deref(), Some("/a b/é.md"));
         assert_eq!(decode("%zz"), None);
