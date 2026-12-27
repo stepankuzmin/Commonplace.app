@@ -210,6 +210,53 @@ fn an_answer_goes_on_while_its_branch_is_removed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_agent_answers_a_branch_that_is_removed_and_comes_back(cx: &mut TestAppContext) {
+    use crate::mcp::{Event, Message, connection};
+    let (canvas, cx) = open(cx);
+    let (connection, heard) = connection(1);
+    let send = |id: u64, name: &str, args: Value, cx: &mut VisualTestContext| {
+        let message = Message::Call { id, name: name.into(), args };
+        canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
+        cx.run_until_parked();
+    };
+    let hole = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().id.clone());
+    send(1, "open", json!({ "hole_id": hole }), cx);
+    let session = heard.recv().unwrap()["opened"].clone();
+    let ask = |cx: &mut VisualTestContext| {
+        canvas.update_in(cx, |canvas, window, cx| canvas.ask(canvas.index_of("answer").unwrap(), None, "Why?", None, window, cx));
+        heard.try_iter().map(|said| said["value"].clone()).find(|value| value["question"].is_string()).unwrap()
+    };
+    let answer = |asked: &Value, content: &str, is_partial: bool| json!({ "session_id": session, "request_id": asked["request_id"], "title": "Because", "content": content, "partial": is_partial });
+    let remove = |cx: &mut VisualTestContext| canvas.update_in(cx, |canvas, window, cx| canvas.remove_branch(canvas.index_of("answer").unwrap(), window, cx));
+
+    let asked = ask(cx);
+    let id = asked["node_id"].as_str().unwrap();
+    send(2, "answer", answer(&asked, "Part ", true), cx);
+    assert_eq!(heard.recv().unwrap()["value"]["ok"], true);
+    remove(cx);
+    send(3, "publish", json!({ "hole_id": hole, "parent_id": id, "title": "Below", "content": "More.", "kind": "note" }), cx);
+    send(4, "answer", answer(&asked, "and rest.", false), cx);
+    assert_eq!(ids(&canvas, cx), ["placed"]);
+    canvas.update_in(cx, |canvas, window, cx| canvas.undo(window, cx));
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        let card = &canvas.cards[canvas.index_of(id).unwrap()];
+        assert_eq!((card.document.text.as_str(), card.is_pending, matches!(card.tail, card::Tail::None)), ("Part and rest.", false, true));
+        assert_eq!(canvas.cards.len(), canvas.hole.as_ref().unwrap().nodes.len(), "every document has its card");
+    });
+
+    // Without Undo the question is withdrawn when the message goes away.
+    let asked = ask(cx);
+    remove(cx);
+    cx.executor().advance_clock(Duration::from_secs(7));
+    cx.run_until_parked();
+    send(5, "answer", answer(&asked, "Too late.", true), cx);
+    let said = heard.try_iter().last().unwrap();
+    assert_eq!(said["value"]["cancelled"], true, "{said}");
+    std::fs::remove_dir_all(store_of(&canvas, cx).folder()).ok();
+}
+
+#[gpui::test]
 fn files_that_only_a_removed_branch_needs_go_with_it(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, window, cx| {

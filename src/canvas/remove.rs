@@ -1,7 +1,7 @@
 //! Removes a branch, and brings it back until its message goes away.
 
 use super::{Canvas, Drag, answers::Running, card::Card};
-use crate::{ai::Part, hole::Node};
+use crate::{ai::Part, hole::{Hole, Node}};
 use gpui::{Context, Window};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -12,7 +12,9 @@ pub(super) struct Removal {
     cards: Vec<(usize, Card)>,
     nodes: Vec<(usize, Arc<Node>)>,
     current: String,
-    /// Its answers keep arriving, and wait here.
+    /// The first document of the branch.
+    root: String,
+    /// Answers of a provider keep arriving, and wait here. An agent writes its answers into `nodes`.
     running: HashMap<String, Running>,
     parts: Vec<(String, Part)>,
 }
@@ -36,15 +38,15 @@ impl Canvas {
     pub(super) fn remove_branch(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.hole.as_ref().map(|hole| hole.root_id.clone()).filter(|root| *root != self.cards[card].id) else { return };
         self.drop_toast(true);
-        self.finish_removal();
-        let parent = self.cards[card].parent.clone();
+        self.finish_removal(cx);
+        let (id, parent) = (self.cards[card].id.clone(), self.cards[card].parent.clone());
         let mut gone = self.branch(card);
         gone.sort();
         let ids: Vec<String> = gone.iter().map(|card| self.cards[*card].id.clone()).collect();
         let Some(Ok(nodes)) = self.hole.as_mut().map(|hole| hole.take(&ids)) else { return };
-        self.tell_agent_removed(&ids, cx);
         let current = self.current.clone();
         let removal = Removal {
+            root: id,
             nodes,
             running: ids.iter().filter_map(|id| self.running.remove_entry(id)).collect(),
             cards: self.take_cards(&gone),
@@ -107,11 +109,11 @@ impl Canvas {
 
     pub(super) fn undo_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(removal), Some(hole)) = (self.removal.take(), &mut self.hole) else { return };
+        let ids: Vec<String> = removal.nodes.iter().map(|(_, node)| node.id.clone()).collect();
         hole.put_back(removal.nodes);
         let places: Vec<usize> = removal.cards.iter().map(|(at, _)| *at).collect();
         let stay: Vec<Option<usize>> = (0..self.cards.len() + places.len()).filter(|at| !places.contains(at)).map(Some).collect();
         self.move_indices(&stay);
-        let ids: Vec<String> = removal.cards.iter().map(|(_, card)| card.id.clone()).collect();
         for (at, card) in removal.cards {
             if !card.is_docked {
                 self.order.push(at);
@@ -126,14 +128,9 @@ impl Canvas {
         for (id, part) in removal.parts {
             self.receive(&id, part, cx);
         }
-        // A layout that was not done when the branch went away was given up.
-        ids.iter().for_each(|id| self.lay_out_soon(id, cx));
-        // The agent was told that its questions are gone, so it gets them again.
-        for id in &ids {
-            if !self.running.contains_key(id) && self.index_of(id).is_some_and(|card| self.cards[card].is_pending) {
-                self.ask_agent(id, cx);
-            }
-        }
+        // An agent may have written here in the meantime, and a layout that was not done when the branch went away was given up.
+        ids.iter().for_each(|id| self.sync_card(id, cx));
+        self.show_agent_work(cx);
         if self.current != removal.current && self.index_of(&removal.current).is_some() {
             self.set_current(&removal.current, window, cx);
             if self.reader.is_shown {
@@ -144,14 +141,32 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Lets an agent work on the whole document. A branch that can still come back is there for it, because its answers must not get lost.
+    pub(super) fn with_removed(&mut self, work: impl FnOnce(&mut Option<Hole>)) {
+        let (Some(removal), Some(hole)) = (&mut self.removal, &mut self.hole) else { return work(&mut self.hole) };
+        hole.put_back(std::mem::take(&mut removal.nodes));
+        work(&mut self.hole);
+        let hole = self.hole.as_mut().expect("an agent does not close it");
+        // What the agent added below the branch goes with it.
+        let mut gone = vec![removal.root.clone()];
+        let mut next = 0;
+        while let Some(id) = gone.get(next) {
+            gone.extend(hole.children(id).map(|child| child.id.clone()).collect::<Vec<_>>());
+            next += 1;
+        }
+        removal.nodes = hole.take(&gone).expect("the first document cannot be removed");
+    }
+
     /// The branch is gone for good, and so are the files that only it needed.
-    pub(super) fn finish_removal(&mut self) {
+    pub(super) fn finish_removal(&mut self, cx: &mut Context<Self>) {
         let (Some(removal), Some(hole)) = (self.removal.take(), &self.hole) else { return };
         removal.running.values().for_each(Running::stop);
         for (_, node) in &removal.nodes {
             self.drawers.remove(&node.id);
         }
         self.delete_assets(&hole.orphaned_assets(&removal.nodes));
+        let ids: Vec<String> = removal.nodes.into_iter().map(|(_, node)| node.id.clone()).collect();
+        self.tell_agent_removed(&ids, cx);
     }
 
     /// A file that cannot be deleted only takes up space.

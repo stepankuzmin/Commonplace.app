@@ -132,7 +132,7 @@ fn banner_words(away: Option<Away>, ended: Option<&str>, has_questions: bool) ->
 
 impl Canvas {
     pub(super) fn receive_from_agent(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        cx.global_mut::<Agents>().0.receive(event, &mut self.hole);
+        self.with_removed(|hole| cx.global_mut::<Agents>().0.receive(event, hole));
         self.follow_agents(window, cx);
     }
 
@@ -146,7 +146,7 @@ impl Canvas {
                     cx.spawn_in(window, async move |canvas, cx| {
                         let loaded = loading.await;
                         let _ = canvas.update_in(cx, |canvas, window, cx| {
-                            cx.global_mut::<Agents>().0.open(opening, loaded, &mut canvas.hole);
+                            canvas.with_removed(|hole| cx.global_mut::<Agents>().0.open(opening, loaded, hole));
                             canvas.follow_agents(window, cx);
                         });
                     })
@@ -187,7 +187,7 @@ impl Canvas {
     }
 
     /// Shows a card as it is in the document now.
-    fn sync_card(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn sync_card(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return self.add_card(id, cx) };
         let system = WindowTextSystem::new(cx.text_system().clone());
         let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(id)) else { return };

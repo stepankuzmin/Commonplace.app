@@ -12,7 +12,7 @@ pub(super) struct Toast {
     action: Option<(SharedString, Action)>,
     lasts: Duration,
     /// Runs when nobody took the action.
-    on_end: Option<fn(&mut Canvas)>,
+    on_end: Option<fn(&mut Canvas, &mut Context<Canvas>)>,
     /// Ends the toast. It waits while the pointer is on it.
     _end: Option<Task<()>>,
 }
@@ -35,21 +35,21 @@ impl Canvas {
     }
 
     /// Shows a message with a button. `on_end` runs when it goes away without a press of the button.
-    pub(super) fn show_toast_until(&mut self, message: &'static str, label: &'static str, lasts: Duration, action: fn(&mut Canvas, &mut Window, &mut Context<Canvas>), on_end: fn(&mut Canvas), cx: &mut Context<Self>) {
+    pub(super) fn show_toast_until(&mut self, message: &'static str, label: &'static str, lasts: Duration, action: fn(&mut Canvas, &mut Window, &mut Context<Canvas>), on_end: fn(&mut Canvas, &mut Context<Canvas>), cx: &mut Context<Self>) {
         self.add_toast(message.into(), Some((label.into(), Rc::new(action))), lasts, Some(on_end), cx);
     }
 
     /// A message without a button does not take away one that has a button, and the other way round.
-    fn add_toast(&mut self, message: SharedString, action: Option<(SharedString, Action)>, lasts: Duration, on_end: Option<fn(&mut Canvas)>, cx: &mut Context<Self>) {
+    fn add_toast(&mut self, message: SharedString, action: Option<(SharedString, Action)>, lasts: Duration, on_end: Option<fn(&mut Canvas, &mut Context<Canvas>)>, cx: &mut Context<Self>) {
         let has_action = action.is_some();
-        self.end_toast(has_action);
+        self.end_toast(has_action, cx);
         self.toasts.push(Toast { message, action, lasts, on_end, _end: Some(end_after(has_action, lasts, cx)) });
         cx.notify();
     }
 
-    fn end_toast(&mut self, has_action: bool) {
+    fn end_toast(&mut self, has_action: bool, cx: &mut Context<Self>) {
         let old: Vec<Toast> = self.toasts.extract_if(.., |toast| toast.action.is_some() == has_action).collect();
-        old.into_iter().filter_map(|toast| toast.on_end).for_each(|on_end| on_end(self));
+        old.into_iter().filter_map(|toast| toast.on_end).for_each(|on_end| on_end(self, cx));
     }
 
     /// Presses the button of the message, as a test cannot find it on the screen.
@@ -126,7 +126,7 @@ fn end_after(has_action: bool, time: Duration, cx: &mut Context<Canvas>) -> Task
     cx.spawn(async move |canvas, cx| {
         cx.background_executor().timer(time).await;
         let _ = canvas.update(cx, |canvas, cx| {
-            canvas.end_toast(has_action);
+            canvas.end_toast(has_action, cx);
             cx.notify();
         });
     })

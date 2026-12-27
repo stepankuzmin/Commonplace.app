@@ -304,7 +304,7 @@ impl Canvas {
         window.focus(&self.focus, cx);
         self.library.end();
         self.drop_removal_toast();
-        self.finish_removal();
+        self.finish_removal(cx);
         self.stop_all_answers();
         self.save();
         self.closed_banner = None;
@@ -387,7 +387,7 @@ impl Canvas {
     /// Stops all answers and returns when everything is on disk.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.drop_toast(true);
-        self.finish_removal();
+        self.finish_removal(cx);
         self.stop_all_answers();
         self.save();
         // An agent goes on with it, and it comes back with the next window.
