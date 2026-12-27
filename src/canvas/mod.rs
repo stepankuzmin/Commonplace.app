@@ -1,6 +1,7 @@
 //! The canvas: what is on it, where it is on the screen, and what the mouse and the trackpad do to it.
 
 mod answers;
+mod library;
 mod asking;
 mod fold;
 pub mod camera;
@@ -73,6 +74,7 @@ pub fn keys() -> Vec<KeyBinding> {
     for context in [CANVAS, READER] {
         keys.extend([KeyBinding::new("cmd-,", Settings, context), KeyBinding::new("cmd-c", Copy, context), KeyBinding::new("cmd-a", SelectAll, context)]);
     }
+    keys.extend(library::keys());
     keys
 }
 
@@ -126,6 +128,7 @@ pub enum Part {
 }
 
 pub struct Canvas {
+    library: library::Library,
     hole: Option<Hole>,
     settings: settings_sheet::Sheet,
     store: Store,
@@ -180,6 +183,7 @@ impl Canvas {
     pub fn new(store: Store, saver: Saver, cx: &mut Context<Self>) -> Self {
         Self {
             hole: None,
+            library: Default::default(),
             settings: Default::default(),
             store,
             saver,
@@ -218,6 +222,7 @@ impl Canvas {
 
     /// Replaces everything on the canvas and returns to where the person was.
     pub fn show(&mut self, hole: Hole, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_library(window, cx);
         self.stop_all_answers();
         self.save();
         self.popup = None;
@@ -812,6 +817,8 @@ impl Render for Canvas {
             .children(reader)
             .children(fields)
             .child(self.taskbar(cx))
+            .map(|view| self.library_events(view, cx))
+            .children(self.library_overlay(cx))
             .children(self.settings_sheet(cx))
     }
 }

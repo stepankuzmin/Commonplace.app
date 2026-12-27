@@ -4,11 +4,11 @@ use super::Canvas;
 use crate::{hole::Update, theme::Theme};
 use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, point, px, svg};
 
-fn pill(theme: &Theme) -> gpui::Div {
+pub(super) fn pill(theme: &Theme) -> gpui::Div {
     div().flex().items_center().gap(px(6.)).bg(theme.bar).border_1().border_color(theme.border).rounded(px(10.)).py(px(7.)).px(px(10.)).shadow_md().occlude()
 }
 
-fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(super) fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     let (hover, bold) = (theme.text.opacity(0.08), theme.heading);
     div()
         .id(id)
@@ -25,7 +25,7 @@ fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
         .hover(move |style| style.bg(hover).text_color(bold))
 }
 
-fn icon(name: &'static str, theme: &Theme) -> impl IntoElement {
+pub(super) fn icon(name: &'static str, theme: &Theme) -> impl IntoElement {
     svg().path(name).size(px(16.)).text_color(theme.dim)
 }
 
@@ -33,7 +33,7 @@ impl Canvas {
     pub(super) fn taskbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
         let middle = self.area.origin + point(self.area.size.width / 2., self.area.size.height / 2.);
-        let bar = div().absolute().top(px(14.)).left(px(14.)).right(px(14.)).flex().justify_between().font_family(".SystemUIFont").text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.dim);
+        let bar = div().child(self.library_buttons(cx)).absolute().top(px(14.)).left(px(14.)).right(px(14.)).flex().justify_between().font_family(".SystemUIFont").text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.dim);
         let settings = button("settings", "Settings", &theme).child(icon("settings", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.open_settings(window, cx)));
         if self.reader.is_shown {
             let sizes = pill(&theme).child(settings)

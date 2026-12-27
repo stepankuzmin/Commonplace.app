@@ -133,7 +133,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Reading {
 fn show(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>) {
     match result {
         Ok((hole, cards)) => canvas.show(hole, cards, window, cx),
-        Err(error) => eprintln!("The Rabbithole could not be opened. {error:#}"),
+        Err(error) => canvas.file_error(error, cx),
     }
 }
 
