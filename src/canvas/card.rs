@@ -371,7 +371,7 @@ impl Card {
     /// Finds the highlighted text in the parent. Positions in a saved document count UTF-16 units, and here they count bytes.
     pub fn find_anchor(&mut self, node: &Node, parent: Option<&Document>) {
         let offset = |name: &str| node.origin["anchor"][name].as_f64().map(|n| n as usize);
-        let range = offset("offset_start").zip(offset("offset_end")).zip(parent).map(|((start, end), parent)| bytes_from_utf16(&parent.text, start..end));
+        let range = offset("offset_start").zip(offset("offset_end")).zip(parent).map(|((start, end), parent)| parent.passage_from_file(start..end));
         self.anchor = range.filter(|range| !range.is_empty()).map(|range| Anchor { range });
     }
 
@@ -518,40 +518,4 @@ pub fn read_cards(hole: &Hole, text_system: &Arc<gpui::TextSystem>) -> Vec<Card>
         card.live_mut().scroll_by(scroll);
     }
     cards
-}
-
-/// Counts a place in the text in UTF-16 units, as files do.
-pub fn utf16_from_bytes(text: &str, at: usize) -> usize {
-    text[..at].encode_utf16().count()
-}
-
-pub fn bytes_from_utf16(text: &str, range: Range<usize>) -> Range<usize> {
-    if text.is_ascii() {
-        return range.start.min(text.len())..range.end.min(text.len());
-    }
-    let (mut units, mut start) = (0, text.len());
-    for (at, c) in text.char_indices() {
-        if units >= range.start && start == text.len() {
-            start = at;
-        }
-        if units >= range.end {
-            return start..at;
-        }
-        units += c.len_utf16();
-    }
-    start..text.len()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn positions_in_a_file_count_utf16_units() {
-        let text = "a👩b漢c";
-        assert_eq!(&text[bytes_from_utf16(text, 3..5)], "b漢");
-        assert_eq!(bytes_from_utf16(text, 5..99), 9..10);
-        assert_eq!(bytes_from_utf16("abc", 1..99), 1..3);
-        assert_eq!((utf16_from_bytes(text, 5), utf16_from_bytes(text, 9)), (3, 5));
-    }
 }

@@ -121,11 +121,49 @@ pub struct Document {
     pub figures: Vec<Figure>,
     /// Places in the text where a line ends without a character, and how many figures come before each.
     pub breaks: Vec<(usize, usize)>,
+    /// Line breaks that places in files do not count, because the original loses them between two pieces of marked text.
+    pub uncounted: Vec<usize>,
     /// Code has no colors and formulas have no text of their own, because the text was read on the main thread.
     pub is_rough: bool,
 }
 
 impl Document {
+    /// A place in the text as files count it: in UTF-16 units.
+    pub fn place_in_file(&self, at: usize) -> usize {
+        self.text[..at].encode_utf16().count() - self.uncounted.partition_point(|line_break| *line_break < at)
+    }
+
+    pub fn passage_from_file(&self, range: Range<usize>) -> Range<usize> {
+        let (mut units, mut start) = (0, None);
+        for (at, c) in self.text.char_indices() {
+            if units >= range.end {
+                return start.unwrap_or(at)..at;
+            }
+            if self.uncounted.binary_search(&at).is_ok() {
+                continue;
+            }
+            if units >= range.start && start.is_none() {
+                start = Some(at);
+            }
+            units += c.len_utf16();
+        }
+        start.unwrap_or(self.text.len())..self.text.len()
+    }
+
+    /// Finds the line breaks between two pieces of marked text, such as `**a**` and `*b*` on two lines.
+    fn find_uncounted(&mut self, line_breaks: &[usize]) {
+        let style = |at: usize| self.runs.get(self.runs.partition_point(|(run, _)| run.end <= at)).filter(|(run, _)| run.contains(&at)).map(|(_, style)| style);
+        let has_image = |at: usize| self.figures.iter().any(|figure| figure.range == (at..at));
+        let is_between = |at: &&usize| {
+            let own = style(**at);
+            let is_marked = |place: Option<usize>| place.is_some_and(|place| style(place) != own);
+            (has_image(**at) || is_marked(at.checked_sub(1))) && (has_image(*at + 1) || is_marked(Some(*at + 1)))
+        };
+        let found: Vec<usize> = line_breaks.iter().filter(is_between).copied().collect();
+        self.uncounted.extend(found);
+        self.uncounted.sort_unstable();
+    }
+
     /// A part of the text as a person would write it: formulas in TeX, and not the letters they are made of.
     pub fn words(&self, range: &Range<usize>) -> String {
         let (mut words, mut at) = (String::new(), range.start);
@@ -188,6 +226,8 @@ struct Builder<'a> {
     formulas: Vec<Formula>,
     /// Inside an image, whose text is not shown.
     is_hidden: bool,
+    /// The line breaks inside paragraphs.
+    line_breaks: Vec<usize>,
     block_id: Option<String>,
     document: Document,
     styles: Vec<Style>,
@@ -234,6 +274,7 @@ pub fn parse_in(source: &str, context: Context) -> Document {
         context,
         formulas,
         is_hidden: false,
+        line_breaks: vec![],
         block_id: None,
         document: Document::default(),
         styles: vec![BODY],
@@ -253,8 +294,9 @@ pub fn parse_in(source: &str, context: Context) -> Document {
         builder.event(event, range);
     }
     builder.close();
-    let mut document = builder.document;
+    let (mut document, line_breaks) = (builder.document, builder.line_breaks);
     add_bare_links(&mut document);
+    document.find_uncounted(&line_breaks);
     let has_code = document.blocks.iter().any(|block| matches!(&block.kind, Kind::Code { language } if !language.is_empty()));
     document.is_rough = !super::script::is_allowed() && (has_formulas || has_code);
     document
@@ -426,7 +468,10 @@ impl Builder<'_> {
             // Other HTML is shown as it was written.
             Event::Html(html) => self.push(&html),
             // After a formula on its own line no line is open, and a paragraph starts anew.
-            Event::SoftBreak if self.is_open || !self.is_in_paragraph => self.push("\n"),
+            Event::SoftBreak if self.is_open || !self.is_in_paragraph => {
+                self.line_breaks.push(self.document.text.len());
+                self.push("\n");
+            }
             Event::SoftBreak => {}
             Event::HardBreak => {
                 self.ensure_open();
@@ -630,15 +675,16 @@ impl Builder<'_> {
             TagEnd::CodeBlock if self.document.blocks.last().is_some_and(|block| matches!(block.kind, Kind::Pending)) => self.is_hidden = false,
             TagEnd::CodeBlock => {
                 self.styles.pop();
-                if self.document.text.ends_with('\n') && self.document.blocks.last().is_some_and(|b| b.range.start < self.document.text.len()) {
-                    self.document.text.pop();
-                    let end = self.document.text.len();
-                    if let Some((run, _)) = self.document.runs.last_mut() {
-                        run.end = run.end.min(end);
-                    }
-                    if self.document.runs.last().is_some_and(|(run, _)| run.is_empty()) {
-                        self.document.runs.pop();
-                    }
+                // The original leaves out the last line break and one empty line before it.
+                let start = self.document.blocks.last().map_or(0, |block| block.range.start);
+                let code = &self.document.text[start..];
+                let end = start + code.strip_suffix('\n').map_or(code, |code| code.strip_suffix('\n').unwrap_or(code)).len();
+                self.document.text.truncate(end);
+                if let Some((run, _)) = self.document.runs.last_mut() {
+                    run.end = run.end.min(end);
+                }
+                if self.document.runs.last().is_some_and(|(run, _)| run.start >= run.end) {
+                    self.document.runs.pop();
                 }
                 self.close();
                 let Some(Block { kind: Kind::Code { language }, range, .. }) = self.document.blocks.last() else { return };
@@ -824,7 +870,8 @@ mod tests {
         let mut wrong = vec![];
         for sample in &samples {
             let (markdown, expected) = (sample["markdown"].as_str().unwrap(), sample["text"].as_str().unwrap());
-            let text = parse_in(markdown, Context { learn: None, base: sample["base"].as_str() }).text;
+            let document = parse_in(markdown, Context { learn: None, base: sample["base"].as_str() });
+            let text: String = document.text.char_indices().filter(|(at, _)| !document.uncounted.contains(at)).map(|(_, c)| c).collect();
             if text.trim_end_matches('\n') != expected.trim_end_matches('\n') {
                 let at = text.bytes().zip(expected.bytes()).take_while(|(a, b)| a == b).count();
                 let near = |s: &str| s.char_indices().filter(|(i, _)| *i + 30 > at && *i < at + 40).map(|(_, c)| c).collect::<String>();
@@ -842,6 +889,18 @@ mod tests {
         assert_ne!(run("const"), run("'🎵'"));
         assert_ne!(run("// é"), Ink::Text);
         assert_eq!(run("abc"), Ink::Text);
+    }
+
+    #[test]
+    fn places_in_a_file_count_utf16_units_and_leave_out_lost_line_breaks() {
+        let document = Document { text: "a👩b漢c".into(), ..Default::default() };
+        assert_eq!(&document.text[document.passage_from_file(3..5)], "b漢");
+        assert_eq!((document.passage_from_file(5..99), document.passage_from_file(1..99)), (9..10, 1..10));
+        assert_eq!((document.place_in_file(5), document.place_in_file(9)), (3, 5));
+        let document = parse("**ab**\n*cd* e\nf");
+        assert_eq!((document.text.as_str(), document.uncounted.as_slice()), ("ab\ncd e\nf", [2].as_slice()));
+        assert_eq!((document.passage_from_file(0..2), document.passage_from_file(2..4)), (0..2, 3..5));
+        assert_eq!((document.place_in_file(2), document.place_in_file(3), document.place_in_file(5)), (2, 2, 4));
     }
 
     #[test]

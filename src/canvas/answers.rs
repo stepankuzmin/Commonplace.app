@@ -5,7 +5,7 @@ use super::{
     asking::Passage,
     camera::Rect,
     paint,
-    card::{self, Card, CHILD_SIZE, EM, Tail, em_for, text_width, utf16_from_bytes},
+    card::{self, Card, CHILD_SIZE, EM, Tail, em_for, text_width},
     place::place_child,
 };
 use crate::{
@@ -75,8 +75,7 @@ impl Canvas {
             None => return (Value::Null, String::new()),
         };
         let document = &self.cards[card].document;
-        let text = &document.text;
-        (json!({ "offset_start": utf16_from_bytes(text, range.start), "offset_end": utf16_from_bytes(text, range.end) }), document.words(range).trim().to_string())
+        (json!({ "offset_start": document.place_in_file(range.start), "offset_end": document.place_in_file(range.end) }), document.words(range).trim().to_string())
     }
 
     /// Asks about a passage of a card, or about all of it.

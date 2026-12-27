@@ -441,8 +441,7 @@
  },
  {
   "markdown": "![rel](x.png) [l](y.md) ![dot](./x.png)",
-  "base": "https://e.org/a/b.md",
-  "text": " l \n"
+  "text": "rel l \n"
  },
  {
   "markdown": "Inline $e^{i\\pi}+1=0$ and \\(a^2+b^2=c^2\\).\n\n$$\\int_0^1 x^2 dx=\\frac13$$\n\n\\[\\sum_{n=1}^{\\infty}n^{-2}=\\pi^2/6\\]",
@@ -459,5 +458,66 @@
  {
   "markdown": "# Mermaid diagram\n\n```mermaid id=m3rmd\nflowchart LR\n  Question --> Explore --> Understand\n```",
   "text": "Mermaid diagram\n"
+ },
+ {
+  "markdown": "**a**\n**b** and *c*\nd\n`e`\n[f](https://e.org)\n$x$\nhttps://e.org/a\n**g**",
+  "text": "ab and c\nd\nefxxxhttps://e.org/ag\n"
+ },
+ {
+  "markdown": "![a](https://e.org/a.png)\n![b](https://e.org/b.png)\ntext\n![c](https://e.org/c.png)",
+  "text": "\ntext\n\n"
+ },
+ {
+  "markdown": "**a *b*\n*c* d\ne** f\nH<sub>2</sub>\n<sup>x</sup>",
+  "text": "a bc d\ne f\nH2x\n"
+ },
+ {
+  "markdown": "- **a**\n  *b*\n- c",
+  "text": "abc\n"
+ },
+ {
+  "markdown": "```diff\n- old line\n+ new line\n\n@@ -1 +1 @@\n```\n\nafter",
+  "text": "- old line+ new line\n\n@@ -1 +1 @@after\n"
+ },
+ {
+  "markdown": "```rust\n// one\n\n// two\nfn main() {\n    let x = \"a\";\n}\n```\nafter",
+  "text": "// one// twofn main() {\n    let x = \"a\";\n}after\n"
+ },
+ {
+  "markdown": "```js\n\nconst a = 1;\n\n\n```\nafter",
+  "text": "const a = 1;\nafter\n"
+ },
+ {
+  "markdown": "```python\n# a\nimport os\n'''doc'''\n@x\ndef f(a):\n    return 1\n```\nafter",
+  "text": "# aimport os\n'''doc'''@xdef f(a):\n    return 1after\n"
+ },
+ {
+  "markdown": "```bash\n# a\necho hi\nif true; then\n  ls\nfi\n```\nafter",
+  "text": "# aecho hi\nif true; then\n  lsfiafter\n"
+ },
+ {
+  "markdown": "```html\n<p class='a'>\n<b>x</b>\n</p>\n```\nafter",
+  "text": "<p class='a'><b>x</b></p>after\n"
+ },
+ {
+  "markdown": "```css\n.a {\n  color: red;\n}\n#b { }\n```\nafter",
+  "text": ".a {\n  color: red;\n}\n#b { }after\n"
+ },
+ {
+  "markdown": "```json\n{\n\"a\": 1,\n\"b\": [true]\n}\n```\nafter",
+  "text": "{\"a\": 1,\"b\": [true]}after\n"
+ },
+ {
+  "markdown": "```yaml\na: 1\n# c\nb:\n- x\n```\nafter",
+  "text": "a: 1# cb:- xafter\n"
+ },
+ {
+  "markdown": "```md\n# t\n**b**\n- x\n```\nafter",
+  "text": "# t**b**- xafter\n"
+ },
+ {
+  "markdown": "![rel](x.png) [l](y.md) ![dot](./x.png)",
+  "base": "https://e.org/a/b.md",
+  "text": " l \n"
  }
 ]

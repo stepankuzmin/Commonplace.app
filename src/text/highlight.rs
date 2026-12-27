@@ -25,6 +25,17 @@ pub(super) fn highlight(document: &mut Document, language: &str, range: Range<us
     if !spans.iter().flat_map(|(_, text)| text.bytes()).eq(source.bytes()) {
         return;
     }
+    // Pieces with the same scopes stand in the same element of the original's page.
+    let pieces: Vec<&[(String, String)]> = spans.chunk_by(|a, b| a.0 == b.0).collect();
+    let mut at = range.start;
+    for (index, piece) in pieces.iter().enumerate() {
+        let start = at;
+        at += piece.iter().map(|(_, text)| text.len()).sum::<usize>();
+        let is_blank = piece.iter().all(|(_, text)| text.bytes().all(|b| b == b'\n'));
+        if is_blank && (pieces.len() > 1 || index > 0) {
+            document.uncounted.extend(start..at);
+        }
+    }
     let Some((last, style)) = document.runs.last_mut() else { return };
     let base = *style;
     last.end = range.start;
