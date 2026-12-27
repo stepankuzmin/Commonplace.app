@@ -34,15 +34,16 @@ impl Canvas {
         let theme = *cx.global::<Theme>();
         let middle = self.area.origin + point(self.area.size.width / 2., self.area.size.height / 2.);
         let bar = div().absolute().top(px(14.)).left(px(14.)).right(px(14.)).flex().justify_between().font_family(".SystemUIFont").text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.dim);
+        let settings = button("settings", "Settings", &theme).child(icon("settings", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.open_settings(window, cx)));
         if self.reader.is_shown {
-            let sizes = pill(&theme)
+            let sizes = pill(&theme).child(settings)
                 .child(button("smaller", "Decrease text size", &theme).child("A−").on_click(cx.listener(|canvas, _, window, cx| canvas.change_text_size(-0.1, window, cx))))
                 .child(button("larger", "Increase text size", &theme).child("A+").on_click(cx.listener(|canvas, _, window, cx| canvas.change_text_size(0.1, window, cx))));
             let back = pill(&theme).child(button("back", "Back to canvas", &theme).px(px(4.)).child(icon("contract", &theme)).child("Back to canvas").on_click(cx.listener(|canvas, _, window, cx| canvas.close_reader(window, cx))));
             return bar.child(sizes).child(back).into_any_element();
         }
         let zoom = format!("{:.0}%", self.camera.scale * 100.);
-        let zooms = pill(&theme)
+        let zooms = pill(&theme).child(settings)
             .child(button("tidy", "Tidy canvas (T)", &theme).child(icon("tidy", &theme)).on_click(cx.listener(|canvas, _, _, cx| canvas.tidy(cx))))
             .child(button("zoom-out", "Zoom out", &theme).child(icon("zoom-out", &theme)).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 0.87, cx))))
             .child(button("zoom", "Zoom to 100%", &theme).w(px(44.)).child(zoom).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 1. / canvas.camera.scale, cx))))

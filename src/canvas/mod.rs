@@ -13,6 +13,7 @@ mod panes;
 mod place;
 mod reader;
 mod tail;
+mod settings_sheet;
 mod taskbar;
 mod view;
 mod wake;
@@ -41,7 +42,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-actions!(canvas, [Tidy, Copy, SelectAll, Read, Back, Alone, NextMark, LastMark, Left, Right, OpenMark, Source, LineUp, LineDown, PageUp, PageDown, Top, End]);
+actions!(canvas, [Settings, Tidy, Copy, SelectAll, Read, Back, Alone, NextMark, LastMark, Left, Right, OpenMark, Source, LineUp, LineDown, PageUp, PageDown, Top, End]);
 
 /// The keys of the canvas and the reader.
 pub fn keys() -> Vec<KeyBinding> {
@@ -70,7 +71,7 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-down", End, READER),
     ];
     for context in [CANVAS, READER] {
-        keys.extend([KeyBinding::new("cmd-c", Copy, context), KeyBinding::new("cmd-a", SelectAll, context)]);
+        keys.extend([KeyBinding::new("cmd-,", Settings, context), KeyBinding::new("cmd-c", Copy, context), KeyBinding::new("cmd-a", SelectAll, context)]);
     }
     keys
 }
@@ -126,6 +127,7 @@ pub enum Part {
 
 pub struct Canvas {
     hole: Option<Hole>,
+    settings: settings_sheet::Sheet,
     store: Store,
     saver: Saver,
     /// Waits for a pause in the changes, then saves them.
@@ -178,6 +180,7 @@ impl Canvas {
     pub fn new(store: Store, saver: Saver, cx: &mut Context<Self>) -> Self {
         Self {
             hole: None,
+            settings: Default::default(),
             store,
             saver,
             saving: None,
@@ -751,6 +754,7 @@ impl Focusable for Canvas {
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_settings(window, cx);
         self.area = Bounds { origin: Point::default(), size: window.viewport_size() };
         if self.reader.is_shown {
             let current = self.reader.index_of(&self.current).unwrap_or(0);
@@ -769,6 +773,7 @@ impl Render for Canvas {
             .key_context(if self.reader.is_shown { "Reader" } else { "Canvas" })
             .track_focus(&self.focus)
             .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(cx)))
+            .on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.open_settings(window, cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(|canvas, _: &Read, window, cx| {
@@ -807,6 +812,7 @@ impl Render for Canvas {
             .children(reader)
             .children(fields)
             .child(self.taskbar(cx))
+            .children(self.settings_sheet(cx))
     }
 }
 

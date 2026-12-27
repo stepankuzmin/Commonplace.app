@@ -277,7 +277,7 @@ impl Canvas {
 
     fn make_pane(&self, id: &str, system: &WindowTextSystem) -> Option<Pane> {
         let node = self.hole.as_ref()?.node(id)?;
-        let (width, em) = (self.reader.column(), em_for(EM, node.font_scale));
+        let (width, em) = (self.reader.column(), em_for(EM * self.settings.scale, node.font_scale));
         let layout = Arc::new(lay_out(self.cards[self.index_of(id)?].document.clone(), width, em, system));
         Some(Pane {
             id: id.to_string(),
@@ -310,7 +310,7 @@ impl Canvas {
         let system = window.text_system().clone();
         for index in 0..self.reader.panes.len() {
             let Some(card) = self.index_of(&self.reader.panes[index].id) else { continue };
-            let (document, em) = (&self.cards[card].document, em_for(EM, self.cards[card].text_scale));
+            let (document, em) = (&self.cards[card].document, em_for(EM * self.settings.scale, self.cards[card].text_scale));
             let pane = &mut self.reader.panes[index];
             if pane.width == column && pane.em == em && Arc::ptr_eq(&pane.layout.document, document) {
                 continue;

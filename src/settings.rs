@@ -79,3 +79,24 @@ pub fn key(store: &Store, choice: Choice) -> Option<String> {
     let bytes = passwords::get_generic_password(&service(store), choice.key()).ok()?;
     String::from_utf8(bytes).ok()
 }
+
+pub(crate) fn reading_scale(store: &Store) -> f32 {
+    let value = store.preferences().get("rh-reading-scale").and_then(|v| v.as_str()?.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(1.);
+    (value.clamp(0.8, 1.4) * 100.).round() / 100.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_scale_is_local_and_clamped() {
+        let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
+        assert_eq!(reading_scale(&store), 1.);
+        for (value, expected) in [("0.5", 0.8), ("1.21", 1.21), ("2", 1.4), ("NaN", 1.)] {
+            store.set_preference("rh-reading-scale", Some(value)).unwrap();
+            assert_eq!(reading_scale(&store), expected);
+        }
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+}
