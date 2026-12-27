@@ -43,6 +43,9 @@ pub struct Composer {
     /// Whether the document is complete, so that questions about it make sense.
     can_ask: bool,
     pub selection: bool,
+    /// Whether it holds a note and not a question about something. Then it offers only to keep the note, or to ask it if `has_ask`.
+    is_note: bool,
+    has_ask: bool,
     /// How tall it was when it was last shown.
     pub height: Pixels,
     _events: Subscription,
@@ -67,7 +70,16 @@ impl Composer {
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, scale: 1., can_ask: true, selection: false, height: px(0.), _events: events }
+        Self { text, scale: 1., can_ask: true, selection: false, is_note: false, has_ask: true, height: px(0.), _events: events }
+    }
+
+    /// A field that holds the words of a note.
+    pub fn for_note(text: &str, rows: usize, has_ask: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut composer = Composer::new(rows, window, cx);
+        (composer.is_note, composer.has_ask) = (true, has_ask);
+        composer.set_draft(text, window, cx);
+        composer.text.update(cx, |field, cx| field.set_selected_range(text.len()..text.len(), cx));
+        composer
     }
 
     pub fn draft(&self, cx: &App) -> String {
@@ -91,19 +103,22 @@ impl Composer {
 
     fn ask(&mut self, cx: &mut Context<Self>) {
         let draft = self.draft(cx);
-        if self.can_ask && !draft.is_empty() {
+        if self.can_ask && self.has_ask && !draft.is_empty() {
             cx.emit(Event::Ask(draft));
         }
     }
 
     fn note(&mut self, is_placed: bool, cx: &mut Context<Self>) {
         let text = self.draft(cx);
-        if !text.is_empty() {
+        if !text.is_empty() && !(self.is_note && is_placed) {
             cx.emit(Event::Note { text, is_placed });
         }
     }
 
     fn quick(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.is_note {
+            return cx.propagate();
+        }
         let key = cx.global::<Questions>().visible(self.selection).nth(index).map(|p| p.key);
         if let Some(key) = key {
             if self.can_ask {
@@ -174,10 +189,10 @@ impl Render for Composer {
             text.set_editor_style(InputEditorStyle { foreground: theme.text, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() })
         });
         let buttons = div().flex().gap(px(2. * scale)).p(px(5. * scale)).border_t(px(scale)).border_color(theme.border).bg(theme.text.opacity(0.025));
-        let buttons = if has_draft {
+        let buttons = if has_draft || self.is_note {
             buttons
-                .child(self.button("note", "Note", "↵", true, &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
-                .child(self.button("ask", "Ask", "⌘↵", self.can_ask, &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.ask(cx))))
+                .child(self.button("note", "Note", "↵", has_draft, &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
+                .when(self.has_ask, |buttons| buttons.child(self.button("ask", "Ask", "⌘↵", self.can_ask && has_draft, &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)))))
         } else {
             let presets = cx.global::<Questions>();
             buttons.flex_wrap().justify_between().children(presets.visible(self.selection).enumerate().map(|(index, preset)| {

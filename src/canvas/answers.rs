@@ -324,7 +324,7 @@ impl Canvas {
     }
 
     /// Finds the passages that branches of a card are about in its new text.
-    fn find_anchors_in(&mut self, card: usize) {
+    pub(super) fn find_anchors_in(&mut self, card: usize) {
         let document = self.cards[card].document.clone();
         for child in self.children[card].clone() {
             if let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(&self.cards[child].id)) {

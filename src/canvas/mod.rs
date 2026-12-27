@@ -7,6 +7,7 @@ mod auto_tidy;
 mod content;
 mod convert;
 mod edge_scroll;
+mod dots;
 mod fold;
 pub mod camera;
 pub mod card;
@@ -14,12 +15,14 @@ pub mod edges;
 pub mod gesture;
 pub mod letters;
 mod menu;
+mod note;
 mod paint;
 mod palette;
 mod panes;
 mod pdf;
 pub mod pins;
 mod place;
+mod reaction;
 mod reader;
 mod remove;
 mod rename;
@@ -90,6 +93,7 @@ pub fn keys() -> Vec<KeyBinding> {
     keys.extend(library::keys());
     keys.extend(rename::keys());
     keys.extend(palette::keys());
+    keys.extend(note::keys());
     keys
 }
 
@@ -154,6 +158,14 @@ pub enum Part {
     Corner,
 }
 
+/// A card on its way from the dot of its note to its place on the canvas.
+struct Flight {
+    card: usize,
+    /// Where it started, in the window.
+    from: Bounds<Pixels>,
+    since: Instant,
+}
+
 pub struct Canvas {
     library: library::Library,
     /// The open menu of the taskbar, with the keyboard.
@@ -200,6 +212,11 @@ pub struct Canvas {
     content: content::Content,
     popup: Option<asking::Popup>,
     card_menu: Option<menu::Menu>,
+    note: Option<note::NotePanel>,
+    reaction_tip: Option<reaction::ReactionTip>,
+    /// The dot or the passage under the pointer.
+    pointed: Option<dots::Pointed>,
+    flight: Option<Flight>,
     renaming: Option<rename::Rename>,
     /// Notes that became questions and have no answer yet, as they were.
     conversions: HashMap<String, crate::hole::Node>,
@@ -260,6 +277,10 @@ impl Canvas {
             content: Default::default(),
             popup: None,
             card_menu: None,
+            note: None,
+            reaction_tip: None,
+            pointed: None,
+            flight: None,
             renaming: None,
             conversions: HashMap::new(),
             removal: None,
@@ -284,7 +305,8 @@ impl Canvas {
         self.finish_removal();
         self.stop_all_answers();
         self.save();
-        (self.popup, self.card_menu, self.renaming) = (None, None, None);
+        (self.popup, self.card_menu, self.renaming, self.note) = (None, None, None, None);
+        (self.pointed, self.reaction_tip, self.flight) = (None, None, None);
         self.conversions.clear();
         self.palette = None;
         self.content = Default::default();
@@ -457,10 +479,21 @@ impl Canvas {
         unit_at(&view.layout.document, index, clicks)
     }
 
-    /// The card that is about the passage at a point of the window.
-    fn mark_at(&self, card: usize, at: Point<Pixels>) -> Option<usize> {
-        let view = self.text_view(card);
-        self.children[card].iter().rev().copied().find(|child| !self.cards[*child].is_docked && self.cards[*child].anchor.as_ref().is_some_and(|anchor| view.is_on(&anchor.range, at)))
+    /// Opens what a dot stands for, or a note whose text is pressed twice. Returns whether there was something to open.
+    fn press_margin(&mut self, card: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let dot = self.dot_at(card, event.position);
+        let passage = || self.passage_at(card, event.position).filter(|child| event.click_count == 2 && self.cards[*child].is_docked);
+        let Some(child) = dot.or_else(passage) else { return false };
+        if self.is_reaction(child) {
+            return true;
+        }
+        if self.cards[child].is_docked {
+            self.open_note(child, dot.is_some(), event.click_count == 2, window, cx);
+        } else {
+            let id = self.cards[child].id.clone();
+            self.open_in_reader(&id, window, cx);
+        }
+        true
     }
 
     /// Selects the letter, word or paragraph under the pointer, or extends the selection to it.
@@ -511,9 +544,10 @@ impl Canvas {
         if self.flash.is_some_and(|(_, at)| at.elapsed() > FLASH) {
             self.flash = None;
         }
+        self.flight = self.flight.take().filter(|flight| flight.since.elapsed() < paint::FLIGHT);
         self.moves_until = self.moves_until.filter(|until| *until > Instant::now());
         self.pause_auto_tidy(window);
-        self.step_reader(window, cx) | self.step_edge_scroll(window, cx) | self.moves_until.is_some() | self.glide.is_some() | self.flash.is_some() | (!cx.reduce_motion() && self.shows_writing())
+        self.step_reader(window, cx) | self.flight.is_some() | self.step_edge_scroll(window, cx) | self.moves_until.is_some() | self.glide.is_some() | self.flash.is_some() | (!cx.reduce_motion() && self.shows_writing())
     }
 
     /// Whether an answer is arriving on the screen. Its caret moves, so every frame is new.
@@ -521,7 +555,9 @@ impl Canvas {
         let visible = self.visible();
         self.cards.iter().any(|card| {
             let is_on_screen = if self.reader.is_shown { self.reader.index_of(&card.id).is_some() } else { card.body().intersects(&visible) };
-            matches!(card.tail, Tail::Writing(_)) && is_on_screen
+            // An open document shows a turning ring for each answer below it.
+            let is_below_open = || self.reader.is_shown && card.parent.as_ref().is_some_and(|parent| self.reader.index_of(parent).is_some());
+            matches!(card.tail, Tail::Writing(_)) && (is_on_screen || is_below_open())
         })
     }
 
@@ -575,6 +611,7 @@ impl Canvas {
                     None => self.start_answer(&id, cx),
                 }
             }
+            Part::Body if self.press_margin(card, event, window, cx) => {}
             Part::Body => {
                 self.start_selection(card, event);
                 self.drag = Drag::Select;
@@ -615,6 +652,7 @@ impl Canvas {
             });
             let hovered = below.or_else(|| self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card));
             let before = std::mem::replace(&mut self.hovered, hovered);
+            self.point_at(hovered.filter(|card| !self.cards[*card].is_collapsed), event.position, cx);
             if before != hovered {
                 if let Some(card) = before {
                     self.left_card(card, window, cx);
@@ -703,9 +741,14 @@ impl Canvas {
             let card = self.selection.take().expect("there is a selection").card;
             if let Some(link) = self.text_view(card).link_at(event.position) {
                 cx.open_url(link);
-            } else if let Some(mark) = self.mark_at(card, event.position) {
+            } else if let Some(mark) = self.passage_at(card, event.position) {
                 let id = self.cards[mark].id.clone();
-                if self.reader.is_shown { self.open_in_reader(&id, window, cx) } else { self.dive_to(mark, false, cx) }
+                match self.cards[mark].is_docked {
+                    true if self.is_reaction(mark) => {}
+                    true => self.open_note(mark, false, false, window, cx),
+                    false if self.reader.is_shown => self.open_in_reader(&id, window, cx),
+                    false => self.dive_to(mark, false, cx),
+                }
             }
         } else if matches!(drag, Drag::Select) {
             self.open_popup(window, cx);
@@ -826,7 +869,7 @@ impl Canvas {
 
     /// Links and passages with an answer can be clicked. Everything else can be selected.
     fn text_cursor(&self, card: usize, at: Point<Pixels>) -> CursorStyle {
-        if self.text_view(card).link_at(at).is_some() || self.mark_at(card, at).is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam }
+        if self.text_view(card).link_at(at).is_some() || self.dot_at(card, at).is_some() || self.passage_at(card, at).is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam }
     }
 
     fn pane_cursor(&self, pane: usize, at: Point<Pixels>) -> CursorStyle {
@@ -844,6 +887,9 @@ impl Canvas {
         }
         if !event.dragging() {
             self.drag = Drag::None;
+            if is_over {
+                self.point_at(self.index_of(&self.reader.panes[pane].id.clone()), event.position, cx);
+            }
         }
         let is_selected = self.selection.as_ref().is_some_and(|selection| self.cards[selection.card].id == self.reader.panes[pane].id);
         if matches!(self.drag, Drag::Select) && is_selected {
@@ -907,6 +953,7 @@ impl Render for Canvas {
         if self.step(window, cx) {
             window.request_animation_frame();
         }
+        self.close_moved_note(window, cx);
         let reader = self.reader(window, cx);
         // The canvas is not drawn behind the reader.
         let shows_canvas = !self.reader.is_shown || self.reader.changed_at.is_some();
@@ -940,9 +987,12 @@ impl Render for Canvas {
             .on_action(cx.listener(|canvas, _: &Left, window, cx| canvas.step_pane(-1, window, cx)))
             .on_action(cx.listener(|canvas, _: &Right, window, cx| canvas.step_pane(1, window, cx)))
             .on_action(cx.listener(|canvas, _: &OpenMark, window, cx| {
-                if let Some(mark) = canvas.reader.mark.filter(|mark| !canvas.cards[*mark].is_docked) {
-                    let id = canvas.cards[mark].id.clone();
-                    canvas.open_in_reader(&id, window, cx);
+                let Some(mark) = canvas.reader.mark else { return };
+                let id = canvas.cards[mark].id.clone();
+                match canvas.cards[mark].is_docked {
+                    true if canvas.is_reaction(mark) => canvas.point_at_reaction(Some(mark), cx),
+                    true => canvas.open_note(mark, false, false, window, cx),
+                    false => canvas.open_in_reader(&id, window, cx),
                 }
             }))
             .on_action(cx.listener(|canvas, _: &Source, window, cx| {
@@ -973,6 +1023,8 @@ impl Render for Canvas {
             .children(popup)
             .children(self.title_field(cx))
             .children(self.card_menu_panel(cx))
+            .children(self.reaction_panel(cx))
+            .children(self.note_panel(cx))
             .child(self.taskbar(cx))
             .map(|view| self.library_events(view, cx))
             .children(self.library_overlay(cx))

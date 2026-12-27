@@ -32,6 +32,7 @@ pub struct Theme {
     pub mark_line: Hsla,
     pub note_highlight: Hsla,
     pub note_line: Hsla,
+    pub note_ink: Hsla,
     pub shadow: Hsla,
     /// The edge of a field that has the keyboard.
     pub focus: Hsla,
@@ -126,6 +127,7 @@ impl Theme {
             mark_line: Hsla::from(accent).opacity(0.6),
             note_highlight: Hsla::from(text).opacity(0.08),
             note_line: Hsla::from(note_ink).opacity(0.65),
+            note_ink: note_ink.into(),
             shadow: shadow.into(),
             tab: mix(bar, 0.72, background).into(),
             tab_active: mix(text, 0.06, bar).into(),

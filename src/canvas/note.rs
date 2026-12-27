@@ -1,0 +1,286 @@
+//! A note that stays with its text: reading and changing it beside its dot, and giving it a place of its own.
+
+use super::{Canvas, Flight, camera::Camera, card::EM, paint::TextPainter};
+use crate::{
+    composer::{self, Composer},
+    controls::{self, popover, press},
+    hole::Update,
+    text::{
+        layout::{TextLayout, lay_out},
+        markdown,
+    },
+    theme::Theme,
+};
+use gpui::{
+    Anchor, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, ScrollHandle,
+    StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, canvas, div, point, prelude::FluentBuilder, px,
+};
+use serde_json::json;
+use std::{sync::Arc, time::Instant};
+
+actions!(note, [Close, Edit, Place, Delete]);
+
+pub(super) fn keys() -> Vec<KeyBinding> {
+    const NOTE: Option<&str> = Some("Note");
+    vec![
+        KeyBinding::new("escape", Close, NOTE),
+        KeyBinding::new("enter", Edit, NOTE),
+        KeyBinding::new("f2", Edit, NOTE),
+        KeyBinding::new("cmd-enter", Place, NOTE),
+        KeyBinding::new("backspace", Delete, NOTE),
+        KeyBinding::new("delete", Delete, NOTE),
+    ]
+}
+
+const WIDTH: f32 = 304.;
+const TEXT_WIDTH: f32 = WIDTH - 2. - 2. * 16.;
+
+/// The open note.
+pub(super) struct NotePanel {
+    note: String,
+    /// Whether it was opened from its dot. Otherwise it stands at its passage.
+    is_at_dot: bool,
+    layout: Arc<TextLayout>,
+    scroll: ScrollHandle,
+    field: Option<(Entity<Composer>, Subscription)>,
+    focus: FocusHandle,
+    opened_at: Instant,
+    /// It goes away when the canvas moves, or when the person goes to the reader or back.
+    camera: Camera,
+    is_in_reader: bool,
+}
+
+impl Canvas {
+    /// Opens a note that stays with its text.
+    pub(super) fn open_note(&mut self, note: usize, is_at_dot: bool, edits: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_note(true, window, cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.glide = None;
+        self.note = Some(NotePanel {
+            note: self.cards[note].id.clone(),
+            is_at_dot,
+            layout: Arc::new(lay_out(self.cards[note].document.clone(), TEXT_WIDTH, EM, window.text_system())),
+            scroll: ScrollHandle::new(),
+            field: None,
+            focus,
+            opened_at: Instant::now(),
+            camera: self.camera,
+            is_in_reader: self.reader.is_shown,
+        });
+        if edits {
+            self.edit_note(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_note(&mut self, saves: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.note.take() else { return };
+        if let (true, Some((field, _)), Some(note)) = (saves, &open.field, self.index_of(&open.note)) {
+            self.write_note(note, &field.read(cx).draft(cx), cx);
+        }
+        let has_field = open.field.is_some_and(|(field, _)| field.focus_handle(cx).contains_focused(window, cx));
+        if has_field || open.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// A note goes away with the place it stands at.
+    pub(super) fn close_moved_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = &self.note
+            && (open.camera != self.camera || open.is_in_reader != self.reader.is_shown || self.index_of(&open.note).is_none_or(|note| !self.cards[note].is_docked))
+        {
+            self.close_note(true, window, cx);
+        }
+    }
+
+    fn edit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.note else { return };
+        let Some((text, can_ask)) = self.hole.as_ref().and_then(|hole| Some((hole.node(&open.note)?.markdown.clone(), hole.can_become_question(&open.note)))) else { return };
+        let field = cx.new(|cx| Composer::for_note(&text, 12, can_ask, window, cx));
+        let events = cx.subscribe_in(&field, window, |canvas, _, event, window, cx| canvas.note_event(event, window, cx));
+        window.focus(&field.focus_handle(cx), cx);
+        self.note.as_mut().expect("it is open").field = Some((field, events));
+        cx.notify();
+    }
+
+    fn note_event(&mut self, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(note) = self.note.as_ref().and_then(|open| self.index_of(&open.note)) else { return };
+        match event {
+            composer::Event::Note { text, .. } => {
+                self.write_note(note, text, cx);
+                self.end_edit(window, cx);
+            }
+            composer::Event::Ask(text) => {
+                self.write_note(note, text, cx);
+                self.ask_note(note, window, cx);
+            }
+            composer::Event::Close => self.end_edit(window, cx),
+            _ => {}
+        }
+    }
+
+    /// Shows the note as it is saved. The keyboard stays with the note.
+    fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.note {
+            open.field = None;
+            window.focus(&open.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Changes the words of a note. An empty note keeps the words it had.
+    pub(super) fn write_note(&mut self, note: usize, text: &str, cx: &mut Context<Self>) {
+        let (id, text) = (self.cards[note].id.clone(), text.trim());
+        let Some(hole) = &mut self.hole else { return };
+        if text.is_empty() || hole.node(&id).is_none_or(|node| node.markdown == text) {
+            return;
+        }
+        hole.update(&id, Update { markdown: Some(text.to_string()), ..Default::default() });
+        let system = self.system(cx);
+        // Notes are short, so the new words can be shown in the next frame.
+        let document = Arc::new(markdown::parse_with_state(text, &serde_json::Value::Null));
+        self.cards[note].change(|card| card.set_document(document.clone(), &system));
+        if let Some(open) = self.note.as_mut().filter(|open| open.note == id) {
+            open.layout = Arc::new(lay_out(document, TEXT_WIDTH, EM, &system));
+        }
+        self.find_anchors_in(note);
+        self.save_soon(false, cx);
+        cx.notify();
+    }
+
+    /// Gives a docked note a place beside its document.
+    fn place_note(&mut self, note: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent) = self.parents[note].filter(|_| self.cards[note].is_docked) else { return };
+        let from = self.place_of_note(note, true);
+        let id = self.cards[note].id.clone();
+        let place = self.place_child(parent, self.cards[note].anchor.is_none());
+        let Some(hole) = &mut self.hole else { return };
+        hole.set_extension(&id, "note", json!({}));
+        hole.update(&id, Update { position: Some(place), ..Default::default() });
+        self.close_note(false, window, cx);
+        self.show_again(&id, cx);
+        self.fly(note, from, cx);
+    }
+
+    fn ask_note(&mut self, note: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.place_of_note(note, true);
+        self.close_note(false, window, cx);
+        if self.turn_into_question(note, None, window, cx) {
+            self.fly(note, from, cx);
+        }
+    }
+
+    /// Moves a card from where its note was to its own place.
+    pub(super) fn fly(&mut self, card: usize, from: Option<Bounds<Pixels>>, cx: &mut Context<Self>) {
+        self.flash = Some((card, Instant::now()));
+        if let Some(from) = from.filter(|_| !self.reader.is_shown && !cx.reduce_motion()) {
+            self.flight = Some(Flight { card, from, since: Instant::now() });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn note_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.note.as_ref()?;
+        let note = self.index_of(&open.note)?;
+        let theme = *cx.global::<Theme>();
+        let opened_at = open.opened_at;
+        let place = self.place_of_note(note, open.is_at_dot);
+        let is_shown = place.is_some();
+        let panel = popover(&theme)
+            .id("note")
+            .role(gpui::Role::Dialog)
+            .aria_label("Note")
+            .key_context(if open.field.is_some() { "NoteField" } else { "Note" })
+            .track_focus(&open.focus)
+            .on_action(cx.listener(|canvas, _: &Close, window, cx| canvas.close_note(false, window, cx)))
+            .on_action(cx.listener(|canvas, _: &Edit, window, cx| canvas.edit_note(window, cx)))
+            .on_action(cx.listener(move |canvas, _: &Place, window, cx| canvas.place_note(note, window, cx)))
+            .on_action(cx.listener(move |canvas, _: &Delete, window, cx| canvas.delete_note(note, window, cx)))
+            // The press may be on the dot of this note, which opens it again.
+            .on_mouse_down_out(cx.listener(move |_, _, window, cx| {
+                cx.defer_in(window, move |canvas, window, cx| {
+                    if canvas.note.as_ref().is_some_and(|open| open.opened_at == opened_at) {
+                        canvas.close_note(true, window, cx);
+                    }
+                })
+            }))
+            .w(px(WIDTH))
+            .overflow_hidden()
+            .when(!is_shown, |panel| panel.invisible());
+        let panel = match &open.field {
+            Some((field, _)) => panel.border_0().bg(theme.bar.opacity(0.)).child(field.clone()),
+            None => panel.child(self.note_text(open, cx)).child(self.note_buttons(note, &theme, cx)),
+        };
+        let area = self.area;
+        let place = place.unwrap_or(area);
+        let (corner, own) = if open.is_at_dot { (Anchor::BottomRight, Anchor::TopRight) } else { (Anchor::BottomLeft, Anchor::TopLeft) };
+        Some(anchored().attach(place, corner).anchor(own).offset(point(px(0.), px(8.))).snap_to_window_with_margin(px(12.)).child(panel).into_any_element())
+    }
+
+    fn note_text(&self, open: &NotePanel, cx: &mut Context<Self>) -> AnyElement {
+        let layout = open.layout.clone();
+        let (painted, pressed) = (layout.clone(), layout.clone());
+        let scroll = open.scroll.clone();
+        let text = canvas(|_, _, _| {}, move |area, _, window, cx: &mut App| {
+            let theme = *cx.global::<Theme>();
+            let painter = TextPainter { layout: &painted, origin: area.origin, scale: 1., letters: Some(1.), shifts: &[], theme: &theme };
+            painter.paint_shapes(area, window);
+            painter.paint(area, window);
+        });
+        div()
+            .id("note-text")
+            .max_h(px(264.))
+            .overflow_y_scroll()
+            .track_scroll(&open.scroll)
+            .px(px(16.))
+            .py(px(14.))
+            .child(div().h(px(layout.height)).w(px(TEXT_WIDTH)).child(text.size_full()))
+            .on_click(cx.listener(move |canvas, event: &ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    return canvas.edit_note(window, cx);
+                }
+                let at = event.position() - scroll.bounds().origin - scroll.offset() - point(px(16.), px(14.));
+                if let Some(link) = pressed.link_at(at.x.into(), at.y.into(), &[]).filter(|link| link.contains(':')) {
+                    cx.open_url(link);
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn note_buttons(&self, note: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let (wash, bold, warn) = (theme.highlight, theme.heading, theme.warn);
+        let button = |id: &'static str, label: &'static str| press(id, label, theme).justify_center().gap(px(5.)).h(px(28.)).px(px(9.)).rounded(px(8.));
+        let verb = |id, label| button(id, label).text_color(theme.note_ink).hover(move |style| style.bg(wash).text_color(bold)).child(label);
+        let can_ask = self.hole.as_ref().is_some_and(|hole| hole.can_become_question(&self.cards[note].id));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(5.))
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.text.opacity(0.025))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(
+                button("delete-note", "Delete note")
+                    .text_color(theme.dim)
+                    .hover(move |style| style.text_color(warn))
+                    .child(controls::icon("delete", 16., theme.dim))
+                    .on_click(cx.listener(move |canvas, _, window, cx| canvas.delete_note(note, window, cx))),
+            )
+            .child(div().flex_1())
+            .when(can_ask, |row| {
+                row.child(verb("ask-note", "Ask").on_click(cx.listener(move |canvas, _, window, cx| canvas.ask_note(note, window, cx)))).child(div().w(px(1.)).h(px(16.)).bg(theme.border))
+            })
+            .child(verb("place-note", "Place on canvas").child(controls::key_hint("⌘↵", theme)).on_click(cx.listener(move |canvas, _, window, cx| canvas.place_note(note, window, cx))))
+            .into_any_element()
+    }
+
+    fn delete_note(&mut self, note: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_note(false, window, cx);
+        self.remove_branch(note, window, cx);
+    }
+}

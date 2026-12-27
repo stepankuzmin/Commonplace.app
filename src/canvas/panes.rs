@@ -83,6 +83,7 @@ impl Canvas {
             .when(index > 0, |pane| pane.border_l_1().border_color(theme.border))
             .children(content)
             .when(veil > 0., |pane| pane.child(div().absolute().size_full().bg(theme.background.opacity(veil))))
+            .children(self.index_of(&self.reader.panes[index].id).filter(|_| fold < 0.01).and_then(|card| self.dot_tip(card, self.pane_area(frame), cx)))
             .when(fold > 0.01, |pane| pane.child(self.tab(index, frame, fold, theme, window, cx)))
             .into_any_element()
     }
@@ -200,9 +201,9 @@ impl Canvas {
         let open = self.reader.panes.get(index + 1).map(|pane| pane.id.as_str());
         painter.paint_shapes(view.clip, window);
         for &child in &self.children[card] {
-            let is_active = self.reader.mark == Some(child) || Some(self.cards[child].id.as_str()) == open || self.is_flashing(child);
+            let is_active = self.reader.mark == Some(child) || Some(self.cards[child].id.as_str()) == open || self.is_flashing(child) || self.is_pointed(child);
             if let Some(anchor) = &self.cards[child].anchor {
-                painter.paint_highlight(&anchor.range, view.clip, self.cards[child].is_note, is_active, window);
+                painter.paint_highlight(&anchor.range, view.clip, self.wash_of(child), is_active, window);
             }
         }
         if let Some(selection) = self.selection.as_ref().filter(|selection| selection.card == card) {
@@ -228,6 +229,7 @@ impl Canvas {
         }
         let origin = view.origin + point(px(0.), px(view.layout.height + tail.above(is_empty)));
         TailPainter { origin, width: pane.layout_width(), scale: 1., theme: *theme }.paint(tail, is_empty, window, cx);
+        self.paint_margin(card, theme.background, theme, window, cx);
         self.paint_pane_bar(index, view.clip, theme, window);
     }
 

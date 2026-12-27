@@ -255,6 +255,12 @@ impl Card {
         self.scroll_by(0.);
     }
 
+    /// Shows another document in the same card.
+    pub fn set_document(&mut self, document: Arc<Document>, system: &WindowTextSystem) {
+        let layout = lay_out(document.clone(), text_width(self.w), em_for(EM, self.text_scale), system);
+        self.set_text(document, Arc::new(layout));
+    }
+
     /// The part of the tail that can be clicked, on the canvas.
     pub fn tail_button(&self) -> Option<Rect> {
         let (x, y) = self.tail_origin();

@@ -40,6 +40,7 @@ pub struct Surface(pub Entity<Canvas>);
 const GRID: f32 = 26.;
 /// How long a new card takes to appear.
 pub(super) const ENTER: Duration = Duration::from_millis(160);
+pub(super) const FLIGHT: Duration = Duration::from_millis(340);
 /// The most letters that one frame adds to what the frame before it showed.
 const NEW_LETTERS: usize = 20_000;
 
@@ -168,7 +169,7 @@ impl Canvas {
             }
             let mark = self.cards[child].anchor.as_ref().and_then(|anchor| self.cards[parent].mark(&anchor.range));
             let edge = edges::route(&from, &to, mark, self.cards[child].is_followup);
-            let is_active = self.hovered == Some(child);
+            let is_active = self.hovered == Some(child) || self.is_pointed(child);
             let place = |(x, y): (f32, f32)| self.place(x, y);
             let mut path = PathBuilder::stroke(px((1.5 * scale).max(0.4)));
             path.move_to(place(edge.start));
@@ -219,7 +220,7 @@ impl Canvas {
                 let shown = (card.body().h / card.layout.height.max(1.)).min(1.);
                 new_letters += (card.layout.glyphs.len() as f32 * shown) as usize;
             }
-            let (camera, theme) = self.on_its_way(index, theme);
+            let (camera, theme) = self.flight_of(index, theme).unwrap_or_else(|| self.on_its_way(index, theme));
             let look = Look { index, camera, levels, theme };
             window.paint_layer(|window| self.paint_card(&self.cards[index], &look, window, cx));
             if self.cards[index].pin.is_some() {
@@ -237,6 +238,26 @@ impl Canvas {
         let scale = self.camera.scale;
         let camera = Camera { x: self.camera.x + dx * scale, y: self.camera.y + (dy + 8. * unseen) * scale, scale };
         (camera, if unseen > 0. { theme.faded(1. - unseen) } else { *theme })
+    }
+
+    pub(super) fn wash_of(&self, child: usize) -> Wash {
+        match &self.cards[child] {
+            card if card.is_note && self.is_reaction(child) => Wash::Reaction,
+            card if card.is_note => Wash::Note,
+            card if card.is_pending => Wash::Waiting,
+            _ => Wash::Answer,
+        }
+    }
+
+    /// A card that flies to its place is painted as if the canvas were elsewhere.
+    fn flight_of(&self, card: usize, theme: &Theme) -> Option<(Camera, Theme)> {
+        let flight = self.flight.as_ref().filter(|flight| flight.card == card)?;
+        let to = self.place_rect(self.cards[card].frame());
+        let share = crate::motion::ease_out(flight.since.elapsed().as_secs_f32() / FLIGHT.as_secs_f32());
+        let between = |from: Pixels, to: Pixels| f32::from(from) + f32::from(to - from) * share;
+        let scale = self.camera.scale * between(flight.from.size.width, to.size.width) / f32::from(to.size.width);
+        let (x, y) = (between(flight.from.origin.x, to.origin.x), between(flight.from.origin.y, to.origin.y));
+        Some((Camera { x: x - self.cards[card].x * scale, y: y - self.cards[card].y * scale, scale }, theme.faded(0.05 + 0.95 * share)))
     }
 
     fn readable_scale(&self) -> f32 {
@@ -278,8 +299,8 @@ impl Canvas {
             text.paint_shapes(body, window);
             for &child in &self.children[index] {
                 if let Some(anchor) = &self.cards[child].anchor {
-                    let is_active = self.hovered == Some(child) || self.is_flashing(child);
-                    text.paint_highlight(&anchor.range, body, self.cards[child].is_note, is_active, window);
+                    let is_active = self.hovered == Some(child) || self.is_flashing(child) || self.is_pointed(child);
+                    text.paint_highlight(&anchor.range, body, self.wash_of(child), is_active, window);
                 }
             }
             if let Some(selection) = self.selection.as_ref().filter(|selection| selection.card == index && card.pin.is_none()) {
@@ -298,6 +319,10 @@ impl Canvas {
             }
             let (x, y) = card.tail_origin();
             TailPainter { origin: camera.place(x, y), width: text_width(card.w), scale, theme: *theme }.paint(&card.tail, card.is_empty(), window, cx);
+            // Behind the reader the dots are only in the reader. A pinned card has them in its window.
+            if !self.reader.is_shown && card.is_window == self.cards[index].pin.is_some() {
+                self.paint_margin(index, paper, theme, window, cx);
+            }
         });
         paint_scroll_bar(card, look, window);
     }
@@ -423,6 +448,16 @@ fn dots(color: Hsla, side: u32, tiles: u32) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
 }
 
+/// How a passage is marked: by what is about it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Wash {
+    Answer,
+    /// The answer is not complete.
+    Waiting,
+    Note,
+    Reaction,
+}
+
 pub(super) struct TextPainter<'a> {
     pub layout: &'a TextLayout,
     /// Where the text starts in the window.
@@ -517,11 +552,13 @@ impl TextPainter<'_> {
     }
 
     /// The text a branch or a note is about.
-    pub fn paint_highlight(&self, range: &Range<usize>, clip: Bounds<Pixels>, is_note: bool, is_active: bool, window: &mut Window) {
+    pub fn paint_highlight(&self, range: &Range<usize>, clip: Bounds<Pixels>, kind: Wash, is_active: bool, window: &mut Window) {
         let theme = self.theme;
-        let (mut wash, line_color) = if is_note { (theme.note_highlight, theme.note_line) } else { (theme.highlight, theme.mark_line) };
+        let is_note = matches!(kind, Wash::Note | Wash::Reaction);
+        let (mut wash, mut line_color) = if is_note { (theme.note_highlight, theme.note_line) } else { (theme.highlight, theme.mark_line) };
         if is_active {
             wash = if is_note { wash.opacity(1.9) } else { theme.highlight_strong };
+            line_color = if is_note { theme.note_ink } else { theme.accent };
         }
         self.parts(range, clip, |line, x, w| {
             let size = self.layout.spans[line.spans.clone()].iter().filter(|span| !span.is_emoji).map(|span| span.size).fold(0., f32::max);
@@ -529,7 +566,15 @@ impl TextPainter<'_> {
             let (top, bottom) = (line.y + baseline - size, line.y + baseline + size * 0.34);
             self.within(line.wide, window, |window| {
                 window.paint_quad(quad(self.area(x - 1., top, w + 2., bottom - top), px(2. * self.scale), wash, px(0.), wash, BorderStyle::Solid));
-                window.paint_quad(fill(self.area(x - 1., bottom, w + 2., 2.), line_color));
+                match kind {
+                    Wash::Reaction => {}
+                    Wash::Waiting => {
+                        for dot in 0..((w + 2.) / 4.).ceil() as usize {
+                            window.paint_quad(fill(self.area(x - 1. + dot as f32 * 4., bottom, 2., 2.), line_color).corner_radii(px(self.scale)));
+                        }
+                    }
+                    Wash::Note | Wash::Answer => window.paint_quad(fill(self.area(x - 1., bottom, w + 2., 2.), line_color)),
+                }
             });
         });
     }

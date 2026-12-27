@@ -85,6 +85,7 @@ impl Canvas {
         }
         self.hovered = self.hovered.and_then(|card| to[card]);
         self.flash = self.flash.and_then(|(card, at)| Some((to[card]?, at)));
+        (self.pointed, self.reaction_tip, self.flight) = (None, None, None);
         self.reader.mark = self.reader.mark.and_then(|card| to[card]);
         self.selection = self.selection.take().and_then(|selection| Some(super::Selection { card: to[selection.card]?, ..selection }));
         self.drag = Drag::None;

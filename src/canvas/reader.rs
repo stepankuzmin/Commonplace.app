@@ -142,6 +142,11 @@ impl Canvas {
         TextView { layout: &pane.layout, shifts: &pane.shifts, origin: area.origin + point(px(left), px(pane.text_top() - pane.scroll)), scale: 1., clip: area }
     }
 
+    /// Where the column of a pane starts in the window: above the question.
+    pub(super) fn column_top(&self, index: usize) -> Pixels {
+        self.pane_view(index).origin.y - px(self.reader.panes[index].strip_height())
+    }
+
     pub(super) fn tail_height(&self, id: &str) -> f32 {
         self.index_of(id).map_or(0., |card| self.cards[card].tail.height(self.cards[card].is_empty()))
     }
@@ -529,8 +534,10 @@ impl Canvas {
                 return self.jump_to_source(&id, false, window, cx);
             }
         }
-        self.start_selection(card, event);
-        self.drag = Drag::Select;
+        if !self.press_margin(card, event, window, cx) {
+            self.start_selection(card, event);
+            self.drag = Drag::Select;
+        }
         cx.notify();
     }
 
