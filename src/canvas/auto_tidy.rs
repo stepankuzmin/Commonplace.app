@@ -34,6 +34,12 @@ impl AutoTidy {
         self.paused_at.unwrap_or_else(Instant::now)
     }
 
+    /// As if everything had been left alone for longer.
+    #[cfg(test)]
+    pub fn age(&mut self, time: Duration) {
+        self.cold_since.values_mut().for_each(|since| *since = since.checked_sub(time).expect("the Mac has been on for longer"));
+    }
+
     /// Starts to count for branches that have just been left. Branches that were left before keep their time.
     fn retime(&mut self, branches: &[String], now: Instant) {
         let before = std::mem::take(&mut self.cold_since);

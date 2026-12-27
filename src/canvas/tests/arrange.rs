@@ -96,3 +96,58 @@ fn the_search_unfolds_a_card_and_starts_a_note(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     assert_eq!(ids(&canvas, cx).len(), 4);
 }
+
+#[gpui::test]
+fn a_card_at_the_edge_of_the_window_carries_the_canvas_along(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    show_all_cards(&canvas, cx);
+    let card = canvas.read_with(cx, |canvas, _| canvas.index_of("placed").unwrap());
+    let (head, right, before) = canvas.read_with(cx, |canvas, _| {
+        let card = &canvas.cards[card];
+        (canvas.camera.place(card.x + 60., card.y + 15.), canvas.area.right(), canvas.camera)
+    });
+    let edge = point(right - px(1.), head.y);
+    cx.simulate_mouse_down(head, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(edge, gpui::MouseButton::Left, Modifiers::none());
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(10));
+        canvas.update_in(cx, |canvas, window, cx| assert!(canvas.step(window, cx)));
+    }
+    canvas.read_with(cx, |canvas, _| {
+        assert!(canvas.camera.x < before.x - 3., "the canvas moves to the left");
+        let grabbed = canvas.camera.place(canvas.cards[card].x + 60., canvas.cards[card].y + 15.);
+        assert!((grabbed.x - edge.x).abs() < px(0.1), "the card stays under the pointer");
+    });
+    cx.simulate_mouse_up(edge, gpui::MouseButton::Left, Modifiers::none());
+    canvas.update_in(cx, |canvas, window, cx| assert!(!canvas.step_edge_scroll(window, cx)));
+}
+
+#[gpui::test]
+fn a_branch_that_was_read_and_left_folds_and_opens_again(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let is_folded = |id: &'static str, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[id].collapsed);
+    let wait = |cx: &mut VisualTestContext| {
+        canvas.update_in(cx, |canvas, _, _| canvas.auto_tidy.age(Duration::from_secs(200)));
+        cx.executor().advance_clock(Duration::from_secs(6));
+        cx.run_until_parked();
+    };
+    canvas.update_in(cx, |canvas, _, cx| {
+        canvas.store.set_preference("rh-auto-tidy", Some("on")).unwrap();
+        canvas.read_auto_tidy(cx);
+        canvas.engage(canvas.index_of("placed").unwrap(), cx);
+    });
+    wait(cx);
+    assert!(!is_folded("answer", cx), "nobody has read it");
+    canvas.update_in(cx, |canvas, _, cx| {
+        canvas.engage(canvas.index_of("answer").unwrap(), cx);
+        canvas.engage(canvas.index_of("placed").unwrap(), cx);
+    });
+    canvas.update_in(cx, |canvas, _, _| canvas.hovered = canvas.index_of("answer"));
+    wait(cx);
+    assert!(!is_folded("answer", cx), "the pointer is over it");
+    canvas.update_in(cx, |canvas, _, _| canvas.hovered = None);
+    wait(cx);
+    assert!(is_folded("answer", cx));
+    canvas.update_in(cx, |canvas, _, cx| canvas.fold(canvas.index_of("answer").unwrap(), fold::Scope::Card, cx));
+    assert!(!is_folded("answer", cx) && !is_folded("placed", cx));
+}
