@@ -415,6 +415,7 @@ impl Canvas {
         self.save();
         self.leave_agents(cx);
         self.saver.flush();
+        self.store.forget_removed();
     }
 
     fn view_state(&self) -> Value {
