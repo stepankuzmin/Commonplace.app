@@ -397,6 +397,13 @@ impl Hole {
         true
     }
 
+    /// Sets the address that relative links and images of a text start from.
+    pub fn set_base(&mut self, id: &str, address: &str) {
+        if let (Some(node), Some(address)) = (self.node_mut(id), anchor::web_address(address)) {
+            (node.base_url, node.base_url_source) = (Some(address), Some("explicit".to_string()));
+        }
+    }
+
     /// Completes an answer.
     pub fn answer(&mut self, id: &str, title: Option<&str>, markdown: Option<&str>, base_url: Option<&str>) {
         self.runs.remove(id);

@@ -31,7 +31,7 @@ const FIRST_FRAME: Duration = Duration::from_millis(100);
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
-        if let Err(error) = rabbithole::mcp::run(&Store::standard(), std::io::stdin().lock(), std::io::stdout().lock()) {
+        if let Err(error) = rabbithole::mcp::run(Store::standard(), std::io::stdin().lock(), std::io::stdout()) {
             eprintln!("{error}");
             std::process::exit(1);
         }

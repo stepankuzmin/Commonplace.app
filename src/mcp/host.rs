@@ -1,0 +1,307 @@
+//! The app's side: every canvas that belongs to an agent, and what the agents ask for.
+//!
+//! The canvas on the screen owns its document. Documents of agents that are not on the screen are kept here, so that several
+//! agents can work at once. Every call leaves `Change`s, which say what to show and save.
+
+use super::{
+    context::SentNotes,
+    session::{Away, Session, Work},
+    socket::{Connection, Event, Message, Reply},
+    stored,
+};
+use crate::{
+    hole::{Hole, ids},
+    store::Store,
+};
+use anyhow::{Result, anyhow};
+use serde_json::{Value, json};
+use std::{collections::HashMap, time::Instant};
+
+/// A document that an agent wants to open and that has to be read from disk first.
+pub struct Opening {
+    reply: Reply,
+    pub hole_id: String,
+    /// Whether the agent wrote the first document itself.
+    has_content: bool,
+}
+
+pub enum Change {
+    /// Read this document and give it to `Host::open`.
+    Load(Opening),
+    /// Put this document on the screen, before the person's other windows.
+    Show(String),
+    /// A question or the agent itself has another state.
+    Status(String),
+    /// Text of an answer has arrived.
+    Text { hole: String, node: String },
+    /// A card is new, or its answer is complete.
+    Card { hole: String, node: String },
+    Save(String),
+}
+
+pub struct Host {
+    store: Store,
+    sessions: Vec<Session>,
+    /// Documents of agents that are not on the screen.
+    parked: HashMap<String, Hole>,
+    /// Why the last agent of a document left. It is gone when another agent opens the document.
+    ended: HashMap<String, String>,
+    /// How full the memory of each agent is.
+    usage: HashMap<u64, Value>,
+    /// Calls that were given up before their document was read.
+    cancelled: Vec<(u64, u64)>,
+    changes: Vec<Change>,
+}
+
+/// The document on the screen, or a parked one.
+fn find<'a>(id: &str, shown: &'a mut Option<Hole>, parked: &'a mut HashMap<String, Hole>) -> Option<&'a mut Hole> {
+    match shown {
+        Some(hole) if hole.id == id => Some(hole),
+        _ => parked.get_mut(id),
+    }
+}
+
+/// Says that the app does not have this document open, so that the other side works with the file.
+fn not_open() -> Value {
+    json!({ "is_open": false })
+}
+
+impl Host {
+    pub fn new(store: Store) -> Host {
+        Host { store, sessions: vec![], parked: HashMap::new(), ended: HashMap::new(), usage: HashMap::new(), cancelled: vec![], changes: vec![] }
+    }
+
+    /// Everything that has changed since the last time.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// The agent of a document.
+    pub fn session(&self, hole: &str) -> Option<&Session> {
+        self.sessions.iter().find(|session| session.hole_id == hole)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+
+    pub fn work(&self, hole: &str, node: &str) -> Option<Work> {
+        self.session(hole)?.work(node)
+    }
+
+    pub fn away(&self, hole: &str) -> Option<Away> {
+        self.session(hole)?.away
+    }
+
+    /// Why the last agent of a document left.
+    pub fn ended(&self, hole: &str) -> Option<&str> {
+        self.ended.get(hole).map(String::as_str)
+    }
+
+    pub fn forget_ended(&mut self, hole: &str) {
+        self.ended.remove(hole);
+    }
+
+    /// How full the memory of the agent is, and whether that was measured before its last work.
+    pub fn usage(&self, hole: &str) -> Option<(&Value, bool)> {
+        let session = self.session(hole)?;
+        let usage = self.usage.get(&session.connection.id)?;
+        Some((usage, session.is_busy())).filter(|(usage, _)| usage["quality"] == "reported")
+    }
+
+    /// Keeps a document that leaves the screen, if an agent works on it.
+    pub fn park(&mut self, hole: Hole) {
+        if self.session(&hole.id).is_some() {
+            self.parked.insert(hole.id.clone(), hole);
+        }
+    }
+
+    /// Gives back a document that comes on the screen. It may be newer than the file.
+    pub fn unpark(&mut self, hole: &str) -> Option<Hole> {
+        self.parked.remove(hole)
+    }
+
+    /// A parked document, to save it.
+    pub fn parked(&self, hole: &str) -> Option<&Hole> {
+        self.parked.get(hole)
+    }
+
+    // What agents do.
+
+    pub fn receive(&mut self, event: Event, shown: &mut Option<Hole>) {
+        let Event { connection, message } = event;
+        match message {
+            Message::Call { id, name, args } => {
+                let reply = Reply { connection: connection.clone(), id };
+                let answer = match name.as_str() {
+                    "open" => return self.ask_to_open(reply, &args, shown),
+                    "answer" => return self.answer(reply, &args, shown),
+                    "read" => self.read(&connection, &args, shown),
+                    "publish" => self.publish(&connection, &args, shown),
+                    "takes_files" => Ok(self.takes_files(&connection, &args)),
+                    _ => Err(anyhow!("Unknown call {name}")),
+                };
+                reply.send(answer);
+            }
+            Message::Cancel(id) => {
+                let changes = &mut self.changes;
+                if !self.sessions.iter_mut().filter(|session| session.connection.id == connection.id).any(|session| session.cancel(id, changes)) {
+                    self.cancelled.push((connection.id, id));
+                }
+            }
+            Message::Usage(usage) => {
+                self.usage.insert(connection.id, usage);
+                let holes = self.sessions.iter().filter(|session| session.connection.id == connection.id).map(|session| session.hole_id.clone());
+                self.changes.extend(holes.map(Change::Status));
+            }
+            Message::Gone => {
+                self.usage.remove(&connection.id);
+                self.cancelled.retain(|(id, _)| *id != connection.id);
+                self.close_where(|session| session.connection.id == connection.id, "agent_exited", shown);
+            }
+        }
+    }
+
+    fn own(&mut self, connection: &Connection, session: &str) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|known| known.connection.id == connection.id && known.id == session)
+    }
+
+    fn ask_to_open(&mut self, reply: Reply, args: &Value, shown: &mut Option<Hole>) {
+        let hole_id = args["hole_id"].as_str().unwrap_or_default().to_string();
+        if args["focus"] == true && self.session(&hole_id).is_some_and(|session| session.connection.id == reply.connection.id) {
+            self.changes.push(Change::Show(hole_id.clone()));
+        }
+        let opening = Opening { reply, hole_id, has_content: args["has_content"] == true };
+        if find(&opening.hole_id, shown, &mut self.parked).is_some() {
+            self.open(opening, None, shown);
+        } else {
+            self.changes.push(Change::Load(opening));
+        }
+    }
+
+    /// Gives a document to an agent. `loaded` is what the file had, for a document that was not open.
+    pub fn open(&mut self, opening: Opening, loaded: Option<Result<Hole>>, shown: &mut Option<Hole>) {
+        let Opening { reply, hole_id, has_content } = opening;
+        let connection = reply.connection.clone();
+        let is_cancelled = self.cancelled.iter().position(|call| *call == (connection.id, reply.id)).map(|index| self.cancelled.remove(index)).is_some();
+        if self.session(&hole_id).is_none_or(|session| session.connection.id != connection.id) {
+            // It may have come on the screen while the file was read. What is on the screen is newer.
+            if find(&hole_id, shown, &mut self.parked).is_none() {
+                match loaded {
+                    Some(Ok(hole)) => drop(self.parked.insert(hole_id.clone(), hole)),
+                    Some(Err(error)) => return reply.send(Err(error)),
+                    None => return reply.send(Err(anyhow!("Hole {hole_id} not found."))),
+                }
+            }
+            let parked = self.parked.remove(&hole_id);
+            self.close_where(|session| session.hole_id == hole_id, "superseded", shown);
+            self.parked.extend(parked.map(|hole| (hole_id.clone(), hole)));
+            self.ended.remove(&hole_id);
+            let id = std::iter::repeat_with(ids::short).find(|id| self.sessions.iter().all(|session| session.id != *id)).expect("there are more ids than sessions");
+            let hole = find(&hole_id, shown, &mut self.parked).expect("it was just found or added");
+            let mut session = Session::new(connection.clone(), hole, &self.store, id);
+            if has_content {
+                session.has(&hole.root_id);
+            }
+            connection.notice(json!({ "opened": session.id, "hole_id": hole_id }));
+            self.sessions.push(session);
+            self.changes.push(Change::Show(hole_id.clone()));
+        }
+        let hole = find(&hole_id, shown, &mut self.parked).expect("the document of a session is open");
+        let session = self.sessions.iter_mut().find(|session| session.hole_id == hole_id).expect("it has a session");
+        let call = reply.id;
+        session.wait(reply, hole, &mut self.changes);
+        if is_cancelled {
+            session.cancel(call, &mut self.changes);
+        }
+    }
+
+    fn answer(&mut self, reply: Reply, args: &Value, shown: &mut Option<Hole>) {
+        let id = stored::id(args, "session_id").unwrap_or_default();
+        let connection = &reply.connection;
+        let Some(session) = self.sessions.iter_mut().find(|session| session.connection.id == connection.id && session.id == id) else {
+            return reply.send(Ok(json!({ "status": "session_closed", "session_id": id, "reason": "session_closed" })));
+        };
+        let hole = find(&session.hole_id, shown, &mut self.parked).expect("the document of a session is open");
+        session.answer(reply, hole, args, &mut self.changes);
+    }
+
+    fn takes_files(&mut self, connection: &Connection, args: &Value) -> Value {
+        let id = stored::id(args, "session_id").unwrap_or_default();
+        let request = stored::id(args, "request_id").unwrap_or_default();
+        let hole = self.own(connection, &id).filter(|session| session.takes_files(&request)).map(|session| session.hole_id.clone());
+        json!({ "hole_id": hole })
+    }
+
+    fn read(&mut self, connection: &Connection, args: &Value, shown: &mut Option<Hole>) -> Result<Value> {
+        let id = stored::required_id(args, "hole_id")?;
+        let Some(hole) = find(&id, shown, &mut self.parked) else { return Ok(not_open()) };
+        match self.sessions.iter_mut().find(|session| session.hole_id == id && session.connection.id == connection.id) {
+            Some(session) => session.read(hole, args),
+            None => stored::read(hole, args, &SentNotes::new()),
+        }
+    }
+
+    fn publish(&mut self, connection: &Connection, args: &Value, shown: &mut Option<Hole>) -> Result<Value> {
+        stored::check_publish(args)?;
+        let id = stored::required_id(args, "hole_id")?;
+        let is_shown = shown.as_ref().is_some_and(|hole| hole.id == id);
+        let Some(hole) = find(&id, shown, &mut self.parked) else { return Ok(not_open()) };
+        let (node, is_duplicate) = stored::publish(hole, args)?;
+        if !is_duplicate {
+            self.changes.push(Change::Card { hole: id.clone(), node: node.clone() });
+            self.changes.push(Change::Save(id.clone()));
+        }
+        let Some(session) = self.sessions.iter_mut().find(|session| session.hole_id == id && session.connection.id == connection.id) else {
+            return Ok(stored::published(&id, &node, is_duplicate));
+        };
+        if !is_duplicate {
+            session.published(hole.node(&node).expect("it was just added"));
+        }
+        let status = if is_shown { "delivered" } else { "stored" };
+        Ok(json!({ "status": status, "hole_id": id, "session_id": session.id, "node_id": node, "duplicate": is_duplicate }))
+    }
+
+    // What the person does.
+
+    /// Sends a question to the agent of a document. Returns whether it has one.
+    pub fn ask(&mut self, node: &str, hole: &Hole) -> bool {
+        let Some(session) = self.sessions.iter_mut().find(|session| session.hole_id == hole.id) else { return false };
+        session.ask(hole, &self.store, node, &mut self.changes);
+        true
+    }
+
+    /// The person removed cards.
+    pub fn removed(&mut self, hole: &str, nodes: &[String]) {
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.hole_id == hole) {
+            session.removed(nodes);
+        }
+    }
+
+    /// Ends the session of a document.
+    pub fn close(&mut self, hole: &str, reason: &str, shown: &mut Option<Hole>) {
+        self.close_where(|session| session.hole_id == hole, reason, shown);
+    }
+
+    /// Ends every session and returns when the agents have been told.
+    pub fn close_all(&mut self, shown: &mut Option<Hole>) {
+        let connections: Vec<Connection> = self.sessions.iter().map(|session| session.connection.clone()).collect();
+        self.close_where(|_| true, "session_closed", shown);
+        connections.iter().for_each(Connection::flush);
+    }
+
+    fn close_where(&mut self, is_one: impl Fn(&Session) -> bool, reason: &str, shown: &mut Option<Hole>) {
+        for session in self.sessions.extract_if(.., |session| is_one(session)) {
+            let id = session.hole_id.clone();
+            session.close(reason, find(&id, shown, &mut self.parked).as_deref());
+            self.parked.remove(&id);
+            self.ended.insert(id.clone(), reason.to_string());
+            self.changes.push(Change::Status(id));
+        }
+    }
+
+    /// Notices agents that have been quiet for too long. Call this now and then.
+    pub fn check_quiet(&mut self, now: Instant) {
+        self.sessions.iter_mut().for_each(|session| session.check_quiet(now, &mut self.changes));
+    }
+}

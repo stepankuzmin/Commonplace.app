@@ -1,0 +1,234 @@
+//! Opening documents for an agent and answering its questions, as far as that happens outside the app: the agent's files are
+//! checked and copied here, and the app is started when it does not run.
+
+use super::{
+    Call, check_base_url,
+    socket::{App, Lost},
+    stored::{id, required_id},
+};
+use crate::{
+    hole::{Hole, assets, ids},
+    store::Store,
+};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    io::{ErrorKind, Read},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const MB: usize = 1024 * 1024;
+const MOST_FILES: usize = 50;
+/// The largest text file.
+const TEXT: u64 = 16 * MB as u64;
+/// How long the app may take to start.
+const START: Duration = Duration::from_secs(20);
+
+/// Checks the files an agent wants to add, and returns their names and places.
+fn check_files(args: &Value) -> Result<Vec<(String, PathBuf)>> {
+    let files = args["assets"].as_array().map_or(&[][..], Vec::as_slice);
+    ensure!(files.len() <= MOST_FILES, "assets must contain at most {MOST_FILES} entries");
+    let named: Result<Vec<(String, &str)>> = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            let name = assets::check_name(file["name"].as_str().unwrap_or_default(), &format!("assets[{index}].name"))?;
+            let path = file["file_path"].as_str().unwrap_or_default();
+            ensure!(!path.is_empty(), "assets[{index}].file_path is required");
+            Ok((name.to_string(), path))
+        })
+        .collect();
+    named?
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, path))| {
+            let label = format!("assets[{index}].file_path");
+            let file = Path::new(path).metadata().ok().with_context(|| format!("{label} does not exist: {path}"))?;
+            ensure!(file.is_file(), "{label} must be a file: {path}");
+            let limit = assets::size_limit(&name);
+            ensure!(file.len() <= limit as u64, "{label} exceeds {} MB: {path}", limit / MB);
+            Ok((name, PathBuf::from(path)))
+        })
+        .collect()
+}
+
+/// Copies files into a document. A file with the same name is replaced.
+fn add_files(store: &Store, hole: &str, files: &[(String, PathBuf)]) -> Result<()> {
+    for (name, path) in files {
+        store.replace_asset(hole, name, &std::fs::read(path)?)?;
+    }
+    Ok(())
+}
+
+fn has_pdf_name(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".pdf")
+}
+
+fn is_pdf(path: &str) -> bool {
+    let mut start = [0; 4];
+    has_pdf_name(path) || File::open(path).and_then(|mut file| file.read_exact(&mut start)).is_ok_and(|()| &start == b"%PDF")
+}
+
+/// Checks what the schema of the tool cannot say.
+fn check_open(args: &Value) -> Result<()> {
+    check_base_url(args)?;
+    check_files(args)?;
+    if id(args, "hole_id").is_some() {
+        return Ok(());
+    }
+    let has = |name: &str| args[name].as_str().is_some_and(|text| !text.is_empty());
+    ensure!(has("title") || args["file_path"].as_str().is_some_and(is_pdf), "title is required when starting a new non-PDF Rabbithole");
+    ensure!(has("content") || has("file_path"), "Provide content or file_path when starting a new Rabbithole");
+    Ok(())
+}
+
+fn read_text(path: &str) -> Result<String> {
+    let failed = |error: std::io::Error| match error.kind() {
+        ErrorKind::NotFound => anyhow!("ENOENT: no such file or directory, open '{path}'"),
+        ErrorKind::PermissionDenied => anyhow!("EACCES: permission denied, open '{path}'"),
+        ErrorKind::IsADirectory => anyhow!("EISDIR: illegal operation on a directory, read"),
+        _ => error.into(),
+    };
+    let mut bytes = vec![];
+    File::open(path).map_err(failed)?.take(TEXT + 1).read_to_end(&mut bytes).map_err(failed)?;
+    ensure!(bytes.len() as u64 <= TEXT, "file_path exceeds {} MB: {path}", TEXT / MB as u64);
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn new_id(store: &Store) -> String {
+    std::iter::repeat_with(ids::short).find(|id| !store.exists(id)).expect("there are more ids than documents")
+}
+
+fn new_pdf(store: &Store, path: &str, title: &str) -> Result<Hole> {
+    let path = std::path::absolute(path)?;
+    let shown = path.display();
+    let file = path.metadata().ok().filter(|file| file.is_file()).with_context(|| format!("PDF file does not exist: {shown}"))?;
+    ensure!(file.len() <= crate::pdf::MAX_BYTES as u64, "PDF file exceeds the 100 MB limit: {shown}");
+    let bytes = std::fs::read(&path)?;
+    ensure!(bytes.starts_with(b"%PDF"), "file_path is not a PDF: {shown}");
+    crate::pdf::import_pdf(store, bytes, title, None)
+}
+
+/// Makes and saves the document an agent starts with.
+fn new_document(store: &Store, args: &Value) -> Result<Hole> {
+    let title = args["title"].as_str().unwrap_or_default();
+    let content = args["content"].as_str().filter(|text| !text.is_empty());
+    let path = args["file_path"].as_str().unwrap_or_default();
+    let files = check_files(args)?;
+    if content.is_none() && is_pdf(path) {
+        let hole = new_pdf(store, path, title)?;
+        add_files(store, &hole.id, &files)?;
+        return Ok(hole);
+    }
+    let markdown = content.map_or_else(|| read_text(path), |text| Ok(text.to_string()))?;
+    let mut hole = Hole::new(if title.is_empty() { "Document" } else { title }, &markdown, args["base_url"].as_str());
+    hole.id = new_id(store);
+    add_files(store, &hole.id, &files)?;
+    store.save(&hole, &hole.updated_at)?;
+    Ok(hole)
+}
+
+/// Starts the app and connects to it.
+fn start_app(call: &Call, hole: &str) -> Result<Arc<App>> {
+    let own = std::env::current_exe()?;
+    let bundle = own.ancestors().find(|path| path.extension().is_some_and(|extension| extension == "app"));
+    let bundle = bundle.context("Rabbithole does not run. Open the app and try again.")?;
+    let store = &call.server.store;
+    // The app opens with this document and not with the one that was open last.
+    store.set_preference("last-hole", Some(hole))?;
+    let mut command = Command::new("/usr/bin/open");
+    if let Some(folder) = std::env::var_os("RABBITHOLE_APP_DIR") {
+        // Another folder needs its own copy of the app.
+        let mut setting = std::ffi::OsString::from("RABBITHOLE_APP_DIR=");
+        setting.push(folder);
+        command.args(["-n", "--env"]).arg(setting);
+    }
+    ensure!(command.arg(bundle).status()?.success(), "Rabbithole could not be started.");
+    let start = Instant::now();
+    while start.elapsed() < START && !call.stop.is_stopped() {
+        if let Some(app) = call.server.app() {
+            return Ok(app);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    bail!("Rabbithole did not start in time.")
+}
+
+/// Opens a new or a saved document. It takes a while, so it has its own thread.
+pub fn open(call: Call, args: Value) {
+    if let Err(error) = check_open(&args) {
+        return call.end(Err(error));
+    }
+    std::thread::spawn(move || {
+        let store = &call.server.store;
+        let prepare = || -> Result<(String, Arc<App>)> {
+            let hole = match id(&args, "hole_id") {
+                Some(hole) => {
+                    // A mistake in the id must not start the app or leave files behind.
+                    ensure!(store.is_saved(&hole)?, "Hole {hole} not found.");
+                    let files = check_files(&args)?;
+                    add_files(store, &hole, &files)?;
+                    hole
+                }
+                None => new_document(store, &args)?.id,
+            };
+            let app = call.server.app().map_or_else(|| start_app(&call, &hole), Ok)?;
+            Ok((hole, app))
+        };
+        match prepare() {
+            Ok((hole, app)) => {
+                let has_content = id(&args, "hole_id").is_none() && args["content"].as_str().is_some_and(|text| !text.is_empty());
+                call.forward(&app, "open", &json!({ "hole_id": hole, "focus": args["focus"] == true, "has_content": has_content }));
+            }
+            Err(error) => call.end(Err(error)),
+        }
+    });
+}
+
+fn check_answer(args: &Value) -> Result<()> {
+    required_id(args, "session_id")?;
+    required_id(args, "request_id")?;
+    if args["delegated"].is_boolean() {
+        let is_alone = ["title", "content", "base_url", "assets", "partial"].iter().all(|name| args.get(*name).is_none());
+        ensure!(is_alone, "delegated is a state-only update; omit title, content, base_url, assets, and partial");
+        return Ok(());
+    }
+    ensure!(args.get("content").is_some(), "content is required when answering a branch");
+    check_base_url(args)?;
+    check_files(args).map(drop)
+}
+
+/// Sends an answer to the app. Parts arrive in the order in which the agent wrote them.
+pub fn answer(call: Call, args: &Value) {
+    if let Err(error) = check_answer(args) {
+        return call.end(Err(error));
+    }
+    let Some(app) = call.server.app() else {
+        return call.end(Ok(json!({ "status": "session_closed", "session_id": id(args, "session_id"), "reason": "session_closed" })));
+    };
+    if args["assets"].as_array().is_none_or(Vec::is_empty) {
+        return call.forward(&app, "answer", args);
+    }
+    let mut args = args.clone();
+    std::thread::spawn(move || {
+        let copy = || -> Result<()> {
+            // Files are only copied for a question that still waits.
+            let target = match app.ask("takes_files", &args) {
+                Err(error) if error.is::<Lost>() => return Ok(()),
+                target => target?,
+            };
+            target["hole_id"].as_str().map_or(Ok(()), |hole| add_files(&call.server.store, hole, &check_files(&args)?))
+        };
+        match copy() {
+            Ok(()) => {
+                args["assets"] = Value::Null;
+                call.forward(&app, "answer", &args);
+            }
+            Err(error) => call.end(Err(error)),
+        }
+    });
+}

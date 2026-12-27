@@ -95,7 +95,12 @@ impl Store {
     }
 
     pub fn exists(&self, id: &str) -> bool {
-        self.document(id).is_ok_and(|path| path.exists())
+        self.is_saved(id).unwrap_or(false)
+    }
+
+    /// Like `exists`, but an id that is not possible is an error.
+    pub fn is_saved(&self, id: &str) -> Result<bool> {
+        Ok(self.document(id)?.exists())
     }
 
     /// Every Rabbithole, the one that changed last first.
@@ -168,6 +173,11 @@ impl Store {
             bail!("Asset {name} already exists");
         }
         write(&path, bytes)
+    }
+
+    /// Writes a file of a Rabbithole over the one that has its name.
+    pub fn replace_asset(&self, id: &str, name: &str, bytes: &[u8]) -> Result<()> {
+        write(&self.asset(id, name)?, bytes)
     }
 
     pub fn delete_asset(&self, id: &str, name: &str) -> Result<()> {

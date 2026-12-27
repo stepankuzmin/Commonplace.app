@@ -21,7 +21,7 @@ mod palette;
 mod panes;
 mod pdf;
 pub mod pins;
-mod place;
+pub(crate) mod place;
 mod reaction;
 mod reader;
 mod remove;

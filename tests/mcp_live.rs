@@ -1,0 +1,264 @@
+//! An agent and a person on one canvas: the real MCP server on one side, and the app without a window on the other.
+
+#[path = "support/app.rs"]
+mod app;
+
+use app::App;
+use rabbithole::{hole::ids, store::Store};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc,
+    time::Duration,
+};
+
+struct Agent {
+    child: Child,
+    input: Option<ChildStdin>,
+    lines: mpsc::Receiver<Value>,
+    results: HashMap<u64, Value>,
+    next: u64,
+}
+
+impl Agent {
+    fn start(store: &Store) -> Agent {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rabbithole"))
+            .arg("mcp")
+            .env("RABBITHOLE_APP_DIR", store.folder())
+            .env("RABBITHOLE_PROGRESS_INTERVAL_MS", "30")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || output.lines().map_while(Result::ok).try_for_each(|line| sender.send(serde_json::from_str(&line).unwrap())));
+        Agent { input: child.stdin.take(), child, lines, results: HashMap::new(), next: 0 }
+    }
+
+    fn send(&mut self, message: Value) {
+        writeln!(self.input.as_mut().unwrap(), "{message}").unwrap();
+    }
+
+    /// Starts a call and returns its number.
+    fn begin(&mut self, tool: &str, args: Value) -> u64 {
+        self.next += 1;
+        let id = self.next;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } }));
+        id
+    }
+
+    fn receive(&mut self) -> Value {
+        self.lines.recv_timeout(Duration::from_secs(10)).expect("the server answers")
+    }
+
+    /// Waits for the result of a call.
+    fn end(&mut self, id: u64) -> Value {
+        loop {
+            if let Some(result) = self.results.remove(&id) {
+                let text = result["content"][0]["text"].as_str().unwrap();
+                return if result["isError"] == true { text.into() } else { serde_json::from_str(text).unwrap() };
+            }
+            let mut message = self.receive();
+            if let Some(id) = message["id"].as_u64() {
+                self.results.insert(id, message["result"].take());
+            }
+        }
+    }
+
+    fn call(&mut self, tool: &str, args: Value) -> Value {
+        let id = self.begin(tool, args);
+        self.end(id)
+    }
+
+    /// Whether a call is still without a result after everything before it is done.
+    fn is_waiting(&mut self, id: u64) -> bool {
+        self.call("list_rabbitholes", json!({}));
+        !self.results.contains_key(&id)
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        self.child.wait().unwrap();
+    }
+}
+
+fn store() -> Store {
+    // The path of a socket must be short.
+    Store::at(std::env::temp_dir().join(format!("rh-{}", ids::short())))
+}
+
+/// Waits until the screen shows something.
+fn wait_until(app: &App, is_so: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..500 {
+        let state = app.person(json!({ "type": "look" }));
+        if is_so(&state) {
+            return state;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the screen does not show it");
+}
+
+fn ask(id: &str, parent: &Value, question: &str) -> Value {
+    json!({ "type": "branch_request", "node_id": id, "parent_id": parent, "question": question, "branch_type": "followup" })
+}
+
+fn ids_of(entries: &Value) -> Vec<&str> {
+    entries.as_array().into_iter().flatten().map(|entry| entry["id"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn an_agent_opens_a_document_and_answers_question_after_question() {
+    let store = store();
+    let app = App::start(&store);
+    let mut agent = Agent::start(&store);
+    let waiting = agent.begin("open_rabbithole", json!({ "title": "Trees", "content": "Trees grow." }));
+    let state = wait_until(&app, |state| !state.is_null());
+    let root = &state["root_id"];
+    assert!(agent.is_waiting(waiting));
+    assert_eq!(app.person(ask("one", root, "Why?"))["nodes"]["one"]["work"], "Thinking");
+    let event = agent.end(waiting);
+    let (session, first) = (&event["session_id"], &event["request_id"]);
+    assert_eq!((&event["status"], &event["question"], &event["lineage"]), (&json!("branch_request"), &json!("Why?"), &json!(["Trees"])));
+    assert_eq!(event["map"]["nodes"][1], json!({ "id": "one", "parent": root, "title": "Why?", "status": "pending" }));
+    // The agent wrote the document itself, so it does not get it again.
+    assert!(event.get("thread").is_none() && event.get("notes").is_none());
+    // A second question waits in a queue.
+    assert_eq!(app.person(ask("two", root, "How?"))["nodes"]["two"]["work"], "Queued");
+    let part = agent.call("answer_branch", json!({ "session_id": session, "request_id": first, "content": "Because ", "partial": true }));
+    assert_eq!(part, json!({ "ok": true, "node_id": "one", "request_id": first, "partial": true }));
+    assert_eq!(app.person(json!({ "type": "look" }))["nodes"]["one"]["markdown"], "Because ");
+    let next = agent.call("answer_branch", json!({ "session_id": session, "request_id": first, "title": "Light", "content": "Because of light." }));
+    assert_eq!((&next["question"], &next["node_id"]), (&json!("How?"), &json!("two")));
+    let state = app.person(json!({ "type": "look" }));
+    assert_eq!(state["nodes"]["one"], json!({ "title": "Light", "markdown": "Because of light.", "is_pending": false, "base_url": null, "work": null }));
+    let again = agent.call("answer_branch", json!({ "session_id": session, "request_id": first, "content": "x" }));
+    assert_eq!((&again["duplicate"], &again["node_id"]), (&json!(true), &json!("one")));
+    assert_eq!(agent.call("answer_branch", json!({ "session_id": session, "request_id": "nope", "content": "x" })), "Error: No pending branch request nope");
+    // The person ends the session, and the waiting call learns why.
+    let waiting = agent.begin("answer_branch", json!({ "session_id": session, "request_id": next["request_id"], "title": "Water", "content": "With water." }));
+    wait_until(&app, |state| state["nodes"]["two"]["is_pending"] == false);
+    app.person(json!({ "type": "node_create", "id": "n1", "parent_id": "two", "markdown": "Nice", "origin": { "kind": "note" } }));
+    app.person(json!({ "type": "done" }));
+    let end = agent.end(waiting);
+    assert_eq!((&end["status"], &end["reason"], &end["notes"][0]["content"]), (&json!("session_closed"), &json!("done"), &json!("Nice")));
+    assert_eq!(store.load(state["hole_id"].as_str().unwrap()).unwrap().unwrap().node("two").unwrap().markdown, "With water.");
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn questions_wait_for_an_agent_that_left() {
+    let store = store();
+    let app = App::start(&store);
+    let mut agent = Agent::start(&store);
+    let file = store.folder().join("text.md");
+    std::fs::write(&file, "# Rivers\n\nThey flow.").unwrap();
+    let waiting = agent.begin("open_rabbithole", json!({ "title": "Rivers", "file_path": file }));
+    let state = wait_until(&app, |state| !state.is_null());
+    let (hole, root) = (&state["hole_id"], &state["root_id"]);
+    // A cancelled call gets no result, but the canvas shows that nobody listens.
+    agent.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": waiting } }));
+    wait_until(&app, |state| state["away"] == "Cancelled");
+    app.person(ask("one", root, "First"));
+    drop(agent);
+    assert_eq!(wait_until(&app, |state| !state["ended"].is_null())["ended"], "agent_exited");
+    app.person(ask("two", root, "Second"));
+
+    let mut agent = Agent::start(&store);
+    let event = agent.call("open_rabbithole", json!({ "hole_id": hole }));
+    assert_eq!((&event["question"], &event["saved"]), (&json!("First"), &json!(true)));
+    // This agent has never seen the document, which came from a file.
+    assert_eq!(event["thread"][0]["markdown"], "# Rivers\n\nThey flow.");
+    let next = agent.call("answer_branch", json!({ "session_id": event["session_id"], "request_id": event["request_id"], "title": "One", "content": "1" }));
+    assert_eq!((&next["question"], next.get("thread")), (&json!("Second"), None));
+    // Another agent works on a part of it, and the first one listens again.
+    let delegated = agent.call("answer_branch", json!({ "session_id": next["session_id"], "request_id": next["request_id"], "delegated": true }));
+    assert_eq!(delegated["delegated"], true);
+    assert_eq!(app.person(json!({ "type": "look" }))["nodes"]["two"]["work"], "Delegated");
+    let waiting = agent.begin("open_rabbithole", json!({ "hole_id": hole }));
+    assert!(agent.is_waiting(waiting));
+    assert_eq!(agent.call("open_rabbithole", json!({ "hole_id": hole }))["status"], "already_listening");
+    let done = agent.call("answer_branch", json!({ "session_id": next["session_id"], "request_id": next["request_id"], "title": "Two", "content": "2" }));
+    assert_eq!((&done["completed"], &done["delegated"]), (&json!(true), &json!(true)));
+    app.person(ask("three", &json!("two"), "Third"));
+    assert_eq!(ids_of(&agent.end(waiting)["thread"]), ["two"]);
+    app.person(json!({ "type": "wait_long" }));
+    assert_eq!(app.person(json!({ "type": "look" }))["away"], "Quiet");
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn two_agents_work_at_once_and_one_canvas_has_one_agent() {
+    let store = store();
+    let app = App::start(&store);
+    let (mut first, mut second) = (Agent::start(&store), Agent::start(&store));
+    let on_first = first.begin("open_rabbithole", json!({ "title": "A", "content": "a" }));
+    let a = wait_until(&app, |state| !state.is_null());
+    let on_second = second.begin("open_rabbithole", json!({ "title": "B", "content": "b" }));
+    let b = wait_until(&app, |state| state["hole_id"] != a["hole_id"]);
+    // The first document is off the screen, but its agent can still add to it, and so can others.
+    let publish = |operation: &str| json!({ "hole_id": a["hole_id"], "operation_id": operation, "title": "Leaf", "content": "Green." });
+    let own = first.call("send_to_rabbithole", publish("one"));
+    assert_eq!((&own["status"], own["session_id"].is_string(), &own["duplicate"]), (&json!("stored"), true, &json!(false)));
+    let foreign = second.call("send_to_rabbithole", publish("two"));
+    assert_eq!((foreign.get("session_id"), &foreign["duplicate"]), (None, &json!(false)));
+    assert_eq!(second.call("send_to_rabbithole", publish("two"))["duplicate"], true);
+    let read = second.call("read_rabbithole", json!({ "hole_id": a["hole_id"], "thread_of": foreign["node_id"] }));
+    assert_eq!((read["map"]["nodes"].as_array().unwrap().len(), &read["thread"][0]["markdown"]), (3, &json!("Green.")));
+    // The second agent takes the first document over, and the first one learns it.
+    let taken = second.begin("open_rabbithole", json!({ "hole_id": a["hole_id"] }));
+    assert_eq!(first.end(on_first)["reason"], "superseded");
+    wait_until(&app, |state| state["hole_id"] == a["hole_id"] && state["ended"].is_null());
+    assert!(second.is_waiting(taken) && second.is_waiting(on_second));
+    // The app quits.
+    drop(app);
+    assert_eq!(second.end(taken)["reason"], "session_closed");
+    assert_eq!(second.end(on_second)["reason"], "session_closed");
+    assert_ne!(a["hole_id"], b["hole_id"]);
+    drop((first, second));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn a_waiting_call_reports_progress_and_files_are_copied() {
+    let store = store();
+    let app = App::start(&store);
+    let mut agent = Agent::start(&store);
+    let picture = store.folder().join("p.png");
+    std::fs::write(&picture, "png").unwrap();
+    let args = json!({ "title": "A", "content": "![x](asset:one.png)", "assets": [{ "name": "one.png", "file_path": picture }] });
+    agent.send(json!({ "jsonrpc": "2.0", "id": "o", "method": "tools/call", "params": { "name": "open_rabbithole", "arguments": args, "_meta": { "progressToken": "p" } } }));
+    for step in 1..3 {
+        let params = json!({ "progressToken": "p", "progress": step, "message": "Waiting for canvas activity." });
+        assert_eq!(agent.receive(), json!({ "method": "notifications/progress", "params": params, "jsonrpc": "2.0" }));
+    }
+    let state = wait_until(&app, |state| !state.is_null());
+    let hole = state["hole_id"].as_str().unwrap();
+    app.person(ask("one", &state["root_id"], "?"));
+    let event = loop {
+        let message = agent.receive();
+        if message["id"] == "o" {
+            break serde_json::from_str::<Value>(message["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        }
+    };
+    let part = json!({ "session_id": event["session_id"], "request_id": event["request_id"], "content": "x", "partial": true, "base_url": "https://example.com/a", "assets": [{ "name": "two.png", "file_path": picture }] });
+    agent.call("answer_branch", part);
+    assert_eq!(store.files(hole).unwrap().keys().collect::<Vec<_>>(), ["one.png", "two.png"]);
+    // The person removes the card. The rest of the answer is dropped, and the call waits for the next question.
+    app.person(json!({ "type": "delete_node", "node_id": "one" }));
+    let waiting = agent.begin("answer_branch", json!({ "session_id": event["session_id"], "request_id": event["request_id"], "title": "T", "content": "y" }));
+    assert!(agent.is_waiting(waiting));
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

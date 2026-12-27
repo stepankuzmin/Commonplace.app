@@ -1,66 +1,274 @@
-//! Rabbithole's newline-delimited JSON-RPC endpoint.
+//! The MCP server that an agent starts: `Rabbithole mcp`. It speaks JSON-RPC, one message on each line.
+//!
+//! This process has no window. Tools for saved documents work on the files, and everything about an open canvas goes to the
+//! running app through a socket. Names, texts and results are those of the original's MCP server.
 
+mod context;
+mod host;
+mod open;
+mod schema;
+mod session;
+mod socket;
 mod stored;
 
-use crate::store::Store;
-use serde_json::{Value, json};
-use std::io::{self, BufRead, Write};
+pub use host::{Change, Host, Opening};
+pub use session::{Away, QUIET, Work};
+pub use socket::{Event, serve};
 
-pub fn run(store: &Store, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    for line in input.lines() {
-        let line = line?;
-        let response = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => dispatch(store, request),
-            Err(_) => Some(error(Value::Null, -32700, "Parse error")),
-        };
-        if let Some(response) = response {
-            writeln!(output, "{response}")?;
-            output.flush()?;
+use crate::{ai::Stop, store::Store};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use socket::{App, Lost};
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, Read, Write},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+/// The longest message an agent may send.
+const LINE: u64 = 64 * 1024 * 1024;
+
+/// How often an agent that asks for progress hears that its call still waits.
+const PROGRESS: Duration = Duration::from_secs(4 * 60);
+
+struct Server {
+    store: Store,
+    output: Mutex<Box<dyn Write + Send>>,
+    app: Mutex<Option<Arc<App>>>,
+    /// Calls without a result, by the text of their JSON-RPC ids.
+    running: Mutex<HashMap<String, Stop>>,
+    has_images: AtomicBool,
+}
+
+/// A tool call that has no result yet.
+struct Call {
+    server: Arc<Server>,
+    id: Value,
+    name: String,
+    stop: Stop,
+    /// Ends the progress notices when it is dropped.
+    _progress: Option<mpsc::Sender<()>>,
+}
+
+fn text(text: impl Into<Value>) -> Value {
+    json!({ "content": [{ "type": "text", "text": text.into() }] })
+}
+
+fn failed(message: String) -> Value {
+    let mut result = text(message);
+    result["isError"] = true.into();
+    result
+}
+
+impl Call {
+    /// Sends the result. An agent that cancelled the call expects none.
+    fn end(self, result: Result<Value>) {
+        if result.is_err() {
+            eprintln!("[rabbithole] {} failed: {}", self.name, result.as_ref().unwrap_err());
         }
+        self.send(match result {
+            Ok(value) => text(value.to_string()),
+            Err(error) => failed(format!("Error: {error}")),
+        });
+    }
+
+    fn send(self, result: Value) {
+        self.server.running.lock().unwrap().remove(&self.id.to_string());
+        if !self.stop.is_stopped() {
+            self.server.reply(&self.id, result);
+        }
+    }
+
+    /// Sends the call to the app. It ends when the app has a result.
+    fn forward(self, app: &Arc<App>, name: &str, args: &Value) {
+        let (stop, canceller) = (self.stop.clone(), app.clone());
+        let session = stored::id(args, "session_id");
+        let hole = stored::id(args, "hole_id");
+        let lost = app.clone();
+        let call = app.call(name, args, move |result| {
+            // The app went away with this canvas.
+            let session = session.or_else(|| lost.sessions().into_iter().find(|(_, open)| Some(open) == hole.as_ref()).map(|(session, _)| session));
+            self.end(match (result, session) {
+                (Err(error), Some(session)) if error.is::<Lost>() => Ok(json!({ "status": "session_closed", "session_id": session, "reason": "server_error" })),
+                (result, _) => result,
+            });
+        });
+        stop.set(move || canceller.cancel(call));
+    }
+}
+
+/// Runs until the input ends, and then tells the app that the agent is gone.
+pub fn run(store: Store, mut input: impl BufRead, output: impl Write + Send + 'static) -> io::Result<()> {
+    let server = Arc::new(Server { store, output: Mutex::new(Box::new(output)), app: Mutex::default(), running: Mutex::default(), has_images: AtomicBool::new(false) });
+    let mut line = vec![];
+    loop {
+        line.clear();
+        input.by_ref().take(LINE).read_until(b'\n', &mut line)?;
+        if line.is_empty() {
+            break;
+        }
+        // Like the original, this ignores what is no message.
+        if let Ok(message) = serde_json::from_slice::<Value>(&line)
+            && message["jsonrpc"] == "2.0"
+        {
+            server.receive(&message);
+        }
+    }
+    if let Some(app) = server.app.lock().unwrap().take() {
+        app.leave();
     }
     Ok(())
 }
 
-fn error(id: Value, code: i32, message: &str) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+impl Server {
+    fn write(&self, message: &Value) {
+        let mut output = self.output.lock().unwrap();
+        // An agent that has closed its end gets no answer, and the input ends soon.
+        let _ = writeln!(output, "{message}").and_then(|()| output.flush());
+    }
+
+    fn reply(&self, id: &Value, result: Value) {
+        self.write(&json!({ "result": result, "jsonrpc": "2.0", "id": id }));
+    }
+
+    fn refuse(&self, id: &Value, code: i32, message: &str) {
+        self.write(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
+    }
+
+    fn receive(self: &Arc<Self>, message: &Value) {
+        let Some(method) = message["method"].as_str() else { return };
+        let Some(id) = message.get("id").filter(|id| id.is_string() || id.is_number()) else {
+            if method == "notifications/cancelled" {
+                let call = self.running.lock().unwrap().remove(&message["params"]["requestId"].to_string());
+                call.iter().for_each(Stop::stop);
+            }
+            return;
+        };
+        let params = &message["params"];
+        let has_images = self.has_images.load(Ordering::SeqCst);
+        match method {
+            "ping" => self.reply(id, json!({})),
+            "tools/list" => self.reply(id, json!({ "tools": schema::tools(has_images) })),
+            "initialize" => match schema::check_params(message, &[("protocolVersion", "string", true), ("capabilities", "object", true), ("clientInfo", "object", true)]) {
+                Ok(()) => self.reply(id, initialize(params, has_images)),
+                Err(problem) => self.refuse(id, -32603, &problem),
+            },
+            "tools/call" => match schema::check_params(message, &[("name", "string", true), ("arguments", "record", false)]) {
+                Ok(()) => self.call(id, params, has_images),
+                Err(problem) => self.refuse(id, -32603, &problem),
+            },
+            _ => self.refuse(id, -32601, "Method not found"),
+        }
+    }
+
+    fn call(self: &Arc<Self>, id: &Value, params: &Value, has_images: bool) {
+        let name = params["name"].as_str().unwrap_or_default();
+        let args = &params["arguments"];
+        if let Err(problem) = schema::check(name, params.get("arguments"), has_images) {
+            return self.reply(id, failed(problem));
+        }
+        let stop = Stop::default();
+        self.running.lock().unwrap().insert(id.to_string(), stop.clone());
+        let is_waiting = matches!(name, "open_rabbithole" | "answer_branch");
+        let progress = is_waiting.then(|| self.report_progress(&params["_meta"]["progressToken"])).flatten();
+        let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, _progress: progress };
+        match name {
+            "list_rabbitholes" => call.end(Ok(stored::list(&self.store, args))),
+            "read_rabbithole" => self.read(call, args),
+            "send_to_rabbithole" => self.publish(call, args),
+            "answer_branch" => open::answer(call, args),
+            "open_rabbithole" => open::open(call, args.clone()),
+            _ => call.end(Err(anyhow::anyhow!("Unknown tool"))),
+        }
+    }
+
+    /// Tells the agent now and then that a call still waits, if it wants to know.
+    fn report_progress(self: &Arc<Self>, token: &Value) -> Option<mpsc::Sender<()>> {
+        if !token.is_string() && !token.is_number() {
+            return None;
+        }
+        let configured = std::env::var("RABBITHOLE_PROGRESS_INTERVAL_MS").ok().and_then(|text| text.parse().ok()).filter(|time| *time > 0);
+        let pause = configured.map_or(PROGRESS, Duration::from_millis);
+        let (sender, ended) = mpsc::channel();
+        let (server, token) = (self.clone(), token.clone());
+        std::thread::spawn(move || {
+            let mut progress = 0;
+            while ended.recv_timeout(pause) == Err(mpsc::RecvTimeoutError::Timeout) {
+                progress += 1;
+                let params = json!({ "progressToken": token, "progress": progress, "message": "Waiting for canvas activity." });
+                server.write(&json!({ "method": "notifications/progress", "params": params, "jsonrpc": "2.0" }));
+            }
+        });
+        Some(sender)
+    }
+
+    /// The running app, if there is one.
+    fn app(&self) -> Option<Arc<App>> {
+        let mut app = self.app.lock().unwrap();
+        if app.as_ref().is_none_or(|app| app.is_lost()) {
+            *app = App::connect(&self.store).ok();
+        }
+        app.clone()
+    }
+
+    /// Lets the app do something with a document that it has open, or else does it with the file.
+    fn open_or_saved(self: &Arc<Self>, call: Call, name: &str, args: &Value, saved: fn(&Store, &Value) -> Result<Value>) {
+        let Some(app) = self.app() else { return call.end(saved(&self.store, args)) };
+        let own_args = args.clone();
+        app.call(name, args, move |result| {
+            let is_open = !matches!(&result, Ok(value) if value["is_open"] == false) && !matches!(&result, Err(error) if error.is::<Lost>());
+            let result = if is_open { result } else { saved(&call.server.store, &own_args) };
+            call.end(result);
+        });
+    }
+
+    fn read(self: &Arc<Self>, call: Call, args: &Value) {
+        if let Err(error) = stored::required_id(args, "hole_id") {
+            return call.end(Err(error));
+        }
+        self.open_or_saved(call, "read", args, |store, args| {
+            let hole = stored::load(store, &stored::required_id(args, "hole_id")?)?;
+            stored::read(&hole, args, &context::SentNotes::new())
+        });
+    }
+
+    fn publish(self: &Arc<Self>, call: Call, args: &Value) {
+        if let Err(error) = stored::check_publish(args) {
+            return call.end(Err(error));
+        }
+        self.open_or_saved(call, "publish", args, |store, args| {
+            let mut hole = stored::load(store, &stored::required_id(args, "hole_id")?)?;
+            let (node, is_duplicate) = stored::publish(&mut hole, args)?;
+            if !is_duplicate {
+                store.save(&hole, &crate::hole::ids::now().into())?;
+            }
+            Ok(stored::published(&hole.id, &node, is_duplicate))
+        });
+    }
 }
 
-fn dispatch(store: &Store, request: Value) -> Option<Value> {
-    let Some(method) = request["method"].as_str().filter(|_| request["jsonrpc"] == "2.0") else {
-        return Some(error(request["id"].clone(), -32600, "Invalid Request"));
-    };
-    let id = request.get("id")?.clone();
-    let params = &request["params"];
-    let result = match method {
-        "ping" => json!({}),
-        "initialize" => {
-            let version = params["protocolVersion"].as_str().unwrap_or_default();
-            let version = match version {
-                "2024-10-07" | "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => version,
-                _ => "2025-11-25",
-            };
-            json!({"protocolVersion": version, "capabilities":{"tools":{"listChanged":true}},
-                "serverInfo":{"name":"rabbithole","version":env!("CARGO_PKG_VERSION")}})
-        }
-        "tools/list" => {
-            let mut tools: Vec<Value> = serde_json::from_str(include_str!("tools.json")).expect("tool definitions are valid JSON");
-            tools.retain(|tool| matches!(tool["name"].as_str(), Some("list_rabbitholes" | "read_rabbithole" | "send_to_rabbithole")));
-            json!({"tools":tools})
-        }
-        "tools/call" => {
-            let args = &params["arguments"];
-            let result = match params["name"].as_str() {
-                Some("list_rabbitholes") => stored::list(store, args),
-                Some("read_rabbithole") => stored::read(store, args),
-                Some("send_to_rabbithole") => stored::publish(store, args),
-                _ => return Some(error(id, -32602, "Unknown tool")),
-            };
-            match result {
-                Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
-                Err(error) => json!({"content":[{"type":"text","text":format!("Error: {error}")}],"isError":true}),
-            }
-        }
-        _ => return Some(error(id, -32601, "Method not found")),
-    };
-    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+fn initialize(params: &Value, has_images: bool) -> Value {
+    let wanted = params["protocolVersion"].as_str().unwrap_or_default();
+    let known = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
+    let version = known.iter().find(|version| **version == wanted).unwrap_or(&known[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": { "tools": { "listChanged": true } },
+        "serverInfo": { "name": "rabbithole", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": schema::instructions(has_images),
+    })
+}
+
+/// Checks a web address among the arguments.
+fn check_base_url(args: &Value) -> Result<()> {
+    let Some(address) = args["base_url"].as_str() else { return Ok(()) };
+    let url = url::Url::parse(address).ok().filter(|url| matches!(url.scheme(), "http" | "https"));
+    let Some(url) = url else { anyhow::bail!("base_url must be an absolute http: or https: URL") };
+    ensure!(url.username().is_empty() && url.password().is_none(), "base_url must not include credentials");
+    Ok(())
 }

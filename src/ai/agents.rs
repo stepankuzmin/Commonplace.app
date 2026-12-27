@@ -350,7 +350,7 @@ enabled = false
 enabled = false
 "#;
 
-fn prepare_home(home: &Path) -> std::io::Result<()> {
+pub(crate) fn prepare_home(home: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(home)?;
     std::fs::write(home.join("config.toml"), CODEX_SETTINGS)?;
     let (link, sign_in) = (home.join("auth.json"), std::env::home_dir().unwrap_or_default().join(".codex/auth.json"));

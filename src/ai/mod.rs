@@ -89,7 +89,7 @@ impl Stop {
         self.0.lock().expect("no thread panics with it").is_stopped
     }
 
-    fn set(&self, cancel: impl Fn() + Send + 'static) {
+    pub(crate) fn set(&self, cancel: impl Fn() + Send + 'static) {
         let mut state = self.0.lock().expect("no thread panics with it");
         if state.is_stopped { cancel() } else { state.cancel = Some(Box::new(cancel)) }
     }
