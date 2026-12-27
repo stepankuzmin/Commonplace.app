@@ -1,27 +1,33 @@
-//! Starting and switching documents, including on an empty canvas.
+//! Every way to get another Rabbithole on the canvas: from the list, from a file, from the web or from a question.
+
+mod rail;
+mod start;
+
 use super::{
     Canvas,
-    setup::After,
     card::read_cards,
-    taskbar::{button, icon, pill},
+    setup::After,
+    taskbar::{button, icon},
 };
 use crate::{hole::Hole, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result};
+use futures::StreamExt;
 use gpui::{
-    AnyElement, AppContext, Context, Div, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton,
-    ParentElement, PathPromptOptions, StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div, prelude::FluentBuilder, px,
+    AnyElement, AppContext, Context, Div, ExternalPaths, InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, StatefulInteractiveElement, Styled, Task, Window, actions,
+    div, prelude::FluentBuilder, px,
 };
-use gpui_base::input::{InputEditorStyle, InputEvent, Textarea, TextareaState};
 use std::path::PathBuf;
 
-actions!(library, [NewDocument, OpenFile, Dismiss]);
+actions!(library, [NewDocument, OpenFile, ToggleRail]);
+
+/// The Rabbithole that was open last, by its id.
+pub const LAST: &str = "last-hole";
 
 pub(super) fn keys() -> Vec<KeyBinding> {
-    let mut keys = vec![KeyBinding::new("escape", Dismiss, Some("Library"))];
+    let mut keys = rail::keys();
     for context in [Some("Canvas"), Some("Reader")] {
         keys.push(KeyBinding::new("n", NewDocument, context));
-        keys.push(KeyBinding::new("cmd-n", NewDocument, context));
-        keys.push(KeyBinding::new("cmd-o", OpenFile, context));
+        keys.push(KeyBinding::new("s", ToggleRail, context));
     }
     keys
 }
@@ -33,134 +39,112 @@ pub(super) enum Menu {
     Share,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Page {
-    Start,
-    Ask,
-    Paste,
-    Link,
+/// What the app says while it opens something, and why it could not.
+#[derive(Clone, Debug, PartialEq)]
+enum Status {
+    Busy(String),
+    Failed(String),
 }
 
 #[derive(Default)]
 pub(super) struct Library {
-    page: Option<Page>,
-    focus: Option<FocusHandle>,
-    field: Option<(Entity<TextareaState>, Subscription)>,
+    entry: Option<start::Entry>,
+    rail: rail::Rail,
+    status: Option<Status>,
     loading: Option<Task<()>>,
-    error: String,
+}
+
+impl Library {
+    /// Forgets what was being opened, because something is open now.
+    pub fn end(&mut self) {
+        (self.status, self.loading) = (None, None);
+    }
+}
+
+/// The Rabbithole to open at the start: the last one, or the one that changed last.
+pub fn first(store: &Store) -> Option<String> {
+    let last = store.preferences().get(LAST).and_then(|id| id.as_str()).map(str::to_string);
+    last.filter(|id| store.exists(id)).or_else(|| store.list().into_iter().next().map(|summary| summary.id))
+}
+
+pub fn open_saved(store: &Store, id: &str) -> Result<Hole> {
+    store.load(id)?.context("That Rabbithole no longer exists.")
 }
 
 impl Canvas {
+    /// Says why something could not be opened: in the dialog if it is there, and below the canvas otherwise.
     pub fn file_error(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
-        self.library.error = format!("{error:#}");
-        cx.notify();
-    }
-
-    pub(super) fn dismiss_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.library.page = None;
-        self.library.field = None;
-        self.library.focus = None;
-        self.library.error.clear();
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        self.library.error.clear();
-        self.library.page = Some(page);
-        let focus = cx.focus_handle();
-        self.library.focus = Some(focus.clone());
-        self.library.field = None;
-        if page == Page::Start {
-            window.focus(&focus, cx);
-        } else {
-            let placeholder = if page == Page::Link {
-                "https://…"
-            } else if page == Page::Paste {
-                "Paste text or Markdown here…"
-            } else {
-                "Ask anything…"
-            };
-            let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).submit_on_enter(page != Page::Paste).placeholder(placeholder));
-            let subscription = cx.subscribe_in(&field, window, move |canvas, _, event, window, cx| {
-                if let InputEvent::PressEnter { shift: false, secondary, .. } = event {
-                    if page != Page::Paste || *secondary {
-                        canvas.submit_document(window, cx);
-                    }
-                }
-            });
-            window.focus(&field.focus_handle(cx), cx);
-            self.library.field = Some((field, subscription));
-        }
+        self.library.status = Some(Status::Failed(format!("{error:#}")));
         cx.notify();
     }
 
     /// Starts another Rabbithole, or first the setup without which nobody could answer in it.
     pub(super) fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.setup.is_ready == Some(false) {
-            return self.open_setup(Purpose::Setup, Some(After::New), window, cx);
+        if self.setup.is_ready == Some(true) {
+            return self.open_entry(window, cx);
         }
-        self.show_page(Page::Start, window, cx);
-    }
-
-    fn submit_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((field, _)) = &self.library.field else { return };
-        let text = field.read(cx).value().to_string();
-        if self.library.page == Some(Page::Link) {
-            return self.load_document(move |store| ingest::link::open(store, &text), false, window, cx);
-        }
-        let ask = self.library.page == Some(Page::Ask);
-        self.load_document(
-            move |store| {
-                let hole = if ask { question(&text)? } else { ingest::paste(&text)? };
-                ingest::save(store, hole)
-            },
-            ask,
-            window,
-            cx,
-        );
-    }
-
-    fn load_document(&mut self, read: impl FnOnce(&Store) -> Result<Hole> + Send + 'static, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library.loading.is_some() {
-            return;
-        }
-        self.library.error.clear();
         let store = self.store.clone();
-        let text_system = cx.text_system().clone();
-        let loading = cx.background_spawn(async move {
-            let hole = read(&store)?;
+        let look = cx.background_spawn(async move { crate::settings::is_ready(&store) });
+        cx.spawn_in(window, async move |canvas, cx| {
+            let is_ready = look.await;
+            let _ = canvas.update_in(cx, |canvas, window, cx| {
+                canvas.setup.is_ready = Some(is_ready);
+                if is_ready { canvas.open_entry(window, cx) } else { canvas.open_setup(Purpose::Setup, Some(After::New), window, cx) }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads a Rabbithole on another thread and shows it. `read` may say what it is doing.
+    fn load(&mut self, busy: &str, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Hole> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        // The one that is open may be the one to read, so its last change goes to the disk first.
+        self.save();
+        self.library.status = Some(Status::Busy(busy.to_string()));
+        let (store, saver, text_system) = (self.store.clone(), self.saver.clone(), cx.text_system().clone());
+        let (sender, mut said) = futures::channel::mpsc::unbounded();
+        let work = cx.background_spawn(async move {
+            saver.flush();
+            let hole = read(&store, &move |words| drop(sender.unbounded_send(words)))?;
+            store.set_preference(LAST, Some(&hole.id))?;
             let cards = read_cards(&hole, &text_system);
-            Ok::<_, anyhow::Error>((hole, cards))
+            anyhow::Ok((hole, cards))
         });
         self.library.loading = Some(cx.spawn_in(window, async move |canvas, cx| {
-            let result = loading.await;
-            let _ = canvas.update_in(cx, |canvas, window, cx| {
-                canvas.library.loading = None;
-                match result {
-                    Ok((hole, cards)) => {
-                        let root = hole.root_id.clone();
-                        let remember = canvas.store.set_preference("last-hole", Some(&hole.id));
-                        canvas.show(hole, cards, window, cx);
-                        if ask {
-                            canvas.start_answer(&root, cx);
-                        }
-                        if let Err(error) = remember {
-                            canvas.file_error(error, cx);
-                        }
+            while let Some(words) = said.next().await {
+                let _ = canvas.update(cx, |canvas, cx| {
+                    canvas.library.status = Some(Status::Busy(words));
+                    cx.notify();
+                });
+            }
+            let result = work.await;
+            let _ = canvas.update_in(cx, |canvas, window, cx| match result {
+                Ok((hole, cards)) => {
+                    let root = hole.root_id.clone();
+                    let asks = hole.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
+                    canvas.show(hole, cards, window, cx);
+                    canvas.refresh_rail(cx);
+                    if asks {
+                        canvas.start_answer(&root, cx);
                     }
-                    Err(error) => canvas.file_error(error, cx),
                 }
+                Err(error) => canvas.file_error(error, cx),
             });
         }));
         cx.notify();
     }
 
-    fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.load_document(move |store| ingest::open(store, &path), false, window, cx);
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.load("Opening the file…", move |store, _| ingest::open(store, &path), window, cx);
     }
 
-    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_from_library(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hole.as_ref().is_none_or(|hole| hole.id != id) {
+            let id = id.to_string();
+            self.load("Opening…", move |store, _| open_saved(store, &id), window, cx);
+        }
+    }
+
+    pub(super) fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
         cx.spawn_in(window, async move |canvas, cx| {
             let result = chosen.await.map_err(anyhow::Error::from).and_then(|result| result);
@@ -176,142 +160,96 @@ impl Canvas {
         .detach();
     }
 
+    /// Empties the canvas, for example after the open Rabbithole was deleted.
+    fn show_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        self.hole = None;
+        self.cards.clear();
+        self.order.clear();
+        self.pins.clear();
+        self.link_cards();
+        self.current.clear();
+        self.close_reader(window, cx);
+        self.setup.is_ready = None;
+        cx.notify();
+    }
+
     pub(super) fn library_events(&self, view: Div, cx: &mut Context<Self>) -> Div {
-        view.on_drop(cx.listener(|canvas, paths: &ExternalPaths, window, cx| {
+        let mark = cx.global::<Theme>().accent;
+        view.drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(mark)).on_drop(cx.listener(|canvas, paths: &ExternalPaths, window, cx| {
             if let Some(path) = paths.paths().first() {
                 canvas.open_path(path.clone(), window, cx);
             }
         }))
         .on_action(cx.listener(|canvas, _: &NewDocument, window, cx| canvas.new_document(window, cx)))
         .on_action(cx.listener(|canvas, _: &OpenFile, window, cx| canvas.choose_file(window, cx)))
-        .on_action(cx.listener(|canvas, _: &Dismiss, window, cx| canvas.dismiss_library(window, cx)))
+        .on_action(cx.listener(|canvas, _: &ToggleRail, window, cx| canvas.toggle_rail(window, cx)))
     }
 
-    pub(super) fn library_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 1] {
+    pub(super) fn library_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let theme = *cx.global::<Theme>();
-        [button("new", "New Rabbithole · N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Start, window, cx))).into_any_element()]
+        let is_open = self.library.rail.is_open;
+        let list = button("rail", "Rabbitholes · S", &theme)
+            .aria_expanded(is_open)
+            .when(is_open, |button| button.bg(theme.highlight_strong))
+            .child(icon("rail", &theme))
+            .on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_rail(window, cx)));
+        let new = button("new", "New Rabbithole · N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)));
+        [list.into_any_element(), new.into_any_element()]
     }
 
-    pub(super) fn library_overlay(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn library_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = *cx.global::<Theme>();
         let mut layers = vec![];
-        let center = div().absolute().size_full().flex().items_center().justify_center().text_color(theme.text).font_family(".SystemUIFont").text_size(px(14.));
-        let panel = div()
-            .w(px(408.))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .rounded(px(18.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.bar)
-            .p(px(22.))
-            .shadow_lg()
-            .occlude();
-        let heading = |label: &'static str| div().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).text_size(px(20.)).child(label);
-        let choice = |name, label| {
-            button(name, label, &theme).justify_start().h(px(42.)).px(px(12.)).bg(theme.card_head).gap(px(12.)).child(icon(name, &theme)).child(label)
-        };
-        if let Some(page) = self.library.page.or_else(|| self.hole.is_none().then_some(Page::Start)) {
-            let center = center.when_some(self.library.focus.as_ref(), |v, focus| {
-                v.track_focus(focus)
-                    .key_context("Library")
-                    .occlude()
-                    .bg(theme.shadow)
-                    .on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| canvas.dismiss_library(window, cx)))
-            });
-            let panel = panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-            let panel = if let Some((field, _)) = &self.library.field {
-                let paste = page == Page::Paste;
-                field.update(cx, |field, _| {
-                    field.set_editor_style(InputEditorStyle {
-                        foreground: theme.text,
-                        muted_foreground: theme.faint,
-                        selection: theme.highlight_strong,
-                        caret: theme.heading,
-                        ..Default::default()
-                    })
-                });
-                panel
-                    .child(
-                        button("options", "All options", &theme)
-                            .justify_start()
-                            .child("All options")
-                            .on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Start, window, cx))),
-                    )
-                    .child(heading(if page == Page::Link {
-                        "Open a link"
-                    } else if paste {
-                        "Paste text or Markdown"
-                    } else {
-                        "Ask a question"
-                    }))
-                    .child(
-                        div().bg(theme.card).rounded(px(8.)).border_1().border_color(theme.focus).p(px(12.)).line_height(px(20.)).child(Textarea::new(field)),
-                    )
-                    .child(
-                        button("submit", "Open in Rabbithole", &theme)
-                            .h(px(36.))
-                            .bg(theme.highlight)
-                            .child(if page == Page::Link {
-                                "Open in Rabbithole  ↵"
-                            } else if paste {
-                                "Open in Rabbithole  ⌘↵"
-                            } else {
-                                "Start exploring  ↵"
-                            })
-                            .on_click(cx.listener(|canvas, _, window, cx| canvas.submit_document(window, cx))),
-                    )
-            } else {
-                panel
-                    .child(heading("Enter a Rabbithole"))
-                    .child(choice("question", "Ask a question").on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Ask, window, cx))))
-                    .child(choice("file-text", "Open a document").on_click(cx.listener(|canvas, _, window, cx| canvas.choose_file(window, cx))))
-                    .child(choice("link", "Open a link").on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Link, window, cx))))
-                    .child(choice("paste", "Paste text or Markdown").on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Paste, window, cx))))
-            };
-            layers.push(center.child(panel).into_any_element());
+        if self.hole.is_none() && self.library.loading.is_none() && self.library.entry.is_none() {
+            if self.setup.is_ready.is_none() {
+                self.look_if_ready(cx);
+            }
+            layers.push(self.blank(&theme, cx));
         }
-        let busy = self.library.loading.is_some();
-        if busy || !self.library.error.is_empty() {
-            let text = if busy { "Opening…".to_string() } else { self.library.error.clone() };
-            layers.push(
-                pill(&theme)
-                    .absolute()
-                    .bottom(px(18.))
-                    .left(px(18.))
-                    .max_w(px(560.))
-                    .text_size(px(13.))
-                    .text_color(theme.text)
-                    .child(text)
-                    .when(!busy, |v| {
-                        v.child(button("dismiss-error", "Dismiss", &theme).child(icon("close", &theme)).on_click(cx.listener(|canvas, _, _, cx| {
-                            canvas.library.error.clear();
-                            cx.notify();
-                        })))
-                    })
-                    .into_any_element(),
-            );
+        layers.extend(self.rail(&theme, window, cx));
+        layers.extend(self.entry(&theme, window, cx));
+        if self.library.entry.is_none()
+            && let Some(status) = self.library.status.clone()
+        {
+            let close = matches!(status, Status::Failed(_)).then(|| {
+                button("dismiss-status", "Dismiss", &theme).child(icon("close", &theme)).on_click(cx.listener(|canvas, _, _, cx| {
+                    canvas.library.status = None;
+                    cx.notify();
+                }))
+            });
+            let words = self.status(&status, &theme).max_w(px(560.)).shadow_md().occlude().flex().items_center().gap(px(10.)).children(close);
+            layers.push(div().absolute().bottom(px(18.)).left(px(18.)).child(words).into_any_element());
         }
         layers
     }
-}
-#[test]
-fn first_question_is_pending_until_the_answer_arrives() {
-    let hole = question("  How does this work?\n").unwrap();
-    let node = hole.node(&hole.root_id).unwrap();
-    assert!(node.is_pending);
-    assert_eq!(node.origin["web_root_question"], "How does this work?");
-    assert_eq!(hole.title, "How does this work?");
-    assert!(question("  ").is_err());
+
+    fn status(&self, status: &Status, theme: &Theme) -> Div {
+        let (words, edge, background) = match status {
+            Status::Busy(words) => (words, theme.accent.opacity(0.45), theme.bar),
+            Status::Failed(words) => (words, theme.warn, theme.card.blend(theme.warn.opacity(0.1))),
+        };
+        div().rounded(px(6.)).border_1().border_color(edge).bg(background).px(px(11.)).py(px(9.)).font_family(".SystemUIFont").text_size(px(13.)).text_color(theme.text).child(words.clone())
+    }
 }
 
-fn question(value: &str) -> Result<Hole> {
-    let value = value.trim();
-    ensure!(!value.is_empty(), "Ask a question first.");
-    let mut hole = Hole::new(&crate::hole::shorten(value, 80), "", None);
-    let node = std::sync::Arc::make_mut(&mut hole.nodes[&hole.root_id]);
-    node.is_pending = true;
-    node.origin = serde_json::json!({ "web_root_question": value });
-    Ok(hole)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hole::ids;
+
+    #[test]
+    fn the_app_starts_with_the_last_rabbithole_or_the_newest_one() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        assert_eq!(first(&store), None);
+        for (id, at) in [("old", "2026-01-01T00:00:00.000Z"), ("new", "2026-02-01T00:00:00.000Z")] {
+            store.save(&Hole { id: id.into(), ..Hole::new("Title", "Text", None) }, &at.into()).unwrap();
+        }
+        assert_eq!(first(&store).as_deref(), Some("new"));
+        store.set_preference(LAST, Some("old")).unwrap();
+        assert_eq!(first(&store).as_deref(), Some("old"));
+        store.set_aside("old").unwrap();
+        assert_eq!(first(&store).as_deref(), Some("new"));
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
 }

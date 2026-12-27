@@ -52,6 +52,11 @@ impl Canvas {
         old.into_iter().filter_map(|toast| toast.on_end).for_each(|on_end| on_end(self));
     }
 
+    /// Takes away the message of a removal, which ends in another way.
+    pub(super) fn drop_removal_toast(&mut self) {
+        self.toasts.retain(|toast| toast.on_end.is_none());
+    }
+
     pub(super) fn drop_toast(&mut self, has_action: bool) {
         self.toasts.retain(|toast| toast.action.is_some() != has_action);
     }

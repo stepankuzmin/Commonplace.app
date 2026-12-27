@@ -1,10 +1,10 @@
-use anyhow::Context as _;
 use gpui::{App, AppContext, Bounds, Context, Focusable, QuitMode, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, px, size};
 use objc2::{msg_send, runtime::AnyObject};
 use rabbithole::{
     canvas::{
         self, Canvas,
         card::{Card, read_cards},
+        library,
     },
     composer, controls,
     hole::Hole,
@@ -22,9 +22,6 @@ use std::{
 /// A Rabbithole and its cards.
 type Contents = (Hole, Vec<Card>);
 type Reading = Task<anyhow::Result<Contents>>;
-
-/// The Rabbithole that was open last, by its id.
-const LAST: &str = "last-hole";
 
 /// How long the window may wait for its first document before it opens empty.
 const FIRST_FRAME: Duration = Duration::from_millis(100);
@@ -68,7 +65,7 @@ fn main() {
         let first = first.or_else(|| received.try_recv().ok().and_then(|list| last_file(&list)));
         let store = Store::standard();
         canvas::card::set_reading_scale(settings::reading_scale(&store));
-        let last = store.preferences().get(LAST).and_then(|id| id.as_str()).map(str::to_string);
+        let last = library::first(&store);
         let source = first.map(Source::File).or(last.map(Source::Saved));
         let reading = source.map(|source| start_reading(source, &store, cx));
         let saver = Saver::new(store.clone(), |error| {
@@ -135,9 +132,9 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Reading {
     cx.background_executor().spawn(async move {
         let hole = match source {
             Source::File(file) => rabbithole::ingest::open(&store, &file)?,
-            Source::Saved(id) => store.load(&id)?.context("It is not in the app's folder any more.")?,
+            Source::Saved(id) => library::open_saved(&store, &id)?,
         };
-        store.set_preference(LAST, Some(&hole.id))?;
+        store.set_preference(library::LAST, Some(&hole.id))?;
         // The cards show what the quick questions are called now.
         Questions::load(&store);
         let cards = read_cards(&hole, &text_system);
@@ -175,19 +172,5 @@ fn draw_now(window: &mut Window) {
 
 /// The last file in a list of file:// addresses.
 fn last_file(list: &[String]) -> Option<PathBuf> {
-    list.iter().rev().find_map(|address| file_from(address))
-}
-
-/// The path in a file:// address.
-fn file_from(address: &str) -> Option<PathBuf> {
-    let encoded = address.strip_prefix("file://")?;
-    let mut path = Vec::with_capacity(encoded.len());
-    let mut bytes = encoded.bytes();
-    while let Some(byte) = bytes.next() {
-        path.push(match byte {
-            b'%' => u8::from_str_radix(std::str::from_utf8(&[bytes.next()?, bytes.next()?]).ok()?, 16).ok()?,
-            _ => byte,
-        });
-    }
-    Some(PathBuf::from(String::from_utf8(path).ok()?))
+    list.iter().rev().find_map(|address| Some(rabbithole::ingest::decode(address.strip_prefix("file://")?)?.into()))
 }

@@ -2,7 +2,7 @@
 
 pub mod agent;
 mod answers;
-mod library;
+pub mod library;
 mod asking;
 mod attached;
 mod auto_tidy;
@@ -322,14 +322,14 @@ impl Canvas {
         }
     }
 
-    /// Replaces everything on the canvas and returns to where the person was.
-    pub fn show(&mut self, hole: Hole, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_library(window, cx);
-        self.drop_toast(true);
+    /// Saves the open Rabbithole and ends everything that belongs to it.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_entry(window, cx);
+        self.library.end();
+        self.drop_removal_toast();
         self.finish_removal();
         self.stop_all_answers();
         self.save();
-        let (hole, changed) = self.latest(hole, cx);
         self.closed_banner = None;
         (self.popup, self.card_menu, self.renaming, self.note) = (None, None, None, None);
         (self.pointed, self.reaction_tip, self.flight) = (None, None, None);
@@ -340,6 +340,14 @@ impl Canvas {
         self.attached.clear();
         self.layouts.clear();
         self.drawers.clear();
+        (self.selection, self.hovered, self.drag) = (None, None, Drag::None);
+        self.scroll.end();
+    }
+
+    /// Replaces everything on the canvas and returns to where the person was.
+    pub fn show(&mut self, hole: Hole, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx);
+        let (hole, changed) = self.latest(hole, cx);
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
         self.pins = self.order.iter().copied().filter(|i| cards[*i].pin.is_some()).collect();
         self.cards = cards;
@@ -351,8 +359,6 @@ impl Canvas {
         self.has_moved_view = camera.is_some();
         self.frames_all = camera.is_none();
         self.camera = camera.unwrap_or(self.camera);
-        (self.selection, self.hovered, self.drag) = (None, None, Drag::None);
-        self.scroll.end();
         let known = hole.view_state["node_id"].as_str().filter(|id| hole.node(id).is_some());
         self.current = known.unwrap_or(&hole.root_id).to_string();
         let state = hole.view_state.clone();
@@ -1110,7 +1116,7 @@ impl Render for Canvas {
             .children(self.note_panel(cx))
             .child(self.taskbar(cx))
             .map(|view| self.library_events(view, cx))
-            .children(self.library_overlay(cx))
+            .children(self.library_overlay(window, cx))
             .children(self.open_menu(cx))
             .children(self.setup.sheet())
             .children(self.toasts(cx))

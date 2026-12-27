@@ -159,6 +159,48 @@ impl Store {
         }
     }
 
+    /// Takes a Rabbithole out of the list. Its files stay on the disk until `forget_removed`, so that it can come back.
+    pub fn set_aside(&self, id: &str) -> Result<()> {
+        let places = self.aside(id)?;
+        fs::create_dir_all(places[0].1.parent().expect("a file is in a folder"))?;
+        for (from, to) in places {
+            match fs::rename(&from, &to) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error).with_context(|| format!("{} could not be removed", from.display())),
+                _ => {}
+            }
+        }
+        remove(&self.summary(id)?)
+    }
+
+    pub fn bring_back(&self, id: &str) -> Result<()> {
+        for (to, from) in self.aside(id)? {
+            match fs::rename(&from, &to) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error).with_context(|| format!("{} could not be written", to.display())),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub fn forget_removed(&self) {
+        let _ = fs::remove_dir_all(self.folder.join("removed"));
+    }
+
+    /// Where the files of a Rabbithole are, and where they wait after it was removed.
+    fn aside(&self, id: &str) -> Result<[(PathBuf, PathBuf); 3]> {
+        let folder = self.folder.join("removed").join(check_id(id)?);
+        Ok([(self.document(id)?, folder.join("document.json")), (self.view(id)?, folder.join("view.json")), (self.assets(id)?, folder.join("assets"))])
+    }
+
+    /// Gives a Rabbithole another name. It keeps its place in the list.
+    pub fn rename(&self, id: &str, title: &str) -> Result<()> {
+        let mut hole = self.load(id)?.context("That Rabbithole no longer exists.")?;
+        hole.title = title.to_string();
+        let view = hole.view_state.clone();
+        self.save(&hole, &hole.updated_at)?;
+        self.save_view(id, &view)
+    }
+
     /// Where a file of a Rabbithole is. It may not exist.
     pub fn asset(&self, id: &str, name: &str) -> Result<PathBuf> {
         Ok(self.assets(id)?.join(assets::check_name(name, "asset name")?))
@@ -240,6 +282,7 @@ impl Store {
 }
 
 /// Saves on its own thread, so that the canvas never waits for the disk.
+#[derive(Clone)]
 pub struct Saver {
     jobs: mpsc::Sender<Job>,
 }
@@ -327,6 +370,24 @@ mod tests {
         assert!(store.load("missing").unwrap().is_none() && store.load("../x").is_err());
         store.delete(&hole.id).unwrap();
         assert!(store.list().is_empty() && store.load(&hole.id).unwrap().is_none());
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_removed_rabbithole_comes_back_whole_with_its_name_and_files() {
+        let store = temporary();
+        let hole = store.import(include_str!("../tests/fixtures/corpus/04-assets-png-svg.rabbithole")).unwrap();
+        store.rename(&hole.id, "Another name").unwrap();
+        let (before, files, list) = (store.load(&hole.id).unwrap(), store.files(&hole.id).unwrap(), store.list());
+        assert_eq!((list[0].title.as_str(), list[0].updated_at.as_str()), ("Another name", hole.updated_at.as_str().unwrap()));
+        store.set_aside(&hole.id).unwrap();
+        assert!(store.list().is_empty() && store.load(&hole.id).unwrap().is_none() && store.files(&hole.id).unwrap().is_empty());
+        store.bring_back(&hole.id).unwrap();
+        assert_eq!((store.load(&hole.id).unwrap(), store.files(&hole.id).unwrap(), store.list()), (before, files, list));
+        store.set_aside(&hole.id).unwrap();
+        store.forget_removed();
+        store.bring_back(&hole.id).unwrap();
+        assert!(store.list().is_empty());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 

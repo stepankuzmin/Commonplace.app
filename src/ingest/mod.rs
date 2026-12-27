@@ -1,30 +1,83 @@
 //! Imports always become private copies in the library.
 pub mod link;
-use crate::{ai::title::first_heading, hole::{Hole, portable}, store::Store};
-use anyhow::{Result, ensure};
-use std::{fs, path::Path};
+use crate::{
+    ai::{self, Failure, Part, Provider, prompts, title::first_heading},
+    hole::{Hole, portable, shorten},
+    store::Store,
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::{fs, path::Path, sync::mpsc};
+
+const TEXT: u64 = 16 * 1024 * 1024;
+const WHOLE: u64 = 160 * 1024 * 1024;
 
 pub fn open(store: &Store, path: &Path) -> Result<Hole> {
     let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-    let metadata = path.metadata()?;
-    ensure!(metadata.is_file(), "Choose a file.");
+    let title = path.file_stem().unwrap_or_default().to_string_lossy();
+    let file = path.metadata().with_context(|| format!("{} cannot be read.", path.display()))?;
+    let read = |limit: u64| {
+        ensure!(file.len() <= limit, "Import failed: file exceeds {} MB.", limit / 1024 / 1024);
+        Ok(fs::read(path)?)
+    };
     match extension.as_str() {
-        "pdf" => {
-            ensure!(metadata.len() <= crate::pdf::MAX_BYTES as u64, "PDF file exceeds the 100 MB limit.");
-            let title = path.file_stem().unwrap_or_default().to_string_lossy();
-            crate::pdf::import_pdf(store, fs::read(path)?, &title, None)
-        }
-        "md" | "markdown" | "txt" => {
-            ensure!(metadata.len() <= 16 * 1024 * 1024, "Import failed: file exceeds 16 MB.");
-            let text = fs::read_to_string(path)?;
-            let title = path.file_stem().unwrap_or_default().to_string_lossy();
+        _ if !file.is_file() => bail!("Choose a file, not a folder."),
+        "pdf" => crate::pdf::import_pdf(store, read(crate::pdf::MAX_BYTES as u64)?, &title, None),
+        "md" | "markdown" | "txt" | "json" => {
+            let text = String::from_utf8_lossy(&read(TEXT)?).trim_start_matches('\u{feff}').to_string();
             save(store, Hole::new(&title, &text, None))
         }
-        _ => {
-            ensure!(metadata.len() <= 160 * 1024 * 1024, "Import failed: file exceeds 160 MB.");
-            store.import(&fs::read_to_string(path)?)
+        "rabbithole" | "html" | "htm" => store.import(&String::from_utf8_lossy(&read(WHOLE)?)),
+        _ => bail!("Choose a Markdown, PDF, .rabbithole, or snapshot HTML file."),
+    }
+}
+
+/// A first document that waits for the answer to a question.
+pub fn ask(question: &str) -> Result<Hole> {
+    let question = question.trim();
+    ensure!(!question.is_empty(), "Ask a question first.");
+    let mut hole = Hole::new(&shorten(question, 80), "", None);
+    let node = std::sync::Arc::make_mut(&mut hole.nodes[&hole.root_id]);
+    node.is_pending = true;
+    node.origin = serde_json::json!({ "web_root_question": question });
+    Ok(hole)
+}
+
+/// Lets a model write pasted text as a well-formed document. Nothing is kept when it fails.
+pub fn improve(provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static, text: &str, say: &dyn Fn(String)) -> Result<Hole> {
+    let mut hole = paste(text)?;
+    say("Improving structure with the model…".into());
+    let (sender, parts) = mpsc::channel();
+    let messages = prompts::author("paste", "", None, text);
+    ai::ask(provider, move || messages, 0.2, None, move |part| drop(sender.send(part)));
+    let mut written = String::new();
+    for part in parts {
+        match part {
+            Part::Text(text) => {
+                written += &text;
+                say(format!("Improving structure… {} characters", written.chars().count()));
+            }
+            Part::End(Err(failure)) => bail!("{}", failure.message),
+            Part::End(Ok(())) => break,
+            Part::Title(_) => {}
         }
     }
+    if !written.trim().is_empty() {
+        hole = paste(&written)?;
+    }
+    Ok(hole)
+}
+
+/// Text in a file:// address, in which `%20` stands for a space.
+pub fn decode(text: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        decoded.push(match byte {
+            b'%' => u8::from_str_radix(std::str::from_utf8(&[bytes.next()?, bytes.next()?]).ok()?, 16).ok()?,
+            _ => byte,
+        });
+    }
+    String::from_utf8(decoded).ok()
 }
 
 pub fn save(store: &Store, mut hole: Hole) -> Result<Hole> {
@@ -43,6 +96,21 @@ pub fn paste(markdown: &str) -> Result<Hole> {
 mod tests {
     use super::*;
     use crate::hole::ids;
+
+    #[test]
+    fn a_first_question_waits_for_its_answer() {
+        let hole = ask("  How does this work?\n").unwrap();
+        let node = hole.node(&hole.root_id).unwrap();
+        assert!(node.is_pending);
+        assert_eq!((node.origin["web_root_question"].as_str(), hole.title.as_str()), (Some("How does this work?"), "How does this work?"));
+        assert!(ask("  ").is_err());
+    }
+
+    #[test]
+    fn addresses_of_files_have_other_letters_in_them() {
+        assert_eq!(decode("/a%20b/%C3%A9.md").as_deref(), Some("/a b/é.md"));
+        assert_eq!(decode("%zz"), None);
+    }
 
     #[test]
     fn file_and_paste_have_different_titles_but_the_same_markdown() {
