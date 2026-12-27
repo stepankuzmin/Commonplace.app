@@ -29,7 +29,7 @@ pub type Level = i32;
 /// The number of letters on the screen grows with its area, so a large window switches to bars a little earlier.
 /// That keeps the time to draw a frame about the same in every window.
 pub fn readable_scale(width: f32, height: f32) -> f32 {
-    (READABLE / EM).max((width * height / 36e6).sqrt())
+    (READABLE / EM).max((width * height / 26e6).sqrt())
 }
 
 pub fn level_for(scale: f32, is_changing: bool) -> Level {
@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn a_larger_window_shows_bars_at_a_larger_zoom() {
         assert!((readable_scale(1280., 800.) - 0.243).abs() < 0.001);
-        assert!((readable_scale(2560., 1440.) - 0.32).abs() < 0.001);
+        assert!((readable_scale(2560., 1440.) - 0.3766).abs() < 0.001);
     }
 
     #[test]
