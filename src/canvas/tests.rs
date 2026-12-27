@@ -356,6 +356,8 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_pdf_waits_for_the_text_of_an_agent_and_shows_its_pages_again(cx: &mut TestAppContext) {
     use crate::mcp::{Event, Message, connection};
+    // The text of the pages is read on a thread of its own.
+    cx.executor().allow_parking();
     let (canvas, cx) = open(cx);
     let store = canvas.read_with(cx, |canvas, _| canvas.store.clone());
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdfs/mixed.pdf");

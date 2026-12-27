@@ -209,8 +209,6 @@ pub struct Canvas {
     /// The branch that can be brought back.
     removal: Option<remove::Removal>,
     palette: Option<palette::Palette>,
-    /// Waits until it is time to look for agents that have been quiet for too long.
-    agent_watch: Option<Task<()>>,
     /// The title of the banner about the agent that the person has closed.
     closed_banner: Option<&'static str>,
     reader: reader::Reader,
@@ -283,7 +281,6 @@ impl Canvas {
             conversions: HashMap::new(),
             removal: None,
             palette: None,
-            agent_watch: None,
             closed_banner: None,
             reader: reader::Reader::new(),
             tabs: Default::default(),
@@ -393,7 +390,8 @@ impl Canvas {
         self.finish_removal();
         self.stop_all_answers();
         self.save();
-        self.leave_agents(cx);
+        // An agent goes on with it, and it comes back with the next window.
+        self.put_away(cx);
         self.saver.flush();
         self.store.forget_removed();
     }

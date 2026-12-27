@@ -32,8 +32,6 @@ pub enum Source {
     Last,
     /// A file from elsewhere. The app works on its own copy.
     File(PathBuf),
-    /// An empty canvas, for an agent that brings its own document.
-    Nothing,
 }
 
 /// What stays when there is no window.
@@ -74,10 +72,17 @@ pub fn prepare(store: Store, cx: &mut App) {
     cx.on_app_quit(|cx| {
         // Quitting from the Dock or a logout closes no window, so both ways save.
         let _ = front(cx).map(|window| window.update(cx, |canvas, _, cx| canvas.close(cx)));
+        crate::canvas::agent::leave(cx);
+        cx.global::<Desk>().saver.flush();
         keep_place(cx);
         async {}
     })
     .detach();
+}
+
+/// Saves a document that no window shows.
+pub fn save(hole: Hole, cx: &App) {
+    cx.global::<Desk>().saver.save(hole, false);
 }
 
 /// The window, if there is one.
@@ -204,7 +209,6 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
     let last = match &source {
         Source::Last => Some(library::first(&store)?),
         Source::File(_) => None,
-        Source::Nothing => return None,
     };
     Some(cx.background_executor().spawn(async move {
         let hole = match (source, last) {

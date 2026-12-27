@@ -141,7 +141,7 @@ fn start_app(call: &Call, hole: &str) -> Result<Arc<App>> {
     let bundle = bundle.context("Rabbithole does not run. Open the app and try again.")?;
     let store = &call.server.store;
     // The app opens with this document and not with the one that was open last.
-    store.set_preference("last-hole", Some(hole))?;
+    store.set_preference(crate::canvas::library::LAST, Some(hole))?;
     let mut command = Command::new("/usr/bin/open");
     // Tests must not take the keyboard away from the person at this Mac.
     #[cfg(feature = "bench")]

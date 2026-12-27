@@ -126,6 +126,14 @@ impl Host {
         self.parked.get(hole)
     }
 
+    /// The document that a call brings on the screen. An agent that only listens again to its own canvas needs no window.
+    pub fn wants_to_show(&self, event: &Event) -> Option<String> {
+        let Message::Call { name, args, .. } = &event.message else { return None };
+        let hole = args["hole_id"].as_str()?;
+        let is_own = self.session(hole).is_some_and(|session| session.connection.id == event.connection.id);
+        (name == "open" && (!is_own || args["focus"] == true)).then(|| hole.to_string())
+    }
+
     // What agents do.
 
     pub fn receive(&mut self, event: Event, shown: &mut Option<Hole>) {

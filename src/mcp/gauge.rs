@@ -177,12 +177,15 @@ fn claude_transcript(home: &Path, agent: &Process, sessions: &[String]) -> Optio
 
 /// The transcripts that a running Codex writes to.
 fn open_rollouts(home: &Path, id: i32) -> HashSet<PathBuf> {
-    let folder = home.join(".codex/sessions");
+    // `lsof` names files without the links on the way to them.
+    let Ok(folder) = home.join(".codex/sessions").canonicalize() else { return HashSet::new() };
     let mut is_written = false;
     let mut found = HashSet::new();
-    for line in output("/usr/sbin/lsof", &["-a", "-p", &id.to_string(), "-F", "fn"]).lines() {
+    for line in output("/usr/sbin/lsof", &["-a", "-p", &id.to_string(), "-F", "fan"]).lines() {
         match line.split_at_checked(1) {
-            Some(("f", number)) => is_written = number.ends_with(['w', 'u']),
+            Some(("f", _)) => is_written = false,
+            // The original looks for this letter in the line before, where macOS never puts it.
+            Some(("a", access)) => is_written = matches!(access, "w" | "u"),
             Some(("n", path)) if is_written && Path::new(path).starts_with(&folder) && is_rollout(path.rsplit('/').next().unwrap_or_default()) => drop(found.insert(path.into())),
             _ => {}
         }

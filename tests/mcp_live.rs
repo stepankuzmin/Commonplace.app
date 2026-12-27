@@ -385,3 +385,29 @@ fn an_agent_writes_the_text_of_a_pdf() {
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn the_canvas_knows_how_full_the_memory_of_codex_is() {
+    let store = store();
+    let app = App::start(&store);
+    let folder = store.folder().join("home/.codex/sessions/2026");
+    std::fs::create_dir_all(&folder).unwrap();
+    let lines = [
+        json!({ "type": "turn_context", "payload": { "model": "gpt" } }),
+        json!({ "type": "event_msg", "payload": { "type": "token_count", "info": { "last_token_usage": { "total_tokens": 30 }, "model_context_window": 100 } } }),
+    ];
+    let transcript = lines.map(|line| format!("{line}\n")).concat();
+    std::fs::write(folder.join("rollout-1.jsonl"), &transcript).unwrap();
+    // A shell with the name of Codex keeps its transcript open, as Codex does.
+    let codex = store.folder().join("codex");
+    std::os::unix::fs::symlink("/bin/bash", &codex).unwrap();
+    let mut command = Command::new(codex);
+    command.args(["-c", r#"exec 9>> "$HOME/.codex/sessions/2026/rollout-1.jsonl"; "$0" mcp 9>&-; true"#, env!("CARGO_BIN_EXE_rabbithole")]);
+    let mut agent = Agent::start_with(&store, command);
+    agent.begin("open_rabbithole", json!({ "title": "A", "content": "a" }));
+    assert_eq!(wait_until(&app, |state| state["usage"].is_array())["usage"], json!([30., false]));
+    assert_eq!(std::fs::read_to_string(folder.join("rollout-1.jsonl")).unwrap(), transcript);
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

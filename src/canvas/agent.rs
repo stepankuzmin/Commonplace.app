@@ -10,17 +10,17 @@ use crate::{
     canvas::card::read_cards,
     controls,
     hole::Hole,
-    mcp::{Away, Change, Event, Host, QUIET, Work, serve},
+    mcp::{Away, Change, Event, Host, Work, serve},
     store::Store,
     theme::Theme,
     window::{self, Source},
 };
 use futures::StreamExt;
-use gpui::{AnyElement, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, WindowTextSystem, div, px};
+use gpui::{AnyElement, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Task, Window, WindowTextSystem, div, px};
 use std::time::{Duration, Instant};
 
 /// Everything about agents. It belongs to the app and not to a window, so that their work goes on without one.
-pub struct Agents(Host);
+pub struct Agents(Host, Option<Task<()>>);
 
 impl Global for Agents {}
 
@@ -29,12 +29,12 @@ const LOOK: Duration = Duration::from_secs(5);
 
 /// Canvases ask about their agents from the start, so this comes before the first window.
 pub fn prepare(store: &Store, cx: &mut App) {
-    cx.set_global(Agents(Host::new(store.clone())));
+    cx.set_global(Agents(Host::new(store.clone()), None));
 }
 
 /// Starts to listen for agents.
 pub fn listen(store: &Store, cx: &mut App) {
-    let own_store = store.clone();
+    let (store, own_store) = (store.clone(), store.clone());
     let serving = cx.background_spawn(async move { serve(&own_store) });
     cx.spawn(async move |cx| {
         let mut events = match serving.await {
@@ -43,17 +43,66 @@ pub fn listen(store: &Store, cx: &mut App) {
         };
         while let Some(event) = events.next().await {
             // An agent may open a canvas after the person has closed the window. Every other call gets its answer without one.
-            let canvas = match cx.update(|cx| window::front(cx)) {
-                None if event.opens() => cx.update(|cx| window::open(Source::Nothing, cx)).await,
-                canvas => canvas,
+            let (canvas, wanted) = cx.update(|cx| (window::front(cx), cx.global::<Agents>().0.wants_to_show(&event)));
+            let canvas = match wanted.filter(|_| canvas.is_none()) {
+                Some(hole) => {
+                    // The window shows it from its first frame on.
+                    let _ = store.set_preference(crate::canvas::library::LAST, Some(&hole));
+                    cx.update(|cx| window::open(Source::Last, cx)).await
+                }
+                None => canvas,
             };
-            cx.update(|cx| match canvas {
-                Some(canvas) => drop(canvas.update(cx, |canvas, window, cx| canvas.receive_from_agent(event, window, cx))),
-                None => cx.global_mut::<Agents>().0.receive(event, &mut None),
+            cx.update(|cx| {
+                match canvas {
+                    Some(canvas) => drop(canvas.update(cx, |canvas, window, cx| canvas.receive_from_agent(event, window, cx))),
+                    None => {
+                        cx.global_mut::<Agents>().0.receive(event, &mut None);
+                        save_without_window(cx);
+                    }
+                }
+                watch(cx);
             });
         }
     })
     .detach();
+}
+
+/// Saves what agents changed while there is no window.
+fn save_without_window(cx: &mut App) {
+    for change in cx.global_mut::<Agents>().0.take_changes() {
+        if let Change::Save(id) = change
+            && let Some(hole) = cx.global::<Agents>().0.parked(&id).cloned()
+        {
+            window::save(hole, cx);
+        }
+    }
+}
+
+/// Looks now and then whether an agent has been quiet for too long, as long as there is one.
+fn watch(cx: &mut App) {
+    if cx.global::<Agents>().1.is_some() || cx.global::<Agents>().0.is_empty() {
+        return;
+    }
+    let looking = cx.spawn(async move |cx| {
+        cx.background_executor().timer(LOOK).await;
+        cx.update(|cx| {
+            let canvas = window::front(cx);
+            let checked = canvas.and_then(|canvas| canvas.update(cx, |canvas, window, cx| canvas.check_agents(window, cx)).ok());
+            if checked.is_none() {
+                cx.global_mut::<Agents>().0.check_quiet(Instant::now(), &mut None);
+                save_without_window(cx);
+            }
+            cx.global_mut::<Agents>().1 = None;
+            watch(cx);
+        });
+    });
+    cx.global_mut::<Agents>().1 = Some(looking);
+}
+
+/// Tells every agent that the app quits. The documents are not on the screen any more.
+pub fn leave(cx: &mut App) {
+    cx.global_mut::<Agents>().0.close_all(&mut None);
+    save_without_window(cx);
 }
 
 fn words(work: Work, away: Option<Away>, is_empty: bool) -> &'static str {
@@ -107,7 +156,6 @@ impl Canvas {
                 _ => {}
             }
         }
-        self.watch_agents(window, cx);
     }
 
     /// Shows and saves what agents changed. Returns the changes that need a window.
@@ -172,7 +220,7 @@ impl Canvas {
         let Some(hole) = cx.global::<Agents>().0.parked(&id).cloned() else { return };
         let (store, text_system) = (self.store.clone(), cx.text_system().clone());
         let reading = cx.background_spawn(async move {
-            let _ = store.set_preference("last-hole", Some(&hole.id));
+            let _ = store.set_preference(crate::canvas::library::LAST, Some(&hole.id));
             let cards = read_cards(&hole, &text_system);
             (hole, cards)
         });
@@ -299,30 +347,15 @@ impl Canvas {
         }
     }
 
-    /// Tells every agent that the app quits.
-    pub(super) fn leave_agents(&mut self, cx: &mut Context<Self>) {
-        cx.global_mut::<Agents>().0.close_all(&mut self.hole);
-    }
-
     fn end_session(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.hole.as_ref().map(|hole| hole.id.clone()) else { return };
         cx.global_mut::<Agents>().0.close(&id, "done", &mut self.hole);
         self.agent_changes(cx);
     }
 
-    /// Looks now and then whether an agent has been quiet for too long, as long as there is one.
-    fn watch_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.agent_watch.is_some() || cx.global::<Agents>().0.is_empty() {
-            return;
-        }
-        self.agent_watch = Some(cx.spawn_in(window, async move |canvas, cx| {
-            cx.background_executor().timer(LOOK.min(QUIET)).await;
-            let _ = canvas.update_in(cx, |canvas, window, cx| {
-                canvas.agent_watch = None;
-                cx.global_mut::<Agents>().0.check_quiet(Instant::now(), &mut canvas.hole);
-                canvas.follow_agents(window, cx);
-            });
-        }));
+    fn check_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.global_mut::<Agents>().0.check_quiet(Instant::now(), &mut self.hole);
+        self.follow_agents(window, cx);
     }
 
     /// How full the memory of the agent is, for the bar at the top.
