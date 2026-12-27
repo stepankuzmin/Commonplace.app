@@ -72,6 +72,8 @@ pub struct Log {
     /// Frames the display never showed.
     pub dropped: Vec<Frame>,
     pub busy: Vec<Busy>,
+    /// When changes reached the disk.
+    pub saves: Vec<f64>,
 }
 
 pub struct App {
@@ -82,7 +84,8 @@ pub struct App {
     frame: CGRect,
 }
 
-fn open(bundle: &Path, file: &Path, environment: &[(&str, &str)], is_new: bool) -> Result<Retained<NSRunningApplication>> {
+/// Asks macOS to open the app, with a file or without.
+fn open(bundle: &Path, file: Option<&Path>, environment: &[(&str, &str)], is_new: bool) -> Result<Retained<NSRunningApplication>> {
     let address = |path: &Path| NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
     let configuration = NSWorkspaceOpenConfiguration::configuration();
     configuration.setCreatesNewApplicationInstance(is_new);
@@ -96,8 +99,14 @@ fn open(bundle: &Path, file: &Path, environment: &[(&str, &str)], is_new: bool) 
         let result = unsafe { Retained::retain(app) }.ok_or_else(|| unsafe { error.as_ref() }.map_or("no reason given".into(), |error| error.localizedDescription().to_string()));
         let _ = sender.send(result.map(|app| Retained::into_raw(app) as usize));
     });
-    let files = NSArray::from_retained_slice(&[address(file)]);
-    NSWorkspace::sharedWorkspace().openURLs_withApplicationAtURL_configuration_completionHandler(&files, &address(bundle), &configuration, Some(&done));
+    let workspace = NSWorkspace::sharedWorkspace();
+    match file {
+        Some(file) => {
+            let files = NSArray::from_retained_slice(&[address(file)]);
+            workspace.openURLs_withApplicationAtURL_configuration_completionHandler(&files, &address(bundle), &configuration, Some(&done));
+        }
+        None => workspace.openApplicationAtURL_configuration_completionHandler(&address(bundle), &configuration, Some(&done)),
+    }
     let app = receiver.recv_timeout(Duration::from_secs(30)).context("macOS did not open the app")?;
     let app = app.map_err(|error| anyhow::anyhow!("macOS could not open the app: {error}"))?;
     // SAFETY: The pointer came from `Retained::into_raw` above and is used once.
@@ -105,17 +114,18 @@ fn open(bundle: &Path, file: &Path, environment: &[(&str, &str)], is_new: bool) 
 }
 
 impl App {
-    /// Returns the app and when it was asked to start.
-    pub fn launch(bundle: &Path, file: &Path, folder: &Path, is_full: bool) -> Result<(App, f64)> {
+    /// Starts the app with its own folder in `store`. Returns the app and when it was asked to start.
+    pub fn launch(bundle: &Path, store: &Path, folder: &Path, is_full: bool) -> Result<(App, f64)> {
         let log = folder.join(format!("log-{}", (now() * 1000.) as u64));
         let bundle = bundle.canonicalize()?;
         let requested = now();
         let path = log.to_string_lossy().to_string();
-        let mut environment = vec![("RABBITHOLE_BENCH_LOG", path.as_str())];
+        let store = store.to_string_lossy();
+        let mut environment = vec![("RABBITHOLE_BENCH_LOG", path.as_str()), ("RABBITHOLE_APP_DIR", &store)];
         if is_full {
             environment.push(("RABBITHOLE_BENCH_LARGE_WINDOW", "1"));
         }
-        let process = open(&bundle, file, &environment, true)?;
+        let process = open(&bundle, None, &environment, true)?;
         let mut app = App { process, bundle, log, frame: CGRect::default() };
         let deadline = now() + 20.;
         while !app.find_window() {
@@ -149,7 +159,7 @@ impl App {
     /// Opens another file in the running app. Returns when it was asked to.
     pub fn open(&self, file: &Path) -> Result<f64> {
         let requested = now();
-        open(&self.bundle, file, &[], false)?;
+        open(&self.bundle, Some(file), &[], false)?;
         Ok(requested)
     }
 
@@ -165,6 +175,7 @@ impl App {
                     let frame = Frame { event: event as u64, shown, state: state.to_vec() };
                     if shown > 0. { log.frames.push(frame) } else { log.dropped.push(frame) }
                 }
+                ("saved", &[time]) => log.saves.push(time),
                 ("busy", &[start, end, longest]) => log.busy.push(Busy { start, end, longest }),
                 _ => {}
             }

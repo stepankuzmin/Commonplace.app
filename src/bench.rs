@@ -1,8 +1,9 @@
-//! Compiled only into the benchmark build. It writes down three things, all in seconds of the same clock:
+//! Compiled only into the benchmark build. It writes down four things, all in seconds of the same clock:
 //!
 //!   event ID SENT RECEIVED TYPE X Y   an input reached the app, and how far it moves things
 //!   shown ID TIME DRAWN STATE...      the display showed a frame that was drawn after input ID was handled
 //!   busy START END LONGEST            the main thread worked, and its longest step in that time
+//!   saved TIME                        changes reached the disk
 //!
 //! GPUI does not say when a frame reached the display. Every frame it draws starts with `-[CAMetalLayer nextDrawable]`,
 //! so this replaces that one method and asks each drawable for its presentation time.

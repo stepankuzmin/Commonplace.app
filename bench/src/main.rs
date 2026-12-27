@@ -14,8 +14,8 @@ use objc2_core_graphics::{CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMo
 use score::Motion;
 use std::{collections::BTreeMap, path::PathBuf};
 
-/// "pan-far" starts from a view of as many cards as fit, and "zoom-full" uses a window that fills the display.
-const TESTS: [&str; 9] = ["launch", "open", "pan", "pan-far", "zoom", "zoom-full", "drag", "scroll", "select"];
+/// "pan-save" pans while the app saves a change, "pan-far" starts from a view of as many cards as fit, and "zoom-full" uses a window that fills the display.
+const TESTS: [&str; 10] = ["launch", "open", "pan", "pan-save", "pan-far", "zoom", "zoom-full", "drag", "scroll", "select"];
 const RUNS: usize = 5;
 /// The zoom the movements start from.
 const SCALE: f64 = 0.9;
@@ -59,7 +59,7 @@ fn run() -> Result<bool> {
     let selected: Vec<String> = arguments.collect();
     if bundle == "canvases" {
         let folder = PathBuf::from(selected.first().map_or(".", String::as_str));
-        return Size::ALL.iter().try_for_each(|size| canvases::write(*size, None, &folder).map(drop)).map(|()| true);
+        return Size::ALL.iter().try_for_each(|size| canvases::file(*size, &folder).map(drop)).map(|()| true);
     }
     if let Some(unknown) = selected.iter().find(|test| !TESTS.contains(&test.as_str())) {
         bail!("There is no test called {unknown}. Tests: {}", TESTS.join(" "));
@@ -100,13 +100,13 @@ impl Bench {
 
     fn run(&mut self, is_selected: &impl Fn(&str) -> bool) -> Result<()> {
         if is_selected("launch") || is_selected("open") {
-            let small = canvases::write(Size::Small, None, &self.folder)?;
+            let small = canvases::store(Size::Small, None, &self.folder)?;
             let (app, requested) = App::launch(&self.bundle, &small, &self.folder, false)?;
             app.settle()?;
             app.check_focus()?;
             self.ready("launch", Size::Small, &app, requested)?;
             if is_selected("open") {
-                let large = canvases::write(Size::Large, None, &self.folder)?;
+                let large = canvases::file(Size::Large, &self.folder)?;
                 let requested = app.open(&large)?;
                 app.settle()?;
                 self.ready("open", Size::Large, &app, requested)?;
@@ -116,7 +116,7 @@ impl Bench {
         for size in Size::ALL {
             let display = CGDisplayBounds(CGMainDisplayID()).size;
             let views: [(&[&str], _, _); 3] = [
-                (&["pan", "zoom", "drag", "scroll", "select"], Some(self.camera(size, 1280., 800.)), false),
+                (&["pan", "pan-save", "zoom", "drag", "scroll", "select"], Some(self.camera(size, 1280., 800.)), false),
                 (&["pan-far"], None, false),
                 (&["zoom-full"], Some(self.camera(size, display.width, display.height)), true),
             ];
@@ -125,8 +125,8 @@ impl Bench {
                 if tests.is_empty() {
                     continue;
                 }
-                let file = canvases::write(size, camera, &self.folder)?;
-                let (mut app, _) = App::launch(&self.bundle, &file, &self.folder, is_full)?;
+                let store = canvases::store(size, camera, &self.folder)?;
+                let (mut app, _) = App::launch(&self.bundle, &store, &self.folder, is_full)?;
                 for test in tests {
                     app.settle()?;
                     app.check_focus()?;
@@ -167,7 +167,18 @@ impl Bench {
         let corner = (column as f64 * STEP.0, row as f64 * STEP.1);
         let place = |x: f64, y: f64| app.place(&state, content, corner.0 + x, corner.1 + y);
         let (start, end) = match test {
-            "pan" | "pan-far" => {
+            "pan" | "pan-save" | "pan-far" => {
+                if test == "pan-save" {
+                    // A moved card is saved 0.4 s later, which is in the middle of the pan.
+                    let head = place(CARD.0 / 2., 16.);
+                    app.point(head);
+                    app.mouse(CGEventType::LeftMouseDown, head);
+                    for step in 1..=8 {
+                        app.mouse(CGEventType::LeftMouseDragged, CGPoint { x: head.x, y: head.y + step as f64 });
+                        wait_until(now() + self.interval);
+                    }
+                    app.mouse(CGEventType::LeftMouseUp, CGPoint { x: head.x, y: head.y + 8. });
+                }
                 app.point(place(CARD.0 + 32., 100.)); // Empty canvas between two cards.
                 self.inputs(1., |time, step, count| {
                     let angle = time * std::f64::consts::TAU;
@@ -204,6 +215,9 @@ impl Bench {
         };
         app.settle()?;
         let log = app.log()?;
+        if test == "pan-save" && !log.saves.iter().any(|save| (start..end).contains(save)) {
+            bail!("The app saved nothing during the pan.");
+        }
         let Some(motion) = score::motion(&log, start, end, self.interval, test == "select") else { bail!("Nothing moved during {test}.") };
         if motion.frames < 20 {
             bail!("Only {} frames moved during {test} on the {} canvas, so the input did not reach what it should move.", motion.frames, size.name());

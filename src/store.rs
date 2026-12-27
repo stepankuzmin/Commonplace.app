@@ -3,12 +3,12 @@
 
 use crate::hole::{Hole, assets, format, ids, portable, portable::Files};
 use anyhow::{Context, Result, bail};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug)]
@@ -198,13 +198,32 @@ impl Store {
     }
 }
 
-/// Changes are saved when nothing has changed for this long.
-const PAUSE: Duration = Duration::from_millis(400);
+/// After a save failed, for example because the disk is full, the next try waits this long.
+const RETRY: Duration = Duration::from_secs(2);
 
 enum Job {
     /// The hole as it is now, and whether only the place where the person was changed.
     Save(Box<Hole>, bool),
     Flush(mpsc::Sender<()>),
+}
+
+/// Choices that are not part of a document, in the form of the original: a name and a text for each.
+impl Store {
+    pub fn preferences(&self) -> Map<String, Value> {
+        let saved = fs::read(self.folder.join("preferences.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let values = saved.filter(|saved| saved["version"] == 1).map(|mut saved| saved["values"].take());
+        values.and_then(|values| values.as_object().cloned()).unwrap_or_default()
+    }
+
+    /// Changes one choice, or removes it.
+    pub fn set_preference(&self, name: &str, value: Option<&str>) -> Result<()> {
+        let mut values = self.preferences();
+        match value {
+            Some(value) => drop(values.insert(name.to_string(), value.into())),
+            None => drop(values.shift_remove(name)),
+        }
+        write(&self.folder.join("preferences.json"), json!({ "version": 1, "values": values }).to_string().as_bytes())
+    }
 }
 
 /// Saves on its own thread, so that the canvas never waits for the disk.
@@ -234,40 +253,40 @@ impl Saver {
 }
 
 fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow::Error>)) {
-    let mut waiting: Option<(Box<Hole>, bool)> = None;
-    let save = |waiting: &mut Option<(Box<Hole>, bool)>| {
-        let Some((hole, is_only_view)) = waiting.take() else { return };
+    // The hole to save, whether only its view changed, and when to save it.
+    let mut waiting: Option<(Box<Hole>, bool, Instant)> = None;
+    let save = |waiting: &mut Option<(Box<Hole>, bool, Instant)>| {
+        let Some((hole, is_only_view, _)) = waiting.take() else { return };
         // A view alone is only worth something beside its document.
         let result = if is_only_view && store.exists(&hole.id) { store.save_view(&hole.id, &hole.view_state) } else { store.save(&hole, &ids::now().into()) };
         match result {
             Ok(()) => report(None),
             Err(error) => {
                 // The next save writes all of it again.
-                *waiting = Some((hole, false));
+                *waiting = Some((hole, false, Instant::now() + RETRY));
                 report(Some(error));
             }
         }
     };
     loop {
-        let job = if waiting.is_some() { jobs.recv_timeout(PAUSE) } else { jobs.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected) };
+        // Everything that has arrived goes into one save.
+        let job = match &waiting {
+            None => jobs.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            Some((_, _, not_before)) => jobs.recv_timeout(not_before.saturating_duration_since(Instant::now())),
+        };
         match job {
             Ok(Job::Save(hole, is_only_view)) => {
-                if waiting.as_ref().is_some_and(|(before, _)| before.id != hole.id) {
+                if waiting.as_ref().is_some_and(|(before, ..)| before.id != hole.id) {
                     save(&mut waiting);
                 }
-                let was_only_view = waiting.as_ref().is_none_or(|(_, only)| *only);
-                waiting = Some((hole, is_only_view && was_only_view));
+                let (was_only_view, not_before) = waiting.as_ref().map_or((true, Instant::now()), |(_, only, not_before)| (*only, *not_before));
+                waiting = Some((hole, is_only_view && was_only_view, not_before));
             }
             Ok(Job::Flush(done)) => {
                 save(&mut waiting);
                 let _ = done.send(());
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                save(&mut waiting);
-                if waiting.is_some() {
-                    std::thread::sleep(Duration::from_secs(2)); // The disk may be full. Do not try all the time.
-                }
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => save(&mut waiting),
             Err(mpsc::RecvTimeoutError::Disconnected) => return save(&mut waiting),
         }
     }
@@ -311,22 +330,19 @@ mod tests {
     }
 
     #[test]
-    fn many_changes_make_one_save_and_none_is_lost() {
+    fn the_last_of_many_changes_is_saved() {
         let store = temporary();
-        let saves = Arc::new(Mutex::new(0));
-        let counted = saves.clone();
-        let saver = Saver::new(store.clone(), move |error| {
-            assert!(error.is_none(), "{error:?}");
-            *counted.lock().unwrap() += 1;
-        });
+        let errors = Arc::new(Mutex::new(vec![]));
+        let seen = errors.clone();
+        let saver = Saver::new(store.clone(), move |error| seen.lock().unwrap().extend(error));
         let mut hole = Hole::new("Title", "text", None);
         for step in 0..50 {
             hole.update(&hole.root_id.clone(), Update { position: Some((step as f64, 0.)), ..Default::default() });
-            saver.save(hole.clone(), step > 0);
+            saver.save(hole.clone(), false);
         }
         saver.flush();
         assert_eq!(store.load(&hole.id).unwrap().unwrap().nodes[&hole.root_id].position.0, 49.);
-        assert_eq!(*saves.lock().unwrap(), 1);
+        assert!(errors.lock().unwrap().is_empty());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 }

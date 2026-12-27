@@ -9,6 +9,8 @@ mod paint;
 mod wake;
 
 use crate::{
+    hole::{Hole, Update},
+    store::Saver,
     text::{layout::TextLayout, markdown::Document},
     theme::Theme,
 };
@@ -17,9 +19,10 @@ use card::Card;
 use gesture::{Phase, Scroll, Target};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PinchEvent, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled, TouchPhase, Window, actions, div,
+    PinchEvent, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled, Task, TouchPhase, Window, actions, div,
 };
 use letters::Letters;
+use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
     ops::Range,
@@ -33,6 +36,8 @@ actions!(canvas, [Copy, SelectAll]);
 const ZOOM_REST: Duration = Duration::from_millis(120);
 /// Letters for other zoom levels are drawn only when nothing has happened for this long.
 const IDLE: Duration = Duration::from_millis(200);
+/// Changes are saved when nothing has changed for this long.
+const SAVE_PAUSE: Duration = Duration::from_millis(400);
 
 /// Selected text. The pointer went down at `anchor`, which is a letter, a word or a paragraph.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +66,14 @@ pub enum Part {
 }
 
 pub struct Canvas {
+    hole: Option<Hole>,
+    saver: Saver,
+    /// Waits for a pause in the changes, then saves them.
+    saving: Option<Task<()>>,
+    /// Whether anything but the view has changed since the last save.
+    is_document_changed: bool,
+    /// Whether the person has moved the view. Until then, every opening shows all cards.
+    has_moved_view: bool,
     pub cards: Vec<Card>,
     /// Cards from back to front.
     order: Vec<usize>,
@@ -88,8 +101,13 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(saver: Saver, cx: &mut Context<Self>) -> Self {
         Self {
+            hole: None,
+            saver,
+            saving: None,
+            is_document_changed: false,
+            has_moved_view: false,
             cards: vec![],
             order: vec![],
             children: vec![],
@@ -111,8 +129,9 @@ impl Canvas {
         }
     }
 
-    /// Replaces everything on the canvas. Without a camera it shows all cards.
-    pub fn show(&mut self, cards: Vec<Card>, camera: Option<Camera>, cx: &mut Context<Self>) {
+    /// Replaces everything on the canvas and returns to where the person was.
+    pub fn show(&mut self, hole: Hole, cards: Vec<Card>, cx: &mut Context<Self>) {
+        self.save();
         let index: HashMap<&str, usize> = cards.iter().enumerate().map(|(i, card)| (card.id.as_str(), i)).collect();
         self.parents = cards.iter().map(|card| card.parent.as_deref().and_then(|parent| index.get(parent).copied())).collect();
         self.children = vec![vec![]; cards.len()];
@@ -123,11 +142,57 @@ impl Canvas {
         }
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
         self.cards = cards;
+        let view = &hole.view_state["view"];
+        let part = |name: &str| view[name].as_f64().map(|part| part as f32);
+        let camera = (|| Some(Camera { x: part("x")?, y: part("y")?, scale: part("scale")? }))();
+        self.has_moved_view = camera.is_some();
         self.frames_all = camera.is_none();
         self.camera = camera.unwrap_or(self.camera);
         (self.selection, self.hovered, self.drag) = (None, None, Drag::None);
         self.scroll.end();
+        self.hole = Some(hole);
         cx.notify();
+    }
+
+    /// Saves after a pause in the changes.
+    fn save_soon(&mut self, is_only_view: bool, cx: &mut Context<Self>) {
+        self.has_moved_view |= is_only_view;
+        // Moving the view does not hold back a change that is waiting to be saved.
+        if is_only_view && self.is_document_changed && self.saving.is_some() {
+            return;
+        }
+        self.is_document_changed |= !is_only_view;
+        self.saving = Some(cx.spawn(async move |canvas, cx| {
+            cx.background_executor().timer(SAVE_PAUSE).await;
+            let _ = canvas.update(cx, |canvas, _| canvas.save());
+        }));
+    }
+
+    /// Hands every change to the thread that writes files.
+    fn save(&mut self) {
+        if self.saving.take().is_none() {
+            return;
+        }
+        let state = self.view_state();
+        let Some(hole) = &mut self.hole else { return };
+        hole.set_view_state(&state);
+        self.saver.save(hole.clone(), !std::mem::take(&mut self.is_document_changed));
+    }
+
+    /// Returns when everything is on disk.
+    pub fn flush(&mut self) {
+        self.save();
+        self.saver.flush();
+    }
+
+    fn view_state(&self) -> Value {
+        let Camera { x, y, scale } = self.camera;
+        let cards: Map<String, Value> = self.cards.iter().filter(|card| card.scroll > 0.).map(|card| (card.id.clone(), card.scroll.into())).collect();
+        let mut state = json!({ "mode": "canvas", "node_id": self.hole.as_ref().map(|hole| &hole.root_id), "cards": cards });
+        if self.has_moved_view {
+            state["view"] = json!({ "x": x, "y": y, "scale": scale });
+        }
+        state
     }
 
     fn frame_all(&mut self) {
@@ -234,6 +299,7 @@ impl Canvas {
             Drag::Pan { from, camera } => {
                 let moved = event.position - *from;
                 self.camera = Camera { x: camera.x + f32::from(moved.x), y: camera.y + f32::from(moved.y), ..*camera };
+                self.save_soon(true, cx);
             }
             Drag::Cards { grab, origins } => {
                 let (dx, dy) = (x - grab.0, y - grab.1);
@@ -245,6 +311,22 @@ impl Canvas {
         }
         self.active_at = Instant::now();
         cx.notify();
+    }
+
+    /// Writes where cards were dragged into the document.
+    fn keep_positions(&mut self, origins: &[(usize, f32, f32)], cx: &mut Context<Self>) {
+        let Some(hole) = &mut self.hole else { return };
+        let mut has_moved = false;
+        for (card, from_x, from_y) in origins {
+            let card = &self.cards[*card];
+            if (card.x, card.y) != (*from_x, *from_y) {
+                hole.update(&card.id, Update { position: Some((card.x.into(), card.y.into())), ..Default::default() });
+                has_moved = true;
+            }
+        }
+        if has_moved {
+            self.save_soon(false, cx);
+        }
     }
 
     fn select_to(&mut self, x: f32, y: f32) {
@@ -262,6 +344,9 @@ impl Canvas {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
+        if let Drag::Cards { origins, .. } = &drag {
+            self.keep_positions(origins, cx);
+        }
         let is_click = self.selection.as_ref().is_some_and(|selection| selection.range.is_empty());
         if matches!(drag, Drag::Select) && is_click {
             let card = self.selection.take().expect("there is a selection").card;
@@ -302,6 +387,7 @@ impl Canvas {
             Target::Card(card) => self.scroll_card(card, (x, y), delta),
         };
         if has_moved {
+            self.save_soon(true, cx);
             cx.notify();
         }
     }
@@ -332,6 +418,7 @@ impl Canvas {
         self.camera.zoom_at(at.x.into(), at.y.into(), factor.max(0.01));
         (self.zoomed_at, self.active_at) = (Some(Instant::now()), Instant::now());
         if self.camera != before {
+            self.save_soon(true, cx);
             cx.notify();
         }
     }

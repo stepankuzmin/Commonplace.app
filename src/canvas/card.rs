@@ -1,13 +1,15 @@
 //! One card: a document at a place on the canvas.
 
 use super::{camera::Rect, letters::ReadyLevels};
-use crate::text::{
-    layout::{TextLayout, lay_out},
-    markdown::{self, BODY, Block, Document, Face, Ink, Kind, Style, Weight},
+use crate::{
+    hole::{Hole, Node},
+    text::{
+        layout::{TextLayout, lay_out},
+        markdown::{self, BODY, Block, Document, Face, Ink, Kind, Style, Weight},
+    },
 };
 use gpui::WindowTextSystem;
-use serde_json::Value;
-use std::{ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 /// The size of a document's text on the canvas.
 pub const EM: f32 = 14.;
@@ -71,44 +73,43 @@ fn title_layout(title: &str, width: f32, system: &WindowTextSystem) -> Arc<TextL
 }
 
 impl Card {
-    /// Reads a node of a saved document. It is slow, so it runs on a background thread.
-    pub fn new(node: &Value, root: &str, system: &WindowTextSystem) -> Option<Card> {
-        let id = node["id"].as_str()?.to_string();
-        let origin = &node["origin"];
-        let is_root = id == root;
+    /// Lays out a document. It is slow, so many cards are made on background threads.
+    pub fn new(node: &Node, is_root: bool, system: &WindowTextSystem) -> Card {
         let (default_w, default_h) = if is_root { ROOT_SIZE } else { CHILD_SIZE };
-        let number = |value: &Value| value.as_f64().map(|n| n as f32);
-        let w = number(&node["size"]["w"]).unwrap_or(default_w);
-        let text_scale = number(&node["font_scale"]).unwrap_or(1.);
-        let document = Arc::new(markdown::parse(node["markdown"].as_str().unwrap_or_default()));
+        let (w, max_h) = node.size.map_or((default_w, default_h), |(w, h)| (w as f32, h as f32));
+        let document = Arc::new(markdown::parse(&node.markdown));
+        let text_scale = node.font_scale as f32;
         let layout = Arc::new(lay_out(document.clone(), text_width(w), EM * text_scale, system));
-        let anchor = (|| {
-            let offset = |name| origin["anchor"][name].as_u64().map(|n| n as usize);
-            Some(Anchor { range: offset("offset_start")?..offset("offset_end")? })
-        })();
-        Some(Card {
-            title: title_layout(node["title"].as_str().unwrap_or_default(), w - 26., system),
+        Card {
+            id: node.id.clone(),
+            parent: node.parent_id.clone(),
+            title: title_layout(&node.title, w - 26., system),
             shifts: vec![0.; layout.wides.len()],
-            parent: node["parent_id"].as_str().map(str::to_string),
-            x: number(&node["position"]["x"]).unwrap_or(0.),
-            y: number(&node["position"]["y"]).unwrap_or(0.),
+            x: node.position.0 as f32,
+            y: node.position.1 as f32,
             w,
-            max_h: number(&node["size"]["h"]).unwrap_or(default_h),
+            max_h,
             text_scale,
             is_root,
-            is_note: origin["kind"] == "note",
-            is_docked: node["extensions"]["note"]["docked"] == true,
-            is_collapsed: node["collapsed"] == true,
-            is_pending: node["status"] == "pending",
-            is_followup: origin["branch_type"] == "followup",
-            anchor,
+            is_note: node.is_note(),
+            is_docked: node.is_docked(),
+            is_collapsed: node.collapsed,
+            is_pending: node.is_pending,
+            is_followup: node.is_followup(),
+            anchor: None,
             scroll: 0.,
             ready: Default::default(),
             has_letters: false,
-            id,
             document,
             layout,
-        })
+        }
+    }
+
+    /// Finds the highlighted text in the parent. Positions in a saved document count UTF-16 units, and here they count bytes.
+    pub fn find_anchor(&mut self, node: &Node, parent: Option<&Document>) {
+        let offset = |name: &str| node.origin["anchor"][name].as_f64().map(|n| n as usize);
+        let range = offset("offset_start").zip(offset("offset_end")).zip(parent).map(|((start, end), parent)| bytes_from_utf16(&parent.text, start..end));
+        self.anchor = range.filter(|range| !range.is_empty()).map(|range| Anchor { range });
     }
 
     pub fn frame(&self) -> Rect {
@@ -169,10 +170,9 @@ pub fn text_width(card_width: f32) -> f32 {
     card_width - INSET.0 - INSET.1
 }
 
-/// Reads all cards of a document on every core. Positions of anchors in a file count UTF-16 units, and here they count bytes.
-pub fn read_cards(hole: &Value, text_system: &Arc<gpui::TextSystem>) -> Vec<Card> {
-    let root = hole["root_id"].as_str().unwrap_or_default();
-    let nodes = hole["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
+/// Makes the cards of a Rabbithole on every core.
+pub fn read_cards(hole: &Hole, text_system: &Arc<gpui::TextSystem>) -> Vec<Card> {
+    let nodes: Vec<&Node> = hole.nodes.values().map(|node| &**node).collect();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(nodes.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut cards: Vec<(usize, Card)> = std::thread::scope(|scope| {
@@ -182,22 +182,19 @@ pub fn read_cards(hole: &Value, text_system: &Arc<gpui::TextSystem>) -> Vec<Card
             while let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 && let Some(node) = nodes.get(index)
             {
-                done.extend(Card::new(node, root, &system).map(|card| (index, card)));
+                done.push((index, Card::new(node, node.id == hole.root_id, &system)));
             }
             done
         };
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-        workers.into_iter().flat_map(|worker| worker.join().expect("reading a card does not panic")).collect()
+        workers.into_iter().flat_map(|worker| worker.join().expect("making a card does not panic")).collect()
     });
     cards.sort_by_key(|(index, _)| *index);
     let mut cards: Vec<Card> = cards.into_iter().map(|(_, card)| card).collect();
-    let texts: std::collections::HashMap<String, Arc<Document>> = cards.iter().map(|card| (card.id.clone(), card.document.clone())).collect();
-    for card in &mut cards {
-        let parent = card.parent.as_ref().and_then(|parent| texts.get(parent));
-        card.anchor = card.anchor.take().zip(parent).and_then(|(anchor, parent)| {
-            let range = bytes_from_utf16(&parent.text, anchor.range);
-            (!range.is_empty()).then_some(Anchor { range })
-        });
+    let texts: HashMap<String, Arc<Document>> = cards.iter().map(|card| (card.id.clone(), card.document.clone())).collect();
+    for (card, node) in cards.iter_mut().zip(&nodes) {
+        card.find_anchor(node, node.parent_id.as_ref().and_then(|parent| texts.get(parent)).map(|text| &**text));
+        card.scroll_by(hole.view_state["cards"][&card.id].as_f64().unwrap_or(0.) as f32);
     }
     cards
 }

@@ -1,18 +1,27 @@
+use anyhow::Context as _;
 use gpui::{App, AppContext, Bounds, Context, Focusable, KeyBinding, QuitMode, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, px, size};
 use objc2::{msg_send, runtime::AnyObject};
 use rabbithole::{
-    canvas::{self, Canvas, camera::Camera, card::read_cards},
+    canvas::{
+        self, Canvas,
+        card::{Card, read_cards},
+    },
+    hole::Hole,
+    store::{Saver, Store},
     theme::Theme,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Duration,
 };
 
-/// The cards of a document and where it was last looked at.
-type Contents = (Vec<canvas::card::Card>, Option<Camera>);
+/// A Rabbithole and its cards.
+type Contents = (Hole, Vec<Card>);
 type Reading = Task<anyhow::Result<Contents>>;
+
+/// The Rabbithole that was open last, by its id.
+const LAST: &str = "last-hole";
 
 /// How long the window may wait for its first document before it opens empty.
 const FIRST_FRAME: Duration = Duration::from_millis(100);
@@ -43,9 +52,19 @@ fn main() {
         };
         // Reading starts before the window opens, so that the first frame already shows the document.
         let first = first.or_else(|| received.try_recv().ok().and_then(|list| last_file(&list)));
-        let reading = first.map(|file| start_reading(file, cx));
+        let store = Store::standard();
+        let last = store.preferences().get(LAST).and_then(|id| id.as_str()).map(str::to_string);
+        let source = first.map(Source::File).or(last.map(Source::Saved));
+        let reading = source.map(|source| start_reading(source, &store, cx));
+        let saver = Saver::new(store.clone(), |error| {
+            #[cfg(feature = "bench")]
+            rabbithole::bench::note(format!("saved {:.6}", rabbithole::bench::now()));
+            if let Some(error) = error {
+                eprintln!("The Rabbithole could not be saved. {error:#}");
+            }
+        });
         let opening = cx.open_window(options, |window, cx| {
-            let canvas = cx.new(Canvas::new);
+            let canvas = cx.new(|cx| Canvas::new(saver, cx));
             window.focus(&canvas.focus_handle(cx), cx);
             if let Some(reading) = reading {
                 // A long document may take longer. Then it appears when it is ready.
@@ -54,6 +73,15 @@ fn main() {
                     Err(rest) => canvas.update(cx, |_, cx| show_later(rest, cx)),
                 }
             }
+            // Quitting from the Dock or a logout closes no window, so both ways save.
+            let closing = canvas.downgrade();
+            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |canvas, _| canvas.flush()).is_ok());
+            let quitting = canvas.downgrade();
+            cx.on_app_quit(move |cx| {
+                let _ = quitting.update(cx, |canvas, _| canvas.flush());
+                async {}
+            })
+            .detach();
             canvas
         });
         cx.spawn(async move |cx| {
@@ -65,7 +93,7 @@ fn main() {
             while let Some(list) = received.next().await {
                 if let Some(file) = last_file(&list) {
                     let _ = window.update(cx, |_, _, cx| {
-                        let reading = start_reading(file, cx);
+                        let reading = start_reading(Source::File(file), &store, cx);
                         show_later(reading, cx);
                     });
                 }
@@ -75,15 +103,29 @@ fn main() {
     });
 }
 
-fn start_reading(file: PathBuf, cx: &App) -> Reading {
-    let text_system = cx.text_system().clone();
-    cx.background_executor().spawn(async move { read(&file, &text_system) })
+enum Source {
+    /// A file from elsewhere. The app works on its own copy.
+    File(PathBuf),
+    Saved(String),
+}
+
+fn start_reading(source: Source, store: &Store, cx: &App) -> Reading {
+    let (store, text_system) = (store.clone(), cx.text_system().clone());
+    cx.background_executor().spawn(async move {
+        let hole = match source {
+            Source::File(file) => store.import(&std::fs::read_to_string(file)?)?,
+            Source::Saved(id) => store.load(&id)?.context("It is not in the app's folder any more.")?,
+        };
+        store.set_preference(LAST, Some(&hole.id))?;
+        let cards = read_cards(&hole, &text_system);
+        Ok((hole, cards))
+    })
 }
 
 fn show(result: anyhow::Result<Contents>, canvas: &mut Canvas, cx: &mut Context<Canvas>) {
     match result {
-        Ok((cards, camera)) => canvas.show(cards, camera, cx),
-        Err(error) => eprintln!("The file could not be opened. {error:#}"),
+        Ok((hole, cards)) => canvas.show(hole, cards, cx),
+        Err(error) => eprintln!("The Rabbithole could not be opened. {error:#}"),
     }
 }
 
@@ -111,15 +153,6 @@ fn draw_now(window: &mut Window) {
 /// The last file in a list of file:// addresses.
 fn last_file(list: &[String]) -> Option<PathBuf> {
     list.iter().rev().find_map(|address| file_from(address))
-}
-
-fn read(file: &Path, text_system: &std::sync::Arc<gpui::TextSystem>) -> anyhow::Result<Contents> {
-    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
-    let hole = &file["hole"];
-    let view = &hole["view_state"]["view"];
-    let number = |name: &str| view[name].as_f64().map(|n| n as f32);
-    let camera = (|| Some(Camera { x: number("x")?, y: number("y")?, scale: number("scale")? }))();
-    Ok((read_cards(hole, text_system), camera))
 }
 
 /// The path in a file:// address.

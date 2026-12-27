@@ -37,8 +37,27 @@ impl Size {
     }
 }
 
+/// A folder like the app's own, in which one canvas was open last.
+pub fn store(size: Size, camera: Option<(f64, f64, f64)>, folder: &Path) -> Result<PathBuf> {
+    let store = folder.join(format!("store-{}", size.name()));
+    let _ = std::fs::remove_dir_all(&store);
+    std::fs::create_dir_all(&store)?;
+    let hole = hole(size, camera);
+    let id = hole["hole_id"].as_str().expect("the canvas has an id");
+    std::fs::write(store.join(format!("{id}.json")), hole.to_string())?;
+    std::fs::write(store.join("preferences.json"), json!({ "version": 1, "values": { "last-hole": id } }).to_string())?;
+    Ok(store)
+}
+
+/// Writes a file to open in the app.
+pub fn file(size: Size, folder: &Path) -> Result<PathBuf> {
+    let file = folder.join(format!("{}.rabbithole", size.name()));
+    std::fs::write(&file, json!({ "format": "rabbithole", "format_version": 1, "hole": hole(size, None), "assets": {} }).to_string())?;
+    Ok(file)
+}
+
 /// `camera` is where the canvas opens: x, y and scale. Without it, the app shows all cards.
-pub fn write(size: Size, camera: Option<(f64, f64, f64)>, folder: &Path) -> Result<PathBuf> {
+fn hole(size: Size, camera: Option<(f64, f64, f64)>) -> Value {
     let (columns, rows) = size.grid();
     let mut nodes = vec![];
     for column in 0..columns {
@@ -62,11 +81,8 @@ pub fn write(size: Size, camera: Option<(f64, f64, f64)>, folder: &Path) -> Resu
         }
     }
     let view = camera.map(|(x, y, scale)| json!({"mode": "canvas", "node_id": id(0, 0), "view": {"x": x, "y": y, "scale": scale}}));
-    let hole = json!({"schema_version": 2, "hole_id": format!("bench-{}", size.name()), "title": "Benchmark", "root_id": id(0, 0),
-        "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-01T00:00:00.000Z", "view_state": view, "nodes": nodes});
-    let file = folder.join(format!("{}.rabbithole", size.name()));
-    std::fs::write(&file, serde_json::to_vec(&json!({"format": "rabbithole", "format_version": 1, "hole": hole, "assets": {}}))?)?;
-    Ok(file)
+    json!({"schema_version": 2, "hole_id": format!("bench-{}", size.name()), "title": "Benchmark", "root_id": id(0, 0),
+        "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-01T00:00:00.000Z", "view_state": view, "nodes": nodes})
 }
 
 fn id(column: usize, row: usize) -> String {
