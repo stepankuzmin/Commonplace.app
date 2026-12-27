@@ -44,7 +44,7 @@ fn check_id(id: &str) -> Result<&str> {
 }
 
 /// Writes a file so that a crash leaves either the old one or the new one.
-fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let folder = path.parent().expect("a file is in a folder");
     fs::create_dir_all(folder)?;
     let temporary = folder.join(format!(".{}.tmp", ids::short()));

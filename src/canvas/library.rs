@@ -1,4 +1,5 @@
 //! Starting and switching documents, including on an empty canvas.
+mod share;
 use super::{
     Canvas,
     card::read_cards,
@@ -30,6 +31,7 @@ enum Page {
     Start,
     Ask,
     Paste,
+    Share,
 }
 
 #[derive(Default)]
@@ -62,7 +64,7 @@ impl Canvas {
         let focus = cx.focus_handle();
         self.library.focus = Some(focus.clone());
         self.library.field = None;
-        if page == Page::Start {
+        if matches!(page, Page::Start | Page::Share) {
             window.focus(&focus, cx);
         } else {
             let placeholder = if page == Page::Paste { "Paste text or Markdown here…" } else { "Ask anything…" };
@@ -164,6 +166,13 @@ impl Canvas {
     pub(super) fn library_buttons(&self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.global::<Theme>();
         pill(&theme)
+            .when(self.hole.is_some(), |bar| {
+                bar.child(
+                    button("share", "Share", &theme)
+                        .child(icon("share", &theme))
+                        .on_click(cx.listener(|canvas, _, window, cx| canvas.show_page(Page::Share, window, cx))),
+                )
+            })
             .child(
                 button("new", "New Rabbithole (N)", &theme)
                     .child(icon("new", &theme))
@@ -205,7 +214,9 @@ impl Canvas {
                     .on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| canvas.dismiss_library(window, cx)))
             });
             let panel = panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-            let panel = if let Some((field, _)) = &self.library.field {
+            let panel = if page == Page::Share {
+                self.share_options(panel.child(heading("Share")), cx)
+            } else if let Some((field, _)) = &self.library.field {
                 let paste = page == Page::Paste;
                 field.update(cx, |field, _| {
                     field.set_editor_style(InputEditorStyle {
