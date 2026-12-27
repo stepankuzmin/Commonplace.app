@@ -47,10 +47,6 @@ impl From<std::io::Error> for Failure {
     }
 }
 
-pub fn is_wanted(store: &Store) -> bool {
-    store.preferences().get("rh-ai-images").is_some_and(|value| value == "on")
-}
-
 fn codex() -> Option<PathBuf> {
     let is_command = |path: &PathBuf| path.metadata().is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0);
     match std::env::var_os("RABBITHOLE_CODEX_BIN") {

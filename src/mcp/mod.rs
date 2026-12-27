@@ -214,7 +214,7 @@ impl Server {
 
     /// Offers the tool that draws only while the person wants it and Codex can do it. Returns whether that changed.
     fn check_images(&self) -> bool {
-        let has_images = draw::is_wanted(&self.store) && draw::is_ready(&self.store);
+        let has_images = crate::settings::draws_images(&self.store) && draw::is_ready(&self.store);
         self.has_images.swap(has_images, Ordering::SeqCst) != has_images
     }
 

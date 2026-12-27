@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{controls, hole::ids, settings::questions::Questions};
-use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use std::{cell::Cell, rc::Rc};
 
 fn open(section: Section, cx: &mut TestAppContext) -> (Entity<Sheet>, Rc<Cell<bool>>, &mut VisualTestContext) {
