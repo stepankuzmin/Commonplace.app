@@ -6,6 +6,7 @@ use rabbithole::{
         self, Canvas,
         card::{Card, read_cards},
     },
+    composer,
     hole::Hole,
     store::{Saver, Store},
     theme::Theme,
@@ -39,6 +40,8 @@ fn main() {
     let first = std::env::args().nth(1).map(PathBuf::from);
     app.run(move |cx: &mut App| {
         cx.set_global(Theme::for_appearance(cx.window_appearance()));
+        gpui_base::init(cx);
+        cx.bind_keys(composer::keys());
         cx.bind_keys([KeyBinding::new("cmd-c", canvas::Copy, Some("Canvas")), KeyBinding::new("cmd-a", canvas::SelectAll, Some("Canvas"))]);
         let window_size = size(px(1280.), px(800.));
         // The benchmark can also measure a window that fills the display.
@@ -63,8 +66,9 @@ fn main() {
                 eprintln!("The Rabbithole could not be saved. {error:#}");
             }
         });
-        let opening = cx.open_window(options, |window, cx| {
-            let canvas = cx.new(|cx| Canvas::new(saver, cx));
+        let canvas_store = store.clone();
+        let opening = cx.open_window(options, move |window, cx| {
+            let canvas = cx.new(|cx| Canvas::new(canvas_store, saver, cx));
             window.focus(&canvas.focus_handle(cx), cx);
             if let Some(reading) = reading {
                 // A long document may take longer. Then it appears when it is ready.
@@ -75,10 +79,10 @@ fn main() {
             }
             // Quitting from the Dock or a logout closes no window, so both ways save.
             let closing = canvas.downgrade();
-            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |canvas, _| canvas.flush()).is_ok());
+            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |canvas, _| canvas.close()).is_ok());
             let quitting = canvas.downgrade();
             cx.on_app_quit(move |cx| {
-                let _ = quitting.update(cx, |canvas, _| canvas.flush());
+                let _ = quitting.update(cx, |canvas, _| canvas.close());
                 async {}
             })
             .detach();
@@ -88,7 +92,10 @@ fn main() {
             let window: WindowHandle<Canvas> = opening.await.expect("a window can be opened");
             let _ = window.update(cx, |_, window, _| draw_now(window));
             #[cfg(feature = "bench")]
-            cx.update(|cx| rabbithole::bench::print_costs(window, cx));
+            cx.update(|cx| {
+                rabbithole::bench::print_costs(window, cx);
+                rabbithole::bench::play_script(window, draw_now, cx);
+            });
             use futures::StreamExt;
             while let Some(list) = received.next().await {
                 if let Some(file) = last_file(&list) {

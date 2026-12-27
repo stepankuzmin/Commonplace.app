@@ -59,6 +59,12 @@ impl Node {
         }
     }
 
+    /// What was asked: the person's own words, or the name of a quick question.
+    pub fn question(&self) -> Option<&str> {
+        let text = |name: &str| self.origin[name].as_str().map(str::trim).filter(|text| !text.is_empty());
+        text("question").or_else(|| text("lens").map(|lens| LENSES.iter().find(|(key, ..)| *key == lens).map_or(lens, |(_, label, _)| label)))
+    }
+
     pub fn extension(&self, name: &str) -> &Value {
         self.extensions.get(name).unwrap_or(&Value::Null)
     }

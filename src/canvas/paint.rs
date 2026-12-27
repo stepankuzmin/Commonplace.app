@@ -50,13 +50,13 @@ impl Element for Surface {
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, area: Bounds<Pixels>, _: &mut (), hitbox: &mut Hitbox, window: &mut Window, cx: &mut App) {
         let theme = *cx.global::<Theme>();
-        self.0.update(cx, |canvas, _| {
+        self.0.update(cx, |canvas, cx| {
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
                 window.paint_layer(|window| canvas.paint_dots(&theme, window));
                 window.paint_layer(|window| canvas.paint_edges(&theme, window));
-                canvas.paint_cards(&theme, window);
+                canvas.paint_cards(&theme, window, cx);
             });
-            if canvas.prepare_letters(&theme, window) {
+            if canvas.prepare_letters(&theme, window) || canvas.is_writing_visible() {
                 window.request_animation_frame();
             }
             #[cfg(feature = "bench")]
@@ -84,9 +84,9 @@ impl Surface {
             }
         });
         let canvas = self.0.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.bubble() && event.button == MouseButton::Left {
-                canvas.update(cx, |canvas, cx| canvas.mouse_up(event, cx));
+                canvas.update(cx, |canvas, cx| canvas.mouse_up(event, window, cx));
             }
         });
         let (canvas, area) = (self.0.clone(), hitbox.clone());
@@ -106,11 +106,11 @@ impl Surface {
 
 impl Canvas {
     /// Where a point of the canvas is in the window.
-    fn place(&self, x: f32, y: f32) -> Point<Pixels> {
+    pub(super) fn place(&self, x: f32, y: f32) -> Point<Pixels> {
         self.area.origin + point(px(x * self.camera.scale + self.camera.x), px(y * self.camera.scale + self.camera.y))
     }
 
-    fn place_rect(&self, rect: Rect) -> Bounds<Pixels> {
+    pub(super) fn place_rect(&self, rect: Rect) -> Bounds<Pixels> {
         bounds(self.place(rect.x, rect.y), size(px(rect.w * self.camera.scale), px(rect.h * self.camera.scale)))
     }
 
@@ -163,7 +163,7 @@ impl Canvas {
         }
     }
 
-    fn paint_cards(&mut self, theme: &Theme, window: &mut Window) {
+    fn paint_cards(&mut self, theme: &Theme, window: &mut Window, cx: &mut App) {
         let visible = self.visible().grown(40. / self.camera.scale.max(0.4));
         let is_zooming = self.zoomed_at.is_some_and(|at| at.elapsed() < ZOOM_REST);
         let wanted = level_for(self.camera.scale, is_zooming);
@@ -182,8 +182,9 @@ impl Canvas {
             if !may_switch && self.camera.scale >= readable {
                 self.waits_for_letters = true;
             }
-            let levels = [0, 1].map(|part| {
-                let (text, known) = (if part == 0 { &card.title } else { &card.layout }, &mut card.ready[part]);
+            let texts = [Some(&card.title), Some(&card.layout), card.question.as_ref()];
+            let levels = [0, 1, 2].map(|part| {
+                let (text, known) = (texts[part]?, &mut card.ready[part]);
                 if self.camera.scale < readable || !may_switch {
                     return None;
                 }
@@ -198,7 +199,7 @@ impl Canvas {
                 let shown = (card.body().h / card.layout.height.max(1.)).min(1.);
                 new_letters += (card.layout.glyphs.len() as f32 * shown) as usize;
             }
-            window.paint_layer(|window| self.paint_card(&self.cards[index], index, levels, theme, window));
+            window.paint_layer(|window| self.paint_card(&self.cards[index], index, levels, theme, window, cx));
         }
     }
 
@@ -206,7 +207,7 @@ impl Canvas {
         readable_scale(self.area.size.width.into(), self.area.size.height.into())
     }
 
-    fn paint_card(&self, card: &Card, index: usize, levels: [Option<Level>; 2], theme: &Theme, window: &mut Window) {
+    fn paint_card(&self, card: &Card, index: usize, levels: [Option<Level>; 3], theme: &Theme, window: &mut Window, cx: &mut App) {
         let scale = self.camera.scale;
         let frame = self.place_rect(card.frame());
         let radius = px(10. * scale);
@@ -241,6 +242,12 @@ impl Canvas {
                 text.fill(&selection.range, body, theme.highlight_strong, window);
             }
             text.paint(body, window);
+            if let Some(question) = &card.question {
+                let (x, y) = card.question_origin();
+                window.paint_quad(fill(self.place_rect(Rect { x: x - 11., y, w: 2., h: question.height }), theme.border_strong));
+                TextPainter { layout: question, origin: self.place(x, y), scale, letters: levels[2].map(scale_of), shifts: &[], theme }.paint(body, window);
+            }
+            self.paint_tail(card, theme, window, cx);
         });
         self.paint_scroll_bar(card, theme, window);
     }

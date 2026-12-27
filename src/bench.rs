@@ -201,3 +201,60 @@ pub fn print_costs(window: gpui::WindowHandle<crate::canvas::Canvas>, cx: &mut g
     })
     .detach();
 }
+
+/// Plays the clicks and keys in the file RABBITHOLE_BENCH_SCRIPT without taking over the pointer. One step per line:
+/// `wait MS`, `move X Y`, `drag X Y X Y`, `click X Y [COUNT]`, `scroll X Y DX DY`, `type TEXT` or `key KEYSTROKE`.
+pub fn play_script(window: gpui::WindowHandle<crate::canvas::Canvas>, draw_now: fn(&mut gpui::Window), cx: &mut gpui::App) {
+    use gpui::{Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px};
+    let Some(file) = std::env::var_os("RABBITHOLE_BENCH_SCRIPT") else { return };
+    let script: &str = std::fs::read_to_string(file).expect("the script can be read").leak();
+    let pause = |ms: u64| std::time::Duration::from_millis(ms);
+    let window = gpui::AnyWindowHandle::from(window);
+    // macOS does not ask for frames while other windows cover this one.
+    cx.spawn(async move |cx| {
+        while window.update(cx, |_, window, _| draw_now(window)).is_ok() {
+            cx.background_executor().timer(pause(33)).await;
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        for line in script.lines().filter(|line| !line.is_empty()) {
+            let (step, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let numbers: Vec<f32> = rest.split(' ').filter_map(|part| part.parse().ok()).collect();
+            let at = |index: usize| point(px(numbers[index]), px(numbers[index + 1]));
+            let down = |index, click_count| PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at(index), click_count, ..Default::default() });
+            let up = |index, click_count| PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at(index), click_count, ..Default::default() });
+            let moved = |index, pressed_button| PlatformInput::MouseMove(MouseMoveEvent { position: at(index), pressed_button, ..Default::default() });
+            let events = match step {
+                "wait" => {
+                    cx.background_executor().timer(pause(numbers[0] as u64)).await;
+                    vec![]
+                }
+                "move" => vec![moved(0, None)],
+                "drag" => vec![moved(0, None), down(0, 1), moved(2, Some(MouseButton::Left)), up(2, 1)],
+                "click" => {
+                    let count = numbers.get(2).map_or(1, |count| *count as usize);
+                    std::iter::once(moved(0, None)).chain((1..=count).flat_map(|count| [down(0, count), up(0, count)])).collect()
+                }
+                "scroll" => vec![PlatformInput::Scroll(ScrollEvent { position: at(0), delta: ScrollDelta::Pixels(at(2)), touch_phase: TouchPhase::Moved, ..Default::default() })],
+                "type" | "key" => {
+                    let keys: Vec<Keystroke> = if step == "key" {
+                        vec![Keystroke::parse(rest).expect("the keystroke is known")]
+                    } else {
+                        rest.chars().map(|c| Keystroke { key: if c == ' ' { "space".into() } else { c.to_lowercase().to_string() }, key_char: Some(c.to_string()), ..Default::default() }).collect()
+                    };
+                    for key in keys {
+                        let _ = window.update(cx, |_, window, cx| window.dispatch_keystroke(key, cx));
+                    }
+                    vec![]
+                }
+                _ => panic!("the script has an unknown step: {line}"),
+            };
+            for event in events {
+                let _ = window.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+                cx.background_executor().timer(pause(30)).await;
+            }
+        }
+    })
+    .detach();
+}

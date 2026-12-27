@@ -2,6 +2,12 @@
 
 use crate::hole::shorten;
 
+/// The first main heading, which names a document.
+pub fn first_heading(markdown: &str) -> Option<String> {
+    let heading = markdown.lines().find_map(|line| line.strip_prefix('#').filter(|rest| rest.starts_with(char::is_whitespace)).map(str::trim).filter(|title| !title.is_empty()))?;
+    Some(shorten(heading, 80))
+}
+
 pub struct TitleReader {
     fallback: String,
     /// Text that may still turn out to be the title.

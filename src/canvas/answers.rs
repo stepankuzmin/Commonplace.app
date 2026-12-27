@@ -1,0 +1,281 @@
+//! Asks questions and shows the answers in their cards while they arrive.
+
+use super::{
+    Canvas,
+    camera::Rect,
+    card::{self, Card, CHILD_SIZE, EM, Tail, text_width, utf16_from_bytes},
+    place::place_child,
+};
+use crate::{
+    ai::{self, Failure, Kind, Part, Stop, prompts, title::first_heading},
+    hole::{Ask, LENSES, New, Run, ids},
+    settings,
+    text::{layout::lay_out, markdown},
+};
+use futures::StreamExt;
+use gpui::{AppContext, Context, Task, WindowTextSystem};
+use serde_json::{Value, json};
+use std::{ops::Range, sync::Arc, time::Instant};
+
+/// An answer that is arriving.
+pub(super) struct Running {
+    stop: Stop,
+    run: Run,
+    title: Option<String>,
+    text: String,
+    _parts: Task<()>,
+}
+
+impl Running {
+    pub fn stop(&self) {
+        self.stop.stop();
+    }
+}
+
+impl Canvas {
+    fn system(&self, cx: &Context<Self>) -> WindowTextSystem {
+        WindowTextSystem::new(cx.text_system().clone())
+    }
+
+    pub(super) fn index_of(&self, id: &str) -> Option<usize> {
+        self.cards.iter().position(|card| card.id == id)
+    }
+
+    /// A card with everything below it, as far as it takes up space.
+    fn branch_bounds(&self, card: usize) -> Rect {
+        let frame = self.cards[card].frame();
+        if self.cards[card].is_collapsed {
+            return frame;
+        }
+        self.children[card].iter().filter(|child| !self.cards[**child].is_docked).fold(frame, |all, child| all.union(&self.branch_bounds(*child)))
+    }
+
+    fn place_child(&self, parent: usize, is_followup: bool) -> (f64, f64) {
+        let children = self.children[parent].iter().filter(|child| !self.cards[**child].is_docked);
+        let (same, others): (Vec<usize>, Vec<usize>) = children.partition(|child| self.cards[**child].is_followup == is_followup);
+        let bounds = |cards: Vec<usize>| cards.into_iter().map(|card| self.branch_bounds(card)).collect::<Vec<_>>();
+        let (x, y) = place_child(self.cards[parent].frame(), is_followup, &bounds(same), &bounds(others), CHILD_SIZE);
+        (x.into(), y.into())
+    }
+
+    /// Where a passage is, as files store it.
+    fn anchor_for(&self, card: usize, passage: &Option<Range<usize>>) -> (Value, String) {
+        let Some(range) = passage else { return (Value::Null, String::new()) };
+        let text = &self.cards[card].document.text;
+        (json!({ "offset_start": utf16_from_bytes(text, range.start), "offset_end": utf16_from_bytes(text, range.end) }), text[range.clone()].trim().to_string())
+    }
+
+    /// Asks about a passage of a card, or about all of it.
+    pub(super) fn ask(&mut self, parent: usize, passage: Option<Range<usize>>, question: &str, quick: Option<&str>, cx: &mut Context<Self>) {
+        if self.cards[parent].is_pending {
+            return;
+        }
+        let (anchor, selected_text) = self.anchor_for(parent, &passage);
+        let is_followup = passage.is_none();
+        let ask = Ask {
+            node_id: ids::uuid(),
+            parent_id: Some(self.cards[parent].id.clone()),
+            selected_text,
+            question: question.to_string(),
+            lens: quick.map(str::to_string),
+            instruction: quick.and_then(|quick| LENSES.iter().find(|(key, ..)| *key == quick)).map(|(_, _, text)| text.to_string()),
+            anchor,
+            is_followup,
+            position: self.place_child(parent, is_followup),
+            size: Some((CHILD_SIZE.0.into(), CHILD_SIZE.1.into())),
+            ..Default::default()
+        };
+        let id = ask.node_id.clone();
+        let Some(hole) = &mut self.hole else { return };
+        hole.ask(ask, &ids::now()).expect("the parent is in the document");
+        self.add_card(&id, cx);
+        self.start_answer(&id, cx);
+    }
+
+    /// Writes a note on a passage of a card or on all of it, or puts it beside the card.
+    pub(super) fn add_note(&mut self, parent: usize, passage: Option<Range<usize>>, text: &str, is_placed: bool, cx: &mut Context<Self>) {
+        let (anchor, selected_text) = self.anchor_for(parent, &passage);
+        let new = New {
+            id: ids::uuid(),
+            parent_id: Some(self.cards[parent].id.clone()),
+            markdown: text.to_string(),
+            is_note: true,
+            is_docked: !is_placed,
+            selected_text,
+            anchor,
+            position: if is_placed { self.place_child(parent, passage.is_none()) } else { (0., 0.) },
+            size: Some((CHILD_SIZE.0.into(), CHILD_SIZE.1.into())),
+            ..Default::default()
+        };
+        let id = new.id.clone();
+        let Some(hole) = &mut self.hole else { return };
+        hole.create(new, &ids::now()).expect("the parent is in the document and the note has text");
+        self.add_card(&id, cx);
+    }
+
+    /// Shows a node that has just been added to the document.
+    fn add_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        let system = self.system(cx);
+        let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(id)) else { return };
+        let mut card = Card::new(node, false, &system);
+        let parent = node.parent_id.as_deref().and_then(|parent| self.index_of(parent));
+        card.find_anchor(node, parent.map(|parent| &*self.cards[parent].document));
+        let index = self.cards.len();
+        if !card.is_docked {
+            self.order.push(index);
+        }
+        self.cards.push(card);
+        self.children.push(vec![]);
+        self.parents.push(parent);
+        if let Some(parent) = parent {
+            self.children[parent].push(index);
+        }
+        self.save_soon(false, cx);
+        cx.notify();
+    }
+
+    /// Starts an answer, or starts it again from the beginning.
+    pub(super) fn start_answer(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.stop_answer(id);
+        let (Some(index), Some(hole)) = (self.index_of(id), &mut self.hole) else { return };
+        let Some(node) = hole.node(id).filter(|node| node.is_pending) else { return };
+        let (messages, temperature, fallback) = match node.origin["web_root_question"].as_str().filter(|_| node.id == hole.root_id) {
+            Some(question) => (prompts::explain(question), 0.35, None),
+            None => {
+                let question = prompts::Question::new(hole, node);
+                (question.messages(), 0.4, Some(question.fallback_title))
+            }
+        };
+        hole.progress(id, "", None);
+        self.cards[index].set_text(Arc::default(), Arc::default());
+        let Some(provider) = settings::provider(&self.store) else {
+            return self.fail(id, &Failure::new(Kind::Settings, "Choose who answers in the settings."), cx);
+        };
+        self.cards[index].tail = Tail::Writing(Instant::now());
+        let (sender, mut parts) = futures::channel::mpsc::unbounded();
+        let stop = ai::ask(provider, messages, temperature, fallback, move |part| drop(sender.unbounded_send(part)));
+        let own_id = id.to_string();
+        let receiving = cx.spawn(async move |canvas, cx| {
+            while let Some(part) = parts.next().await {
+                if canvas.update(cx, |canvas, cx| canvas.receive(&own_id, part, cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        self.running.insert(id.to_string(), Running { stop, run: Run { id: ids::uuid(), step: 0 }, title: None, text: String::new(), _parts: receiving });
+        cx.notify();
+    }
+
+    /// Stops an answer without showing why.
+    fn stop_answer(&mut self, id: &str) {
+        if let Some(running) = self.running.remove(id) {
+            running.stop.stop();
+        }
+    }
+
+    pub(super) fn stop_all_answers(&mut self) {
+        self.running.drain().for_each(|(_, running)| running.stop.stop());
+    }
+
+    fn receive(&mut self, id: &str, part: Part, cx: &mut Context<Self>) {
+        let (Some(running), Some(hole)) = (self.running.get_mut(id), &mut self.hole) else { return };
+        match part {
+            Part::Title(title) => {
+                let system = WindowTextSystem::new(cx.text_system().clone());
+                if let Some(card) = self.cards.iter_mut().find(|card| card.id == id) {
+                    card.set_title(&title, &system);
+                }
+                running.title = Some(title);
+                cx.notify();
+            }
+            Part::Text(text) => {
+                running.text += &text;
+                running.run.step += 1;
+                hole.progress(id, &running.text, Some(running.run.clone()));
+                self.lay_out_soon(id, cx);
+                // A pause for each part would put off saving until the end of a long answer.
+                if self.saving.is_none() {
+                    self.save_soon(false, cx);
+                }
+            }
+            Part::End(Err(failure)) => {
+                self.running.remove(id);
+                self.fail(id, &failure, cx);
+            }
+            Part::End(Ok(())) => {
+                let running = self.running.remove(id).expect("it is running");
+                let is_root = id == hole.root_id;
+                if is_root && running.text.trim().is_empty() {
+                    return self.fail(id, &Failure::new(Kind::Provider, "The provider returned an empty document."), cx);
+                }
+                let title = if is_root { first_heading(&running.text) } else { running.title };
+                hole.answer(id, title.as_deref(), Some(&running.text), None);
+                let title = hole.node(id).map(|node| node.title.clone()).unwrap_or_default();
+                if is_root {
+                    hole.title = title.clone();
+                }
+                let system = self.system(cx);
+                if let Some(index) = self.index_of(id) {
+                    self.cards[index].is_pending = false;
+                    self.cards[index].set_title(&title, &system);
+                }
+                self.lay_out_soon(id, cx);
+                self.save_soon(false, cx);
+            }
+        }
+    }
+
+    fn fail(&mut self, id: &str, failure: &Failure, cx: &mut Context<Self>) {
+        let system = self.system(cx);
+        if let Some(index) = self.index_of(id) {
+            self.cards[index].tail = card::unanswered(&failure.message, self.cards[index].w, &system);
+        }
+        self.save_soon(false, cx);
+        cx.notify();
+    }
+
+    /// Lays out the text of a card on another thread, so that a long answer never holds up a frame.
+    pub(super) fn lay_out_soon(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (Some(index), Some(node)) = (self.index_of(id), self.hole.as_ref().and_then(|hole| hole.node(id))) else { return };
+        // When a layout is done, it looks for text that has arrived since.
+        if self.layouts.contains_key(id) {
+            return;
+        }
+        let markdown = node.markdown.clone();
+        let (width, em, text_system) = (text_width(self.cards[index].w), EM * self.cards[index].text_scale, cx.text_system().clone());
+        let id = id.to_string();
+        let own_id = id.clone();
+        let work = cx.background_spawn(async move {
+            let document = Arc::new(markdown::parse(&markdown));
+            let layout = Arc::new(lay_out(document.clone(), width, em, &WindowTextSystem::new(text_system)));
+            (markdown, document, layout)
+        });
+        let task = cx.spawn(async move |canvas, cx| {
+            let (markdown, document, layout) = work.await;
+            let _ = canvas.update(cx, |canvas, cx| {
+                canvas.layouts.remove(&own_id);
+                let Some(index) = canvas.index_of(&own_id) else { return };
+                canvas.cards[index].set_text(document, layout);
+                canvas.find_anchors_in(index);
+                let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|node| node.markdown == markdown);
+                if !is_current {
+                    canvas.lay_out_soon(&own_id, cx);
+                } else if !canvas.cards[index].is_pending {
+                    canvas.cards[index].tail = Tail::None;
+                }
+                cx.notify();
+            });
+        });
+        self.layouts.insert(id, task);
+    }
+
+    /// Finds the passages that branches of a card are about in its new text.
+    fn find_anchors_in(&mut self, card: usize) {
+        let document = self.cards[card].document.clone();
+        for child in self.children[card].clone() {
+            if let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(&self.cards[child].id)) {
+                self.cards[child].find_anchor(node, Some(&document));
+            }
+        }
+    }
+}

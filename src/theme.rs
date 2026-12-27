@@ -31,6 +31,10 @@ pub struct Theme {
     pub note_highlight: Hsla,
     pub note_line: Hsla,
     pub shadow: Hsla,
+    /// The edge of a field that has the keyboard.
+    pub focus: Hsla,
+    /// Lines that stand for text that is still to come.
+    pub skeleton: Hsla,
 }
 
 impl Global for Theme {}
@@ -97,6 +101,8 @@ impl Theme {
             note_highlight: Hsla::from(text).opacity(0.08),
             note_line: Hsla::from(note_ink).opacity(0.65),
             shadow: shadow.into(),
+            focus: mix(accent, 0.35, border).into(),
+            skeleton: if is_dark { rgba(0xffffff0f) } else { rgba(0x3b372d14) }.into(),
         }
     }
 }

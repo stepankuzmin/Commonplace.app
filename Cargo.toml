@@ -18,6 +18,7 @@ block2 = "0.6"
 futures = "0.3"
 getrandom = "0.4"
 gpui = "=0.3.0"
+gpui-base = "=1.1.0"
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 image = { version = "0.25", default-features = false }
 indexmap = "2"
@@ -29,6 +30,7 @@ objc2-metal = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 raw-window-handle = "0.6"
 rustc-hash = "2"
+security-framework = "3"
 serde_json = { version = "1", features = ["preserve_order"] }
 smallvec = "1"
 unicode-linebreak = "0.1"

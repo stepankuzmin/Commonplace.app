@@ -566,7 +566,34 @@ impl TextLayout {
 
     /// The character closest to a point. `shifts` says how far each wide box is scrolled sideways.
     pub fn index_at(&self, x: f32, y: f32, shifts: &[f32]) -> usize {
-        let shift = |line: &Line| line.wide.and_then(|wide| shifts.get(wide as usize)).copied().unwrap_or(0.);
+        let Some(line) = self.line_at(x, y) else { return if y < 0. { 0 } else { self.document.text.len() } };
+        let shift = line.wide.and_then(|wide| shifts.get(wide as usize)).copied().unwrap_or(0.);
+        let x = x - line.x + shift;
+        let glyphs = &self.glyphs[line.glyphs.clone()];
+        for (at, glyph) in glyphs.iter().enumerate() {
+            let end = glyphs.get(at + 1).map_or(line.width, |next| next.x);
+            if x < (glyph.x + end) / 2. {
+                return glyph.index as usize;
+            }
+        }
+        self.end_of(line)
+    }
+
+    /// The letter closest to a point. After the end of a line, that is the last letter of the line and not the first of the next one.
+    pub fn letter_at(&self, x: f32, y: f32, shifts: &[f32]) -> usize {
+        let index = self.index_at(x, y, shifts);
+        match self.line_at(x, y) {
+            Some(line) if index >= self.end_of(line) && index > line.range.start => self.document.text.floor_char_boundary(index - 1),
+            _ => index,
+        }
+    }
+
+    /// The space at the end of a wrapped line is not a place to stop, because the next line starts there.
+    fn end_of(&self, line: &Line) -> usize {
+        line.range.start + self.document.text[line.range.clone()].trim_end().len()
+    }
+
+    fn line_at(&self, x: f32, y: f32) -> Option<&Line> {
         let distance = |line: &Line| {
             let vertical = (line.y - y).max(y - line.y - line.height).max(0.);
             let horizontal = (line.column.start - x).max(x - line.column.end).max(0.);
@@ -575,21 +602,10 @@ impl TextLayout {
         // Lines go down the page, apart from table cells, so only the lines near the point can be the closest.
         let near = self.lines.partition_point(|line| line.y + line.height < y - 400.).saturating_sub(1);
         let far = (near + self.lines[near.min(self.lines.len())..].partition_point(|line| line.y < y + 400.) + 1).min(self.lines.len());
-        let closest = self.lines[near.min(far)..far].iter().min_by(|a, b| {
+        self.lines[near.min(far)..far].iter().min_by(|a, b| {
             let (a, b) = (distance(a), distance(b));
             a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
-        });
-        let Some(line) = closest else { return if y < 0. { 0 } else { self.document.text.len() } };
-        let x = x - line.x + shift(line);
-        let glyphs = &self.glyphs[line.glyphs.clone()];
-        for (at, glyph) in glyphs.iter().enumerate() {
-            let end = glyphs.get(at + 1).map_or(line.width, |next| next.x);
-            if x < (glyph.x + end) / 2. {
-                return glyph.index as usize;
-            }
-        }
-        // The space at the end of a wrapped line is not a place to stop, because the next line starts there.
-        line.range.start + self.document.text[line.range.clone()].trim_end().len()
+        })
     }
 
     /// The address of the link under a point.
@@ -602,5 +618,29 @@ impl TextLayout {
         let glyph = self.glyphs[line.glyphs.clone()].iter().rfind(|glyph| glyph.x <= x + shift - line.x)?;
         let (_, style) = self.document.runs.get(style_at(&self.document, glyph.index as usize))?;
         self.document.links.get(style.link? as usize).map(String::as_str)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two paragraphs, "gone" and "one". Every letter is 10 wide and every line 20 high.
+    fn two_lines() -> TextLayout {
+        let line = |range: Range<usize>, y: f32| Line { x: 0., y, width: range.len() as f32 * 10., height: 20., glyphs: range.clone(), spans: 0..0, column: 0. ..100., wide: None, range };
+        TextLayout {
+            document: Arc::new(Document { text: "goneone".into(), ..Default::default() }),
+            lines: vec![line(0..4, 0.), line(4..7, 20.)],
+            glyphs: [0, 1, 2, 3, 0, 1, 2].into_iter().enumerate().map(|(index, at)| Glyph { id: gpui::GlyphId(0), x: at as f32 * 10., index: index as u32 }).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_point_after_a_line_belongs_to_the_last_letter_of_that_line() {
+        let layout = two_lines();
+        assert_eq!(layout.index_at(90., 5., &[]), 4);
+        assert_eq!(layout.letter_at(90., 5., &[]), 3);
+        assert_eq!(layout.letter_at(2., 25., &[]), 4);
     }
 }

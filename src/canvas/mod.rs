@@ -1,16 +1,20 @@
 //! The canvas: what is on it, where it is on the screen, and what the mouse and the trackpad do to it.
 
+mod answers;
+mod asking;
 pub mod camera;
 pub mod card;
 pub mod edges;
 pub mod gesture;
 pub mod letters;
 mod paint;
+mod place;
+mod tail;
 mod wake;
 
 use crate::{
     hole::{Hole, Update},
-    store::Saver,
+    store::{Saver, Store},
     text::{layout::TextLayout, markdown::Document},
     theme::Theme,
 };
@@ -63,10 +67,15 @@ enum Drag {
 pub enum Part {
     Head,
     Body,
+    /// The word that stops the answer of the card.
+    Stop,
+    /// The button that asks again.
+    Retry,
 }
 
 pub struct Canvas {
     hole: Option<Hole>,
+    store: Store,
     saver: Saver,
     /// Waits for a pause in the changes, then saves them.
     saving: Option<Task<()>>,
@@ -96,14 +105,21 @@ pub struct Canvas {
     frames_all: bool,
     /// Whether some cards still show bars although they are readable.
     waits_for_letters: bool,
+    /// Answers that are arriving, by the id of their card.
+    running: HashMap<String, answers::Running>,
+    /// Texts that another thread is laying out, by the id of their card.
+    layouts: HashMap<String, Task<()>>,
+    popup: Option<asking::Popup>,
+    drawers: HashMap<String, asking::Drawer>,
     /// Frames keep coming until then, even when nothing changes.
     awake_until: Option<Instant>,
 }
 
 impl Canvas {
-    pub fn new(saver: Saver, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Store, saver: Saver, cx: &mut Context<Self>) -> Self {
         Self {
             hole: None,
+            store,
             saver,
             saving: None,
             is_document_changed: false,
@@ -125,13 +141,21 @@ impl Canvas {
             focus: cx.focus_handle(),
             frames_all: false,
             waits_for_letters: false,
+            running: HashMap::new(),
+            layouts: HashMap::new(),
+            popup: None,
+            drawers: HashMap::new(),
             awake_until: None,
         }
     }
 
     /// Replaces everything on the canvas and returns to where the person was.
     pub fn show(&mut self, hole: Hole, cards: Vec<Card>, cx: &mut Context<Self>) {
+        self.stop_all_answers();
         self.save();
+        self.popup = None;
+        self.layouts.clear();
+        self.drawers.clear();
         let index: HashMap<&str, usize> = cards.iter().enumerate().map(|(i, card)| (card.id.as_str(), i)).collect();
         self.parents = cards.iter().map(|card| card.parent.as_deref().and_then(|parent| index.get(parent).copied())).collect();
         self.children = vec![vec![]; cards.len()];
@@ -179,8 +203,9 @@ impl Canvas {
         self.saver.save(hole.clone(), !std::mem::take(&mut self.is_document_changed));
     }
 
-    /// Returns when everything is on disk.
-    pub fn flush(&mut self) {
+    /// Stops all answers and returns when everything is on disk.
+    pub fn close(&mut self) {
+        self.stop_all_answers();
         self.save();
         self.saver.flush();
     }
@@ -217,7 +242,16 @@ impl Canvas {
     fn hit(&self, x: f32, y: f32) -> Option<(usize, Part)> {
         self.order.iter().rev().find_map(|&i| {
             let frame = self.cards[i].frame();
-            let part = if y < frame.y + card::HEAD || self.cards[i].is_collapsed { Part::Head } else { Part::Body };
+            let is_on = |button: Option<Rect>| button.is_some_and(|button| button.contains(x, y));
+            let part = if y < frame.y + card::HEAD || self.cards[i].is_collapsed {
+                Part::Head
+            } else if is_on(self.cards[i].stop()) {
+                Part::Stop
+            } else if is_on(self.cards[i].retry()) {
+                Part::Retry
+            } else {
+                Part::Body
+            };
             frame.contains(x, y).then_some((i, part))
         })
     }
@@ -235,14 +269,18 @@ impl Canvas {
         (x - origin.0, y - origin.1)
     }
 
-    fn index_at(&self, card: usize, x: f32, y: f32) -> usize {
+    /// The letter, word or paragraph at a point of the canvas.
+    fn unit_at(&self, card: usize, x: f32, y: f32, clicks: usize) -> Range<usize> {
         let (x, y) = self.in_text(card, x, y);
-        self.cards[card].layout.index_at(x, y, &self.cards[card].shifts)
+        let card = &self.cards[card];
+        let index = if clicks < 2 { card.layout.index_at(x, y, &card.shifts) } else { card.layout.letter_at(x, y, &card.shifts) };
+        unit_at(&card.document, index, clicks)
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
         window.focus(&self.focus, cx);
+        self.popup = None;
         self.active_at = Instant::now();
         let (x, y) = self.to_canvas(event.position);
         let Some((card, part)) = self.hit(x, y) else {
@@ -257,10 +295,13 @@ impl Canvas {
                 let origins = moving.into_iter().map(|i| (i, self.cards[i].x, self.cards[i].y)).collect();
                 self.drag = Drag::Cards { grab: (x, y), origins };
             }
+            Part::Stop => self.running[&self.cards[card].id].stop(),
+            Part::Retry => {
+                let id = self.cards[card].id.clone();
+                self.start_answer(&id, cx);
+            }
             Part::Body => {
-                let index = self.index_at(card, x, y);
-                let text = &self.cards[card].document;
-                let unit = unit_at(text, index, event.click_count);
+                let unit = self.unit_at(card, x, y, event.click_count);
                 self.selection = match self.selection.take().filter(|selection| event.modifiers.shift && selection.card == card) {
                     Some(selection) => Some(Selection { range: selection.anchor.start.min(unit.start)..selection.anchor.end.max(unit.end), ..selection }),
                     None => Some(Selection { card, anchor: unit.clone(), range: unit, clicks: event.click_count }),
@@ -290,8 +331,14 @@ impl Canvas {
         }
         match &self.drag {
             Drag::None => {
-                let hovered = self.hit(x, y).map(|(card, _)| card);
-                if std::mem::replace(&mut self.hovered, hovered) != hovered {
+                // The field below a card belongs to it.
+                let below = self.hovered.filter(|card| self.below_card(*card, cx).is_some_and(|below| below.contains(x, y)));
+                let hovered = below.or_else(|| self.hit(x, y).map(|(card, _)| card));
+                let before = std::mem::replace(&mut self.hovered, hovered);
+                if before != hovered {
+                    if let Some(card) = before {
+                        self.left_card(card, window, cx);
+                    }
                     cx.notify();
                 }
                 return;
@@ -336,13 +383,12 @@ impl Canvas {
         let body = self.cards[card].body();
         let past = (y - body.y).min(0.) + (y - body.bottom()).max(0.);
         self.cards[card].scroll_by(past * 0.2);
-        let index = self.index_at(card, x, y);
+        let unit = self.unit_at(card, x, y, selection.clicks);
         let selection = self.selection.as_mut().expect("there is a selection");
-        let unit = unit_at(&self.cards[card].document, index, selection.clicks);
         selection.range = selection.anchor.start.min(unit.start)..selection.anchor.end.max(unit.end);
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         if let Drag::Cards { origins, .. } = &drag {
             self.keep_positions(origins, cx);
@@ -355,6 +401,8 @@ impl Canvas {
             if let Some(link) = self.cards[card].layout.link_at(x, y, &self.cards[card].shifts).filter(|link| link.contains(':')) {
                 cx.open_url(link);
             }
+        } else if matches!(drag, Drag::Select) {
+            self.open_popup(window, cx);
         }
         cx.notify();
     }
@@ -446,13 +494,14 @@ impl Canvas {
                 let card = &self.cards[card];
                 if card.layout.link_at(x, y, &card.shifts).is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam }
             }
+            (Drag::None, Some((_, Part::Stop | Part::Retry))) => CursorStyle::PointingHand,
             _ => CursorStyle::OpenHand,
         }
     }
 
     fn visible_layouts(&self) -> impl Iterator<Item = &TextLayout> {
         let visible = self.visible();
-        self.order.iter().map(|i| &self.cards[*i]).filter(move |card| card.frame().intersects(&visible)).flat_map(|card| [&*card.title, &*card.layout])
+        self.order.iter().map(|i| &self.cards[*i]).filter(move |card| card.frame().intersects(&visible)).flat_map(|card| [&*card.title, &*card.layout].into_iter().chain(card.question.as_deref()))
     }
 }
 
@@ -486,15 +535,18 @@ impl Focusable for Canvas {
 }
 
 impl Render for Canvas {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fields = self.fields(window, cx);
         div()
             .size_full()
+            .relative()
             .bg(cx.global::<Theme>().background)
             .key_context("Canvas")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::select_all))
             .child(paint::Surface(cx.entity()))
+            .children(fields)
     }
 }
 

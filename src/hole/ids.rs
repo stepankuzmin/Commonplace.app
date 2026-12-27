@@ -11,6 +11,14 @@ pub fn short() -> String {
     random::<4>().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// A random UUID, as the original gives to cards.
+pub fn uuid() -> String {
+    let mut bytes = random::<16>();
+    (bytes[6], bytes[8]) = (bytes[6] & 0x0f | 0x40, bytes[8] & 0x3f | 0x80);
+    let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &digits[..8], &digits[8..12], &digits[12..16], &digits[16..20], &digits[20..])
+}
+
 const LETTERS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
 fn letters(bytes: &[u8]) -> String {
