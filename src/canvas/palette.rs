@@ -55,7 +55,8 @@ impl Canvas {
         if self.hole.is_none() {
             return;
         }
-        self.popup = None;
+        (self.popup, self.card_menu) = (None, None);
+        self.close_note(true, window, cx);
         let theme = *cx.global::<Theme>();
         let field = cx.new(|cx| InputState::new(window, cx).placeholder("Search this Rabbithole…"));
         controls::bare_field(&field, &theme, cx);

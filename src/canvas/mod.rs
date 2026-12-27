@@ -177,6 +177,8 @@ pub struct Canvas {
     scroll: Scroll<usize>,
     pub selection: Option<Selection>,
     hovered: Option<usize>,
+    /// The corner of this card is under the pointer.
+    hovered_corner: Option<usize>,
     letters: Letters,
     zoomed_at: Option<Instant>,
     active_at: Instant,
@@ -257,6 +259,7 @@ impl Canvas {
             scroll: Scroll::default(),
             selection: None,
             hovered: None,
+            hovered_corner: None,
             letters: Letters::default(),
             zoomed_at: None,
             active_at: Instant::now(),
@@ -692,6 +695,10 @@ impl Canvas {
                 let (x, y) = self.camera_of(*card).to_canvas(event.position.x.into(), event.position.y.into());
                 self.below_card(*card, cx).is_some_and(|below| below.contains(x, y))
             });
+            let corner = self.hit(event.position).filter(|(_, part)| *part == Part::Corner).map(|(card, _)| card);
+            if std::mem::replace(&mut self.hovered_corner, corner) != corner {
+                cx.notify();
+            }
             let hovered = below.or_else(|| self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card));
             let before = std::mem::replace(&mut self.hovered, hovered);
             let pointed = hovered.filter(|card| !self.cards[*card].is_collapsed);

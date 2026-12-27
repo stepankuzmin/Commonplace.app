@@ -305,7 +305,7 @@ impl Canvas {
             return window.paint_layer(|window| {
                 window.paint_quad(quad(frame, radius, border.opacity(0.), line, border, BorderStyle::Solid));
                 if scale >= BUTTONS {
-                    paint_corner(card, look, window);
+                    paint_corner(card, look, self.hovered_corner == Some(look.index), window);
                 }
             });
         }
@@ -364,7 +364,7 @@ impl Canvas {
         }
         window.paint_quad(fill(camera.place_rect(Rect { x: card.x + card.w - 35., y: card.y + (HEAD - 14.) / 2., w: 1., h: 14. }), theme.border));
         if !card.is_collapsed {
-            paint_corner(card, look, window);
+            paint_corner(card, look, self.hovered_corner == Some(look.index), window);
         }
     }
 
@@ -432,14 +432,14 @@ pub(super) fn paint_icon(icon: &'static str, middle: Point<Pixels>, side: f32, s
 }
 
 /// The corner that changes the size of a card.
-fn paint_corner(card: &Card, Look { camera, theme, .. }: &Look, window: &mut Window) {
+fn paint_corner(card: &Card, Look { camera, theme, .. }: &Look, is_pointed: bool, window: &mut Window) {
     let (right, bottom) = (card.x + card.w, card.y + card.height());
     let mut corner = PathBuilder::fill();
     corner.move_to(camera.place(right - 3., bottom - 13.));
     corner.line_to(camera.place(right - 3., bottom - 3.));
     corner.line_to(camera.place(right - 13., bottom - 3.));
     if let Ok(corner) = corner.build() {
-        window.paint_path(corner, theme.border_strong.opacity(0.5));
+        window.paint_path(corner, theme.border_strong.opacity(if is_pointed { 1. } else { 0.5 }));
     }
 }
 

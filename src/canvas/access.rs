@@ -7,7 +7,7 @@ use super::{Canvas, Part, asking::HANDLE, camera::Rect, card::HEAD, fold};
 use crate::{controls::tip, text::markdown::{Block, Document, Kind}, theme::Theme};
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    Window, div, size, prelude::FluentBuilder, px,
 };
 
 pub(super) struct Keyed {
@@ -188,11 +188,20 @@ impl Canvas {
                 .on_a11y_action(AccessibleAction::Click, move |_, window, cx| opened(window, cx))
                 .child(over("title", Role::Heading, inside(Rect { h: HEAD, ..card.frame() })).aria_label(title).aria_level(depth + 1));
         }
+        let over_buttons = card.buttons().last().map_or(0., |(.., from_right)| from_right);
+        let head = |left: f32, right: f32| inside(Rect { x: card.x + left, y: card.y, w: (card.w - left - right).max(0.), h: HEAD });
+        if !reads {
+            // The title may be cut, so its tip has all of it.
+            let (title, left) = (self.title_of(&card.id), card.title_left());
+            let hint = div().id("head").absolute().left(px(0.)).top(px(0.)).w(area.size.width).h(head(0., 0.).size.height).tooltip(tip("Drag to move card · Shift-drag to move branch"));
+            let words = Bounds { size: size(px((card.title.lines.first().map_or(0., |line| line.width)) * camera.scale), head(left, over_buttons).size.height), ..head(left, over_buttons) };
+            element = element.child(hint).child(over("name", Role::Label, words).tooltip(tip(title)));
+        }
         // Buttons read from left to right.
         let mut buttons: Vec<_> = card.buttons().collect();
         buttons.reverse();
         let is_tab_stop = !reads || self.is_keyed(index);
-        let head = card.y + (HEAD - 24.) / 2.;
+        let row = card.y + (HEAD - 24.) / 2.;
         let unpin = card.is_window.then_some((Part::Unpin, "pin-active", card.w - 11.));
         for (part, icon, from_right) in unpin.into_iter().chain(buttons) {
             let (label, hint) = match part {
@@ -203,7 +212,7 @@ impl Canvas {
                 Part::Unpin => ("Unpin window", "Unpin window"),
                 _ => ("Card menu", "Card menu"),
             };
-            let place = inside(Rect { x: card.x + card.w - from_right, y: head, w: 24., h: 24. });
+            let place = inside(Rect { x: card.x + card.w - from_right, y: row, w: 24., h: 24. });
             let wash = theme.text.opacity(0.08);
             // The icon changes when the card folds, and the keyboard must stay on the button.
             let id = if part == Part::Fold { "fold" } else { icon };

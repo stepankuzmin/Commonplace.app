@@ -177,3 +177,22 @@ fn the_reader_gives_back_the_card_and_a_pinned_card_shows_its_place(cx: &mut Tes
         assert_eq!((node.font_scale, node.extension("canvas")["pin"]["fontScale"].as_f64()), (1., Some(1.4)), "the size belongs to the window");
     });
 }
+
+#[gpui::test]
+fn a_sideways_swipe_over_the_field_moves_the_trail(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader("answer", window, cx));
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(210));
+    canvas.update_in(cx, |canvas, window, cx| canvas.step(window, cx));
+    cx.run_until_parked();
+    let field = canvas.read_with(cx, |canvas, _| {
+        let index = canvas.reader.index_of("answer").unwrap();
+        let area = canvas.pane_area(&canvas.reader.stage.frames()[index]);
+        point(area.center().x, area.top() + px(canvas.foot_top(index) + 20.))
+    });
+    for _ in 0..3 {
+        cx.simulate_event(ScrollEvent { position: field, delta: ScrollDelta::Pixels(point(px(40.), px(0.))), ..Default::default() });
+    }
+    canvas.read_with(cx, |canvas, _| assert!(canvas.reader.stage.is_moving()));
+}
