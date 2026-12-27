@@ -81,7 +81,10 @@ pub struct Canvas {
     focus: FocusHandle,
     /// Shows everything once the size of the window is known.
     frames_all: bool,
-    wake: wake::Wake,
+    /// Whether some cards still show bars although they are readable.
+    waits_for_letters: bool,
+    /// Frames keep coming until then, even when nothing changes.
+    awake_until: Option<Instant>,
 }
 
 impl Canvas {
@@ -103,7 +106,8 @@ impl Canvas {
             dots: None,
             focus: cx.focus_handle(),
             frames_all: false,
-            wake: Default::default(),
+            waits_for_letters: false,
+            awake_until: None,
         }
     }
 

@@ -49,6 +49,8 @@ pub struct Card {
     pub shifts: Vec<f32>,
     /// The sizes at which the title and the text can be shown without drawing new letters.
     pub ready: [ReadyLevels; 2],
+    /// Whether the last frame showed letters and not bars.
+    pub has_letters: bool,
 }
 
 fn title_layout(title: &str, width: f32, system: &WindowTextSystem) -> Arc<TextLayout> {
@@ -102,6 +104,7 @@ impl Card {
             anchor,
             scroll: 0.,
             ready: Default::default(),
+            has_letters: false,
             id,
             document,
             layout,

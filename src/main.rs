@@ -1,8 +1,10 @@
-use gpui::{App, AppContext, Bounds, Context, Focusable, KeyBinding, QuitMode, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, Context, Focusable, KeyBinding, QuitMode, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, px, size};
+use objc2::{msg_send, runtime::AnyObject};
 use rabbithole::{
     canvas::{self, Canvas, camera::Camera, card::read_cards},
     theme::Theme,
 };
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -56,6 +58,7 @@ fn main() {
         });
         cx.spawn(async move |cx| {
             let window: WindowHandle<Canvas> = opening.await.expect("a window can be opened");
+            let _ = window.update(cx, |_, window, _| draw_now(window));
             #[cfg(feature = "bench")]
             cx.update(|cx| rabbithole::bench::print_costs(window, cx));
             use futures::StreamExt;
@@ -90,6 +93,19 @@ fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static,
         let _ = canvas.update(cx, |canvas, cx| show(result, canvas, cx));
     })
     .detach();
+}
+
+/// Draws the window at the end of this turn of the event loop.
+///
+/// macOS drops the first frame of a new window, and GPUI draws the second one only after its display timer has started.
+fn draw_now(window: &mut Window) {
+    window.refresh();
+    let Ok(RawWindowHandle::AppKit(handle)) = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) else { return };
+    // SAFETY: The handle holds the live view of this window, and this runs on the main thread.
+    unsafe {
+        let view: &AnyObject = handle.ns_view.cast().as_ref();
+        let _: () = msg_send![view, setNeedsDisplay: true];
+    }
 }
 
 /// The last file in a list of file:// addresses.

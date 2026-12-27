@@ -21,6 +21,8 @@ use std::{ops::Range, sync::Arc};
 pub struct Surface(pub Entity<Canvas>);
 
 const GRID: f32 = 26.;
+/// The most letters that one frame adds to what the frame before it showed.
+const NEW_LETTERS: usize = 20_000;
 
 impl Element for Surface {
     type RequestLayoutState = ();
@@ -166,15 +168,23 @@ impl Canvas {
         let is_zooming = self.zoomed_at.is_some_and(|at| at.elapsed() < ZOOM_REST);
         let wanted = level_for(self.camera.scale, is_zooming);
         let readable = self.readable_scale();
+        let mut new_letters = 0;
+        self.waits_for_letters = false;
         for at in 0..self.order.len() {
             let index = self.order[at];
             if !self.cards[index].frame().intersects(&visible) {
+                self.cards[index].has_letters = false;
                 continue;
             }
             let card = &mut self.cards[index];
+            // When many cards become readable at once, a frame that switched all of them would be late.
+            let may_switch = card.has_letters || new_letters < NEW_LETTERS;
+            if !may_switch && self.camera.scale >= readable {
+                self.waits_for_letters = true;
+            }
             let levels = [0, 1].map(|part| {
                 let (text, known) = (if part == 0 { &card.title } else { &card.layout }, &mut card.ready[part]);
-                if self.camera.scale < readable {
+                if self.camera.scale < readable || !may_switch {
                     return None;
                 }
                 // Drawing many new letters at once would miss frames, so during a zoom they stay bars until some are ready.
@@ -182,6 +192,12 @@ impl Canvas {
                 self.letters.drew(level, text, known);
                 Some(level)
             });
+            let had_letters = std::mem::replace(&mut card.has_letters, levels[1].is_some());
+            if card.has_letters && !had_letters {
+                // Only the part of the text inside the card is painted.
+                let shown = (card.body().h / card.layout.height.max(1.)).min(1.);
+                new_letters += (card.layout.glyphs.len() as f32 * shown) as usize;
+            }
             window.paint_layer(|window| self.paint_card(&self.cards[index], index, levels, theme, window));
         }
     }
@@ -255,7 +271,7 @@ impl Canvas {
             is_done = Letters::neighbours(self.camera.scale, readable).all(|level| letters.prepare(level, self.visible_layouts(), until, theme, window));
         }
         self.letters = letters;
-        !is_done || is_zooming || !is_idle
+        !is_done || is_zooming || !is_idle || self.waits_for_letters
     }
 
     /// One step of a movement for `bench::print_costs`.
