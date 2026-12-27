@@ -243,7 +243,9 @@ mod tests {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
         assert_eq!(first(&store), None);
         for (id, at) in [("old", "2026-01-01T00:00:00.000Z"), ("new", "2026-02-01T00:00:00.000Z")] {
-            store.save(&Hole { id: id.into(), ..Hole::new("Title", "Text", None) }, &at.into()).unwrap();
+            let mut hole = Hole::new("Title", "Text", None);
+            hole.id = id.into();
+            store.save(&hole, &at.into()).unwrap();
         }
         assert_eq!(first(&store).as_deref(), Some("new"));
         store.set_preference(LAST, Some("old")).unwrap();

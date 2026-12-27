@@ -325,6 +325,7 @@ impl Canvas {
     /// Saves the open Rabbithole and ends everything that belongs to it.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_entry(window, cx);
+        window.focus(&self.focus, cx);
         self.library.end();
         self.drop_removal_toast();
         self.finish_removal();
