@@ -14,7 +14,7 @@ use gpui::{
     Div, ExternalPaths, ObjectFit, StyledImage, img, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, canvas, div, prelude::FluentBuilder, px,
 };
-use gpui_base::input::{InputEditorStyle, InputEvent, Paste, Textarea, TextareaState};
+use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, Paste, Textarea, TextareaState};
 
 actions!(composer, [Bold, Italic, PlaceNote, Close, First, Second, Third, ThumbsUp, ThumbsDown]);
 
@@ -81,6 +81,8 @@ pub struct Composer {
     pub pictures: Vec<Picture>,
     /// How many pictures are still being made ready.
     waiting: usize,
+    /// Whether scrolling over it moves the document below it.
+    pub passes_scroll: bool,
     /// How tall it was when it was last shown.
     pub height: Pixels,
     _events: Subscription,
@@ -99,6 +101,7 @@ impl Focusable for Composer {
 impl Composer {
     pub fn new(rows: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, rows).submit_on_enter(true).placeholder(HINT));
+        text.update(cx, |text, _| text.set_accessibility(InputAccessibility::new(Some(gpui::Role::MultilineTextInput)).with_label(Some("Ask or note".into()))));
         let events = cx.subscribe(&text, |composer: &mut Self, _, event, cx| match event {
             InputEvent::PressEnter { shift: true, .. } => {}
             InputEvent::PressEnter { secondary: true, .. } => composer.ask(cx),
@@ -107,7 +110,7 @@ impl Composer {
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, scale: 1., can_ask: true, hint: HINT, selection: false, is_note: false, has_ask: true, least: 0., letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, height: px(0.), _events: events }
+        Self { text, scale: 1., can_ask: true, hint: HINT, selection: false, is_note: false, has_ask: true, least: 0., letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, passes_scroll: false, height: px(0.), _events: events }
     }
 
     /// A field that holds the words of a note.
@@ -352,7 +355,7 @@ impl Render for Composer {
         div()
             .relative()
             .w_full()
-            .occlude()
+            .map(|field| if self.passes_scroll { field.block_mouse_except_scroll() } else { field.occlude() })
             .key_context(if self.selection { "Composer Passage" } else { "Composer" })
             .on_action(cx.listener(|composer, _: &PlaceNote, _, cx| composer.note(true, cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(Event::Close)))

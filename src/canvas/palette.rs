@@ -1,12 +1,12 @@
 //! The search over all documents of a Rabbithole, with commands for the canvas. Command-K opens and closes it everywhere.
 
 use super::{Canvas, card::Card, fold};
-use crate::{search, settings::questions::Questions, theme::Theme};
+use crate::{controls, search, settings::questions::Questions, theme::Theme};
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, ScrollHandle, StatefulInteractiveElement,
     Styled, StyledText, Subscription, Window, actions, div, point, prelude::FluentBuilder, px, svg,
 };
-use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
+use gpui_base::input::{Input, InputEvent, InputState};
 
 actions!(palette, [Toggle, Next, Last, Choose, Close]);
 
@@ -26,6 +26,7 @@ pub(super) fn keys() -> Vec<KeyBinding> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Command {
+    Note,
     Fit,
     Tidy,
     Settings,
@@ -57,7 +58,7 @@ impl Canvas {
         self.popup = None;
         let theme = *cx.global::<Theme>();
         let field = cx.new(|cx| InputState::new(window, cx).placeholder("Search this Rabbithole…"));
-        field.update(cx, |field, _| field.set_editor_style(InputEditorStyle { foreground: theme.text, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() }));
+        controls::bare_field(&field, &theme, cx);
         window.focus(&field.focus_handle(cx), cx);
         let events = cx.subscribe(&field, |canvas, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -80,7 +81,7 @@ impl Canvas {
         palette.words = search::words(palette.field.read(cx).value().as_ref());
         let documents = self.cards.iter().filter_map(|card| Some((hole.node(&card.id)?, card.document.text.as_str())));
         palette.found = search::find(&palette.words, documents).into_iter().map(|id| Found::Card(id.to_string())).collect();
-        let canvas = [(Command::Fit, "Zoom to fit", None), (Command::Tidy, "Tidy up layout", Some("T"))];
+        let canvas = [(Command::Note, "New note", None), (Command::Fit, "Zoom to fit", None), (Command::Tidy, "Tidy up layout", Some("T"))];
         let commands = canvas.into_iter().filter(|_| !self.reader.is_shown).chain([(Command::Settings, "Open settings", None)]);
         palette.found.extend(commands.filter(|(_, name, _)| search::has_all(&palette.words, name)).map(|(command, name, key)| Found::Command(command, name, key)));
         palette.chosen = 0;
@@ -99,6 +100,7 @@ impl Canvas {
         let Some(found) = self.palette.as_ref().and_then(|palette| palette.found.get(palette.chosen)).cloned() else { return };
         self.close_palette(window, cx);
         match found {
+            Found::Command(Command::Note, ..) => self.start_note_in_the_middle(window, cx),
             Found::Command(Command::Fit, ..) => self.show_all(true, cx),
             Found::Command(Command::Tidy, ..) => self.tidy(true, cx),
             Found::Command(Command::Settings, ..) => self.toggle_settings(window, cx),

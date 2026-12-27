@@ -1,0 +1,344 @@
+//! Reaches the cards with the keyboard, and tells screen readers what is on the canvas and in the reader.
+//!
+//! Cards and texts are painted, so there are no elements that could have the keyboard or a name. This lays clear elements over them: over the
+//! card that the keyboard has reached and the one under the pointer, and over everything while a screen reader runs.
+
+use super::{Canvas, Part, asking::HANDLE, camera::Rect, card::HEAD, fold};
+use crate::{controls::tip, text::markdown::{Block, Document, Kind}, theme::Theme};
+use gpui::{
+    AccessibleAction, AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px,
+};
+
+pub(super) struct Keyed {
+    card: String,
+    focus: FocusHandle,
+}
+
+/// The cards in the order of the tree, each with how deep it is. Cards without a parent come last.
+fn reading_order(parents: &[Option<usize>], children: &[Vec<usize>]) -> Vec<(usize, usize)> {
+    let mut found = vec![];
+    for first in (0..parents.len()).filter(|card| parents[*card].is_none()) {
+        let mut pending = vec![(first, 0)];
+        while let Some((card, depth)) = pending.pop() {
+            found.push((card, depth));
+            pending.extend(children[card].iter().rev().map(|child| (*child, depth + 1)));
+        }
+    }
+    found
+}
+
+/// A clear element over something that is painted.
+fn over(id: impl Into<gpui::ElementId>, role: Role, area: Bounds<Pixels>) -> Stateful<gpui::Div> {
+    div().id(id).role(role).absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height)
+}
+
+/// Text that only a screen reader finds here.
+fn words(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>, area: Bounds<Pixels>) -> Stateful<gpui::Div> {
+    over(id, Role::Label, area).aria_value(text)
+}
+
+/// Something painted that can be pressed. The pointer presses the painted thing itself.
+fn stop(element: Stateful<gpui::Div>, label: impl Into<SharedString>, theme: &Theme, press: impl Fn(&mut Window, &mut App) + Clone + 'static) -> Stateful<gpui::Div> {
+    let (accent, again) = (theme.accent, press.clone());
+    element
+        .aria_label(label)
+        .tab_index(0)
+        .focus_visible(move |style| style.border_2().border_color(accent))
+        .on_a11y_action(AccessibleAction::Click, move |_, window, cx| again(window, cx))
+        .on_click(move |event: &ClickEvent, window, cx| if event.is_keyboard() { press(window, cx) })
+}
+
+impl Canvas {
+    pub(super) fn is_keyed(&self, card: usize) -> bool {
+        self.keyed.as_ref().is_some_and(|keyed| keyed.card == self.cards[card].id)
+    }
+
+    /// The cards that the keyboard can reach, one after another.
+    fn reachable(&self) -> Vec<(usize, usize)> {
+        reading_order(&self.parents, &self.children).into_iter().filter(|(card, _)| self.order.contains(card)).collect()
+    }
+
+    /// Gives the keyboard to a card and moves the canvas only as far as needed to see it.
+    pub(super) fn reach(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.keyed = Some(Keyed { card: self.cards[card].id.clone(), focus });
+        if self.cards[card].pin.is_none() {
+            const EDGE: f32 = 24.;
+            let (area, clear) = (self.place_rect(self.cards[card].frame()), self.clear_area());
+            // A card that is larger than the window shows its start.
+            let shift = |from: f32, to: f32, low: f32, high: f32| if from < low { low - from } else if to > high { (high - to).max(low - from) } else { 0. };
+            let dx = shift(area.left().into(), area.right().into(), clear.x + EDGE, clear.right() - EDGE);
+            let dy = shift(area.top().into(), area.bottom().into(), clear.y + EDGE, clear.bottom() - EDGE);
+            if (dx, dy) != (0., 0.) {
+                self.glide = None;
+                (self.camera.x, self.camera.y) = (self.camera.x + dx, self.camera.y + dy);
+                self.save_soon(true, cx);
+            }
+        }
+        self.raise(card);
+        self.engage(card, cx);
+        cx.notify();
+    }
+
+    /// What had the keyboard is gone, such as a button that was pressed. Without this no key would do anything.
+    pub(super) fn keep_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.keyed.as_ref().and_then(|keyed| self.index_of(&keyed.card)).filter(|_| !self.reader.is_shown) {
+            Some(card) => self.reach(card, window, cx),
+            None => window.focus(&self.focus, cx),
+        }
+    }
+
+    pub(super) fn leave_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyed = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Moves the keyboard to the next thing that can be pressed. On the canvas it goes from card to card, starting where the person was last.
+    pub(super) fn step_stop(&mut self, is_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let step = |window: &mut Window, cx: &mut Context<Self>| if is_back { window.focus_prev(cx) } else { window.focus_next(cx) };
+        if self.reader.is_shown {
+            return step(window, cx);
+        }
+        let inside = self.keyed.as_ref().filter(|keyed| keyed.focus.contains_focused(window, cx)).map(|keyed| (keyed.focus.clone(), keyed.card.clone()));
+        let Some((focus, id)) = inside else {
+            match self.index_of(&self.current).filter(|_| self.focus.is_focused(window) && !is_back) {
+                Some(card) => self.reach(card, window, cx),
+                None => step(window, cx),
+            }
+            return;
+        };
+        let was_first = focus.is_focused(window);
+        step(window, cx);
+        if focus.contains_focused(window, cx) && !(is_back && was_first) {
+            return;
+        }
+        let cards = self.reachable();
+        let at = cards.iter().position(|(card, _)| self.cards[*card].id == id);
+        let next = at.and_then(|at| at.checked_add_signed(if is_back { -1 } else { 1 })).and_then(|at| cards.get(at));
+        match next {
+            Some((card, _)) => self.reach(*card, window, cx),
+            None => self.keyed = None,
+        }
+    }
+
+    pub(super) fn press_button(&mut self, card: usize, part: Part, is_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.cards[card].id.clone();
+        match part {
+            Part::Menu => self.toggle_card_menu(card, window, cx),
+            Part::Open => self.open_in_reader(&id, window, cx),
+            Part::Fold => self.fold(card, fold::Scope::Card, cx),
+            Part::Unpin => self.set_pinned(card, false, window, cx),
+            Part::Locate => self.show_origin(card, is_keyboard, cx),
+            Part::Tail => match self.running.get(&id) {
+                Some(running) => running.stop(),
+                None => self.start_answer(&id, cx),
+            },
+            _ => {}
+        }
+    }
+
+    /// The clear elements over cards: those on the canvas, and those of pinned windows.
+    pub(super) fn stops(&self, window: &Window, cx: &mut Context<Self>) -> (Option<AnyElement>, Option<AnyElement>) {
+        if self.reader.is_shown {
+            return (None, None);
+        }
+        let reads = window.is_a11y_active();
+        let cards = if reads {
+            self.reachable()
+        } else {
+            let hovered = self.hovered.filter(|card| matches!(self.drag, super::Drag::None) && !self.is_keyed(*card) && self.camera_of(*card).scale >= super::BUTTONS);
+            let keyed = self.keyed.as_ref().and_then(|keyed| self.index_of(&keyed.card));
+            hovered.into_iter().chain(keyed).filter(|card| !self.cards[*card].is_docked).map(|card| (card, 0)).collect()
+        };
+        let (mut on_canvas, mut pinned) = (vec![], vec![]);
+        for (card, depth) in cards {
+            let element = self.card_stop(card, depth, reads, cx);
+            if self.cards[card].pin.is_some() { &mut pinned } else { &mut on_canvas }.push(element);
+        }
+        let layer = |id: &'static str, label: &'static str, cards: Vec<AnyElement>, cx: &mut Context<Self>| (!cards.is_empty()).then(|| self.with_keys(div().id(id).role(Role::Group).aria_label(label), "Stop", cx).children(cards).into_any_element());
+        (layer("cards", "Cards", on_canvas, cx), layer("pinned", "Pinned windows", pinned, cx))
+    }
+
+    fn card_stop(&self, index: usize, depth: usize, reads: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = *cx.global::<Theme>();
+        let (card, camera) = (self.cards[index].live(), self.camera_of(index));
+        let title = self.title_of(&card.id);
+        let area = camera.place_rect(card.frame());
+        // Everything inside is placed from the corner of the card.
+        let inside = |rect: Rect| Bounds { origin: camera.place(rect.x, rect.y) - area.origin, size: camera.place_rect(rect).size };
+        let canvas = cx.entity();
+        let press = |part: Part| {
+            let canvas = canvas.clone();
+            move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.press_button(index, part, true, window, cx))
+        };
+        let mut element = over(("card", index), Role::Article, area).aria_label(title.clone()).when(card.is_collapsed, |card| card.aria_description("Collapsed"));
+        if let Some(keyed) = self.keyed.as_ref().filter(|keyed| keyed.card == card.id) {
+            let open = press(Part::Open);
+            element = element.track_focus(&keyed.focus).tab_index(0).rounded(px(10. * camera.scale)).focus_visible(move |style| style.border_2().border_color(theme.accent));
+            element = element.on_click(move |event: &ClickEvent, window, cx| if event.is_keyboard() { open(window, cx) });
+        }
+        if reads {
+            let (reached, opened) = (canvas.clone(), press(Part::Open));
+            element = element
+                .on_a11y_action(AccessibleAction::Focus, move |_, window, cx| reached.update(cx, |canvas, cx| canvas.reach(index, window, cx)))
+                .on_a11y_action(AccessibleAction::Click, move |_, window, cx| opened(window, cx))
+                .child(over("title", Role::Heading, inside(Rect { h: HEAD, ..card.frame() })).aria_label(title).aria_level(depth + 1));
+        }
+        // Buttons read from left to right.
+        let mut buttons: Vec<_> = card.buttons().collect();
+        buttons.reverse();
+        let is_tab_stop = !reads || self.is_keyed(index);
+        let head = card.y + (HEAD - 24.) / 2.;
+        let unpin = card.is_window.then_some((Part::Unpin, "pin-active", card.w - 11.));
+        for (part, icon, from_right) in unpin.into_iter().chain(buttons) {
+            let (label, hint) = match part {
+                Part::Fold if card.is_collapsed => ("Expand card", "Expand card · Right-click toggles branch"),
+                Part::Fold => ("Collapse card", "Collapse card · Right-click toggles branch"),
+                Part::Open => ("Expand document", "Expand document"),
+                Part::Locate => ("Focus original on canvas", "Focus original on canvas"),
+                Part::Unpin => ("Unpin window", "Unpin window"),
+                _ => ("Card menu", "Card menu"),
+            };
+            let place = inside(Rect { x: card.x + card.w - from_right, y: head, w: 24., h: 24. });
+            let wash = theme.text.opacity(0.08);
+            // The icon changes when the card folds, and the keyboard must stay on the button.
+            let id = if part == Part::Fold { "fold" } else { icon };
+            let button = stop(over(id, Role::Button, place), label, &theme, press(part)).tab_stop(is_tab_stop).rounded(px(6. * camera.scale)).cursor_pointer();
+            element = element.child(button.hover(move |style| style.bg(wash)).tooltip(tip(hint)));
+        }
+        if card.is_collapsed {
+            return element.into_any_element();
+        }
+        let body = inside(card.body());
+        if reads {
+            if let Some(question) = &card.question {
+                element = element.child(words("question", question.document.text.clone(), body));
+            }
+            element = element.child(words("text", super::selected_text(&card.document, &(0..card.document.text.len())), body));
+        }
+        if reads || self.is_keyed(index) {
+            element = element.children(self.passages(index, &theme, area.origin, is_tab_stop, cx));
+            if let Some(button) = card.tail_button() {
+                let label = if self.running.contains_key(&card.id) { "Stop" } else { "Retry" };
+                element = element.child(stop(over("tail", Role::Button, inside(button)), label, &theme, press(Part::Tail)).tab_stop(is_tab_stop));
+            }
+            if !card.is_pending {
+                let place = inside(Rect { x: card.x + (card.w - HANDLE.0) / 2., y: card.y + card.height(), w: HANDLE.0, h: HANDLE.1 });
+                let ask = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.open_drawer(index, window, cx));
+                element = element.child(stop(over("ask", Role::Button, place), "Ask or note about this document", &theme, ask).tab_stop(is_tab_stop));
+            }
+        }
+        element.into_any_element()
+    }
+
+    /// The passages of a text that have an answer or a note, as far as they can be seen.
+    fn passages(&self, card: usize, theme: &Theme, corner: gpui::Point<Pixels>, is_tab_stop: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let view = self.text_view(card);
+        let passages = self.marks_of(card).into_iter().filter_map(|(_, child)| {
+            let place = view.passage(&self.cards[child].anchor.as_ref()?.range)?.intersect(&view.clip);
+            if place.size.height <= px(0.) {
+                return None;
+            }
+            let title = self.title_of(&self.cards[child].id);
+            let label = if self.cards[child].is_note { "Note on this passage".to_string() } else { format!("Answer: {title}") };
+            let canvas = cx.entity();
+            let go = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.lead_to(child, true, window, cx));
+            let place = Bounds { origin: place.origin - corner, ..place };
+            Some(stop(over(("passage", child), Role::Link, place), label, theme, go).tab_stop(is_tab_stop).into_any_element())
+        });
+        passages.collect()
+    }
+
+    /// Goes to the answer or the note that a passage has.
+    pub(super) fn lead_to(&mut self, child: usize, is_instant: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cards[child].is_docked {
+            match self.is_reaction(child) {
+                true => self.point_at_reaction(Some(child), cx),
+                false => self.open_note(child, false, false, window, cx),
+            }
+        } else if self.reader.is_shown {
+            let id = self.cards[child].id.clone();
+            self.open_in_reader(&id, window, cx);
+        } else {
+            self.dive_to(child, is_instant, cx);
+        }
+    }
+
+    /// What can be pressed in a pane of the reader: the question, the passages that lead on and the button below the text.
+    /// A screen reader also finds each paragraph.
+    pub(super) fn pane_stops(&self, index: usize, reads: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = *cx.global::<Theme>();
+        let pane = &self.reader.panes[index];
+        let Some(card) = self.index_of(&pane.id) else { return vec![] };
+        let corner = self.pane_area(&self.reader.stage.frames()[index]).origin;
+        // The pages of a PDF have their own places and marks. A screen reader gets their text.
+        if self.cards[card].is_pdf {
+            let area = Bounds { origin: gpui::point(px(0.), px(0.)), size: self.pane_area(&self.reader.stage.frames()[index]).size };
+            return reads.then(|| words("text", super::selected_text(&self.cards[card].document, &(0..self.cards[card].document.text.len())), area).into_any_element()).into_iter().collect();
+        }
+        let view = self.pane_view(index);
+        let place = |area: Bounds<Pixels>| Bounds { origin: area.origin - corner, ..area };
+        let document = &view.layout.document;
+        let canvas = cx.entity();
+        let mut stops = vec![];
+        if let (Some(strip), Some((area, more))) = (&pane.strip, super::reader::strip_place(pane, &view)) {
+            let (own, source) = (canvas.clone(), pane.id.clone());
+            let go = move |window: &mut Window, cx: &mut App| own.update(cx, |canvas, cx| canvas.jump_to_source(&source, true, window, cx));
+            stops.push(stop(over("source", Role::Link, place(area)), "See this in its original context", &theme, go).aria_description(strip.document.text.clone()).into_any_element());
+            if pane.is_cut() {
+                let own = canvas.clone();
+                let toggle = move |_: &mut Window, cx: &mut App| {
+                    own.update(cx, |canvas, cx| {
+                        canvas.reader.panes[index].is_strip_open ^= true;
+                        cx.notify();
+                    })
+                };
+                stops.push(stop(over("more", Role::Button, place(more)), if pane.is_strip_open { "Less" } else { "More" }, &theme, toggle).aria_expanded(pane.is_strip_open).into_any_element());
+            }
+        }
+        for (at, block) in document.blocks.iter().enumerate().filter(|_| reads) {
+            let Some(area) = view.passage(&block.range).filter(|_| !matches!(block.kind, Kind::Choice { .. })) else { continue };
+            let text = document.text[block.range.clone()].to_string();
+            stops.push(match heading_level(document, block) {
+                Some(level) => over(("block", at), Role::Heading, place(area)).aria_label(text).aria_level(level).into_any_element(),
+                _ => words(("block", at), text, place(area)).into_any_element(),
+            });
+        }
+        stops.extend(self.passages(card, &theme, corner, true, cx));
+        if let Some(button) = self.tail_button(index) {
+            let label = if self.running.contains_key(&pane.id) { "Stop" } else { "Retry" };
+            let press = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.press_button(card, Part::Tail, true, window, cx));
+            stops.push(stop(over("tail", Role::Button, place(button)), label, &theme, press).into_any_element());
+        }
+        stops
+    }
+}
+
+/// The first letter of a block tells whether it is a heading.
+fn heading_level(document: &Document, block: &Block) -> Option<usize> {
+    let (_, style) = document.runs.iter().find(|(range, _)| range.contains(&block.range.start))?;
+    match style.size {
+        _ if !matches!(block.kind, Kind::Text) => None,
+        _ if block.is_upper => Some(4),
+        size if size > 1.4 => Some(1),
+        size if size > 1.2 => Some(2),
+        size if size > 1.04 => Some(3),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keyboard_goes_through_the_tree_branch_by_branch() {
+        let parents = [None, Some(0), Some(0), Some(1), None];
+        let children = [vec![1, 2], vec![3], vec![], vec![], vec![]];
+        assert_eq!(reading_order(&parents, &children), [(0, 0), (1, 1), (3, 2), (2, 1), (4, 0)]);
+    }
+}

@@ -54,7 +54,7 @@ pub(super) struct Drawer {
 
 const POPUP_WIDTH: f32 = 372.;
 /// The tab that opens the field below a card.
-const HANDLE: (f32, f32) = (104., 24.);
+pub(super) const HANDLE: (f32, f32) = (104., 24.);
 /// The space around the field in which it still belongs to the card.
 const DRAWER_REACH: f32 = 26.;
 
@@ -189,7 +189,7 @@ impl Canvas {
         let visible = self.visible();
         let is_away = self.is_agent_away(cx);
         for index in 0..if self.reader.is_shown { 0 } else { self.cards.len() } {
-            let is_hovered = self.hovered == Some(index);
+            let is_hovered = self.hovered == Some(index) || self.is_keyed(index);
             let (card, camera) = (self.cards[index].live(), self.camera_of(index));
             let scale = camera.scale;
             let open = self.drawers.get(&card.id).filter(|drawer| drawer.is_open).map(|drawer| drawer.composer.clone());
@@ -221,9 +221,7 @@ impl Canvas {
         let scale = self.camera_of(card).scale;
         let has_draft = self.has_draft(&self.cards[card].id, cx);
         div()
-            .id("ask-or-note")
-            .role(gpui::Role::Button)
-            .aria_label("Ask or note about this document")
+            .id(("ask-or-note", card))
             .absolute()
             .w(px(HANDLE.0 * scale))
             .h(px(HANDLE.1 * scale))

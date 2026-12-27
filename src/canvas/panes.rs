@@ -69,15 +69,20 @@ impl Canvas {
         let veil = if fold > 0.5 { 0. } else { (0.45 - 0.23 * pointed) * (1. - front) };
         let opacity = (1. - (fold * 1.15).min(1.)) * entering;
         // The text under a tab cannot be seen, so it is not drawn.
+        let stops = self.pane_stops(index, window.is_a11y_active(), cx);
         let content = (fold * 1.15 < 1.).then(|| div()
             .absolute()
             .size_full()
             .opacity(opacity)
             .child(PaneText { canvas: cx.entity(), place: Place::Open(index) })
+            .child(self.with_keys(div(), "Stop", cx).children(stops))
             // A PDF fills the whole pane.
             .children((!self.fills_pane(index)).then(|| self.bar(index, theme, cx)))
             .children(is_current.then(|| self.foot(index, frame)).flatten()));
         div()
+            .id(("document", index))
+            .role(gpui::Role::Article)
+            .aria_label(self.title_of(&self.reader.panes[index].id))
             .absolute()
             .left(px(frame.x * scale))
             .top_0()
@@ -114,7 +119,7 @@ impl Canvas {
                 .child(svg().path(icon).size(px(if icon == "close" { 16. } else { 14. })).text_color(if is_on { theme.dim } else { theme.faint }))
         };
         let (solid, clear) = (theme.background, theme.background.opacity(0.));
-        div()
+        self.with_keys(div(), "Stop", cx)
             .absolute()
             .top_0()
             .left_0()
@@ -170,10 +175,12 @@ impl Canvas {
             crate::sideways::draw(&title, 12., color, 40., height, window.scale_factor())
         });
         let image = image.clone().filter(|_| has_title(frame.tab));
-        div()
-            .id(("tab", index))
-            .role(gpui::Role::Button)
-            .aria_label(format!("Show {title}"))
+        let accent = theme.accent;
+        let tab = div().id(("tab", index)).role(gpui::Role::Button).aria_label(format!("Show {title}")).track_focus(&self.reader.panes[index].tab);
+        self.with_keys(tab, "Stop", cx)
+            .focus_visible(move |style| style.border_2().border_color(accent))
+            .when(fold > 0.5, |tab| tab.tab_index(0))
+            .on_scroll(cx.listener(move |canvas, event, window, cx| canvas.pane_scrolled(index, event, window, cx)))
             .absolute()
             .top_0()
             .left_0()
@@ -230,9 +237,14 @@ impl Canvas {
         }
         painter.paint(view.clip, window);
         if let (Some(strip), Some((area, more))) = (&pane.strip, strip_place(pane, &view)) {
-            window.paint_quad(fill(Bounds { size: size(px(2.), area.size.height + if pane.is_cut() { px(18.) } else { px(0.) }), ..area }, theme.border_strong));
+            // The question leads to its source, and says so under the pointer.
+            let is_lit = matches!(place, Place::Open(index) if self.reader.hovered_strip == Some(index));
+            let bar = if is_lit { theme.accent } else { theme.border_strong };
+            let mut words = *theme;
+            words.dim = if is_lit { theme.text } else { theme.dim };
+            window.paint_quad(fill(Bounds { size: size(px(2.), area.size.height + if pane.is_cut() { px(18.) } else { px(0.) }), ..area }, bar));
             window.with_content_mask(Some(ContentMask { bounds: area.intersect(&view.clip) }), |window| {
-                TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], theme }.paint(area, window);
+                TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], theme: &words }.paint(area, window);
             });
             self.paint_attached(&pane.attached, view.origin + point(px(14.), px(-26. - SIZE.1)), 1., window);
             if pane.is_cut() {

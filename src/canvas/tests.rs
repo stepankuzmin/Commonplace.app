@@ -1,5 +1,7 @@
 //! The canvas in a window that exists only in memory: what a person does and what is in the document afterwards.
 
+mod arrange;
+
 use super::*;
 use crate::{hole::New, pictures, settings::questions::Questions, text::markdown::parse};
 use gpui::{Entity, ExternalPaths, Modifiers, TestAppContext, VisualTestContext, point};

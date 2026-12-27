@@ -173,6 +173,8 @@ pub struct Stage {
     /// How far each tab leans open.
     leans: Vec<Spring>,
     pointed: Option<usize>,
+    /// The tab that the keyboard has reached.
+    keyed: Option<usize>,
     swipe: Option<Swipe>,
     is_dragged: bool,
     stepped_at: Option<Instant>,
@@ -191,6 +193,7 @@ impl Stage {
             extra: Spring::default(),
             leans: vec![],
             pointed: None,
+            keyed: None,
             swipe: None,
             is_dragged: false,
             stepped_at: None,
@@ -265,6 +268,10 @@ impl Stage {
         std::mem::replace(&mut self.pointed, tab) != tab
     }
 
+    pub fn reach(&mut self, tab: Option<usize>) {
+        self.keyed = tab;
+    }
+
     pub fn is_moving(&self) -> bool {
         self.is_dragged || self.stepped_at.is_some()
     }
@@ -279,7 +286,7 @@ impl Stage {
         let stacked = self.p.target.round() as usize;
         let mut is_moving = self.is_dragged;
         for (index, lean) in self.leans.iter_mut().enumerate() {
-            lean.target = if can_lean && self.pointed == Some(index) && index < stacked { 1. } else { 0. };
+            lean.target = if can_lean && self.pointed.or(self.keyed) == Some(index) && index < stacked { 1. } else { 0. };
             if self.reduces_motion {
                 lean.arrive();
             }

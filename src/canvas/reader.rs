@@ -19,7 +19,7 @@ use crate::{
     },
     trail::{Frame, Stage},
 };
-use gpui::{Bounds, Context, Entity, MouseDownEvent, Pixels, Point, ScrollEvent, Subscription, Window, WindowTextSystem, bounds, point, px, size};
+use gpui::{App, Bounds, Context, FocusHandle, Entity, MouseDownEvent, Pixels, Point, ScrollEvent, Subscription, Window, WindowTextSystem, bounds, point, px, size};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -70,6 +70,8 @@ pub(super) struct Pane {
     /// Whether it is the document the person is in, and whether the pointer is over it. The others are a little pale.
     pub front: Fade,
     pub pointed: Fade,
+    /// The keyboard on the tab.
+    pub tab: FocusHandle,
 }
 
 /// The reader rises out of its card, or settles back into it.
@@ -93,6 +95,8 @@ pub(super) struct Reader {
     pub panes: Vec<Pane>,
     pub stage: Stage,
     pub hovered: Option<usize>,
+    /// The question at the top of this pane is under the pointer.
+    pub hovered_strip: Option<usize>,
     /// The field for questions about the current document.
     pub composer: Option<(Entity<Composer>, Subscription)>,
     /// How far documents that are not open were read, by their id.
@@ -110,7 +114,7 @@ pub(super) struct Reader {
 
 impl Reader {
     pub fn new() -> Reader {
-        Reader { is_shown: false, panes: vec![], stage: Stage::new(1280.), hovered: None, composer: None, places: HashMap::new(), glide: None, mark: None, field_height: 80., flight: None, leaving: vec![] }
+        Reader { is_shown: false, panes: vec![], stage: Stage::new(1280.), hovered: None, hovered_strip: None, composer: None, places: HashMap::new(), glide: None, mark: None, field_height: 80., flight: None, leaving: vec![] }
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -370,7 +374,7 @@ impl Canvas {
         self.reader.stage.move_to(position, false);
         let system = window.text_system().clone();
         for id in ids.into_iter().skip(shared) {
-            if let Some(pane) = self.make_pane(&id, &system) {
+            if let Some(pane) = self.make_pane(&id, &system, cx) {
                 self.reader.panes.push(pane);
             }
         }
@@ -388,7 +392,7 @@ impl Canvas {
         self.reader.stage.set_count(self.reader.panes.len());
     }
 
-    fn make_pane(&self, id: &str, system: &WindowTextSystem) -> Option<Pane> {
+    fn make_pane(&self, id: &str, system: &WindowTextSystem, cx: &App) -> Option<Pane> {
         let node = self.hole.as_ref()?.node(id)?;
         let (width, em) = (self.reader.column(), em_for(EM, node.font_scale));
         let layout = Arc::new(lay_out(self.cards[self.index_of(id)?].document.clone(), width, em, system));
@@ -408,6 +412,7 @@ impl Canvas {
             heading: Fade::new(false, BAR_FADE),
             front: Fade::new(id == self.current, BAR_FADE),
             pointed: Fade::new(false, BAR_FADE),
+            tab: cx.focus_handle(),
         })
     }
 
@@ -514,7 +519,7 @@ impl Canvas {
     }
 
     /// The branches of a card that are about a passage, in the order of the text.
-    fn marks_of(&self, card: usize) -> Vec<(usize, usize)> {
+    pub(super) fn marks_of(&self, card: usize) -> Vec<(usize, usize)> {
         if self.cards[card].is_pdf {
             return self.pdf_marks(card).into_iter().enumerate().collect();
         }
@@ -565,6 +570,9 @@ impl Canvas {
     /// Moves everything that moves on its own. Returns whether another frame is needed.
     pub(super) fn step_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let now = Instant::now();
+        // A tab with the keyboard leans open as one under the pointer does.
+        let keyed = self.reader.panes.iter().position(|pane| pane.tab.is_focused(window) && window.last_input_was_keyboard());
+        self.reader.stage.reach(keyed);
         let was_moving = self.reader.stage.is_moving();
         let mut is_moving = self.reader.stage.step(now);
         if was_moving && !is_moving {
@@ -608,7 +616,7 @@ impl Canvas {
     }
 
     /// The part of the tail of a pane that can be clicked, in the window.
-    fn tail_button(&self, index: usize) -> Option<Bounds<Pixels>> {
+    pub(super) fn tail_button(&self, index: usize) -> Option<Bounds<Pixels>> {
         let card = self.index_of(&self.reader.panes[index].id)?;
         let view = self.pane_view(index);
         let tail = &self.cards[card].tail;

@@ -34,6 +34,11 @@ impl Canvas {
         }
     }
 
+    pub(super) fn start_note_in_the_middle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ((x, y), scale) = (self.clear_area().center(), self.camera.scale);
+        self.start_note(gpui::point(px(x - NEW.0 * scale / 2.), px(y - NEW.1 * scale / 2.)), window, cx);
+    }
+
     /// Changes a note on its card.
     pub(super) fn write_on_card(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.cards[card].id.clone();

@@ -50,7 +50,13 @@ impl Canvas {
                 .child(button("tidy", "Tidy up layout · T", &theme).child(icon("tidy", &theme)).on_click(cx.listener(|canvas, event: &gpui::ClickEvent, _, cx| canvas.tidy(event.is_keyboard(), cx))))
         };
         let back = self.reader.is_shown.then(|| {
-            pill(&theme).child(button("back", "Back to canvas · Esc", &theme).px(px(4.)).child(icon("contract", &theme)).child("Back to canvas").on_click(cx.listener(|canvas, _, window, cx| canvas.close_reader(window, cx))))
+            pill(&theme).child(button("back", "Back to canvas · Esc", &theme).px(px(4.)).child(icon("contract", &theme)).child("Back to canvas").on_click(cx.listener(|canvas, event: &gpui::ClickEvent, window, cx| {
+                canvas.close_reader(window, cx);
+                // The keyboard goes on from the card of the document.
+                if let Some(card) = canvas.index_of(&canvas.current).filter(|_| event.is_keyboard()) {
+                    canvas.reach(card, window, cx);
+                }
+            })))
         });
         let share = self.hole.is_some().then(|| button("share", "Share and export", &theme).child(icon("share", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Share, window, cx))));
         let session = pill(&theme)

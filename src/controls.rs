@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, AnyView, App, AppContext, BoxShadow, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Toggled, Window, actions, div, point, prelude::FluentBuilder, px, svg,
 };
-use gpui_base::input::{Input, InputEditorStyle, InputState, Textarea, TextareaState};
+use gpui_base::input::{Input, InputAccessibility, InputEditorStyle, InputState, Textarea, TextareaState};
 
 actions!(controls, [Next, Last, Close]);
 
@@ -139,17 +139,28 @@ pub fn field(state: &Entity<InputState>, theme: &Theme, window: &Window, cx: &mu
     frame(theme, has_focus).child(Input::new(state))
 }
 
+/// A screen reader knows a field by its hint, as the person who sees it does.
+fn name_of(role: Role, hint: &SharedString) -> InputAccessibility {
+    InputAccessibility::new(Some(role)).with_label(Some(hint.clone()))
+}
+
 /// Colors a field that has its frame elsewhere.
 pub fn bare_field(state: &Entity<InputState>, theme: &Theme, cx: &mut App) {
     let style = editor_style(theme);
-    state.update(cx, |state, _| state.set_editor_style(style));
+    state.update(cx, |state, _| {
+        state.set_accessibility(name_of(Role::TextInput, state.presentation().placeholder()));
+        state.set_editor_style(style);
+    });
 }
 
 /// A field for many lines.
 pub fn text_area(state: &Entity<TextareaState>, theme: &Theme, window: &Window, cx: &mut App) -> Div {
     use gpui::Focusable;
     let style = editor_style(theme);
-    state.update(cx, |state, _| state.set_editor_style(style));
+    state.update(cx, |state, _| {
+        state.set_accessibility(name_of(Role::MultilineTextInput, state.presentation().placeholder()));
+        state.set_editor_style(style);
+    });
     let has_focus = state.focus_handle(cx).contains_focused(window, cx);
     frame(theme, has_focus).child(Textarea::new(state))
 }
