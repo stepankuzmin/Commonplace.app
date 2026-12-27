@@ -3,8 +3,9 @@
 use super::{
     Canvas, Drag, IDLE, ZOOM_REST,
     camera::Rect,
-    card::{Card, HEAD},
+    card::{Card, EM, HEAD, Tail, em_for, text_width},
     edges,
+    tail::{TailPainter, paint_caret},
     letters::{Level, Letters, level_for, readable_scale, scale_of},
 };
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
 };
 use gpui::{
     App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Style, Window, bounds, fill, point,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Style, TransformationMatrix, Window, bounds, fill, point,
     px, quad, relative, size,
 };
 use std::{ops::Range, sync::Arc};
@@ -40,7 +41,6 @@ impl Element for Surface {
     }
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, area: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Hitbox {
         self.0.update(cx, |canvas, _| {
-            canvas.area = area;
             if std::mem::take(&mut canvas.frames_all) {
                 canvas.frame_all();
             }
@@ -56,7 +56,7 @@ impl Element for Surface {
                 window.paint_layer(|window| canvas.paint_edges(&theme, window));
                 canvas.paint_cards(&theme, window, cx);
             });
-            if canvas.prepare_letters(&theme, window) || canvas.is_writing_visible() {
+            if canvas.prepare_letters(&theme, window) {
                 window.request_animation_frame();
             }
             #[cfg(feature = "bench")]
@@ -212,7 +212,7 @@ impl Canvas {
         let frame = self.place_rect(card.frame());
         let radius = px(10. * scale);
         let (paper, head, border) = if card.is_note { (theme.note, theme.note_head, theme.note_border) } else { (theme.card, theme.card_head, theme.border) };
-        let border = if card.is_root { theme.border_strong } else { border };
+        let border = if card.is_root || card.id == self.current { theme.border_strong } else { border };
         let (drop, blur) = if theme.is_dark { (6., 12.) } else { (4., 9.) };
         let shadow = BoxShadow { color: theme.shadow, offset: point(px(0.), px(drop * scale)), blur_radius: px(blur * scale), spread_radius: px(0.), inset: false };
         window.paint_drop_shadows(frame, Corners::all(radius), &[shadow]);
@@ -224,6 +224,10 @@ impl Canvas {
 
         let title = TextPainter { layout: &card.title, origin: self.place(card.x + 13., card.y + 9.), scale, letters: levels[0].map(scale_of), shifts: &[], theme };
         title.paint(frame, window);
+        self.paint_buttons(card, index, theme, window, cx);
+        if self.is_flashing(index) {
+            window.paint_quad(quad(frame, radius, theme.accent.opacity(0.), px(2. * scale), theme.accent, BorderStyle::Solid));
+        }
         if card.is_collapsed {
             return;
         }
@@ -234,7 +238,7 @@ impl Canvas {
             text.paint_shapes(body, window);
             for &child in &self.children[index] {
                 if let Some(anchor) = &self.cards[child].anchor {
-                    let is_active = self.hovered == Some(child);
+                    let is_active = self.hovered == Some(child) || self.is_flashing(child);
                     text.paint_highlight(&anchor.range, body, self.cards[child].is_note, is_active, window);
                 }
             }
@@ -247,9 +251,45 @@ impl Canvas {
                 window.paint_quad(fill(self.place_rect(Rect { x: x - 11., y, w: 2., h: question.height }), theme.border_strong));
                 TextPainter { layout: question, origin: self.place(x, y), scale, letters: levels[2].map(scale_of), shifts: &[], theme }.paint(body, window);
             }
-            self.paint_tail(card, theme, window, cx);
+            if let Tail::Writing(since) = card.tail
+                && !card.is_empty()
+            {
+                paint_caret(&self.text_view(index), since, em_for(EM, card.text_scale), !cx.reduce_motion(), theme, window);
+            }
+            let (x, y) = card.tail_origin();
+            TailPainter { origin: self.place(x, y), width: text_width(card.w), scale, theme: *theme }.paint(&card.tail, card.is_empty(), window, cx);
         });
         self.paint_scroll_bar(card, theme, window);
+    }
+
+    /// The buttons of a card: one folds it, one opens it in the reader. The corner changes its size.
+    fn paint_buttons(&self, card: &Card, index: usize, theme: &Theme, window: &mut Window, cx: &App) {
+        let scale = self.camera.scale;
+        if scale < 0.3 {
+            return;
+        }
+        // Icons are drawn at a few sizes only and stretched a little, so that a zoom does not draw them anew for each frame.
+        let drawn = scale_of(level_for(scale, true));
+        let stretch = scale / drawn;
+        let color = if self.hovered == Some(index) { theme.dim } else { theme.faint };
+        for (icon, from_right) in [(if card.is_collapsed { "restore" } else { "collapse" }, 51.), ("expand", 27.)] {
+            let middle = self.place(card.x + card.w - from_right + 8., card.y + HEAD / 2.);
+            let side = px(16. * drawn);
+            let area = bounds(middle - point(side / 2., side / 2.), size(side, side));
+            let center = middle.scale(window.scale_factor());
+            let turn = TransformationMatrix::unit().translate(center).scale(size(stretch, stretch)).translate(point(-center.x, -center.y));
+            let _ = window.paint_svg(area, icon.into(), None, turn, color, cx);
+        }
+        if !card.is_collapsed {
+            let (right, bottom) = (card.x + card.w, card.y + card.height());
+            let mut corner = PathBuilder::fill();
+            corner.move_to(self.place(right - 3., bottom - 13.));
+            corner.line_to(self.place(right - 3., bottom - 3.));
+            corner.line_to(self.place(right - 13., bottom - 3.));
+            if let Ok(corner) = corner.build() {
+                window.paint_path(corner, theme.border_strong.opacity(0.5));
+            }
+        }
     }
 
     fn paint_scroll_bar(&self, card: &Card, theme: &Theme, window: &mut Window) {
@@ -333,15 +373,15 @@ fn dots(color: Hsla, side: u32, tiles: u32) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
 }
 
-struct TextPainter<'a> {
-    layout: &'a TextLayout,
+pub(super) struct TextPainter<'a> {
+    pub layout: &'a TextLayout,
     /// Where the text starts in the window.
-    origin: Point<Pixels>,
-    scale: f32,
+    pub origin: Point<Pixels>,
+    pub scale: f32,
     /// The scale the letters are drawn at. Without letters, each line is a bar.
-    letters: Option<f32>,
-    shifts: &'a [f32],
-    theme: &'a Theme,
+    pub letters: Option<f32>,
+    pub shifts: &'a [f32],
+    pub theme: &'a Theme,
 }
 
 impl TextPainter<'_> {
@@ -378,7 +418,7 @@ impl TextPainter<'_> {
         }
     }
 
-    fn paint_shapes(&self, clip: Bounds<Pixels>, window: &mut Window) {
+    pub fn paint_shapes(&self, clip: Bounds<Pixels>, window: &mut Window) {
         let theme = self.theme;
         for shape in self.layout.shapes.iter().filter(|shape| self.is_shown(shape.y, shape.h, clip)) {
             let area = self.area(shape.x - self.shift(shape.wide), shape.y, shape.w, shape.h);
@@ -406,14 +446,14 @@ impl TextPainter<'_> {
         }
     }
 
-    fn fill(&self, range: &Range<usize>, clip: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    pub fn fill(&self, range: &Range<usize>, clip: Bounds<Pixels>, color: Hsla, window: &mut Window) {
         if !range.is_empty() {
             self.parts(range, clip, |line, x, w| self.within(line.wide, window, |window| window.paint_quad(fill(self.area(x, line.y, w, line.height), color))));
         }
     }
 
     /// The text a branch or a note is about.
-    fn paint_highlight(&self, range: &Range<usize>, clip: Bounds<Pixels>, is_note: bool, is_active: bool, window: &mut Window) {
+    pub fn paint_highlight(&self, range: &Range<usize>, clip: Bounds<Pixels>, is_note: bool, is_active: bool, window: &mut Window) {
         let theme = self.theme;
         let (mut wash, line_color) = if is_note { (theme.note_highlight, theme.note_line) } else { (theme.highlight, theme.mark_line) };
         if is_active {
@@ -434,7 +474,7 @@ impl TextPainter<'_> {
         self.theme.ink(span.ink)
     }
 
-    fn paint(&self, clip: Bounds<Pixels>, window: &mut Window) {
+    pub fn paint(&self, clip: Bounds<Pixels>, window: &mut Window) {
         for line in self.lines(clip).iter().filter(|line| self.is_shown(line.y, line.height, clip)) {
             self.within(line.wide, window, |window| self.paint_line(line, window));
         }

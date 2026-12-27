@@ -608,6 +608,38 @@ impl TextLayout {
         })
     }
 
+    /// The left edge, top, width and height of a stretch of text. Over several lines, it is as wide as the text.
+    pub fn area(&self, range: &Range<usize>) -> Option<(f32, f32, f32, f32)> {
+        let (first, last) = (self.line_of(range.start)?, self.line_of(range.end.saturating_sub(1).max(range.start))?);
+        let (left, right) = if first.range == last.range {
+            (first.x + self.offset(first, range.start), first.x + self.offset(first, range.end))
+        } else {
+            (first.column.start, first.column.end)
+        };
+        Some((left, first.y, right - left, last.y + last.height - first.y))
+    }
+
+    /// Whether a point is on a stretch of text.
+    pub fn is_on(&self, range: &Range<usize>, x: f32, y: f32, shifts: &[f32]) -> bool {
+        self.lines.iter().any(|line| {
+            let (start, end) = (range.start.max(line.range.start), range.end.min(line.range.end));
+            let shift = line.wide.and_then(|wide| shifts.get(wide as usize)).copied().unwrap_or(0.);
+            let x = x - line.x + shift;
+            start < end && y >= line.y && y < line.y + line.height && x >= self.offset(line, start) && x < self.offset(line, end)
+        })
+    }
+
+    /// The character at a height of the text, and how far its line is above that height.
+    pub fn place_at(&self, y: f32) -> (usize, f32) {
+        let line = self.lines.iter().find(|line| line.y + line.height > y);
+        line.map_or((0, 0.), |line| (line.range.start, (y - line.y) / line.height))
+    }
+
+    /// The height of a place from `place_at` in this layout, which may have other lines.
+    pub fn height_of(&self, (index, share): (usize, f32)) -> f32 {
+        self.line_of(index).map_or(0., |line| line.y + share * line.height).max(0.)
+    }
+
     /// The address of the link under a point.
     pub fn link_at(&self, x: f32, y: f32, shifts: &[f32]) -> Option<&str> {
         let line = self.lines.iter().find(|line| {
@@ -634,6 +666,21 @@ mod tests {
             glyphs: [0, 1, 2, 3, 0, 1, 2].into_iter().enumerate().map(|(index, at)| Glyph { id: gpui::GlyphId(0), x: at as f32 * 10., index: index as u32 }).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_place_keeps_its_line_in_another_layout() {
+        let (mut layout, place) = (two_lines(), two_lines().place_at(25.));
+        assert_eq!(place, (4, 0.25));
+        layout.lines[1].y = 100.;
+        assert_eq!(layout.height_of(place), 105.);
+    }
+
+    #[test]
+    fn a_point_is_on_a_passage_only_between_its_letters() {
+        let layout = two_lines();
+        assert!(layout.is_on(&(2..6), 25., 5., &[]) && layout.is_on(&(2..6), 5., 25., &[]));
+        assert!(!layout.is_on(&(2..6), 5., 5., &[]) && !layout.is_on(&(2..6), 25., 25., &[]));
     }
 
     #[test]

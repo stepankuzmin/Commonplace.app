@@ -8,24 +8,30 @@ pub mod edges;
 pub mod gesture;
 pub mod letters;
 mod paint;
+mod panes;
 mod place;
+mod reader;
 mod tail;
+mod taskbar;
+mod view;
 mod wake;
 
 use crate::{
+    composer::Composer,
     hole::{Hole, Update},
     store::{Saver, Store},
     text::{layout::TextLayout, markdown::Document},
     theme::Theme,
 };
 use camera::{Camera, Rect};
-use card::Card;
+use card::{Card, Tail};
 use gesture::{Phase, Scroll, Target};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PinchEvent, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled, Task, TouchPhase, Window, actions, div,
+    App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    PinchEvent, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, Styled, Task, TouchPhase, Window, actions, div, prelude::FluentBuilder, px,
 };
 use letters::Letters;
+use view::TextView;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
@@ -34,7 +40,38 @@ use std::{
     time::{Duration, Instant},
 };
 
-actions!(canvas, [Copy, SelectAll]);
+actions!(canvas, [Copy, SelectAll, Read, Back, Alone, NextMark, LastMark, Left, Right, OpenMark, Source, LineUp, LineDown, PageUp, PageDown, Top, End]);
+
+/// The keys of the canvas and the reader.
+pub fn keys() -> Vec<KeyBinding> {
+    const CANVAS: Option<&str> = Some("Canvas");
+    const READER: Option<&str> = Some("Reader");
+    let mut keys = vec![
+        KeyBinding::new("space", Read, CANVAS),
+        KeyBinding::new("escape", Back, READER),
+        KeyBinding::new("f", Alone, READER),
+        KeyBinding::new("j", NextMark, READER),
+        KeyBinding::new("k", LastMark, READER),
+        KeyBinding::new("left", Left, READER),
+        KeyBinding::new("right", Right, READER),
+        KeyBinding::new("enter", OpenMark, READER),
+        KeyBinding::new("backspace", Source, READER),
+        KeyBinding::new("up", LineUp, READER),
+        KeyBinding::new("down", LineDown, READER),
+        KeyBinding::new("pageup", PageUp, READER),
+        KeyBinding::new("shift-space", PageUp, READER),
+        KeyBinding::new("pagedown", PageDown, READER),
+        KeyBinding::new("space", PageDown, READER),
+        KeyBinding::new("home", Top, READER),
+        KeyBinding::new("cmd-up", Top, READER),
+        KeyBinding::new("end", End, READER),
+        KeyBinding::new("cmd-down", End, READER),
+    ];
+    for context in [CANVAS, READER] {
+        keys.extend([KeyBinding::new("cmd-c", Copy, context), KeyBinding::new("cmd-a", SelectAll, context)]);
+    }
+    keys
+}
 
 /// The zoom counts as changing for this long after the last change.
 const ZOOM_REST: Duration = Duration::from_millis(120);
@@ -42,6 +79,10 @@ const ZOOM_REST: Duration = Duration::from_millis(120);
 const IDLE: Duration = Duration::from_millis(200);
 /// Changes are saved when nothing has changed for this long.
 const SAVE_PAUSE: Duration = Duration::from_millis(400);
+/// How long the canvas takes to move to a card.
+const GLIDE: Duration = Duration::from_millis(270);
+/// How long a passage or a card stands out after a jump to it.
+const FLASH: Duration = Duration::from_millis(520);
 
 /// Selected text. The pointer went down at `anchor`, which is a letter, a word or a paragraph.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +100,8 @@ enum Drag {
     Pan { from: Point<Pixels>, camera: Camera },
     /// Cards keep their distance to the pointer on the canvas.
     Cards { grab: (f32, f32), origins: Vec<(usize, f32, f32)> },
+    /// The corner of a card keeps its distance to the pointer.
+    Corner { card: usize, grab: (f32, f32) },
     Select,
 }
 
@@ -67,10 +110,14 @@ enum Drag {
 pub enum Part {
     Head,
     Body,
-    /// The word that stops the answer of the card.
-    Stop,
-    /// The button that asks again.
-    Retry,
+    /// The word that stops the answer of the card or the button that asks again.
+    Tail,
+    /// The button that folds the card.
+    Fold,
+    /// The button that opens the document in the reader.
+    Open,
+    /// The corner that changes the size.
+    Corner,
 }
 
 pub struct Canvas {
@@ -110,6 +157,14 @@ pub struct Canvas {
     /// Texts that another thread is laying out, by the id of their card.
     layouts: HashMap<String, Task<()>>,
     popup: Option<asking::Popup>,
+    reader: reader::Reader,
+    tabs: panes::TabTitles,
+    /// The document the person was in last, by its id.
+    current: String,
+    /// The canvas moves from one place to another since then.
+    glide: Option<(Camera, Camera, Instant)>,
+    /// The card or passage that stands out since then.
+    flash: Option<(usize, Instant)>,
     drawers: HashMap<String, asking::Drawer>,
     /// Frames keep coming until then, even when nothing changes.
     awake_until: Option<Instant>,
@@ -144,13 +199,18 @@ impl Canvas {
             running: HashMap::new(),
             layouts: HashMap::new(),
             popup: None,
+            reader: reader::Reader::new(),
+            tabs: Default::default(),
+            current: String::new(),
+            glide: None,
+            flash: None,
             drawers: HashMap::new(),
             awake_until: None,
         }
     }
 
     /// Replaces everything on the canvas and returns to where the person was.
-    pub fn show(&mut self, hole: Hole, cards: Vec<Card>, cx: &mut Context<Self>) {
+    pub fn show(&mut self, hole: Hole, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_all_answers();
         self.save();
         self.popup = None;
@@ -174,7 +234,14 @@ impl Canvas {
         self.camera = camera.unwrap_or(self.camera);
         (self.selection, self.hovered, self.drag) = (None, None, Drag::None);
         self.scroll.end();
+        let known = hole.view_state["node_id"].as_str().filter(|id| hole.node(id).is_some());
+        self.current = known.unwrap_or(&hole.root_id).to_string();
+        let state = hole.view_state.clone();
         self.hole = Some(hole);
+        self.restore_reader(&state, window, cx);
+        let composer = cx.new(|cx| Composer::new(7, window, cx));
+        let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.reader_event(event, window, cx));
+        self.reader.composer = Some((composer, events));
         cx.notify();
     }
 
@@ -213,7 +280,8 @@ impl Canvas {
     fn view_state(&self) -> Value {
         let Camera { x, y, scale } = self.camera;
         let cards: Map<String, Value> = self.cards.iter().filter(|card| card.scroll > 0.).map(|card| (card.id.clone(), card.scroll.into())).collect();
-        let mut state = json!({ "mode": "canvas", "node_id": self.hole.as_ref().map(|hole| &hole.root_id), "cards": cards });
+        let mut state = json!({ "node_id": self.current, "cards": cards });
+        self.reader_state(&mut state);
         if self.has_moved_view {
             state["view"] = json!({ "x": x, "y": y, "scale": scale });
         }
@@ -242,13 +310,17 @@ impl Canvas {
     fn hit(&self, x: f32, y: f32) -> Option<(usize, Part)> {
         self.order.iter().rev().find_map(|&i| {
             let frame = self.cards[i].frame();
-            let is_on = |button: Option<Rect>| button.is_some_and(|button| button.contains(x, y));
+            let from_right = frame.right() - x;
             let part = if y < frame.y + card::HEAD || self.cards[i].is_collapsed {
-                Part::Head
-            } else if is_on(self.cards[i].stop()) {
-                Part::Stop
-            } else if is_on(self.cards[i].retry()) {
-                Part::Retry
+                match from_right {
+                    7.0..31. => Part::Open,
+                    31.0..55. => Part::Fold,
+                    _ => Part::Head,
+                }
+            } else if from_right < 16. && frame.bottom() - y < 16. {
+                Part::Corner
+            } else if self.cards[i].tail_button().is_some_and(|button| button.contains(x, y)) {
+                Part::Tail
             } else {
                 Part::Body
             };
@@ -263,24 +335,89 @@ impl Canvas {
         }
     }
 
-    /// A point of the canvas in the text of a card.
-    fn in_text(&self, card: usize, x: f32, y: f32) -> (f32, f32) {
-        let origin = self.cards[card].text_origin();
-        (x - origin.0, y - origin.1)
+    /// The text of a card where the person sees it now: in the reader or on the canvas.
+    fn text_view(&self, card: usize) -> TextView<'_> {
+        if self.reader.is_shown
+            && let Some(pane) = self.reader.index_of(&self.cards[card].id)
+        {
+            return self.pane_view(pane);
+        }
+        let card = &self.cards[card];
+        let (x, y) = card.text_origin();
+        TextView { layout: &card.layout, shifts: &card.shifts, origin: self.place(x, y), scale: self.camera.scale, clip: self.place_rect(card.body()) }
     }
 
-    /// The letter, word or paragraph at a point of the canvas.
-    fn unit_at(&self, card: usize, x: f32, y: f32, clicks: usize) -> Range<usize> {
-        let (x, y) = self.in_text(card, x, y);
-        let card = &self.cards[card];
-        let index = if clicks < 2 { card.layout.index_at(x, y, &card.shifts) } else { card.layout.letter_at(x, y, &card.shifts) };
-        unit_at(&card.document, index, clicks)
+    /// The letter, word or paragraph at a point of the window.
+    fn unit_at(&self, card: usize, at: Point<Pixels>, clicks: usize) -> Range<usize> {
+        let view = self.text_view(card);
+        let (x, y) = view.to_text(at);
+        let index = if clicks < 2 { view.layout.index_at(x, y, view.shifts) } else { view.layout.letter_at(x, y, view.shifts) };
+        unit_at(&view.layout.document, index, clicks)
+    }
+
+    /// The card that is about the passage at a point of the window.
+    fn mark_at(&self, card: usize, at: Point<Pixels>) -> Option<usize> {
+        let view = self.text_view(card);
+        self.children[card].iter().rev().copied().find(|child| !self.cards[*child].is_docked && self.cards[*child].anchor.as_ref().is_some_and(|anchor| view.is_on(&anchor.range, at)))
+    }
+
+    /// Selects the letter, word or paragraph under the pointer, or extends the selection to it.
+    fn start_selection(&mut self, card: usize, event: &MouseDownEvent) {
+        let unit = self.unit_at(card, event.position, event.click_count);
+        self.selection = match self.selection.take().filter(|selection| event.modifiers.shift && selection.card == card) {
+            Some(selection) => Some(Selection { range: selection.anchor.start.min(unit.start)..selection.anchor.end.max(unit.end), ..selection }),
+            None => Some(Selection { card, anchor: unit.clone(), range: unit, clicks: event.click_count }),
+        };
+    }
+
+    /// Moves the canvas until a card can be read. With the keyboard it is there at once.
+    fn dive_to(&mut self, card: usize, is_instant: bool, cx: &mut Context<Self>) {
+        let frame = self.cards[card].frame();
+        let (w, h) = (f32::from(self.area.size.width), f32::from(self.area.size.height));
+        let scale = ((w - 120.) / frame.w).min((h - 120.) / frame.h).clamp(0.75, 1.);
+        let (x, y) = frame.center();
+        let to = Camera { x: w / 2. - x * scale, y: h / 2. - y * scale, scale };
+        if is_instant || cx.reduce_motion() { self.camera = to } else { self.glide = Some((self.camera, to, Instant::now())) }
+        self.raise(card);
+        self.flash = Some((card, Instant::now()));
+        self.save_soon(true, cx);
+        cx.notify();
+    }
+
+    fn is_flashing(&self, card: usize) -> bool {
+        self.flash.is_some_and(|(flashing, at)| flashing == card && at.elapsed() < FLASH)
+    }
+
+    /// Moves everything that moves on its own. Returns whether another frame is needed.
+    fn step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some((from, to, since)) = self.glide {
+            let share = (since.elapsed().as_secs_f32() / GLIDE.as_secs_f32()).min(1.);
+            let between = |from: f32, to: f32| from + (to - from) * crate::motion::ease_in_out(share);
+            self.camera = Camera { x: between(from.x, to.x), y: between(from.y, to.y), scale: between(from.scale, to.scale) };
+            self.zoomed_at = Some(Instant::now());
+            if share == 1. {
+                (self.camera, self.glide) = (to, None);
+            }
+        }
+        if self.flash.is_some_and(|(_, at)| at.elapsed() > FLASH) {
+            self.flash = None;
+        }
+        self.step_reader(window, cx) | self.glide.is_some() | self.flash.is_some() | (!cx.reduce_motion() && self.shows_writing())
+    }
+
+    /// Whether an answer is arriving on the screen. Its caret moves, so every frame is new.
+    fn shows_writing(&self) -> bool {
+        let visible = self.visible();
+        self.cards.iter().any(|card| {
+            let is_on_screen = if self.reader.is_shown { self.reader.index_of(&card.id).is_some() } else { card.body().intersects(&visible) };
+            matches!(card.tail, Tail::Writing(_)) && is_on_screen
+        })
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
         window.focus(&self.focus, cx);
-        self.popup = None;
+        (self.popup, self.glide) = (None, None);
         self.active_at = Instant::now();
         let (x, y) = self.to_canvas(event.position);
         let Some((card, part)) = self.hit(x, y) else {
@@ -290,26 +427,54 @@ impl Canvas {
         };
         self.raise(card);
         match part {
+            Part::Head if event.click_count == 2 => {
+                let id = self.cards[card].id.clone();
+                self.open_in_reader(&id, window, cx);
+            }
             Part::Head => {
                 let moving = if event.modifiers.shift { self.branch(card) } else { vec![card] };
                 let origins = moving.into_iter().map(|i| (i, self.cards[i].x, self.cards[i].y)).collect();
                 self.drag = Drag::Cards { grab: (x, y), origins };
             }
-            Part::Stop => self.running[&self.cards[card].id].stop(),
-            Part::Retry => {
+            Part::Open => {
                 let id = self.cards[card].id.clone();
-                self.start_answer(&id, cx);
+                self.open_in_reader(&id, window, cx);
+            }
+            Part::Fold => self.fold(card, cx),
+            Part::Corner => {
+                let frame = self.cards[card].frame();
+                self.drag = Drag::Corner { card, grab: (x - frame.w, y - self.cards[card].max_h) };
+            }
+            Part::Tail => {
+                let id = self.cards[card].id.clone();
+                match self.running.get(&id) {
+                    Some(running) => running.stop(),
+                    None => self.start_answer(&id, cx),
+                }
             }
             Part::Body => {
-                let unit = self.unit_at(card, x, y, event.click_count);
-                self.selection = match self.selection.take().filter(|selection| event.modifiers.shift && selection.card == card) {
-                    Some(selection) => Some(Selection { range: selection.anchor.start.min(unit.start)..selection.anchor.end.max(unit.end), ..selection }),
-                    None => Some(Selection { card, anchor: unit.clone(), range: unit, clicks: event.click_count }),
-                };
+                self.start_selection(card, event);
                 self.drag = Drag::Select;
             }
         }
         cx.notify();
+    }
+
+    fn fold(&mut self, card: usize, cx: &mut Context<Self>) {
+        let is_collapsed = !self.cards[card].is_collapsed;
+        self.cards[card].is_collapsed = is_collapsed;
+        if let Some(hole) = &mut self.hole {
+            hole.update(&self.cards[card].id, Update { collapsed: Some(is_collapsed), ..Default::default() });
+        }
+        self.save_soon(false, cx);
+    }
+
+    /// Gives a card another size, and its text another width.
+    fn resize(&mut self, card: usize, w: f32, h: f32, window: &Window) {
+        let system = window.text_system().clone();
+        if let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(&self.cards[card].id)) {
+            self.cards[card].resize(node, w.max(240.), h.max(160.), &system);
+        }
     }
 
     /// A card and every card below it.
@@ -354,7 +519,8 @@ impl Canvas {
                     (self.cards[*card].x, self.cards[*card].y) = (from_x + dx, from_y + dy);
                 }
             }
-            Drag::Select => self.select_to(x, y),
+            Drag::Corner { card, grab } => self.resize(*card, x - grab.0, y - grab.1, window),
+            Drag::Select => self.select_to(event.position, cx),
         }
         self.active_at = Instant::now();
         cx.notify();
@@ -376,30 +542,41 @@ impl Canvas {
         }
     }
 
-    fn select_to(&mut self, x: f32, y: f32) {
-        let Some(selection) = &self.selection else { return };
-        let card = selection.card;
+    fn select_to(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(Selection { card, clicks, .. }) = self.selection.clone() else { return };
         // Dragging past the edge scrolls towards the pointer.
-        let body = self.cards[card].body();
-        let past = (y - body.y).min(0.) + (y - body.bottom()).max(0.);
-        self.cards[card].scroll_by(past * 0.2);
-        let unit = self.unit_at(card, x, y, selection.clicks);
+        let view = self.text_view(card);
+        let past = f32::from((at.y - view.clip.top()).min(px(0.)) + (at.y - view.clip.bottom()).max(px(0.))) * 0.2 / view.scale;
+        match self.reader.index_of(&self.cards[card].id).filter(|_| self.reader.is_shown) {
+            Some(pane) => drop(self.scroll_pane(pane, past, cx)),
+            None => drop(self.cards[card].scroll_by(past)),
+        }
+        let unit = self.unit_at(card, at, clicks);
         let selection = self.selection.as_mut().expect("there is a selection");
         selection.range = selection.anchor.start.min(unit.start)..selection.anchor.end.max(unit.end);
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
-        if let Drag::Cards { origins, .. } = &drag {
-            self.keep_positions(origins, cx);
+        match &drag {
+            Drag::Cards { origins, .. } => self.keep_positions(origins, cx),
+            Drag::Corner { card, .. } => {
+                let card = &self.cards[*card];
+                if let Some(hole) = &mut self.hole {
+                    hole.update(&card.id, Update { size: Some((card.w.into(), card.max_h.into())), ..Default::default() });
+                }
+                self.save_soon(false, cx);
+            }
+            _ => {}
         }
         let is_click = self.selection.as_ref().is_some_and(|selection| selection.range.is_empty());
         if matches!(drag, Drag::Select) && is_click {
             let card = self.selection.take().expect("there is a selection").card;
-            let (x, y) = self.to_canvas(event.position);
-            let (x, y) = self.in_text(card, x, y);
-            if let Some(link) = self.cards[card].layout.link_at(x, y, &self.cards[card].shifts).filter(|link| link.contains(':')) {
+            if let Some(link) = self.text_view(card).link_at(event.position) {
                 cx.open_url(link);
+            } else if let Some(mark) = self.mark_at(card, event.position) {
+                let id = self.cards[mark].id.clone();
+                if self.reader.is_shown { self.open_in_reader(&id, window, cx) } else { self.dive_to(mark, false, cx) }
             }
         } else if matches!(drag, Drag::Select) {
             self.open_popup(window, cx);
@@ -410,11 +587,8 @@ impl Canvas {
     fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
         self.active_at = Instant::now();
-        let delta = match event.delta {
-            ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
-            // One line of a wheel moves as far as in a browser.
-            ScrollDelta::Lines(lines) => (lines.x * 40., lines.y * 40.),
-        };
+        self.glide = None;
+        let delta = distance(event);
         if event.modifiers.control {
             self.scroll.end();
             return self.zoom(event.position, (delta.1 * 0.01).exp(), cx);
@@ -432,7 +606,7 @@ impl Canvas {
                 self.camera.y += delta.1;
                 delta != (0., 0.)
             }
-            Target::Card(card) => self.scroll_card(card, (x, y), delta),
+            Target::Card(card) => self.scroll_card(card, event.position, delta),
         };
         if has_moved {
             self.save_soon(true, cx);
@@ -440,12 +614,11 @@ impl Canvas {
         }
     }
 
-    fn scroll_card(&mut self, card: usize, (x, y): (f32, f32), delta: (f32, f32)) -> bool {
-        let (_, text_y) = self.in_text(card, x, y);
+    fn scroll_card(&mut self, card: usize, at: Point<Pixels>, delta: (f32, f32)) -> bool {
         let scale = self.camera.scale;
-        let card = &mut self.cards[card];
         // A swipe that is mostly sideways moves the code block or the table under the pointer.
-        let wide = card.layout.wides.iter().position(|wide| wide.overflow > 0. && text_y >= wide.y && text_y < wide.y + wide.height);
+        let wide = self.text_view(card).wide_at(at);
+        let card = &mut self.cards[card];
         if let Some(wide) = wide.filter(|_| delta.0.abs() > delta.1.abs()) {
             let before = card.shifts[wide];
             card.shifts[wide] = (before - delta.0 / scale).clamp(0., card.layout.wides[wide].overflow);
@@ -462,6 +635,7 @@ impl Canvas {
 
     fn zoom(&mut self, at: Point<Pixels>, factor: f32, cx: &mut Context<Self>) {
         let at = at - self.area.origin;
+        self.glide = None;
         let before = self.camera;
         self.camera.zoom_at(at.x.into(), at.y.into(), factor.max(0.01));
         (self.zoomed_at, self.active_at) = (Some(Instant::now()), Instant::now());
@@ -488,20 +662,56 @@ impl Canvas {
         let (x, y) = self.to_canvas(position);
         match (&self.drag, self.hit(x, y)) {
             (Drag::Pan { .. } | Drag::Cards { .. }, _) => CursorStyle::ClosedHand,
+            (Drag::Corner { .. }, _) | (Drag::None, Some((_, Part::Corner))) => CursorStyle::ResizeUpLeftDownRight,
             (Drag::Select, _) => CursorStyle::IBeam,
             (Drag::None, Some((card, Part::Body))) => {
-                let (x, y) = self.in_text(card, x, y);
-                let card = &self.cards[card];
-                if card.layout.link_at(x, y, &card.shifts).is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam }
+                self.text_cursor(card, position)
             }
-            (Drag::None, Some((_, Part::Stop | Part::Retry))) => CursorStyle::PointingHand,
+            (Drag::None, Some((_, Part::Tail | Part::Fold | Part::Open))) => CursorStyle::PointingHand,
             _ => CursorStyle::OpenHand,
+        }
+    }
+
+    /// Links and passages with an answer can be clicked. Everything else can be selected.
+    fn text_cursor(&self, card: usize, at: Point<Pixels>) -> CursorStyle {
+        if self.text_view(card).link_at(at).is_some() || self.mark_at(card, at).is_some() { CursorStyle::PointingHand } else { CursorStyle::IBeam }
+    }
+
+    fn pane_cursor(&self, pane: usize, at: Point<Pixels>) -> CursorStyle {
+        match self.index_of(&self.reader.panes[pane].id) {
+            Some(card) if matches!(self.drag, Drag::None) && !self.is_pane_button(pane, at) => self.text_cursor(card, at),
+            Some(_) if !matches!(self.drag, Drag::None) => CursorStyle::IBeam,
+            _ => CursorStyle::PointingHand,
+        }
+    }
+
+    fn pane_moved(&mut self, pane: usize, is_over: bool, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.stay_awake(window, cx);
+        if is_over && std::mem::replace(&mut self.reader.hovered, Some(pane)) != Some(pane) {
+            cx.notify();
+        }
+        if !event.dragging() {
+            self.drag = Drag::None;
+        }
+        let is_selected = self.selection.as_ref().is_some_and(|selection| self.cards[selection.card].id == self.reader.panes[pane].id);
+        if matches!(self.drag, Drag::Select) && is_selected {
+            self.select_to(event.position, cx);
+            cx.notify();
         }
     }
 
     fn visible_layouts(&self) -> impl Iterator<Item = &TextLayout> {
         let visible = self.visible();
         self.order.iter().map(|i| &self.cards[*i]).filter(move |card| card.frame().intersects(&visible)).flat_map(|card| [&*card.title, &*card.layout].into_iter().chain(card.question.as_deref()))
+    }
+}
+
+/// How far two fingers or a wheel have moved.
+fn distance(event: &ScrollEvent) -> (f32, f32) {
+    match event.delta {
+        ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
+        // One line of a wheel moves as far as in a browser.
+        ScrollDelta::Lines(lines) => (lines.x * 40., lines.y * 40.),
     }
 }
 
@@ -536,17 +746,61 @@ impl Focusable for Canvas {
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.area = Bounds { origin: Point::default(), size: window.viewport_size() };
+        if self.reader.is_shown {
+            let current = self.reader.index_of(&self.current).unwrap_or(0);
+            self.reader.stage.resize(self.area.size.width.into(), current);
+        }
+        if self.step(window, cx) {
+            window.request_animation_frame();
+        }
+        let reader = self.reader(window, cx);
+        // The canvas is not drawn behind the reader.
+        let shows_canvas = !self.reader.is_shown || self.reader.changed_at.is_some();
         let fields = self.fields(window, cx);
+        let page = f32::from(self.reader_area().size.height) * 0.85;
+        // The keys belong to an element beside the fields, not around them, so that a letter typed in a field is only a letter.
+        let keys = div()
+            .key_context(if self.reader.is_shown { "Reader" } else { "Canvas" })
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(|canvas, _: &Read, window, cx| {
+                let id = canvas.current.clone();
+                canvas.open_in_reader(&id, window, cx);
+            }))
+            .on_action(cx.listener(|canvas, _: &Back, window, cx| canvas.step_back(window, cx)))
+            .on_action(cx.listener(|canvas, _: &Alone, window, cx| canvas.toggle_alone(canvas.reader.index_of(&canvas.current).unwrap_or(0), window, cx)))
+            .on_action(cx.listener(|canvas, _: &NextMark, _, cx| canvas.step_mark(1, cx)))
+            .on_action(cx.listener(|canvas, _: &LastMark, _, cx| canvas.step_mark(-1, cx)))
+            .on_action(cx.listener(|canvas, _: &Left, window, cx| canvas.step_pane(-1, window, cx)))
+            .on_action(cx.listener(|canvas, _: &Right, window, cx| canvas.step_pane(1, window, cx)))
+            .on_action(cx.listener(|canvas, _: &OpenMark, window, cx| {
+                if let Some(mark) = canvas.reader.mark.filter(|mark| !canvas.cards[*mark].is_docked) {
+                    let id = canvas.cards[mark].id.clone();
+                    canvas.open_in_reader(&id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|canvas, _: &Source, window, cx| {
+                let id = canvas.current.clone();
+                let has_source = canvas.index_of(&id).is_some_and(|card| canvas.cards[card].parent.is_some());
+                if has_source { canvas.jump_to_source(&id, true, window, cx) } else { canvas.close_reader(window, cx) }
+            }))
+            .on_action(cx.listener(|canvas, _: &LineUp, _, cx| canvas.scroll_current(-40., cx)))
+            .on_action(cx.listener(|canvas, _: &LineDown, _, cx| canvas.scroll_current(40., cx)))
+            .on_action(cx.listener(move |canvas, _: &PageUp, _, cx| canvas.scroll_current(-page, cx)))
+            .on_action(cx.listener(move |canvas, _: &PageDown, _, cx| canvas.scroll_current(page, cx)))
+            .on_action(cx.listener(|canvas, _: &Top, _, cx| canvas.scroll_current(f32::MIN, cx)))
+            .on_action(cx.listener(|canvas, _: &End, _, cx| canvas.scroll_current(f32::MAX, cx)));
         div()
             .size_full()
             .relative()
             .bg(cx.global::<Theme>().background)
-            .key_context("Canvas")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::select_all))
-            .child(paint::Surface(cx.entity()))
+            .child(keys)
+            .when(shows_canvas, |view| view.child(div().absolute().size_full().child(paint::Surface(cx.entity()))))
+            .children(reader)
             .children(fields)
+            .child(self.taskbar(cx))
     }
 }
 

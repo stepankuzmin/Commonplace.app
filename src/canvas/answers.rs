@@ -3,7 +3,7 @@
 use super::{
     Canvas,
     camera::Rect,
-    card::{self, Card, CHILD_SIZE, EM, Tail, text_width, utf16_from_bytes},
+    card::{self, Card, CHILD_SIZE, EM, Tail, em_for, text_width, utf16_from_bytes},
     place::place_child,
 };
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     text::{layout::lay_out, markdown},
 };
 use futures::StreamExt;
-use gpui::{AppContext, Context, Task, WindowTextSystem};
+use gpui::{AppContext, Context, Task, Window, WindowTextSystem};
 use serde_json::{Value, json};
 use std::{ops::Range, sync::Arc, time::Instant};
 
@@ -66,7 +66,7 @@ impl Canvas {
     }
 
     /// Asks about a passage of a card, or about all of it.
-    pub(super) fn ask(&mut self, parent: usize, passage: Option<Range<usize>>, question: &str, quick: Option<&str>, cx: &mut Context<Self>) {
+    pub(super) fn ask(&mut self, parent: usize, passage: Option<Range<usize>>, question: &str, quick: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         if self.cards[parent].is_pending {
             return;
         }
@@ -90,6 +90,7 @@ impl Canvas {
         hole.ask(ask, &ids::now()).expect("the parent is in the document");
         self.add_card(&id, cx);
         self.start_answer(&id, cx);
+        self.open_beside(&id, window, cx);
     }
 
     /// Writes a note on a passage of a card or on all of it, or puts it beside the card.
@@ -242,20 +243,26 @@ impl Canvas {
             return;
         }
         let markdown = node.markdown.clone();
-        let (width, em, text_system) = (text_width(self.cards[index].w), EM * self.cards[index].text_scale, cx.text_system().clone());
+        let (width, em, text_system) = (text_width(self.cards[index].w), em_for(EM, self.cards[index].text_scale), cx.text_system().clone());
+        let pane = self.pane_measure(id);
         let id = id.to_string();
         let own_id = id.clone();
         let work = cx.background_spawn(async move {
             let document = Arc::new(markdown::parse(&markdown));
-            let layout = Arc::new(lay_out(document.clone(), width, em, &WindowTextSystem::new(text_system)));
-            (markdown, document, layout)
+            let system = WindowTextSystem::new(text_system);
+            let layout = Arc::new(lay_out(document.clone(), width, em, &system));
+            let pane = pane.map(|(width, em)| (Arc::new(lay_out(document.clone(), width, em, &system)), width, em));
+            (markdown, document, layout, pane)
         });
         let task = cx.spawn(async move |canvas, cx| {
-            let (markdown, document, layout) = work.await;
+            let (markdown, document, layout, pane) = work.await;
             let _ = canvas.update(cx, |canvas, cx| {
                 canvas.layouts.remove(&own_id);
                 let Some(index) = canvas.index_of(&own_id) else { return };
                 canvas.cards[index].set_text(document, layout);
+                if let (Some((layout, width, em)), Some(index)) = (pane, canvas.reader.index_of(&own_id)) {
+                    canvas.reader.panes[index].set_layout(layout, width, em);
+                }
                 canvas.find_anchors_in(index);
                 let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|node| node.markdown == markdown);
                 if !is_current {

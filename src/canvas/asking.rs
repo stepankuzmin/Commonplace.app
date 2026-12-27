@@ -58,17 +58,33 @@ impl Canvas {
             return;
         }
         self.selection = None;
-        self.commit(&popup.card, Some(popup.passage), event, cx);
+        self.commit(&popup.card, Some(popup.passage), event, window, cx);
     }
 
-    fn commit(&mut self, card: &str, passage: Option<Range<usize>>, event: &composer::Event, cx: &mut Context<Self>) {
+    fn commit(&mut self, card: &str, passage: Option<Range<usize>>, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.index_of(card) else { return };
         match event {
-            composer::Event::Ask(question) => self.ask(card, passage, question, None, cx),
-            composer::Event::Quick(key, question) => self.ask(card, passage, question, Some(key), cx),
+            composer::Event::Ask(question) => self.ask(card, passage, question, None, window, cx),
+            composer::Event::Quick(key, question) => self.ask(card, passage, question, Some(key), window, cx),
             // A note on a whole card stands beside it. Only a note on a passage can stay with its text.
             composer::Event::Note { text, is_placed } => self.add_note(card, passage.clone(), text, *is_placed || passage.is_none(), cx),
             composer::Event::Close | composer::Event::Left => {}
+        }
+    }
+
+    /// The field at the end of the current document in the reader.
+    pub(super) fn reader_event(&mut self, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            composer::Event::Left => {}
+            composer::Event::Close => window.focus(&self.focus, cx),
+            _ => {
+                if let Some((composer, _)) = &self.reader.composer {
+                    composer.update(cx, |composer, cx| composer.clear(window, cx));
+                }
+                window.focus(&self.focus, cx);
+                let id = self.current.clone();
+                self.commit(&id, None, event, window, cx);
+            }
         }
     }
 
@@ -98,7 +114,7 @@ impl Canvas {
                 drawer.is_open = false;
                 drawer.composer.update(cx, |composer, cx| composer.clear(window, cx));
                 window.focus(&self.focus, cx);
-                self.commit(id, None, event, cx);
+                self.commit(id, None, event, window, cx);
             }
         }
     }
@@ -128,7 +144,7 @@ impl Canvas {
         let mut fields = vec![];
         let visible = self.visible();
         let scale = self.camera.scale;
-        for index in 0..self.cards.len() {
+        for index in 0..if self.reader.is_shown { 0 } else { self.cards.len() } {
             let is_hovered = self.hovered == Some(index);
             let card = &self.cards[index];
             let open = self.drawers.get(&card.id).filter(|drawer| drawer.is_open).map(|drawer| drawer.composer.clone());
@@ -193,11 +209,11 @@ impl Canvas {
         let popup = self.popup.as_ref()?;
         let index = self.index_of(&popup.card)?;
         let card = &self.cards[index];
-        let passage = card.passage(&popup.passage)?;
-        let is_shown = passage.intersects(&card.body()) && passage.intersects(&self.visible()) && !card.is_collapsed;
+        let view = self.text_view(index);
+        let place = view.passage(&popup.passage)?;
+        let is_shown = place.intersects(&view.clip.intersect(&self.area)) && (self.reader.is_shown || !card.is_collapsed);
         let can_ask = !card.is_pending;
         popup.composer.update(cx, |composer, cx| composer.set_can_ask(can_ask, window, cx));
-        let place = self.place_rect(passage);
         let height = popup.composer.read(cx).height.max(px(80.));
         let below = place.bottom() + px(GAP);
         let has_room = below + height + px(EDGE) <= self.area.bottom() || place.top() - self.area.top() < self.area.bottom() - place.bottom();

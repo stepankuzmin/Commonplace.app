@@ -33,6 +33,9 @@ pub struct Theme {
     pub shadow: Hsla,
     /// The edge of a field that has the keyboard.
     pub focus: Hsla,
+    /// The folded panes of the reader, and the one under the pointer.
+    pub tab: Hsla,
+    pub tab_active: Hsla,
     /// Lines that stand for text that is still to come.
     pub skeleton: Hsla,
 }
@@ -101,6 +104,8 @@ impl Theme {
             note_highlight: Hsla::from(text).opacity(0.08),
             note_line: Hsla::from(note_ink).opacity(0.65),
             shadow: shadow.into(),
+            tab: mix(bar, 0.72, background).into(),
+            tab_active: mix(text, 0.06, bar).into(),
             focus: mix(accent, 0.35, border).into(),
             skeleton: if is_dark { rgba(0xffffff0f) } else { rgba(0x3b372d14) }.into(),
         }

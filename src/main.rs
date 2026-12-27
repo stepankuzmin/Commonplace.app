@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use gpui::{App, AppContext, Bounds, Context, Focusable, KeyBinding, QuitMode, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, Context, Focusable, QuitMode, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, px, size};
 use objc2::{msg_send, runtime::AnyObject};
 use rabbithole::{
     canvas::{
@@ -8,6 +8,7 @@ use rabbithole::{
     },
     composer,
     hole::Hole,
+    icons::Icons,
     store::{Saver, Store},
     theme::Theme,
 };
@@ -32,7 +33,7 @@ fn main() {
     rabbithole::bench::install();
     // Finding the graphics processor takes a while, and GPUI does it when the window opens. By then it is known.
     std::thread::spawn(|| drop(objc2_metal::MTLCopyAllDevices()));
-    let app = gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed);
+    let app = gpui_platform::application().with_assets(Icons).with_quit_mode(QuitMode::LastWindowClosed);
     let (urls, mut received) = futures::channel::mpsc::unbounded::<Vec<String>>();
     app.on_open_urls(move |list| {
         let _ = urls.unbounded_send(list);
@@ -42,7 +43,7 @@ fn main() {
         cx.set_global(Theme::for_appearance(cx.window_appearance()));
         gpui_base::init(cx);
         cx.bind_keys(composer::keys());
-        cx.bind_keys([KeyBinding::new("cmd-c", canvas::Copy, Some("Canvas")), KeyBinding::new("cmd-a", canvas::SelectAll, Some("Canvas"))]);
+        cx.bind_keys(canvas::keys());
         let window_size = size(px(1280.), px(800.));
         // The benchmark can also measure a window that fills the display.
         #[cfg(feature = "bench")]
@@ -73,8 +74,8 @@ fn main() {
             if let Some(reading) = reading {
                 // A long document may take longer. Then it appears when it is ready.
                 match cx.foreground_executor().block_with_timeout(FIRST_FRAME, reading) {
-                    Ok(result) => canvas.update(cx, |canvas, cx| show(result, canvas, cx)),
-                    Err(rest) => canvas.update(cx, |_, cx| show_later(rest, cx)),
+                    Ok(result) => canvas.update(cx, |canvas, cx| show(result, canvas, window, cx)),
+                    Err(rest) => canvas.update(cx, |_, cx| show_later(rest, window, cx)),
                 }
             }
             // Quitting from the Dock or a logout closes no window, so both ways save.
@@ -99,9 +100,9 @@ fn main() {
             use futures::StreamExt;
             while let Some(list) = received.next().await {
                 if let Some(file) = last_file(&list) {
-                    let _ = window.update(cx, |_, _, cx| {
+                    let _ = window.update(cx, |_, window, cx| {
                         let reading = start_reading(Source::File(file), &store, cx);
-                        show_later(reading, cx);
+                        show_later(reading, window, cx);
                     });
                 }
             }
@@ -129,17 +130,17 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Reading {
     })
 }
 
-fn show(result: anyhow::Result<Contents>, canvas: &mut Canvas, cx: &mut Context<Canvas>) {
+fn show(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>) {
     match result {
-        Ok((hole, cards)) => canvas.show(hole, cards, cx),
+        Ok((hole, cards)) => canvas.show(hole, cards, window, cx),
         Err(error) => eprintln!("The Rabbithole could not be opened. {error:#}"),
     }
 }
 
-fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static, cx: &mut Context<Canvas>) {
-    cx.spawn(async move |canvas, cx| {
+fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static, window: &mut Window, cx: &mut Context<Canvas>) {
+    cx.spawn_in(window, async move |canvas, cx| {
         let result = reading.await;
-        let _ = canvas.update(cx, |canvas, cx| show(result, canvas, cx));
+        let _ = canvas.update_in(cx, |canvas, window, cx| show(result, canvas, window, cx));
     })
     .detach();
 }

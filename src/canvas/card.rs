@@ -37,11 +37,34 @@ pub enum Tail {
     Unanswered(Arc<TextLayout>),
 }
 
-/// The heights of what stands below the text.
-pub const WAITING: f32 = 122.;
-const STATUS: f32 = 32.;
-pub const RETRY: f32 = 26.;
 const GAP: f32 = 12.;
+pub const RETRY: f32 = 26.;
+
+impl Tail {
+    /// How much it adds to the height of the text.
+    pub fn height(&self, is_empty: bool) -> f32 {
+        match self {
+            Tail::None => 0.,
+            Tail::Writing(_) if is_empty => 122.,
+            Tail::Writing(_) => GAP + 20.,
+            Tail::Unanswered(reason) => reason.height + GAP + RETRY + self.above(is_empty),
+        }
+    }
+
+    /// The space between the text and what stands below it.
+    pub fn above(&self, is_empty: bool) -> f32 {
+        if is_empty { 0. } else { GAP }
+    }
+
+    /// The word that stops the answer or the button that asks again, from where the tail starts.
+    pub fn button(&self, width: f32) -> Option<Rect> {
+        match self {
+            Tail::None => None,
+            Tail::Writing(_) => Some(Rect { x: width - 40., y: 0., w: 40., h: 22. }),
+            Tail::Unanswered(reason) => Some(Rect { x: 0., y: reason.height + GAP, w: 58., h: RETRY }),
+        }
+    }
+}
 
 pub struct Card {
     pub id: String,
@@ -57,7 +80,7 @@ pub struct Card {
     pub w: f32,
     /// The tallest the card may be. A short document makes a shorter card.
     pub max_h: f32,
-    pub text_scale: f32,
+    pub text_scale: f64,
     pub is_root: bool,
     pub is_note: bool,
     pub is_docked: bool,
@@ -75,22 +98,25 @@ pub struct Card {
     pub has_letters: bool,
 }
 
-/// Words of the app itself, in one style.
-fn plain(text: String, style: Style, em: f32, width: f32, system: &WindowTextSystem) -> TextLayout {
-    let range = 0..text.len();
-    let block = Block { range: range.clone(), kind: Kind::Text, above: 0., left: 0., line: 1.55, marker: None, is_upper: false };
-    let runs = if text.is_empty() { vec![] } else { vec![(range, style)] };
-    lay_out(Arc::new(Document { text, runs, blocks: vec![block], ..Default::default() }), width, em, system)
+/// Words of the app itself, in one paragraph.
+pub fn plain(document: Document, em: f32, width: f32, system: &WindowTextSystem) -> TextLayout {
+    let block = Block { range: 0..document.text.len(), kind: Kind::Text, above: 0., left: 0., line: 1.55, marker: None, is_upper: false };
+    lay_out(Arc::new(Document { blocks: vec![block], ..document }), width, em, system)
+}
+
+fn in_style(text: String, style: Style) -> Document {
+    let runs = if text.is_empty() { vec![] } else { vec![(0..text.len(), style)] };
+    Document { text, runs, ..Default::default() }
 }
 
 fn question_layout(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
     let question = node.question().filter(|_| !node.is_note())?;
-    Some(Arc::new(plain(format!("“{question}”"), Style { italic: true, ink: Ink::Dim, ..BODY }, 12., width - 11., system)))
+    Some(Arc::new(plain(in_style(format!("“{question}”"), Style { italic: true, ink: Ink::Dim, ..BODY }), 12., width - 11., system)))
 }
 
 pub fn title_layout(title: &str, width: f32, system: &WindowTextSystem) -> Arc<TextLayout> {
     let style = Style { face: Face::Ui, size: 1., weight: Weight::Semibold, ink: Ink::Heading, tracking: 0.01, ..BODY };
-    let line = |text: String| plain(text, style, 11.5, 1e6, system);
+    let line = |text: String| plain(in_style(text, style), 11.5, 1e6, system);
     let text = title.replace(['\n', '\r'], " ");
     let whole = line(text.clone());
     if whole.lines[0].width <= width {
@@ -106,12 +132,11 @@ impl Card {
         let (default_w, default_h) = if is_root { ROOT_SIZE } else { CHILD_SIZE };
         let (w, max_h) = node.size.map_or((default_w, default_h), |(w, h)| (w as f32, h as f32));
         let document = Arc::new(markdown::parse(&node.markdown));
-        let text_scale = node.font_scale as f32;
-        let layout = Arc::new(lay_out(document.clone(), text_width(w), EM * text_scale, system));
+        let layout = Arc::new(lay_out(document.clone(), text_width(w), em_for(EM, node.font_scale), system));
         Card {
             id: node.id.clone(),
             parent: node.parent_id.clone(),
-            title: title_layout(&node.title, w - 26., system),
+            title: title_layout(&node.title, w - 78., system),
             question: question_layout(node, text_width(w), system),
             tail: if node.is_pending { unanswered("This question has no answer yet.", w, system) } else { Tail::None },
             shifts: vec![0.; layout.wides.len()],
@@ -119,7 +144,7 @@ impl Card {
             y: node.position.1 as f32,
             w,
             max_h,
-            text_scale,
+            text_scale: node.font_scale,
             is_root,
             is_note: node.is_note(),
             is_docked: node.is_docked(),
@@ -136,7 +161,7 @@ impl Card {
     }
 
     pub fn set_title(&mut self, title: &str, system: &WindowTextSystem) {
-        (self.title, self.ready[0]) = (title_layout(title, self.w - 26., system), ReadyLevels::default());
+        (self.title, self.ready[0]) = (title_layout(title, self.w - 78., system), ReadyLevels::default());
     }
 
     /// Replaces the text. A card that is scrolled down stays where it is, if it is still long enough.
@@ -145,6 +170,30 @@ impl Card {
             self.shifts.resize(layout.wides.len(), 0.);
         }
         (self.document, self.layout, self.ready[1]) = (document, layout, ReadyLevels::default());
+        self.scroll_by(0.);
+    }
+
+    /// The part of the tail that can be clicked, on the canvas.
+    pub fn tail_button(&self) -> Option<Rect> {
+        let (x, y) = self.tail_origin();
+        self.tail.button(text_width(self.w)).map(|button| Rect { x: x + button.x, y: y + button.y, ..button })
+    }
+
+    pub fn tail_origin(&self) -> (f32, f32) {
+        let (x, y) = self.text_origin();
+        (x, y + self.layout.height + self.tail.above(self.is_empty()))
+    }
+
+    /// Gives the card another size and lays out everything in it again.
+    pub fn resize(&mut self, node: &Node, w: f32, max_h: f32, system: &WindowTextSystem) {
+        self.max_h = max_h;
+        if self.w != w {
+            self.w = w;
+            self.set_title(&node.title, system);
+            (self.question, self.ready[2]) = (question_layout(node, text_width(w), system), ReadyLevels::default());
+            let layout = lay_out(self.document.clone(), text_width(w), em_for(EM, self.text_scale), system);
+            self.set_text(self.document.clone(), Arc::new(layout));
+        }
         self.scroll_by(0.);
     }
 
@@ -181,33 +230,9 @@ impl Card {
     fn content_height(&self) -> f32 {
         self.above()
             + self.layout.height
-            + match &self.tail {
-                Tail::None => 0.,
-                Tail::Writing(_) if self.is_empty() => WAITING,
-                Tail::Writing(_) => STATUS,
-                Tail::Unanswered(reason) => reason.height + GAP + RETRY + if self.is_empty() { 0. } else { GAP },
-            }
+            + self.tail.height(self.is_empty())
     }
 
-    /// Where the part below the text starts on the canvas.
-    pub fn tail_origin(&self) -> (f32, f32) {
-        let (x, y) = self.text_origin();
-        (x, y + self.layout.height + if self.is_empty() { 0. } else { GAP })
-    }
-
-    /// The button that asks again.
-    pub fn retry(&self) -> Option<Rect> {
-        let Tail::Unanswered(reason) = &self.tail else { return None };
-        let (x, y) = self.tail_origin();
-        Some(Rect { x, y: y + reason.height + GAP, w: 58., h: RETRY })
-    }
-
-    /// The word that stops the answer.
-    pub fn stop(&self) -> Option<Rect> {
-        let Tail::Writing(_) = self.tail else { return None };
-        let (_, y) = self.tail_origin();
-        Some(Rect { x: self.x + self.w - INSET.1 - 40., y, w: 40., h: 22. })
-    }
 
     /// The part of the card that shows its text, on the canvas.
     pub fn body(&self) -> Rect {
@@ -237,31 +262,26 @@ impl Card {
         (self.x + INSET.0, self.y + HEAD + INSET.2 - self.scroll + self.above())
     }
 
-    /// The space that a stretch of text takes up on the canvas.
-    pub fn passage(&self, range: &Range<usize>) -> Option<Rect> {
-        let (first, last) = (self.layout.line_of(range.start)?, self.layout.line_of(range.end.saturating_sub(1).max(range.start))?);
-        let (x, y) = self.text_origin();
-        let (left, right) = if first.range == last.range {
-            (first.x + self.layout.offset(first, range.start), first.x + self.layout.offset(first, range.end))
-        } else {
-            (first.column.start, first.column.end)
-        };
-        Some(Rect { x: x + left, y: y + first.y, w: right - left, h: last.y + last.height - first.y })
-    }
-
     /// The middle of a stretch of text on the canvas, kept inside the visible part of the card.
     pub fn mark(&self, range: &Range<usize>) -> Option<(f32, f32)> {
         if self.is_collapsed || range.end > self.document.text.len() {
             return None;
         }
-        let (x, y) = self.passage(range)?.center();
+        let (left, top) = self.text_origin();
+        let (x, y, w, h) = self.layout.area(range)?;
+        let (x, y) = Rect { x: left + x, y: top + y, w, h }.center();
         let body = self.body();
         Some((x.clamp(body.x + 10., (body.right() - 10.).max(body.x + 10.)), y.clamp(body.y + 10., (body.bottom() - 10.).max(body.y + 10.))))
     }
 }
 
 pub fn unanswered(reason: &str, card_width: f32, system: &WindowTextSystem) -> Tail {
-    Tail::Unanswered(Arc::new(plain(reason.to_string(), Style { face: Face::Ui, ink: Ink::Dim, ..BODY }, 12., text_width(card_width), system)))
+    Tail::Unanswered(Arc::new(plain(in_style(reason.to_string(), Style { face: Face::Ui, ink: Ink::Dim, ..BODY }), 12., text_width(card_width), system)))
+}
+
+/// The size of a text whose usual size is `base`, in whole pixels as in the original.
+pub fn em_for(base: f32, text_scale: f64) -> f32 {
+    (f64::from(base) * text_scale).round() as f32
 }
 
 pub fn text_width(card_width: f32) -> f32 {
