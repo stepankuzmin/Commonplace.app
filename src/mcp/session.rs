@@ -11,10 +11,11 @@ use super::{
 };
 use crate::{
     hole::{Hole, Node, Run, anchor::web_address, assets, ids},
-    pdf::Region,
+    ai::prompts::TRANSCRIBE,
+    pdf::{Region, convert, page::Page},
     store::Store,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{
@@ -68,6 +69,8 @@ struct Request {
     answered: Option<String>,
     quiet_at: Option<Instant>,
     is_drawing: bool,
+    /// The answer becomes the text of a PDF. The card is not a question, and it shows the PDF again if the agent gives up.
+    is_text: bool,
 }
 
 pub struct Session {
@@ -124,6 +127,26 @@ fn not_pending() -> Value {
     problem("request_not_pending", "The request is no longer pending.")
 }
 
+fn is_converting(node: &Node) -> bool {
+    let pdf = node.extension("pdf");
+    pdf["version"] == 2 && pdf["converting"] == true
+}
+
+/// Notes in a document whether a PDF waits for an agent that writes its text.
+fn set_wanted(hole: &mut Hole, node: &str, is_wanted: bool) {
+    let Some(mut pdf) = hole.node(node).map(|node| node.extension("pdf").clone()).filter(Value::is_object) else { return };
+    pdf["convert_request"] = is_wanted.into();
+    hole.set_extension(node, "pdf", pdf);
+}
+
+/// Gives a PDF its own text back and forgets that an agent should write another one.
+pub fn show_pages(hole: &mut Hole, node: &str, changes: &mut Vec<Change>) {
+    convert::finish(hole, node, false);
+    set_wanted(hole, node, false);
+    changes.push(Change::Card { hole: hole.id.clone(), node: node.to_string() });
+    changes.push(Change::Save(hole.id.clone()));
+}
+
 /// Adds the pictures of a question: those the person attached, or else the part of a page it is about, which `pictures` draws.
 fn add_pictures(event: &mut Value, store: &Store, hole: &Hole, node: &Node) {
     let file = |name: &str| store.asset(&hole.id, name).ok().filter(|path| path.is_file());
@@ -162,6 +185,13 @@ impl Session {
             let mut event = question(&session.id, &request, hole, node, true);
             add_pictures(&mut event, store, hole, node);
             session.queue.push_back(event);
+        }
+        let unfinished: Vec<(String, bool)> =
+            hole.nodes.values().filter(|node| is_converting(node)).map(|node| (node.id.clone(), node.extension("pdf")["convert_request"] == true)).collect();
+        for (id, is_wanted) in unfinished {
+            convert::finish(hole, &id, false);
+            let event = if is_wanted { session.want_text(hole, &id, true) } else { None };
+            session.queue.extend(event);
         }
         session
     }
@@ -213,6 +243,42 @@ impl Session {
         let mut event = question(&self.id, &request, hole, node, false);
         add_pictures(&mut event, store, hole, node);
         self.push(event, hole, changes);
+    }
+
+    /// Asks for the text of a PDF. Returns whether the document has pages to read.
+    pub fn ask_for_text(&mut self, hole: &mut Hole, node: &str, changes: &mut Vec<Change>) -> bool {
+        let Some(event) = self.want_text(hole, node, false) else { return false };
+        self.push(event, hole, changes);
+        true
+    }
+
+    fn want_text(&mut self, hole: &mut Hole, node: &str, is_saved: bool) -> Option<Value> {
+        let source = convert::begin(hole, node)?;
+        set_wanted(hole, node, true);
+        let id = self.new_request(node);
+        self.requests.get_mut(&id).expect("it is new").is_text = true;
+        let pages: Vec<Value> = source.pages.iter().map(Page::write).collect();
+        // The other side draws the pages of this file and puts the places of the pictures here.
+        let mut event = json!({
+            "status": "convert_request", "session_id": self.id, "request_id": id, "node_id": node,
+            "page_count": pages.len(), "pages": pages, "rules": TRANSCRIBE, "asset": source.asset,
+        });
+        if is_saved {
+            event["saved"] = true.into();
+        }
+        Some(event)
+    }
+
+    /// Shows the pages of a PDF again instead of a text that will not be finished. Without a card, this gives up every text
+    /// that has begun. A text that has not begun still waits for an agent.
+    pub fn give_up_text(&mut self, hole: &mut Hole, card: Option<&str>, changes: &mut Vec<Change>) {
+        for request in self.requests.values_mut().filter(|request| request.is_text) {
+            let has_begun = request.draft.as_ref().is_some_and(|draft| !draft.text.is_empty());
+            let Some(node) = request.node.take_if(|node| card.map_or(has_begun, |card| node == card)) else { continue };
+            *request = Request { cancelled: Some(false), ..Default::default() };
+            self.queue.retain(|event| event["node_id"] != *node);
+            show_pages(hole, &node, changes);
+        }
     }
 
     fn push(&mut self, event: Value, hole: &Hole, changes: &mut Vec<Change>) {
@@ -281,24 +347,26 @@ impl Session {
     }
 
     /// The agent gave up a call. Returns whether it was the waiting one.
-    pub fn cancel(&mut self, call: u64, changes: &mut Vec<Change>) -> bool {
+    pub fn cancel(&mut self, call: u64, hole: &mut Hole, changes: &mut Vec<Change>) -> bool {
         let is_waiting = self.waiting.as_ref().is_some_and(|reply| reply.id == call);
         if is_waiting && let Some(reply) = self.waiting.take() {
             self.requests.values_mut().for_each(|request| request.quiet_at = None);
             self.change_away(Some(Away::Cancelled), changes);
+            self.give_up_text(hole, None, changes);
             reply.send(Ok(json!({ "status": "cancelled", "session_id": self.id })));
         }
         is_waiting
     }
 
     /// Notices that the agent has been quiet for too long.
-    pub fn check_quiet(&mut self, now: Instant, changes: &mut Vec<Change>) {
+    pub fn check_quiet(&mut self, now: Instant, hole: &mut Hole, changes: &mut Vec<Change>) {
         let mut is_quiet = false;
         for request in self.requests.values_mut().filter(|request| request.quiet_at.is_some_and(|at| at <= now)) {
             (request.quiet_at, is_quiet) = (None, true);
         }
         if is_quiet && self.away.is_none() {
             self.change_away(Some(Away::Quiet), changes);
+            self.give_up_text(hole, None, changes);
         }
     }
 
@@ -309,12 +377,21 @@ impl Session {
         hole.node(node).filter(|node| node.is_pending).with_context(|| format!("Node {node} is not pending"))
     }
 
-    /// Whether an answer to this request can still take files.
-    pub fn takes_files(&self, request: &str) -> bool {
-        self.requests.get(request).is_some_and(|request| request.node.is_some())
+    /// What the other side needs to prepare the files of an answer: the document if the question still waits, and for the text
+    /// of a PDF also what has arrived so far.
+    pub fn files_for(&self, hole: &Hole, request: &str) -> Value {
+        let Some((request, node)) = self.requests.get(request).and_then(|request| Some((request, hole.node(request.node.as_deref()?)?))) else { return json!({}) };
+        let mut answer = json!({ "hole_id": hole.id });
+        if request.is_text {
+            let pdf = node.extension("pdf");
+            answer["text"] = request.draft.as_ref().map(|draft| draft.text.as_str()).unwrap_or_default().into();
+            (answer["asset"], answer["pages"]) = (pdf["source"]["asset"].clone(), pdf["pages"].clone());
+        }
+        answer
     }
 
     fn delegate(&mut self, hole: &Hole, id: &str, is_delegated: bool, changes: &mut Vec<Change>) -> Result<Value> {
+        ensure!(self.requests.get(id).is_none_or(|request| !request.is_text), "PDF conversion requests cannot be delegated");
         let node = self.pending(hole, id)?.id.clone();
         let request = self.requests.get_mut(id).expect("it is pending");
         (request.is_delegated, request.returns_at_once) = (is_delegated, is_delegated);
@@ -367,12 +444,23 @@ impl Session {
             draft.text += content;
             draft.run.step += 1;
             hole.progress(&node, &draft.text, Some(draft.run.clone()));
-            if let Some(base_url) = &base_url {
+            if let Some(base_url) = base_url.as_ref().filter(|_| !request.is_text) {
                 hole.set_base(&node, base_url);
             }
             request.quiet_at = Some(Instant::now() + QUIET);
             changes.push(Change::Text { hole: hole.id.clone(), node: node.clone() });
             return Ok(Some(json!({ "ok": true, "node_id": node, "request_id": id, "partial": true })));
+        }
+        if request.is_text {
+            // The other side has cut out the figures and sends the whole text.
+            hole.progress(&node, if args["is_whole"] == true { content } else { &draft.text }, None);
+            convert::finish(hole, &node, true);
+            set_wanted(hole, &node, false);
+            *request = Request { answered: Some(node.clone()), ..Default::default() };
+            changes.push(Change::Card { hole: hole.id.clone(), node: node.clone() });
+            changes.push(Change::Save(hole.id.clone()));
+            self.sent.insert(node);
+            return Ok(None);
         }
         // The last part is either the rest of the answer or all of it again.
         let whole = if !draft.text.is_empty() && content.starts_with(&draft.text) { content.to_string() } else { format!("{}{content}", draft.text) };
@@ -467,7 +555,10 @@ impl Session {
     }
 
     /// Ends the session. The waiting call learns why, and gets the notes the agent has not seen.
-    pub fn close(mut self, reason: &str, hole: Option<&Hole>) {
+    pub fn close(mut self, reason: &str, mut hole: Option<&mut Hole>, changes: &mut Vec<Change>) {
+        if let Some(hole) = &mut hole {
+            self.give_up_text(hole, None, changes);
+        }
         self.connection.notice(json!({ "closed": self.id }));
         if let Some(reply) = self.waiting.take() {
             let mut event = json!({ "status": "session_closed", "session_id": self.id, "reason": reason });

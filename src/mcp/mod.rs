@@ -109,8 +109,7 @@ impl Call {
             {
                 let event = event.clone();
                 std::thread::spawn(move || {
-                    let event = self.server.pictures.draw(&self.server.store, event);
-                    self.end(Ok(event));
+                    open::with_pictures(self, &lost, event);
                 });
                 return;
             }

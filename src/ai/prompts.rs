@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 const ANSWER: &str = include_str!("../../assets/prompts/answer.txt");
 const AUTHOR: &str = include_str!("../../assets/prompts/author.txt");
 const EXPLAIN: &str = include_str!("../../assets/prompts/explain.txt");
-const TRANSCRIBE: &str = include_str!("../../assets/prompts/transcribe.txt");
+/// How to write the text of a PDF from pictures of its pages.
+pub const TRANSCRIBE: &str = include_str!("../../assets/prompts/transcribe.txt");
 
 /// About 12,000 tokens.
 const BUDGET: usize = 48_000;

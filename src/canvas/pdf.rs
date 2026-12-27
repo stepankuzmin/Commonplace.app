@@ -104,6 +104,8 @@ pub(super) struct Pdfs {
     /// The widths of the words on the bar, long and short.
     widths: Option<[[f32; 2]; 2]>,
     converting: HashMap<String, text::Converting>,
+    /// Whether an agent has this canvas, and then whether it is away. The agent writes texts instead of the model.
+    pub agent: Option<bool>,
     reader: text::Reader,
     /// The space between the other bars at the top of the window.
     room: Bounds<Pixels>,
@@ -734,7 +736,7 @@ impl Canvas {
                 }
             }
             Press::Text => self.start_text_version(card, cx),
-            Press::Cancel => self.stop_text_version(card),
+            Press::Cancel => self.stop_text_version(card, cx),
         }
         cx.notify();
     }
@@ -749,7 +751,7 @@ impl Canvas {
         let index = (0..self.reader.panes.len()).find(|index| self.index_of(&self.reader.panes[*index].id).is_some_and(|card| self.cards[card].bar() > 0.) && frames[*index].fold() < 0.5)?;
         let card = self.index_of(&self.reader.panes[index].id)?;
         if let Some(words) = self.text_version_words(card) {
-            let cancel = taskbar::button("cancel-text-version", "Cancel", &theme).h(px(22.)).border_1().border_color(theme.border).child("Cancel").on_click(cx.listener(move |canvas, _, _, _| canvas.stop_text_version(card)));
+            let cancel = taskbar::button("cancel-text-version", "Cancel", &theme).h(px(22.)).border_1().border_color(theme.border).child("Cancel").on_click(cx.listener(move |canvas, _, _, cx| canvas.stop_text_version(card, cx)));
             let bar = taskbar::pill(&theme).text_size(px(11.)).gap(px(12.)).child(words).child(cancel);
             return Some(div().absolute().top_0().left_0().right_0().flex().justify_center().child(bar).into_any_element());
         }

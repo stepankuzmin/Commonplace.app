@@ -55,7 +55,7 @@ const worlds = {
 function plain(lines) {
   const names = new Map();
   const name = (id) => names.get(id) ?? (names.set(id, `<${names.size}>`), names.get(id));
-  return lines.map((line) => line.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>").replace(/ id=[a-z0-9]{5}\b/g, " id=<block>").replace(/[^"\\]*\/region-[^"\\]*\.png/g, "<picture>").replace(/gen-[a-z0-9]{8}/g, "gen-<name>").replace(/elapsed_ms\\":\d+/g, "elapsed_ms").replace(/\b[0-9a-f]{8}\b/g, name));
+  return lines.map((line) => line.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>").replace(/ id=[a-z0-9]{5}\b/g, " id=<block>").replace(/[^"\\]*\/(?:region|page)-[^"\\]*\.png/g, "<picture>").replace(/gen-[a-z0-9]{8}/g, "gen-<name>").replace(/elapsed_ms\\":\d+/g, "elapsed_ms").replace(/\b[0-9a-f]{8}\b/g, name));
 }
 
 async function play(world, scene, folder) {

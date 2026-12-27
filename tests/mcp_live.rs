@@ -356,3 +356,32 @@ fn only_the_owner_reaches_the_app_and_nonsense_ends_the_connection() {
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn an_agent_writes_the_text_of_a_pdf() {
+    let store = store();
+    let app = App::start(&store);
+    let mut agent = Agent::start(&store);
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pdfs/mixed.pdf");
+    let waiting = agent.begin("open_rabbithole", json!({ "file_path": file }));
+    let state = wait_until(&app, |state| !state.is_null());
+    let root = state["root_id"].as_str().unwrap();
+    app.person(json!({ "type": "convert_pdf", "node_id": root }));
+    let event = agent.end(waiting);
+    let pictures = |event: &Value| event["pages"].as_array().unwrap().iter().filter(|page| std::path::Path::new(page["image_path"].as_str().unwrap()).is_file()).count();
+    assert_eq!((&event["status"], &event["page_count"], pictures(&event)), (&json!("convert_request"), &json!(4), 4));
+    let part = |content: &str, is_partial: bool| json!({ "session_id": event["session_id"], "request_id": event["request_id"], "content": content, "partial": is_partial });
+    agent.call("answer_branch", part("# Guide\n\n", true));
+    let last = agent.begin("answer_branch", part("![Tree](figure:page-001:0.1,0.1,0.5,0.5) ![Lost](figure:page-099:0,0,1,1)", false));
+    let state = wait_until(&app, |state| state["nodes"][root]["work"].is_null());
+    assert_eq!(state["nodes"][root]["markdown"], "# Guide\n\n![Tree](asset:fig-p001-1.png) *Lost*");
+    assert_eq!(pictures(&event), 0);
+    app.person(json!({ "type": "look" }));
+    let hole = store.load(state["hole_id"].as_str().unwrap()).unwrap().unwrap();
+    let pdf = hole.node(root).unwrap().extension("pdf");
+    assert_eq!((&pdf["converting"], &pdf["converted"], &pdf["convert_request"]), (&json!(false), &json!(true), &json!(false)));
+    assert!(agent.is_waiting(last) && store.asset(&hole.id, "fig-p001-1.png").unwrap().is_file());
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

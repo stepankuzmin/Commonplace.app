@@ -70,7 +70,7 @@ fn asian_text_finds_its_character_map() {
 fn selected_text_has_the_corners_of_its_letters() {
     let (script, _) = Script::open(std::fs::read(fixture("mixed.pdf")).unwrap(), "").unwrap();
     let pieces = select::read(&script.run("pageTexts", &[script::number(1)]).unwrap());
-    let page = Page { number: 1, view: [0., 0., 612., 792.], turn: 0 };
+    let page = Page { number: 1, view: [0., 0., 612., 792.], turn: 0, unit: 1. };
     // Over the word "columns" in the title.
     let spot = select::spot_on(&pieces, &page, 0, [130., 725.]).unwrap();
     let (from, to) = select::unit(&pieces, spot, true).unwrap();

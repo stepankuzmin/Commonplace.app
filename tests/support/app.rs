@@ -77,7 +77,7 @@ impl Screen {
     fn act(&mut self, event: &Value) {
         let text = |name: &str| event[name].as_str().map(str::to_string);
         if event["type"] == "wait_long" {
-            return self.host.check_quiet(Instant::now() + rabbithole::mcp::QUIET);
+            return self.host.check_quiet(Instant::now() + rabbithole::mcp::QUIET, &mut self.shown);
         }
         let Some(hole) = &mut self.shown else { return };
         let position = (0., 0.);
@@ -111,6 +111,8 @@ impl Screen {
                 let update = rabbithole::hole::Update { markdown: text("markdown"), title: text("title"), ..Default::default() };
                 hole.update(&text("node_id").unwrap(), update);
             }
+            "convert_pdf" => assert!(self.host.ask_for_text(&text("node_id").unwrap(), hole)),
+            "convert_cancel" => self.host.give_up_text(&text("node_id").unwrap(), hole),
             "delete_node" => {
                 let nodes = hole.subtree(&text("node_id").unwrap());
                 hole.take(&nodes).unwrap();
@@ -121,7 +123,7 @@ impl Screen {
                 let id = hole.id.clone();
                 self.host.close(&id, "done", &mut self.shown);
             }
-            "look" => {}
+            "look" | "view_state" => {}
             other => panic!("unknown event {other}"),
         }
     }

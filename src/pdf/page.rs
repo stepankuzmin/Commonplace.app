@@ -14,6 +14,8 @@ pub struct Page {
     pub view: [f64; 4],
     /// How far the page is turned to the right: 0, 90, 180 or 270.
     pub turn: i64,
+    /// How much larger a point of this page is than usual. Large plans need it.
+    pub unit: f64,
 }
 
 impl Page {
@@ -22,12 +24,13 @@ impl Page {
         let view: Vec<f64> = page["view"].as_array()?.iter().map(Value::as_f64).collect::<Option<_>>()?;
         let view: [f64; 4] = view.try_into().ok()?;
         let turn = (page["rotate"].as_f64().unwrap_or(0.).round() as i64).rem_euclid(360);
-        (view[2] > view[0] && view[3] > view[1] && turn % 90 == 0).then_some(Page { number, view, turn })
+        let unit = page["user_unit"].as_f64().filter(|unit| *unit > 0.).unwrap_or(1.);
+        (view[2] > view[0] && view[3] > view[1] && turn % 90 == 0).then_some(Page { number, view, turn, unit })
     }
 
     /// What `read` reads.
     pub fn write(&self) -> Value {
-        json!({ "n": self.number, "view": self.view, "rotate": self.turn })
+        json!({ "n": self.number, "view": self.view, "rotate": self.turn, "user_unit": self.unit })
     }
 
     /// The width and the height as the page is seen.
@@ -99,7 +102,7 @@ mod tests {
     #[test]
     fn a_turned_page_finds_its_places_again() {
         for turn in [0, 90, 180, 270] {
-            let page = Page { number: 1, view: [10., 20., 110., 220.], turn };
+            let page = Page { number: 1, view: [10., 20., 110., 220.], turn, unit: 1. };
             let (w, h) = page.size();
             assert_eq!((w, h), if turn % 180 == 0 { (100., 200.) } else { (200., 100.) });
             assert_eq!(page.place(page.seen([33., 44.])), [33., 44.]);
@@ -108,13 +111,13 @@ mod tests {
             assert_eq!(corner, [0., 0.]);
         }
         // The top left of the page that a person sees is another corner of the PDF for each turn.
-        let corner = |turn| Page { number: 1, view: [0., 0., 100., 200.], turn }.place([0., 0.]);
+        let corner = |turn| Page { number: 1, view: [0., 0., 100., 200.], turn, unit: 1. }.place([0., 0.]);
         assert_eq!([0, 90, 180, 270].map(corner), [[0., 200.], [0., 0.], [100., 0.], [100., 200.]]);
     }
 
     #[test]
     fn a_crop_has_space_around_it_and_stays_on_the_page() {
-        let page = Page { number: 1, view: [0., 0., 100., 200.], turn: 0 };
+        let page = Page { number: 1, view: [0., 0., 100., 200.], turn: 0, unit: 1. };
         assert_eq!(page.widen([5., 50., 60., 195.], 12.), Some([0., 38., 72., 200.]));
         assert_eq!(page.widen([120., 0., 130., 10.], 12.), None);
     }

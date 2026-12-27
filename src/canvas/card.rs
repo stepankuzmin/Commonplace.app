@@ -292,6 +292,13 @@ impl Card {
         if self.pin.is_some() { &mut self.pin.as_mut().expect("it is pinned").card } else { self }
     }
 
+    /// Shows an empty text that a model or an agent will write, instead of the pages of a PDF.
+    pub fn show_converting(&mut self) {
+        (self.is_pdf, self.is_converting) = (false, true);
+        self.set_text(Arc::default(), Arc::default());
+        self.tail = Tail::Agent { words: "Creating text version", since: Instant::now(), is_away: false };
+    }
+
     /// Changes the card and its window in the same way.
     pub fn change(&mut self, change: impl Fn(&mut Card)) {
         change(self);

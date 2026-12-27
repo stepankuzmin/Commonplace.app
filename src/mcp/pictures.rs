@@ -1,21 +1,27 @@
 //! Pictures of PDF pages, which an agent reads as files. The app only says what to draw, and this process draws it, so that
 //! nobody at the canvas waits for it. The files are gone when the question is answered or the agent leaves.
 
-use crate::{hole::ids, pdf::Region, store::Store};
-use anyhow::Result;
+use crate::{
+    hole::ids,
+    pdf::{Region, convert, draw::Document, page::Page},
+    store::Store,
+};
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::{collections::HashMap, os::unix::fs::DirBuilderExt, path::PathBuf, sync::Mutex};
+use std::{collections::{HashMap, HashSet}, os::unix::fs::DirBuilderExt, path::PathBuf, sync::Mutex};
 
 pub struct Pictures {
     /// Only this user can open it.
     folder: PathBuf,
     /// The files of each question.
     files: Mutex<HashMap<String, Vec<PathBuf>>>,
+    /// The requests for the text of a PDF.
+    texts: Mutex<HashSet<String>>,
 }
 
 impl Pictures {
     pub fn new() -> Pictures {
-        Pictures { folder: std::env::temp_dir().join(format!("rabbithole-pictures-{}", ids::uuid())), files: Mutex::default() }
+        Pictures { folder: std::env::temp_dir().join(format!("rabbithole-pictures-{}", ids::uuid())), files: Mutex::default(), texts: Mutex::default() }
     }
 
     fn keep(&self, request: &str, name: &str, bytes: &[u8]) -> Result<PathBuf> {
@@ -28,11 +34,32 @@ impl Pictures {
 
     /// Whether something has to be drawn before the agent gets this event.
     pub fn are_missing(event: &Value) -> bool {
-        event["region"].is_object()
+        event["region"].is_object() || event["asset"].is_string()
     }
 
-    /// Draws what an event is about, and puts the place of the file into it.
-    pub fn draw(&self, store: &Store, mut event: Value) -> Value {
+    /// Whether this request wants the text of a PDF.
+    pub fn is_text(&self, request: &str) -> bool {
+        self.texts.lock().unwrap().contains(request)
+    }
+
+    /// Draws every page of the PDF that an event wants the text of, and puts the places of the files into the event.
+    pub fn draw_pages(&self, store: &Store, event: &mut Value) -> Result<()> {
+        let request = event["request_id"].as_str().unwrap_or_default().to_string();
+        // It may be sent again.
+        self.forget(&request);
+        let asset = event.as_object_mut().and_then(|event| event.shift_remove("asset")).unwrap_or_default();
+        let document = Document::open(&store.asset(event["hole_id"].as_str().unwrap_or_default(), asset.as_str().unwrap_or_default())?)?;
+        for page in event["pages"].as_array_mut().into_iter().flatten() {
+            let drawn = Page::read(page).context("The PDF has a page that cannot be drawn.")?;
+            let path = self.keep(&request, &format!("page-{:03}-{}", drawn.number, ids::short()), &convert::picture(&document, &drawn)?)?;
+            *page = json!({ "n": drawn.number, "image_path": path });
+        }
+        self.texts.lock().unwrap().insert(request);
+        Ok(())
+    }
+
+    /// Draws the part of a page that a question is about, and puts the place of the file into the event.
+    pub fn draw_region(&self, store: &Store, mut event: Value) -> Value {
         let text = |name: &str| event[name].as_str().unwrap_or_default().to_string();
         let (hole, request) = (text("hole_id"), text("request_id"));
         let draw = || -> Option<Value> {

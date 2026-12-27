@@ -3,7 +3,7 @@
 
 use super::{
     Canvas,
-    card::{Tail, unanswered},
+    card::{Card, Tail, unanswered},
     taskbar::{button, gap, pill},
 };
 use crate::{
@@ -143,6 +143,11 @@ impl Canvas {
         let Some(index) = self.index_of(id) else { return self.add_card(id, cx) };
         let system = WindowTextSystem::new(cx.text_system().clone());
         let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(id)) else { return };
+        let is_converting = node.extension("pdf")["converting"] == true;
+        if self.cards[index].is_converting && !is_converting {
+            self.show_pages_again(id);
+        }
+        let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(id)) else { return };
         self.cards[index].change(|card| {
             card.is_pending = node.is_pending;
             card.set_title(&node.title, &system);
@@ -161,6 +166,7 @@ impl Canvas {
         if self.hole.as_ref().is_some_and(|hole| hole.id == id) {
             // The provider may be at work here. The agent has its questions now.
             self.stop_all_answers();
+            self.stop_text_versions();
             return self.show_agent_work(cx);
         }
         let Some(hole) = cx.global::<Agents>().0.parked(&id).cloned() else { return };
@@ -198,7 +204,14 @@ impl Canvas {
         let host = &cx.global::<Agents>().0;
         let away = host.away(&hole.id);
         let system = self.system(cx);
-        for card in self.cards.iter_mut().filter(|card| card.is_pending) {
+        self.pdfs.agent = host.session(&hole.id).map(|_| away.is_some());
+        for card in &mut self.cards {
+            if !card.is_converting && hole.node(&card.id).is_some_and(|node| node.extension("pdf")["converting"] == true) {
+                card.change(Card::show_converting);
+            }
+        }
+        let pdfs = &self.pdfs;
+        for card in self.cards.iter_mut().filter(|card| card.is_pending || card.is_converting && !pdfs.has_model_at(&card.id)) {
             match host.work(&hole.id, &card.id) {
                 Some(work) => {
                     let since = match card.tail {
@@ -207,6 +220,10 @@ impl Canvas {
                     };
                     let words = words(work, away, card.is_empty());
                     card.change(|card| card.tail = Tail::Agent { words, since, is_away: away.is_some() });
+                }
+                None if card.is_converting => {
+                    let words = "Saved — waiting for the agent";
+                    card.change(|card| card.tail = Tail::Agent { words, since: Instant::now(), is_away: true });
                 }
                 // The agent has left. Now the provider can answer, too.
                 None if matches!(card.tail, Tail::Agent { .. }) => card.change(|card| card.tail = unanswered("Saved. The agent answers it when it opens this Rabbithole again.", card.w, &system)),
@@ -233,6 +250,26 @@ impl Canvas {
         self.save();
         self.agent_changes(cx);
         true
+    }
+
+    /// Asks the agent of this canvas for the text of a PDF. Returns whether there is one.
+    pub(super) fn ask_agent_for_text(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(hole) = &mut self.hole else { return false };
+        if !cx.global_mut::<Agents>().0.ask_for_text(id, hole) {
+            return false;
+        }
+        self.show_agent_work(cx);
+        self.save_soon(false, cx);
+        self.save();
+        self.agent_changes(cx);
+        true
+    }
+
+    /// Shows the pages again instead of the text that an agent writes or was asked for.
+    pub(super) fn give_up_agent_text(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(hole) = &mut self.hole else { return };
+        cx.global_mut::<Agents>().0.give_up_text(id, hole);
+        self.agent_changes(cx);
     }
 
     /// Tells the agent that these cards are gone.
@@ -282,7 +319,7 @@ impl Canvas {
             cx.background_executor().timer(LOOK.min(QUIET)).await;
             let _ = canvas.update_in(cx, |canvas, window, cx| {
                 canvas.agent_watch = None;
-                cx.global_mut::<Agents>().0.check_quiet(Instant::now());
+                cx.global_mut::<Agents>().0.check_quiet(Instant::now(), &mut canvas.hole);
                 canvas.follow_agents(window, cx);
             });
         }));

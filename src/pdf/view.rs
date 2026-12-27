@@ -186,7 +186,7 @@ mod tests {
     use super::*;
 
     fn view(is_reader: bool) -> View {
-        let page = |number| Page { number, view: [0., 0., 600., 800.], turn: 0 };
+        let page = |number| Page { number, view: [0., 0., 600., 800.], turn: 0, unit: 1. };
         View::new((1..=3).map(page).collect(), is_reader, None)
     }
 

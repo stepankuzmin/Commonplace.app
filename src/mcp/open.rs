@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     hole::{Hole, assets, ids},
+    pdf::{Source, convert, draw::Document, page::Page},
     store::Store,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -193,6 +194,24 @@ pub fn open(call: Call, args: Value) {
     });
 }
 
+/// Ends a call with an event whose pictures have to be drawn first.
+pub fn with_pictures(call: Call, app: &Arc<App>, mut event: Value) {
+    let (pictures, store) = (&call.server.pictures, &call.server.store);
+    if !event["asset"].is_string() {
+        let event = pictures.draw_region(store, event);
+        return call.end(Ok(event));
+    }
+    match pictures.draw_pages(store, &mut event) {
+        Ok(()) => call.end(Ok(event)),
+        Err(error) => {
+            // Without its pages the agent can do nothing. The person sees the PDF again, and the agent waits for the next question.
+            eprintln!("[rabbithole] the pages of a PDF could not be drawn: {error}");
+            let _ = app.ask("give_up_text", &event);
+            call.forward(app, "open", &json!({ "hole_id": event["hole_id"] }));
+        }
+    }
+}
+
 fn check_answer(args: &Value) -> Result<()> {
     required_id(args, "session_id")?;
     required_id(args, "request_id")?;
@@ -211,24 +230,38 @@ pub fn answer(call: Call, args: &Value) {
     if let Err(error) = check_answer(args) {
         return call.end(Err(error));
     }
-    if args["partial"] != true && !args["delegated"].is_boolean() {
-        call.server.pictures.forget(&id(args, "request_id").unwrap_or_default());
+    let request = id(args, "request_id").unwrap_or_default();
+    let is_end = args["partial"] != true && !args["delegated"].is_boolean();
+    let is_text = is_end && call.server.pictures.is_text(&request);
+    if is_end {
+        call.server.pictures.forget(&request);
     }
     let Some(app) = call.server.app() else {
         return call.end(Ok(json!({ "status": "session_closed", "session_id": id(args, "session_id"), "reason": "session_closed" })));
     };
-    if args["assets"].as_array().is_none_or(Vec::is_empty) {
+    if !is_text && args["assets"].as_array().is_none_or(Vec::is_empty) {
         return call.forward(&app, "answer", args);
     }
     let mut args = args.clone();
     std::thread::spawn(move || {
-        let copy = || -> Result<()> {
+        let mut copy = || -> Result<()> {
             // Files are only copied for a question that still waits.
-            let target = match app.ask("takes_files", &args) {
+            let target = match app.ask("files_for", &args) {
                 Err(error) if error.is::<Lost>() => return Ok(()),
                 target => target?,
             };
-            target["hole_id"].as_str().map_or(Ok(()), |hole| add_files(&call.server.store, hole, &check_files(&args)?))
+            let Some(hole) = target["hole_id"].as_str() else { return Ok(()) };
+            let store = &call.server.store;
+            if !is_text {
+                return add_files(store, hole, &check_files(&args)?);
+            }
+            let text = format!("{}{}", target["text"].as_str().unwrap_or_default(), args["content"].as_str().unwrap_or_default());
+            let pages: Vec<Page> = target["pages"].as_array().into_iter().flatten().filter_map(Page::read).collect();
+            let source = Source { asset: target["asset"].as_str().unwrap_or_default().to_string(), sha256: String::new(), pages, is_scan: false };
+            let document = Document::open(&store.asset(hole, &source.asset)?)?;
+            let whole = convert::with_figures(&document, &source, store, hole, &text, 0, &mut 0);
+            (args["content"], args["is_whole"]) = (whole.into(), true.into());
+            Ok(())
         };
         match copy() {
             Ok(()) => {

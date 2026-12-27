@@ -55,7 +55,7 @@ impl Document {
     pub fn crop(&self, page: &Page, bounds: [f64; 4], space: f64, longest: f64) -> Result<Vec<u8>> {
         let bounds = page.seen_bounds(page.widen(bounds, space).context("PDF crop is outside the visible page box.")?);
         let [left, top, right, bottom] = bounds;
-        let scale = (300_f64 / 72.).min(longest / (right - left).max(bottom - top).max(1.)).max(1.);
+        let scale = page.unit * (300_f64 / 72.).min(longest / ((right - left).max(bottom - top) * page.unit).max(1.)).max(1.);
         let size = |length: f64| (length * scale - 1e-6).ceil().max(1.);
         let mut picture = self.draw(page, scale, [left * scale, top * scale, size(right - left), size(bottom - top)], true)?;
         picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));

@@ -207,6 +207,57 @@ export const scenes = {
     await play.call("read_rabbithole", { hole_id: first.hole_id, node_ids: [first.parent_node_id] });
   },
 
+  texts: async (play) => {
+    const file_path = `${play.folder}/tree_guide.pdf`;
+    copyFileSync(`${play.app}/tests/fixtures/pdfs/mixed.pdf`, file_path);
+    await play.begin("open_rabbithole", { file_path });
+    await play.person({ type: "view_state", state: {} });
+    await play.rest();
+    const { holes } = await play.call("list_rabbitholes", {});
+    const { hole_id } = holes[0];
+    const { map } = await play.call("read_rabbithole", { hole_id });
+    const node_id = map.nodes[0].id;
+    const convert = () => play.person({ type: "convert_pdf", node_id });
+    const read = () => play.call("read_rabbithole", { hole_id, node_ids: [node_id] });
+    await convert();
+    const first = await play.hear();
+    play.note(first.pages.map((page) => [20, 16].map((at) => readFileSync(page.image_path).readUInt32BE(at))));
+    const answer = (event, more) => play.call("answer_branch", { session_id: event.session_id, request_id: event.request_id, ...more });
+    await answer(first, { delegated: true });
+    await answer(first, { content: "# Guide\n\n", partial: true });
+    // The call for the next event gives the same request again, because there is no answer yet.
+    await play.begin("open_rabbithole", { hole_id });
+    await play.person({ type: "convert_cancel", node_id });
+    await read();
+    await convert();
+    const second = await play.hear();
+    await answer(second, { content: "# Guide\n\n", partial: true });
+    await play.begin("answer_branch", { session_id: second.session_id, request_id: second.request_id, content: "![Tree](figure:page-001:0.1,0.1,0.5,0.5)\n\n![Lost](figure:page-099:0,0,1,1)\n\nEnd.", title: "Ignored" });
+    await play.rest();
+    await read();
+    await play.person(ask("first", node_id, "What is it?"));
+    await play.hear();
+  },
+
+  waiting_text: async (play) => {
+    const file_path = `${play.folder}/tree_guide.pdf`;
+    copyFileSync(`${play.app}/tests/fixtures/pdfs/mixed.pdf`, file_path);
+    await play.begin("open_rabbithole", { file_path });
+    await play.person({ type: "view_state", state: {} });
+    await play.rest();
+    const { holes } = await play.call("list_rabbitholes", {});
+    const { hole_id } = holes[0];
+    const { map } = await play.call("read_rabbithole", { hole_id });
+    const node_id = map.nodes[0].id;
+    await play.person({ type: "convert_pdf", node_id });
+    await play.hear();
+    await play.restart();
+    const again = await play.call("open_rabbithole", { hole_id });
+    await play.call("answer_branch", { session_id: again.session_id, request_id: again.request_id, content: "Half", partial: true });
+    await play.restart();
+    await play.call("read_rabbithole", { hole_id, node_ids: [node_id] });
+  },
+
   images: async (play) => {
     writeFileSync(`${play.folder}/preferences.json`, JSON.stringify({ version: 1, values: { "rh-ai-images": "on" } }));
     await play.restart();

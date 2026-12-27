@@ -97,8 +97,8 @@ impl Job {
     }
 
     fn ask(&self, pages: &[Page], tail: &str) -> Result<(Stop, Receiver<Part>), Failure> {
-        let picture = |page: &Page| Ok((page.number, format!("data:image/png;base64,{}", BASE64.encode(self.document.crop(page, page.view, 0., PAGE_EDGE)?))));
-        let pictures = pages.iter().map(picture).collect::<Result<Vec<_>>>().map_err(unreadable)?;
+        let encode = |page: &Page| Ok((page.number, format!("data:image/png;base64,{}", BASE64.encode(picture(&self.document, page)?))));
+        let pictures = pages.iter().map(encode).collect::<Result<Vec<_>>>().map_err(unreadable)?;
         let (messages, provider) = (prompts::transcribe(&pictures, tail), self.provider.clone());
         let (sender, parts) = channel();
         Ok((ai::ask(move || Ok(provider), move || messages, 0.1, None, move |part| drop(sender.send(part))), parts))
@@ -146,6 +146,11 @@ pub fn with_figures(document: &Document, source: &Source, store: &Store, hole: &
         }
     });
     replaced.into_owned()
+}
+
+/// A picture of a whole page.
+pub fn picture(document: &Document, page: &Page) -> Result<Vec<u8>> {
+    document.crop(page, page.view, 0., PAGE_EDGE)
 }
 
 /// `x,y,w,h` as shares of the page. As in JavaScript, nothing between two commas is a zero.

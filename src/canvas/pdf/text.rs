@@ -3,14 +3,14 @@
 use super::Canvas;
 use crate::{
     ai::{Failure, Kind, Stop},
-    canvas::card::Tail,
+    canvas::card::{Card, Tail},
     pdf::{Source, convert::{self, Step}},
     settings,
     settings_sheet::Purpose,
 };
 use futures::StreamExt;
 use gpui::{AppContext, Context, Task};
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 pub(super) struct Converting {
     stop: Stop,
@@ -27,6 +27,13 @@ pub(super) struct Reader {
     check: Option<Task<()>>,
 }
 
+impl super::Pdfs {
+    /// Whether the chosen model writes the text of this document now.
+    pub fn has_model_at(&self, id: &str) -> bool {
+        self.converting.contains_key(id)
+    }
+}
+
 impl Canvas {
     /// Whether the button for a text version belongs on the bar: nothing was asked about the PDF yet.
     pub(super) fn can_convert(&self, card: usize) -> bool {
@@ -35,7 +42,7 @@ impl Canvas {
 
     /// Whether the button can be pressed. Until it is known, it looks as if it cannot.
     pub(super) fn has_page_reader(&self) -> bool {
-        matches!(self.pdfs.reader.answer, Some(Ok(())))
+        self.pdfs.agent.is_some() || matches!(self.pdfs.reader.answer, Some(Ok(())))
     }
 
     /// Finds out on another thread whether a model can read pages, because it may ask a local server.
@@ -59,9 +66,12 @@ impl Canvas {
         self.pdfs.reader = Reader::default();
     }
 
-    pub(super) fn start_text_version(&mut self, card: usize, cx: &mut Context<Self>) {
+    pub(in crate::canvas) fn start_text_version(&mut self, card: usize, cx: &mut Context<Self>) {
         let id = self.cards[card].id.clone();
         if !self.can_convert(card) || self.pdfs.converting.contains_key(&id) {
+            return;
+        }
+        if self.ask_agent_for_text(&id, cx) {
             return;
         }
         match self.pdfs.reader.answer.clone() {
@@ -88,12 +98,7 @@ impl Canvas {
             }
         });
         self.pdfs.converting.insert(id, Converting { stop, page: 0, pages, _steps: receiving });
-        let since = Instant::now();
-        self.cards[card].change(|card| {
-            (card.is_pdf, card.is_converting) = (false, true);
-            card.set_text(Arc::default(), Arc::default());
-            card.tail = Tail::Agent { words: "Creating text version", since, is_away: false };
-        });
+        self.cards[card].change(Card::show_converting);
         self.save_soon(false, cx);
         cx.notify();
     }
@@ -127,7 +132,7 @@ impl Canvas {
     }
 
     /// Makes a card show what its document is now: pages or text.
-    fn show_pages_again(&mut self, id: &str) {
+    pub(in crate::canvas) fn show_pages_again(&mut self, id: &str) {
         let is_pdf = self.hole.as_ref().and_then(|hole| hole.node(id)).and_then(Source::shown).is_some();
         if let Some(card) = self.index_of(id) {
             self.cards[card].change(|card| {
@@ -139,9 +144,11 @@ impl Canvas {
         }
     }
 
-    pub(super) fn stop_text_version(&mut self, card: usize) {
-        if let Some(converting) = self.pdfs.converting.get(&self.cards[card].id) {
-            converting.stop.stop();
+    pub(in crate::canvas) fn stop_text_version(&mut self, card: usize, cx: &mut Context<Self>) {
+        let id = self.cards[card].id.clone();
+        match self.pdfs.converting.get(&id) {
+            Some(converting) => converting.stop.stop(),
+            None => self.give_up_agent_text(&id, cx),
         }
     }
 
@@ -167,7 +174,10 @@ impl Canvas {
     }
 
     /// The words on the bar while the text is written.
-    pub(super) fn text_version_words(&self, card: usize) -> Option<String> {
+    pub(in crate::canvas) fn text_version_words(&self, card: usize) -> Option<String> {
+        if self.cards[card].is_converting && !self.pdfs.has_model_at(&self.cards[card].id) {
+            return Some(if self.pdfs.agent == Some(false) { "Creating text version" } else { "Saved — waiting for the agent" }.into());
+        }
         let Converting { page, pages, .. } = self.pdfs.converting.get(&self.cards[card].id)?;
         Some(match *page {
             0 => format!("Creating text version — {pages} {}", if *pages == 1 { "page" } else { "pages" }),

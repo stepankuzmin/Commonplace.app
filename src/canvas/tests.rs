@@ -352,3 +352,30 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[gpui::test]
+fn a_pdf_waits_for_the_text_of_an_agent_and_shows_its_pages_again(cx: &mut TestAppContext) {
+    use crate::mcp::{Event, Message, connection};
+    let (canvas, cx) = open(cx);
+    let store = canvas.read_with(cx, |canvas, _| canvas.store.clone());
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdfs/mixed.pdf");
+    let hole = crate::ingest::open(&store, &file, &|_| {}).unwrap();
+    let (connection, _heard) = connection(1);
+    let send = |message: Message, cx: &mut VisualTestContext| {
+        canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
+        cx.run_until_parked();
+    };
+    let shown = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| (canvas.cards[0].is_pdf, canvas.cards[0].is_converting, canvas.text_version_words(0)));
+    let wants = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[&hole.root_id].extension("pdf")["convert_request"] == true);
+    send(Message::Call { id: 1, name: "open".into(), args: json!({ "hole_id": hole.id }) }, cx);
+    assert_eq!(shown(cx), (true, false, None));
+    canvas.update_in(cx, |canvas, _, cx| canvas.start_text_version(0, cx));
+    assert_eq!(shown(cx), (false, true, Some("Creating text version".into())));
+    // The agent leaves before it has begun, and its work waits for the next one.
+    send(Message::Gone, cx);
+    assert_eq!((shown(cx), wants(cx)), ((false, true, Some("Saved — waiting for the agent".into())), true));
+    canvas.update_in(cx, |canvas, _, cx| canvas.stop_text_version(0, cx));
+    assert_eq!((shown(cx), wants(cx)), ((true, false, None), false));
+    canvas.read_with(cx, |canvas, _| canvas.saver.flush());
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
