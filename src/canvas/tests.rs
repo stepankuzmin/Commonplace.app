@@ -428,3 +428,32 @@ fn a_pdf_waits_for_the_text_of_an_agent_and_shows_its_pages_again(cx: &mut TestA
     canvas.read_with(cx, |canvas, _| canvas.saver.flush());
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[gpui::test]
+fn every_line_of_the_menu_bar_does_something(cx: &mut TestAppContext) {
+    use gpui::OwnedMenuItem;
+    let (canvas, cx) = open(cx);
+    cx.update(|_, cx| crate::menu_bar::install(cx));
+    let gray = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let menus = cx.get_menus().expect("there are menus");
+            let items = menus.into_iter().flat_map(|menu| menu.items);
+            items.filter_map(|item| if let OwnedMenuItem::Action { name, action, .. } = item { (!window.is_action_available(&*action, cx)).then(|| name.to_string()) } else { None }).collect::<Vec<_>>()
+        })
+    };
+    canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.focus, cx));
+    // These belong to a field in which someone writes.
+    assert_eq!(gray(cx), ["Redo", "Cut", "Paste"]);
+    cx.dispatch_action(commands::ReadOrReturn);
+    assert!(canvas.read_with(cx, |canvas, _| canvas.reader.is_shown));
+    assert_eq!(gray(cx), ["Redo", "Cut", "Paste", "Zoom In", "Zoom Out", "Actual Size"]);
+    cx.dispatch_action(commands::ReadOrReturn);
+    let scale = canvas.read_with(cx, |canvas, _| canvas.camera.scale);
+    cx.dispatch_action(commands::ZoomIn);
+    cx.dispatch_action(commands::CopyDocument);
+    cx.dispatch_action(library::ToggleRail);
+    cx.dispatch_action(palette::Toggle);
+    canvas.read_with(cx, |canvas, _| assert!(canvas.camera.scale > scale && canvas.library.width() > 0. && canvas.palette.is_some()));
+    assert!(cx.read_from_clipboard().unwrap().text().unwrap().starts_with("# "));
+}

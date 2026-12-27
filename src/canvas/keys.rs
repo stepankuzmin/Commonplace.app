@@ -60,7 +60,7 @@ impl Canvas {
         let context = format!("{} {extra}", if self.reader.is_shown { "Reader" } else { "Canvas" });
         element
             .key_context(context.trim())
-            .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(true, cx)))
+            .on_action(cx.listener(|canvas, _: &Tidy, _, cx| if !canvas.reader.is_shown { canvas.tidy(true, cx) }))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(|canvas, _: &Undo, window, cx| canvas.undo(window, cx)))
             .on_action(cx.listener(|canvas, _: &Help, _, cx| canvas.help(cx)))
