@@ -1,12 +1,12 @@
 //! Imports always become private copies in the library.
 pub mod link;
 use crate::{
-    ai::{self, Failure, Part, Provider, prompts, title::first_heading},
+    ai::title::first_heading,
     hole::{Hole, portable, shorten},
     store::Store,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{fs, path::Path, sync::mpsc};
+use std::{fs, path::Path};
 
 const TEXT: u64 = 16 * 1024 * 1024;
 const WHOLE: u64 = 160 * 1024 * 1024;
@@ -48,31 +48,6 @@ pub fn ask(question: &str) -> Result<Hole> {
     Ok(hole)
 }
 
-/// Lets a model write pasted text as a well-formed document. Nothing is kept when it fails.
-pub fn improve(provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static, text: &str, say: &dyn Fn(String)) -> Result<Hole> {
-    let mut hole = paste(text)?;
-    say("Improving structure with the model…".into());
-    let (sender, parts) = mpsc::channel();
-    let messages = prompts::author("paste", "", None, text);
-    ai::ask(provider, move || messages, 0.2, None, move |part| drop(sender.send(part)));
-    let mut written = String::new();
-    for part in parts {
-        match part {
-            Part::Text(text) => {
-                written += &text;
-                say(format!("Improving structure… {} characters", written.chars().count()));
-            }
-            Part::End(Err(failure)) => bail!("{}", failure.message),
-            Part::End(Ok(())) => break,
-            Part::Title(_) => {}
-        }
-    }
-    if !written.trim().is_empty() {
-        hole = paste(&written)?;
-    }
-    Ok(hole)
-}
-
 /// Text in a file:// address, in which `%20` stands for a space.
 pub fn decode(text: &str) -> Option<String> {
     let mut decoded = Vec::with_capacity(text.len());
@@ -110,31 +85,6 @@ mod tests {
         assert!(node.is_pending);
         assert_eq!((node.origin["web_root_question"].as_str(), hole.title.as_str()), (Some("How does this work?"), "How does this work?"));
         assert!(ask("  ").is_err());
-    }
-
-    #[test]
-    fn a_model_writes_pasted_text_again_or_nothing_is_kept() {
-        use crate::ai::openai::Server;
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}/v1", listener.local_addr().unwrap());
-        let serving = std::thread::spawn(move || {
-            for answer in ["200 OK\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"# Mills\\n\\nWater\"}}]}\n\ndata: [DONE]\n\n", "500 Oops\r\n\r\nout of order"] {
-                let (mut client, _) = listener.accept().unwrap();
-                let _ = client.read(&mut [0; 65536]);
-                let _ = client.write_all(format!("HTTP/1.1 {}", answer.replacen("\r\n", "\r\nConnection: close\r\n", 1)).as_bytes());
-            }
-        });
-        let provider = |address: &str| {
-            let server = Server { address: address.into(), key: None, model: "m".into(), reasoning: String::new() };
-            move || Ok(Provider::Server(server))
-        };
-        let said = std::cell::RefCell::new(vec![]);
-        let hole = improve(provider(&address), "mills water", &|words| said.borrow_mut().push(words)).unwrap();
-        assert_eq!((hole.title.as_str(), hole.node(&hole.root_id).unwrap().markdown.as_str()), ("Mills", "# Mills\n\nWater"));
-        assert_eq!(said.borrow().last().map(String::as_str), Some("Improving structure… 14 characters"));
-        assert!(improve(provider(&address), "mills water", &|_| {}).unwrap_err().to_string().contains("HTTP 500"));
-        serving.join().unwrap();
     }
 
     #[test]

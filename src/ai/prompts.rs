@@ -4,7 +4,6 @@ use crate::hole::{Hole, LENSES, Node, shorten};
 use serde_json::{Value, json};
 
 const ANSWER: &str = include_str!("../../assets/prompts/answer.txt");
-const AUTHOR: &str = include_str!("../../assets/prompts/author.txt");
 const EXPLAIN: &str = include_str!("../../assets/prompts/explain.txt");
 /// How to write the text of a PDF from pictures of its pages.
 pub const TRANSCRIBE: &str = include_str!("../../assets/prompts/transcribe.txt");
@@ -204,19 +203,6 @@ pub fn explain(question: &str) -> Value {
     json!([{ "role": "system", "content": EXPLAIN }, { "role": "user", "content": format!("Question:\n{question}\n\nWrite the root Rabbithole document.") }])
 }
 
-/// Asks for a well-formed document made from raw text.
-pub fn author(kind: &str, title: &str, base_url: Option<&str>, text: &str) -> Value {
-    let or = |text: String, other: &str| if text.is_empty() { other.to_string() } else { text };
-    let content = format!(
-        "Source kind: {}\nSuggested title: {}\nBase URL: {}\n\nSource content:\n{}\n\nAuthor this source into a standalone Rabbithole markdown document.",
-        or(clean(kind), "source"),
-        or(clean(title), "(none)"),
-        or(clean(base_url.unwrap_or_default()), "(none)"),
-        or(clean(text), "(empty)")
-    );
-    json!([{ "role": "system", "content": AUTHOR }, { "role": "user", "content": content }])
-}
-
 /// Asks for the text of PDF pages. Each page is its number and its picture. `tail` is the text that is already there.
 pub fn transcribe(pages: &[(u64, String)], tail: &str) -> Value {
     let start = tail.char_indices().rev().nth(499).map_or(0, |(at, _)| at);
@@ -294,8 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn requests_for_whole_documents_are_the_same() {
-        assert_eq!(author("pasted text", "T", Some("https://a.b"), "a\r\nb ")[1]["content"], fixture()["author"]);
+    fn the_request_for_a_whole_document_is_the_same() {
         assert_eq!(explain(" What? ")[1]["content"], fixture()["explain"]);
     }
 

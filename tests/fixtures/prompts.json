@@ -2822,6 +2822,5 @@
    "out": "\nTITLE: late\ntext"
   }
  ],
- "author": "Source kind: pasted text\nSuggested title: T\nBase URL: https://a.b\n\nSource content:\na\nb\n\nAuthor this source into a standalone Rabbithole markdown document.",
  "explain": "Question:\nWhat?\n\nWrite the root Rabbithole document."
 }

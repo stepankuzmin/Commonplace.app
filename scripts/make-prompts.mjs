@@ -3,13 +3,12 @@
 import { writeFileSync } from "node:fs";
 const original = process.argv[2];
 const { buildAnswerMessages } = await import(`${original}/src/core/prompts/answering-v1.js`);
-const { buildAuthorMessages, GENERATE_IMAGE_GUIDANCE_V1, AUTHORING_VOCABULARY_V1 } = await import(`${original}/src/core/prompts/authoring-v1.js`);
+const { GENERATE_IMAGE_GUIDANCE_V1, AUTHORING_VOCABULARY_V1 } = await import(`${original}/src/core/prompts/authoring-v1.js`);
 const { buildExplainerMessages } = await import(`${original}/src/core/prompts/explainer-v1.js`);
 const { TRANSCRIBE_V1_RULES } = await import(`${original}/src/core/prompts/transcribe-v1.js`);
 const { TitleSentinelParser } = await import(`${original}/src/web/provider/title-sentinel.js`);
 const save = (name, text) => writeFileSync(`assets/prompts/${name}.txt`, text);
 save("answer", buildAnswerMessages({})[0].content);
-save("author", buildAuthorMessages({})[0].content);
 save("explain", buildExplainerMessages({})[0].content);
 save("transcribe", TRANSCRIBE_V1_RULES);
 save("vocabulary", AUTHORING_VOCABULARY_V1);
@@ -39,6 +38,5 @@ const titles = chunkings.flatMap((text) => [1, 7, 1000].map((size) => {
 writeFileSync("tests/fixtures/prompts.json", JSON.stringify({
   contexts: contexts.map((context) => ({ context, packed: buildAnswerMessages(context)[1].content })),
   titles,
-  author: buildAuthorMessages({ title: "T", base_url: "https://a.b", kind: "pasted text", markdown: "a\r\nb " })[1].content,
   explain: buildExplainerMessages({ question: " What? " })[1].content,
 }, null, 1).replaceAll(long, "<LONG>"));

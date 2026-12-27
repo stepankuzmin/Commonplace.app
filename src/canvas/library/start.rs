@@ -4,7 +4,6 @@ use super::{Canvas, Status};
 use crate::{
     controls::{self, press, primary, quiet_as},
     ingest,
-    settings,
     settings_sheet::Purpose,
     theme::Theme,
 };
@@ -36,13 +35,6 @@ pub(super) struct Entry {
     focus: FocusHandle,
     /// The way that the person has chosen, with its field.
     field: Option<(Way, Entity<TextareaState>, Subscription)>,
-    /// Whether a model writes pasted text again with a better structure.
-    improves: bool,
-}
-
-/// An address and nothing else.
-fn is_address(text: &str) -> bool {
-    !text.contains(char::is_whitespace) && url::Url::parse(text).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
 }
 
 impl Canvas {
@@ -52,7 +44,7 @@ impl Canvas {
         }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.library.entry = Some(Entry { focus, field: None, improves: false });
+        self.library.entry = Some(Entry { focus, field: None });
         if self.library.loading.is_none() {
             self.library.status = None;
         }
@@ -103,24 +95,12 @@ impl Canvas {
         if matches!(self.library.status, Some(Status::Busy(_))) {
             return;
         }
-        let Some(Entry { field: Some((way, field, _)), improves, .. }) = &self.library.entry else { return };
-        let (way, improves, text) = (*way, *improves, field.read(cx).value().to_string());
+        let Some(Entry { field: Some((way, field, _)), .. }) = &self.library.entry else { return };
+        let (way, text) = (*way, field.read(cx).value().to_string());
         match way {
-            Way::Ask if is_address(text.trim()) => self.load("Fetching the page…", move |store, say| ingest::link::open(store, &text, say), window, cx),
             Way::Ask => self.load("Starting Rabbithole…", move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
             Way::Link => self.load("Fetching the page…", move |store, say| ingest::link::open(store, &text, say), window, cx),
-            Way::Paste => {
-                let import = move |store: &crate::store::Store, say: &dyn Fn(String)| {
-                    let hole = if improves {
-                        let settings = store.clone();
-                        ingest::improve(move || settings::provider(&settings), &text, say)?
-                    } else {
-                        ingest::paste(&text)?
-                    };
-                    ingest::save(store, hole)
-                };
-                self.load("Reading the text…", import, window, cx);
-            }
+            Way::Paste => self.load("Reading the text…", move |store, _| ingest::save(store, ingest::paste(&text)?), window, cx),
         }
     }
 
@@ -189,7 +169,7 @@ impl Canvas {
             .text_color(theme.text)
             .child(match &entry.field {
                 None => self.ways(theme, cx),
-                Some((way, field, _)) => self.way(*way, field, entry.improves, theme, window, cx),
+                Some((way, field, _)) => self.way(*way, field, theme, window, cx),
             })
             .children(self.library.status.as_ref().map(|status| self.status(status, theme)));
         let layer = div()
@@ -235,19 +215,10 @@ impl Canvas {
             .child(way("link", "Open a link", "Start from an article, paper, or webpage.").on_click(cx.listener(|canvas, _, window, cx| canvas.choose_way(Way::Link, window, cx))))
     }
 
-    fn way(&self, way: Way, field: &Entity<TextareaState>, improves: bool, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn way(&self, way: Way, field: &Entity<TextareaState>, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let [title, detail, _, go] = way.words();
         let back = quiet_as("all-ways", "All options", "‹ All options", theme).px(px(6.)).on_click(cx.listener(|canvas, _, window, cx| canvas.open_entry(window, cx)));
         let is_busy = matches!(self.library.status, Some(Status::Busy(_)));
-        let improve = (way == Way::Paste).then(|| {
-            let toggle = controls::switch("improve", "Improve the structure with the model", improves, theme).on_click(cx.listener(|canvas, _, _, cx| {
-                if let Some(entry) = &mut canvas.library.entry {
-                    entry.improves = !entry.improves;
-                }
-                cx.notify();
-            }));
-            div().flex().items_center().gap(px(8.)).child(toggle).child(div().text_size(px(12.)).text_color(theme.dim).child("Improve the structure with the model"))
-        });
         let keys = if way == Way::Paste { "⌘↵" } else { "↵" };
         let go = primary("go", go, !is_busy, theme).gap(px(8.)).child(div().text_size(px(11.)).opacity(0.7).child(keys)).when(!is_busy, |button| button.on_click(cx.listener(|canvas, _, window, cx| canvas.submit(window, cx))));
         let area = controls::text_area(field, theme, window, cx).rounded(px(10.)).px(px(13.)).py(px(11.));
@@ -259,19 +230,6 @@ impl Canvas {
             .child(div().flex().child(back))
             .child(div().child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child(title)).child(div().mt(px(3.)).text_color(theme.dim).child(detail)))
             .child(area)
-            .child(div().flex().items_center().children(improve).child(div().flex_1()).child(go))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_whole_address_is_opened_instead_of_asked() {
-        assert!(is_address("https://example.org/a?b=c") && is_address("http://example.org"));
-        for text in ["example.org", "What is https://example.org?", "why", "ftp://example.org"] {
-            assert!(!is_address(text), "{text}");
-        }
+            .child(div().flex().justify_end().child(go))
     }
 }
