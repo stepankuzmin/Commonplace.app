@@ -136,7 +136,9 @@ impl Canvas {
 
     /// Stops the clocks while the person is in another app or in the reader.
     pub(super) fn pause_auto_tidy(&mut self, window: &Window) {
-        self.auto_tidy.set_paused(self.reader.is_shown || !window.is_window_active(), Instant::now());
+        // Scripts play in a window behind the others.
+        let is_away = !window.is_window_active() && cfg!(not(feature = "bench"));
+        self.auto_tidy.set_paused(self.reader.is_shown || is_away, Instant::now());
     }
 
     fn sweep(&mut self, cx: &mut Context<Self>) {
