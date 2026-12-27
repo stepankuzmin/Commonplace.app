@@ -127,6 +127,11 @@ fn not_pending() -> Value {
     problem("request_not_pending", "The request is no longer pending.")
 }
 
+/// Whether this can be the id of a conversation. It comes from a file, and it becomes an argument of a command and part of a path.
+fn is_thread(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 fn is_converting(node: &Node) -> bool {
     let pdf = node.extension("pdf");
     pdf["version"] == 2 && pdf["converting"] == true
@@ -486,7 +491,7 @@ impl Session {
         let Ok(node) = self.pending(hole, &id).map(|node| node.id.clone()) else { return not_pending() };
         let mut plan = json!({ "hole_id": hole.id });
         if let Some(name) = args["edit_of"].as_str().filter(|name| !name.is_empty()) {
-            let thread = hole.nodes.values().find_map(|node| node.extension("generated_images")[name]["thread_id"].as_str());
+            let thread = hole.nodes.values().find_map(|node| node.extension("generated_images")[name]["thread_id"].as_str()).filter(|thread| is_thread(thread));
             let Some(thread) = thread else { return problem("bad_reference", &format!("Generated image {name} was not found in this Rabbithole.")) };
             plan["thread_id"] = thread.into();
         }
@@ -568,5 +573,15 @@ impl Session {
             }
             reply.send(Ok(event));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_document_cannot_smuggle_arguments_into_a_command() {
+        assert!(is_thread("0198-ab_c") && !is_thread("--config=x") && !is_thread("../x") && !is_thread(""));
     }
 }

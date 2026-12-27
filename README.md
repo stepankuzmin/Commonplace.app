@@ -35,7 +35,7 @@ claude mcp add rabbithole -- /Applications/Rabbithole.app/Contents/MacOS/Rabbith
 codex mcp add rabbithole -- /Applications/Rabbithole.app/Contents/MacOS/Rabbithole mcp
 ```
 
-Then ask the agent to open something in Rabbithole.
+Then ask the agent to open something in Rabbithole. Its call stays open while it waits for your questions, so if your agent ends long calls, raise its tool timeout. Questions are saved, and the agent answers them when it opens the Rabbithole again.
 
 ## License
 
