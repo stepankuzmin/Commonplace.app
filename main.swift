@@ -359,7 +359,8 @@ final class Board: NSView {
         hovered = nil
         root = document
         edges = lines
-        welcome.isHidden = true
+        welcome.isHidden = !nodes.isEmpty
+        welcome.input.stringValue = ""
         cards = nodes.map(Card.init)
         var index: [String:Card] = [:]
         for card in cards { index[card.id] = card }
@@ -369,7 +370,7 @@ final class Board: NSView {
         }
         backdrop.reset()
         fit()
-        window?.makeFirstResponder(self)
+        window?.makeFirstResponder(cards.isEmpty ? welcome.input : self)
         focus(cards.first,revealCard:false)
     }
     func fit() {
@@ -984,6 +985,29 @@ mapWindow.contentView!.addSubview(status)
         do { try load(file); return true }
         catch { report(error); return false }
     }
+    @objc func newCanvas(_ sender: Any?) {
+        // People cannot see the folder of the untitled draft, so let them save it somewhere before leaving it.
+        if url == draft && !board.cards.isEmpty {
+            chooseFile("Save this canvas before you start a new one.") { [weak self] in self?.newCanvas(nil) }
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [canvasType]
+        panel.nameFieldStringValue = "Untitled.canvas"
+        panel.message = "Choose where to keep the new canvas."
+        panel.prompt = "Create"
+        panel.begin { [weak self] result in
+            if result == .OK, let file = panel.url { _ = self?.create(file) }
+        }
+    }
+    func create(_ file: URL) -> Bool {
+        guard flush() else { return false }
+        do {
+            try Data(#"{"nodes":[],"edges":[]}"#.utf8).write(to:file,options:.atomic)
+            try load(file)
+            return true
+        } catch { report(error); return false }
+    }
     @objc func pick(_ sender: Any?) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [canvasType]
@@ -995,8 +1019,10 @@ mapWindow.contentView!.addSubview(status)
         status.stringValue = error.localizedDescription
         status.isHidden = false
     }
-    @objc func saveAs(_ sender: Any?) {
+    @objc func saveAs(_ sender: Any?) { chooseFile() }
+    private func chooseFile(_ message: String = "", then next: @escaping () -> Void = {}) {
         let panel = NSSavePanel()
+        panel.message = message
         panel.allowedContentTypes = [canvasType]
         panel.nameFieldStringValue = url?.lastPathComponent ?? "Untitled.canvas"
         let initial = url
@@ -1009,7 +1035,7 @@ mapWindow.contentView!.addSubview(status)
                 return
             }
             do { try self.finishSave() } catch { self.report(error) }
-            do { try self.write(file) } catch { self.report(error) }
+            do { try self.write(file); next() } catch { self.report(error) }
         }
     }
     @objc func save(_ sender: Any?) {
@@ -1043,7 +1069,7 @@ mapWindow.delegate = files
 mapWindow.isReleasedWhenClosed = false
 let fileMenu = NSMenu(title:"File")
 menu.insertItem(withTitle:"File",action:nil,keyEquivalent:"",at:1).submenu = fileMenu
-for (name,action,key) in [("Open…",#selector(Files.pick),"o"),("Save",#selector(Files.save),"s"),("Save As…",#selector(Files.saveAs),"S")] {
+for (name,action,key) in [("New Canvas…",#selector(Files.newCanvas),"N"),("Open…",#selector(Files.pick),"o"),("Save",#selector(Files.save),"s"),("Save As…",#selector(Files.saveAs),"S")] {
     fileMenu.addItem(withTitle:name,action:action,keyEquivalent:key).target = files
 }
 let insertMenu = NSMenu(title:"Insert")

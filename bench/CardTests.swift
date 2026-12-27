@@ -16,6 +16,7 @@ import AppKit
         do {
             defer { try? FileManager.default.removeItem(at: file) }
             try test(file)
+            try testNewCanvas(file)
         } catch {
             check(false, error.localizedDescription)
         }
@@ -72,6 +73,33 @@ import AppKit
             }
             check(card.frame.size == CGSize(width:420,height:460), "Restore legacy expanded card at \(zoom)x")
         }
+    }
+
+    private static func testNewCanvas(_ file: URL) throws {
+        let last = preferences.string(forKey:"lastCanvas")
+        let new = file.deletingPathExtension().appendingPathExtension("new.canvas")
+        board.saveChanges = { files.changed() }
+        defer {
+            board.saveChanges = {}
+            preferences.set(last,forKey:"lastCanvas")
+            try? FileManager.default.removeItem(at:new)
+        }
+        let node: Record = ["id":"a", "type":"text", "text":"Old", "x":0, "y":0, "width":420, "height":460]
+        try JSONSerialization.data(withJSONObject:["nodes":[node], "edges":[]]).write(to:file)
+        check(files.open(file) && welcome.isHidden, "Open a canvas with a card")
+        board.cards[0].data["text"] = "Edited"
+        board.changed()
+
+        check(fileMenu.item(withTitle:"New Canvas…")?.action == #selector(Files.newCanvas), "New Canvas is in the File menu")
+        check(files.create(new), "Create a canvas")
+        try check(String(contentsOf:file,encoding:.utf8).contains("Edited"), "Save the old canvas before leaving it")
+        check(board.cards.isEmpty && !welcome.isHidden, "A new canvas is empty and asks what to explore")
+        check(welcome.input.currentEditor() != nil, "The question field is ready for typing")
+
+        board.add(at:.zero)
+        check(files.flush() && files.url == new, "Save edits without asking for a name")
+        try check(String(contentsOf:new,encoding:.utf8).contains("New idea"), "Save new cards in the new file")
+        try check(!String(contentsOf:file,encoding:.utf8).contains("New idea"), "Leave the old file alone")
     }
 
     private static func mouse(_ type: NSEvent.EventType, at point: CGPoint) -> NSEvent {

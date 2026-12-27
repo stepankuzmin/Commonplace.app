@@ -68,6 +68,7 @@ type them in the question box and click **Note**.
 | --- | --- |
 | Ask about the selected card, or stop the answer | Command+Return |
 | New card | Command+N |
+| New canvas | Shift+Command+N |
 | Edit the selected card | Return |
 | Move between cards | Arrow keys or Tab |
 | Go to the parent or first child card | Command+[ or Command+] |
