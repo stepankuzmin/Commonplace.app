@@ -655,7 +655,7 @@ impl Builder<'_> {
         let height = (raised + height.max(baseline + reach(|size| size.below))).max(hanging);
         let baseline = baseline + raised;
         for stand in &shaped.figures {
-            self.stand(stand, x + shaped.glyphs[stand.glyph].x, y, baseline, column.end - column.start, wide);
+            self.stand(stand, x + shaped.glyphs[stand.glyph].x, y, baseline, wide);
         }
         let is_figure = |at: usize| shaped.figures.iter().any(|stand| stand.glyph == at);
         for (at, look) in shaped.looks.iter().enumerate() {
@@ -747,7 +747,7 @@ impl Builder<'_> {
     }
 
     /// Puts a piece of a figure into a line, or the words of an image that cannot be shown.
-    fn stand(&mut self, stand: &Stand, x: f32, y: f32, baseline: f32, room: f32, wide: Option<u32>) {
+    fn stand(&mut self, stand: &Stand, x: f32, y: f32, baseline: f32, wide: Option<u32>) {
         let document = self.layout.document.clone();
         let figure = &document.figures[stand.figure];
         let key = figure.key(0., 0.);
@@ -764,7 +764,10 @@ impl Builder<'_> {
             return;
         }
         // An image whose width a person chose stands in the middle.
-        let x = if self.room.resized.is_some_and(|widths| widths.contains_key(&stand.figure)) { x + (room - w).max(0.) / 2. } else { x };
+        let (x, w) = match self.room.resized.and_then(|widths| widths.get(&stand.figure)) {
+            Some(chosen) if w > *chosen => (x + (w - chosen) / 2., *chosen),
+            _ => (x, w),
+        };
         if !is_pasted && !stand.is_unknown {
             self.layout.shapes.push(Shape { x, y: top, w, h: above - self.em, paint: Paint::Matte, wide });
         }
@@ -781,8 +784,8 @@ impl Builder<'_> {
                 let Piece { width, above, .. } = measure.pieces[0];
                 let chosen = self.room.resized.and_then(|widths| widths.get(&index)).copied();
                 let w = chosen.unwrap_or(width).min(room).max(1.);
-                // The space above and below it is part of its line.
-                vec![Piece { width: w, above: above * w / width + self.em, below: 0. }]
+                // The space above and below it is part of its line. An image whose width a person chose has the line for itself.
+                vec![Piece { width: if chosen.is_some() && room < f32::MAX { room } else { w }, above: above * w / width + self.em, below: 0. }]
             }
             (figure::Kind::Image { alt, .. }, Size::Failed) => {
                 let words = self.words(if alt.is_empty() { " " } else { alt }, Style { face: Face::Ui, size: 0.82, ..BODY }, 1.4, room - 1.2 * self.em);
