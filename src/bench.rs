@@ -1,8 +1,8 @@
 //! Compiled only into the benchmark build. It writes down three things, all in seconds of the same clock:
 //!
-//!   event ID SENT RECEIVED TYPE     an input reached the app
-//!   shown ID TIME DRAWN STATE...    the display showed a frame that was drawn after input ID was handled
-//!   busy START END LONGEST          the main thread worked, and its longest step in that time
+//!   event ID SENT RECEIVED TYPE X Y   an input reached the app, and how far it moves things
+//!   shown ID TIME DRAWN STATE...      the display showed a frame that was drawn after input ID was handled
+//!   busy START END LONGEST            the main thread worked, and its longest step in that time
 //!
 //! GPUI does not say when a frame reached the display. Every frame it draws starts with `-[CAMetalLayer nextDrawable]`,
 //! so this replaces that one method and asks each drawable for its presentation time.
@@ -15,7 +15,7 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Imp, Sel},
     sel,
 };
-use objc2_app_kit::{NSEvent, NSEventMask};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
 use objc2_core_foundation::{CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, kCFRunLoopCommonModes};
 use objc2_quartz_core::CACurrentMediaTime;
 use std::{
@@ -119,7 +119,13 @@ pub fn install() {
         let live = unsafe { event.as_ref() };
         let id = LAST_EVENT.get() + 1;
         LAST_EVENT.set(id);
-        write(format!("event {id} {:.6} {:.6} {}", live.timestamp(), now(), live.r#type().0));
+        let (x, y) = match live.r#type() {
+            NSEventType::ScrollWheel => (live.scrollingDeltaX(), live.scrollingDeltaY()),
+            NSEventType::LeftMouseDragged => (live.deltaX(), live.deltaY()),
+            NSEventType::Magnify => (live.magnification(), 0.),
+            _ => (1., 0.),
+        };
+        write(format!("event {id} {:.6} {:.6} {} {x} {y}", live.timestamp(), now(), live.r#type().0));
         event.as_ptr()
     });
     // SAFETY: The block returns the event it was given.

@@ -76,9 +76,9 @@ impl Surface {
             }
         });
         let canvas = self.0.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase.bubble() {
-                canvas.update(cx, |canvas, cx| canvas.mouse_moved(event, cx));
+                canvas.update(cx, |canvas, cx| canvas.mouse_moved(event, window, cx));
             }
         });
         let canvas = self.0.clone();

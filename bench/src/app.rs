@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
-use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CGPoint, CGRect};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRunLoop, CFString, CGPoint, CGRect, kCFRunLoopDefaultMode};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit, CGWarpMouseCursorPosition,
     CGWindowListCopyWindowInfo, CGWindowListOption,
@@ -31,7 +31,10 @@ pub fn wait_until(time: f64) {
     }
 }
 
+/// Waits, and lets macOS tell this process which apps are running and which is in front.
 fn pause(seconds: f64) {
+    // SAFETY: The mode is a constant of CoreFoundation.
+    CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, seconds, false);
     std::thread::sleep(Duration::from_secs_f64(seconds));
 }
 
@@ -40,6 +43,8 @@ pub struct Event {
     pub id: u64,
     pub sent: f64,
     pub received: f64,
+    /// How far it moves things. A pinch has one number.
+    pub moved: (f64, f64),
 }
 
 /// A frame the app drew.
@@ -101,11 +106,16 @@ fn open(bundle: &Path, file: &Path, environment: &[(&str, &str)], is_new: bool) 
 
 impl App {
     /// Returns the app and when it was asked to start.
-    pub fn launch(bundle: &Path, file: &Path, folder: &Path) -> Result<(App, f64)> {
+    pub fn launch(bundle: &Path, file: &Path, folder: &Path, is_full: bool) -> Result<(App, f64)> {
         let log = folder.join(format!("log-{}", (now() * 1000.) as u64));
         let bundle = bundle.canonicalize()?;
         let requested = now();
-        let process = open(&bundle, file, &[("RABBITHOLE_BENCH_LOG", &log.to_string_lossy())], true)?;
+        let path = log.to_string_lossy().to_string();
+        let mut environment = vec![("RABBITHOLE_BENCH_LOG", path.as_str())];
+        if is_full {
+            environment.push(("RABBITHOLE_BENCH_LARGE_WINDOW", "1"));
+        }
+        let process = open(&bundle, file, &environment, true)?;
         let mut app = App { process, bundle, log, frame: CGRect::default() };
         let deadline = now() + 20.;
         while !app.find_window() {
@@ -117,7 +127,8 @@ impl App {
         Ok((app, requested))
     }
 
-    fn find_window(&mut self) -> bool {
+    /// Reads where the window is. While it opens, macOS animates it, so its place is read again before each movement.
+    pub fn find_window(&mut self) -> bool {
         let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
         let Some(windows) = CGWindowListCopyWindowInfo(options, 0) else { return false };
         for at in 0..windows.count() {
@@ -149,7 +160,7 @@ impl App {
             let kind = parts.next().unwrap_or_default();
             let numbers: Vec<f64> = parts.filter_map(|part| part.parse().ok()).collect();
             match (kind, numbers.as_slice()) {
-                ("event", &[id, sent, received, _]) => log.events.push(Event { id: id as u64, sent, received }),
+                ("event", &[id, sent, received, _, x, y]) => log.events.push(Event { id: id as u64, sent, received, moved: (x, y) }),
                 ("shown", &[event, shown, _, ref state @ ..]) => {
                     let frame = Frame { event: event as u64, shown, state: state.to_vec() };
                     if shown > 0. { log.frames.push(frame) } else { log.dropped.push(frame) }
@@ -179,6 +190,7 @@ impl App {
     }
 
     pub fn check_focus(&self) -> Result<()> {
+        pause(0.01);
         let front = NSWorkspace::sharedWorkspace().frontmostApplication().map(|app| app.processIdentifier());
         if front != Some(self.process.processIdentifier()) {
             bail!("The app lost focus, so this run does not count. Leave the Mac alone while the benchmark runs.");
@@ -243,14 +255,5 @@ impl App {
         let event = CGEvent::new_mouse_event(None, kind, at, CGMouseButton::Left);
         CGEvent::set_flags(event.as_deref(), CGEventFlags(0));
         CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
-    }
-
-    /// Keys go to this app only, so they can never end up in another one.
-    pub fn key(&self, code: u16, flags: CGEventFlags) {
-        for is_down in [true, false] {
-            let event = CGEvent::new_keyboard_event(None, code, is_down);
-            CGEvent::set_flags(event.as_deref(), flags);
-            CGEvent::post_to_pid(self.process.processIdentifier(), event.as_deref());
-        }
     }
 }

@@ -1,13 +1,25 @@
-use gpui::{App, AppContext, Bounds, Context, Focusable, KeyBinding, QuitMode, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, px, size};
+use gpui::{App, AppContext, Bounds, Context, Focusable, KeyBinding, QuitMode, Task, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, px, size};
 use rabbithole::{
     canvas::{self, Canvas, camera::Camera, card::read_cards},
     theme::Theme,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// The cards of a document and where it was last looked at.
+type Contents = (Vec<canvas::card::Card>, Option<Camera>);
+type Reading = Task<anyhow::Result<Contents>>;
+
+/// How long the window may wait for its first document before it opens empty.
+const FIRST_FRAME: Duration = Duration::from_millis(100);
 
 fn main() {
     #[cfg(feature = "bench")]
     rabbithole::bench::install();
+    // Finding the graphics processor takes a while, and GPUI does it when the window opens. By then it is known.
+    std::thread::spawn(|| drop(objc2_metal::MTLCopyAllDevices()));
     let app = gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed);
     let (urls, mut received) = futures::channel::mpsc::unbounded::<Vec<String>>();
     app.on_open_urls(move |list| {
@@ -27,11 +39,18 @@ fn main() {
             window_min_size: Some(size(px(640.), px(420.))),
             ..Default::default()
         };
+        // Reading starts before the window opens, so that the first frame already shows the document.
+        let first = first.or_else(|| received.try_recv().ok().and_then(|list| last_file(&list)));
+        let reading = first.map(|file| start_reading(file, cx));
         let opening = cx.open_window(options, |window, cx| {
             let canvas = cx.new(Canvas::new);
             window.focus(&canvas.focus_handle(cx), cx);
-            if let Some(file) = first {
-                canvas.update(cx, |_, cx| open(file, cx));
+            if let Some(reading) = reading {
+                // A long document may take longer. Then it appears when it is ready.
+                match cx.foreground_executor().block_with_timeout(FIRST_FRAME, reading) {
+                    Ok(result) => canvas.update(cx, |canvas, cx| show(result, canvas, cx)),
+                    Err(rest) => canvas.update(cx, |_, cx| show_later(rest, cx)),
+                }
             }
             canvas
         });
@@ -41,8 +60,11 @@ fn main() {
             cx.update(|cx| rabbithole::bench::print_costs(window, cx));
             use futures::StreamExt;
             while let Some(list) = received.next().await {
-                if let Some(file) = list.iter().rev().find_map(|address| file_from(address)) {
-                    let _ = window.update(cx, |_, _, cx| open(file, cx));
+                if let Some(file) = last_file(&list) {
+                    let _ = window.update(cx, |_, _, cx| {
+                        let reading = start_reading(file, cx);
+                        show_later(reading, cx);
+                    });
                 }
             }
         })
@@ -50,19 +72,32 @@ fn main() {
     });
 }
 
-fn open(file: PathBuf, cx: &mut Context<Canvas>) {
+fn start_reading(file: PathBuf, cx: &App) -> Reading {
     let text_system = cx.text_system().clone();
-    let reading = cx.background_executor().spawn(async move { read(&file, &text_system) });
-    cx.spawn(async move |canvas, cx| match reading.await {
-        Ok((cards, camera)) => {
-            let _ = canvas.update(cx, |canvas, cx| canvas.show(cards, camera, cx));
-        }
+    cx.background_executor().spawn(async move { read(&file, &text_system) })
+}
+
+fn show(result: anyhow::Result<Contents>, canvas: &mut Canvas, cx: &mut Context<Canvas>) {
+    match result {
+        Ok((cards, camera)) => canvas.show(cards, camera, cx),
         Err(error) => eprintln!("The file could not be opened. {error:#}"),
+    }
+}
+
+fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static, cx: &mut Context<Canvas>) {
+    cx.spawn(async move |canvas, cx| {
+        let result = reading.await;
+        let _ = canvas.update(cx, |canvas, cx| show(result, canvas, cx));
     })
     .detach();
 }
 
-fn read(file: &Path, text_system: &std::sync::Arc<gpui::TextSystem>) -> anyhow::Result<(Vec<canvas::card::Card>, Option<Camera>)> {
+/// The last file in a list of file:// addresses.
+fn last_file(list: &[String]) -> Option<PathBuf> {
+    list.iter().rev().find_map(|address| file_from(address))
+}
+
+fn read(file: &Path, text_system: &std::sync::Arc<gpui::TextSystem>) -> anyhow::Result<Contents> {
     let file: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
     let hole = &file["hole"];
     let view = &hole["view_state"]["view"];

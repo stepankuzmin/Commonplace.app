@@ -10,11 +10,12 @@ use anyhow::{Result, bail};
 use app::{App, now, wait_until};
 use canvases::{CARD, STEP, Size};
 use objc2_core_foundation::CGPoint;
-use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayMode, CGEvent, CGEventType, CGMainDisplayID, CGPreflightPostEventAccess, CGWarpMouseCursorPosition};
+use objc2_core_graphics::{CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGEvent, CGEventType, CGMainDisplayID, CGPreflightPostEventAccess, CGWarpMouseCursorPosition};
 use score::Motion;
 use std::{collections::BTreeMap, path::PathBuf};
 
-const TESTS: [&str; 8] = ["launch", "open", "pan", "pan-far", "zoom", "drag", "scroll", "select"];
+/// "pan-far" starts from a view of as many cards as fit, and "zoom-full" uses a window that fills the display.
+const TESTS: [&str; 9] = ["launch", "open", "pan", "pan-far", "zoom", "zoom-full", "drag", "scroll", "select"];
 const RUNS: usize = 5;
 /// The zoom the movements start from.
 const SCALE: f64 = 0.9;
@@ -68,16 +69,18 @@ fn run() -> Result<bool> {
     }
     let is_selected = |test: &str| selected.is_empty() || selected.iter().any(|name| name == test);
     let rate = refresh_rate();
-    let folder = std::env::temp_dir().join(format!("rabbithole-bench-{}", std::process::id()));
+    // The canvases and logs of the last benchmark stay here, so a surprising number can be looked into.
+    let folder = PathBuf::from("build/bench-logs");
+    let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder)?;
+    let folder = folder.canonicalize()?;
     let pointer = CGEvent::location(CGEvent::new(None).as_deref());
-    let mut bench = Bench { bundle: bundle.into(), folder: folder.clone(), interval: 1. / rate, results: BTreeMap::new() };
+    let mut bench = Bench { bundle: bundle.into(), folder, interval: 1. / rate, results: BTreeMap::new() };
     let result = (1..=RUNS).try_for_each(|run| {
         eprintln!("Run {run} of {RUNS}");
         bench.run(&is_selected)
     });
     CGWarpMouseCursorPosition(pointer);
-    std::fs::remove_dir_all(&folder)?;
     result?;
     Ok(bench.report(rate))
 }
@@ -98,7 +101,7 @@ impl Bench {
     fn run(&mut self, is_selected: &impl Fn(&str) -> bool) -> Result<()> {
         if is_selected("launch") || is_selected("open") {
             let small = canvases::write(Size::Small, None, &self.folder)?;
-            let (app, requested) = App::launch(&self.bundle, &small, &self.folder)?;
+            let (app, requested) = App::launch(&self.bundle, &small, &self.folder, false)?;
             app.settle()?;
             app.check_focus()?;
             self.ready("launch", Size::Small, &app, requested)?;
@@ -111,16 +114,23 @@ impl Bench {
             app.quit()?;
         }
         for size in Size::ALL {
-            let near: Vec<&str> = ["pan", "zoom", "drag", "scroll", "select"].into_iter().filter(|test| is_selected(test)).collect();
-            for (tests, camera) in [(near, Some(self.camera(size))), (["pan-far"].into_iter().filter(|test| is_selected(test)).collect(), None)] {
+            let display = CGDisplayBounds(CGMainDisplayID()).size;
+            let views: [(&[&str], _, _); 3] = [
+                (&["pan", "zoom", "drag", "scroll", "select"], Some(self.camera(size, 1280., 800.)), false),
+                (&["pan-far"], None, false),
+                (&["zoom-full"], Some(self.camera(size, display.width, display.height)), true),
+            ];
+            for (tests, camera, is_full) in views {
+                let tests: Vec<&str> = tests.iter().copied().filter(|test| is_selected(test)).collect();
                 if tests.is_empty() {
                     continue;
                 }
                 let file = canvases::write(size, camera, &self.folder)?;
-                let (app, _) = App::launch(&self.bundle, &file, &self.folder)?;
+                let (mut app, _) = App::launch(&self.bundle, &file, &self.folder, is_full)?;
                 for test in tests {
                     app.settle()?;
                     app.check_focus()?;
+                    app.find_window();
                     self.movement(test, size, &app)?;
                     app.check_focus()?;
                 }
@@ -130,11 +140,11 @@ impl Bench {
         Ok(())
     }
 
-    /// Puts the middle card in the middle of the default window.
-    fn camera(&self, size: Size) -> (f64, f64, f64) {
+    /// Puts the middle card in the middle of a window.
+    fn camera(&self, size: Size, width: f64, height: f64) -> (f64, f64, f64) {
         let (column, row) = size.middle();
         let center = (column as f64 * STEP.0 + CARD.0 / 2., row as f64 * STEP.1 + CARD.1 / 2.);
-        (640. - center.0 * SCALE, 400. - center.1 * SCALE, SCALE)
+        (width / 2. - center.0 * SCALE, height / 2. - center.1 * SCALE, SCALE)
     }
 
     /// Ready means that the display shows every card and the main thread is free to react.
@@ -157,21 +167,14 @@ impl Bench {
         let corner = (column as f64 * STEP.0, row as f64 * STEP.1);
         let place = |x: f64, y: f64| app.place(&state, content, corner.0 + x, corner.1 + y);
         let (start, end) = match test {
-            "pan" => {
+            "pan" | "pan-far" => {
                 app.point(place(CARD.0 + 32., 100.)); // Empty canvas between two cards.
                 self.inputs(1., |time, step, count| {
                     let angle = time * std::f64::consts::TAU;
                     app.scroll((14. * angle.cos()).round() as i32, (14. * angle.sin()).round() as i32, phase(step, count));
                 })
             }
-            "pan-far" => {
-                app.point(app.place(&state, content, -20., -20.)); // Empty canvas outside of the first card.
-                self.inputs(1., |time, step, count| {
-                    let angle = time * std::f64::consts::TAU;
-                    app.scroll((14. * angle.cos()).round() as i32, (14. * angle.sin()).round() as i32, phase(step, count));
-                })
-            }
-            "zoom" => {
+            "zoom" | "zoom-full" => {
                 app.point(place(CARD.0 / 2., CARD.1 / 2.));
                 // Out until every card is a few letters wide, then back in.
                 let each = (6f64.ln() / (0.6 / self.interval * INPUTS_PER_REFRESH)).exp();
@@ -201,7 +204,7 @@ impl Bench {
         };
         app.settle()?;
         let log = app.log()?;
-        let Some(motion) = score::motion(&log, start, end, self.interval) else { bail!("Nothing moved during {test}.") };
+        let Some(motion) = score::motion(&log, start, end, self.interval, test == "select") else { bail!("Nothing moved during {test}.") };
         if motion.frames < 20 {
             bail!("Only {} frames moved during {test} on the {} canvas, so the input did not reach what it should move.", motion.frames, size.name());
         }

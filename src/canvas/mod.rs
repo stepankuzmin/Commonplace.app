@@ -6,6 +6,7 @@ pub mod edges;
 pub mod gesture;
 pub mod letters;
 mod paint;
+mod wake;
 
 use crate::{
     text::{layout::TextLayout, markdown::Document},
@@ -80,6 +81,7 @@ pub struct Canvas {
     focus: FocusHandle,
     /// Shows everything once the size of the window is known.
     frames_all: bool,
+    wake: wake::Wake,
 }
 
 impl Canvas {
@@ -101,6 +103,7 @@ impl Canvas {
             dots: None,
             focus: cx.focus_handle(),
             frames_all: false,
+            wake: Default::default(),
         }
     }
 
@@ -169,6 +172,7 @@ impl Canvas {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.stay_awake(window, cx);
         window.focus(&self.focus, cx);
         self.active_at = Instant::now();
         let (x, y) = self.to_canvas(event.position);
@@ -209,7 +213,8 @@ impl Canvas {
         branch
     }
 
-    fn mouse_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn mouse_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.stay_awake(window, cx);
         let (x, y) = self.to_canvas(event.position);
         if !event.dragging() {
             self.drag = Drag::None; // The button may have been released outside the window.
@@ -266,6 +271,7 @@ impl Canvas {
     }
 
     fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.stay_awake(window, cx);
         self.active_at = Instant::now();
         let delta = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
@@ -274,7 +280,7 @@ impl Canvas {
         };
         if event.modifiers.control {
             self.scroll.end();
-            return self.zoom(event.position, (delta.1 * 0.01).exp(), window, cx);
+            return self.zoom(event.position, (delta.1 * 0.01).exp(), cx);
         }
         let phase = match event.touch_phase {
             TouchPhase::Started => Phase::Started,
@@ -311,11 +317,12 @@ impl Canvas {
     }
 
     fn pinched(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.stay_awake(window, cx);
         self.scroll.end();
-        self.zoom(event.position, 1. + event.delta, window, cx);
+        self.zoom(event.position, 1. + event.delta, cx);
     }
 
-    fn zoom(&mut self, at: Point<Pixels>, factor: f32, _: &mut Window, cx: &mut Context<Self>) {
+    fn zoom(&mut self, at: Point<Pixels>, factor: f32, cx: &mut Context<Self>) {
         let at = at - self.area.origin;
         let before = self.camera;
         self.camera.zoom_at(at.x.into(), at.y.into(), factor.max(0.01));

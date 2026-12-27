@@ -24,14 +24,16 @@ const TOLERANCE: f64 = 0.1;
 /// Two refreshes from input to display is the floor on this Mac, so an input is due after two.
 const DUE: f64 = 2.;
 
-pub fn motion(log: &Log, start: f64, end: f64, interval: f64) -> Option<Motion> {
+/// `is_selection` is for text selection, which does not change while the pointer stays over one letter. Then every
+/// frame that was drawn after a new input counts.
+pub fn motion(log: &Log, start: f64, end: f64, interval: f64, is_selection: bool) -> Option<Motion> {
     let events: Vec<&Event> = log.events.iter().filter(|event| event.sent >= start && event.sent <= end).collect();
     let (first, last) = (events.first()?, events.last()?);
-    // Only frames that show something else than the frame before them are movement.
+    // Otherwise only frames that show something else than the frame before them are movement.
     let mut before: Option<&Frame> = log.frames.iter().rfind(|frame| frame.event < first.id);
     let mut frames: Vec<&Frame> = vec![];
     for frame in log.frames.iter().filter(|frame| frame.event >= first.id && frame.shown <= last.received + 0.2) {
-        if before.is_none_or(|before| before.state != frame.state) {
+        if before.is_none_or(|before| if is_selection { before.event != frame.event } else { before.state != frame.state }) {
             frames.push(frame);
         }
         before = Some(frame);
@@ -39,13 +41,17 @@ pub fn motion(log: &Log, start: f64, end: f64, interval: f64) -> Option<Motion> 
     let (mut missed, mut nothing_due, mut late, mut worst_gap) = (0, 0, 0., 1f64);
     for pair in frames.windows(2) {
         let gap = (pair[1].shown - pair[0].shown) / interval;
-        let waiting = events.iter().find(|event| event.id > pair[0].event);
         let mut has_missed = false;
         for step in 1..gap.round() as usize {
             let refresh = pair[0].shown + step as f64 * interval;
-            match waiting {
-                Some(event) if event.received + (DUE - TOLERANCE) * interval <= refresh => (missed, has_missed) = (missed + 1, true),
-                _ => nothing_due += 1,
+            // What this refresh had to show: the inputs since the last frame that arrived early enough.
+            let due = events.iter().filter(|event| event.id > pair[0].event && event.received + (DUE - TOLERANCE) * interval <= refresh);
+            let (count, x, y) = due.fold((0, 0., 0.), |(count, x, y), event| (count + 1, x + event.moved.0, y + event.moved.1));
+            // Inputs that cancel each other out, such as one step down and one step up, leave nothing to show.
+            if count > 0 && (is_selection || (x, y) != (0., 0.)) {
+                (missed, has_missed) = (missed + 1, true);
+            } else {
+                nothing_due += 1;
             }
         }
         if has_missed || gap.round() <= 1. {
@@ -83,11 +89,11 @@ mod tests {
         let mut log = Log::default();
         for i in 0..60u64 {
             let at = 10. + i as f64 * REFRESH;
-            log.events.push(Event { id: i + 1, sent: at - 0.004, received: at });
+            log.events.push(Event { id: i + 1, sent: at - 0.004, received: at, moved: (0., 8.) });
             log.frames.push(Frame { event: i + 1, shown: at + 2. * REFRESH, state: vec![i as f64] });
         }
         edit(&mut log);
-        motion(&log, 9., 12., REFRESH).unwrap()
+        motion(&log, 9., 12., REFRESH, false).unwrap()
     }
 
     #[test]
@@ -108,6 +114,16 @@ mod tests {
     fn a_frame_that_shows_no_movement_is_a_missed_refresh() {
         let motion = log(|log| log.frames[20].state = log.frames[19].state.clone());
         assert_eq!(motion.missed, 1);
+    }
+
+    #[test]
+    fn inputs_that_cancel_each_other_out_have_nothing_to_show() {
+        let still = |log: &mut Log| {
+            log.events[20].moved = (0., 0.);
+            log.frames[20].state = log.frames[19].state.clone();
+        };
+        let motion = log(still);
+        assert_eq!((motion.missed, motion.nothing_due), (0, 1));
     }
 
     #[test]
