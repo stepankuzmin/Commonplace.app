@@ -8,6 +8,7 @@ mod draw;
 mod gauge;
 mod host;
 mod open;
+mod pictures;
 mod schema;
 mod session;
 mod socket;
@@ -22,6 +23,7 @@ pub use socket::{Event, Message, serve};
 use crate::{ai::Stop, store::Store};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
+use pictures::Pictures;
 use socket::{App, Lost};
 use std::{
     collections::HashMap,
@@ -50,6 +52,7 @@ struct Server {
     /// Calls without a result, by the text of their JSON-RPC ids.
     running: Mutex<HashMap<String, Stop>>,
     has_images: AtomicBool,
+    pictures: Pictures,
     /// Lets each canvas get one picture after the other, by the ids of the sessions.
     drawing: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
@@ -100,6 +103,17 @@ impl Call {
         let hole = stored::id(args, "hole_id");
         let lost = app.clone();
         let call = app.call(name, args, move |result| {
+            // Drawing takes a while, and other results must not wait for it.
+            if let Ok(event) = &result
+                && Pictures::are_missing(event)
+            {
+                let event = event.clone();
+                std::thread::spawn(move || {
+                    let event = self.server.pictures.draw(&self.server.store, event);
+                    self.end(Ok(event));
+                });
+                return;
+            }
             // The app went away with this canvas.
             let session = session.or_else(|| lost.sessions().into_iter().find(|(_, open)| Some(open) == hole.as_ref()).map(|(session, _)| session));
             self.end(match (result, session) {
@@ -113,7 +127,7 @@ impl Call {
 
 /// Runs until the input ends, and then tells the app that the agent is gone.
 pub fn run(store: Store, mut input: impl BufRead, output: impl Write + Send + 'static) -> io::Result<()> {
-    let server = Arc::new(Server { store, output: Mutex::new(Box::new(output)), app: Mutex::default(), running: Mutex::default(), has_images: AtomicBool::new(false), drawing: Mutex::default() });
+    let server = Arc::new(Server { store, output: Mutex::new(Box::new(output)), app: Mutex::default(), running: Mutex::default(), has_images: AtomicBool::new(false), drawing: Mutex::default(), pictures: Pictures::new() });
     server.check_images();
     server.clone().follow_settings();
     let mut line = vec![];
@@ -133,6 +147,7 @@ pub fn run(store: Store, mut input: impl BufRead, output: impl Write + Send + 's
     if let Some(app) = server.app.lock().unwrap().take() {
         app.leave();
     }
+    server.pictures.forget_all();
     Ok(())
 }
 

@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     hole::{Hole, Node, Run, anchor::web_address, assets, ids},
+    pdf::Region,
     store::Store,
 };
 use anyhow::{Context, Result, bail};
@@ -77,8 +78,6 @@ pub struct Session {
     queue: VecDeque<Value>,
     waiting: Option<Reply>,
     pub away: Option<Away>,
-    /// Pictures the agent got as files, which it may use as references.
-    pictures: HashSet<String>,
     /// The documents and notes the agent already has.
     sent: HashSet<String>,
     sent_notes: SentNotes,
@@ -125,7 +124,7 @@ fn not_pending() -> Value {
     problem("request_not_pending", "The request is no longer pending.")
 }
 
-/// Adds the pictures of a question: those the person attached, or else the part of the page it is about.
+/// Adds the pictures of a question: those the person attached, or else the part of a page it is about, which `pictures` draws.
 fn add_pictures(event: &mut Value, store: &Store, hole: &Hole, node: &Node) {
     let file = |name: &str| store.asset(&hole.id, name).ok().filter(|path| path.is_file());
     let attached: Vec<Value> =
@@ -134,13 +133,8 @@ fn add_pictures(event: &mut Value, store: &Store, hole: &Hole, node: &Node) {
         event["attachments"] = attached.into();
         return;
     }
-    // A question about an answer to a question about a page still concerns that page.
-    let parent = node.parent_id.as_deref().and_then(|parent| hole.node(parent));
-    let source = [Some(node), parent].into_iter().flatten().find(|node| node.origin["anchor"]["pdf"].is_object());
-    if let Some(origin) = source.map(|source| &source.origin).filter(|_| node.parent_id.is_some())
-        && let Some(picture) = origin["crop_asset"].as_str().and_then(file)
-    {
-        event["region"] = json!({ "page": origin["anchor"]["pdf"]["fragments"][0]["page"], "image_path": picture });
+    if let Some(region) = Region::of(hole, node) {
+        event["region"] = region.write();
     }
 }
 
@@ -155,7 +149,6 @@ impl Session {
             queue: VecDeque::new(),
             waiting: None,
             away: None,
-            pictures: HashSet::new(),
             sent: HashSet::new(),
             sent_notes: SentNotes::new(),
         };
@@ -258,7 +251,6 @@ impl Session {
                 event["notes"] = notes.into();
             }
         }
-        self.pictures.extend(event["region"]["image_path"].as_str().map(str::to_string));
         if let Some(request) = self.requests.get_mut(text(&bare, "request_id")) {
             request.quiet_at = Some(Instant::now() + QUIET);
             request.sent = Some(bare);
@@ -411,8 +403,7 @@ impl Session {
             plan["thread_id"] = thread.into();
         }
         if let Some(name) = args["reference"].as_str().filter(|name| !name.is_empty()) {
-            let own = || if assets::is_image(name) { store.asset(&hole.id, name).ok() } else { None };
-            let file = if self.pictures.contains(name) { Some(name.into()) } else { own() };
+            let file = if assets::is_image(name) { store.asset(&hole.id, name).ok() } else { None };
             let Some(file) = file.filter(|file| file.is_file()) else { return problem("bad_reference", "The image reference is not available in this session.") };
             plan["reference"] = file.to_string_lossy().into();
         }

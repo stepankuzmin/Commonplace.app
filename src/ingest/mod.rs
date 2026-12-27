@@ -24,7 +24,7 @@ pub fn open(store: &Store, path: &Path) -> Result<Hole> {
         "pdf" => {
             let label = path.file_name().unwrap_or_default().to_string_lossy();
             let words = title.replace(['-', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
-            let name = crate::pdf::Name { title: "", fallback: &words, label: &label };
+            let name = crate::pdf::Name { title: "", fallback: &words, label: &label, id: None };
             crate::pdf::import_pdf(store, read(crate::pdf::MAX_BYTES as u64)?, name, None, |_, _| {}).map_err(|error| anyhow::anyhow!("PDF import failed. {error} Try a different PDF."))
         }
         "md" | "markdown" | "txt" | "json" => {

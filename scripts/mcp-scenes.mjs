@@ -1,5 +1,6 @@
 // What an agent and a person do together. `check-mcp-with-original.mjs` plays each scene with both apps.
-import { writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const client = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "scene", version: "1" } };
@@ -181,6 +182,29 @@ export const scenes = {
     await play.begin("answer_branch", { ...next, title: "Picture", content: "", assets: [file("one.png")] });
     await play.person(ask("second", "first", "Bigger?"));
     await play.hear();
+  },
+
+  pages: async (play) => {
+    const file_path = `${play.folder}/tree_guide.pdf`;
+    copyFileSync(`${play.app}/tests/fixtures/pdfs/mixed.pdf`, file_path);
+    const source_sha256 = createHash("sha256").update(readFileSync(file_path)).digest("hex");
+    const pdf = { version: 2, source_sha256, kind: "text", fragments: [{ page: 1, quads: [[[20, 20], [120, 20], [120, 60], [20, 60]]] }] };
+    await play.begin("open_rabbithole", { file_path, title: "Tree guide" });
+    await play.person(ask("first", null, "Whole?"));
+    const first = await play.hear();
+    const answer = (event, title) => play.begin("answer_branch", { session_id: event.session_id, request_id: event.request_id, title, content: title });
+    await answer(first, "One");
+    await play.person(ask("second", first.parent_node_id, "This?", { request_id: "aaaaaaa2", selected_text: "tree", branch_type: "selection", anchor: { offset_start: 0, offset_end: 0, pdf } }));
+    const second = await play.hear();
+    const size = readFileSync(second.region.image_path).subarray(16, 24);
+    play.note([size.readUInt32BE(0), size.readUInt32BE(4)]);
+    await answer(second, "Two");
+    await play.person(ask("third", "second", "Still there?"));
+    const third = await play.hear();
+    play.note([existsSync(second.region.image_path), existsSync(third.region.image_path)]);
+    await play.restart();
+    await play.call("open_rabbithole", { hole_id: first.hole_id });
+    await play.call("read_rabbithole", { hole_id: first.hole_id, node_ids: [first.parent_node_id] });
   },
 
   images: async (play) => {

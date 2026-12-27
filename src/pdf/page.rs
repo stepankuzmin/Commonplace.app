@@ -1,6 +1,6 @@
 //! One page and its places. A PDF counts from the bottom left and may be turned. The screen counts from the top left.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub type Point = [f64; 2];
 /// The corners of an area on a page.
@@ -23,6 +23,11 @@ impl Page {
         let view: [f64; 4] = view.try_into().ok()?;
         let turn = (page["rotate"].as_f64().unwrap_or(0.).round() as i64).rem_euclid(360);
         (view[2] > view[0] && view[3] > view[1] && turn % 90 == 0).then_some(Page { number, view, turn })
+    }
+
+    /// What `read` reads.
+    pub fn write(&self) -> Value {
+        json!({ "n": self.number, "view": self.view, "rotate": self.turn })
     }
 
     /// The width and the height as the page is seen.

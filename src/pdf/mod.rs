@@ -72,11 +72,13 @@ pub struct Name<'a> {
     pub fallback: &'a str,
     /// The file in messages.
     pub label: &'a str,
+    /// The id of the new document, if it has to have a certain one.
+    pub id: Option<String>,
 }
 
 /// Saves a PDF as a new document with its text. `progress` hears how many of the pages are ready.
 pub fn import_pdf(store: &Store, bytes: Vec<u8>, name: Name, base_url: Option<&str>, progress: impl Fn(usize, usize)) -> Result<Hole> {
-    let Name { title, fallback, label } = name;
+    let Name { title, fallback, label, id } = name;
     ensure!(bytes.len() <= MAX_BYTES, "PDF file exceeds the 100 MB limit: {label}");
     ensure!(bytes.starts_with(b"%PDF"), "{label} is not a PDF: expected a %PDF header.");
     let sha256: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
@@ -93,6 +95,7 @@ pub fn import_pdf(store: &Store, bytes: Vec<u8>, name: Name, base_url: Option<&s
     let mut hole = Hole::new(text("title"), text("markdown"), base_url);
     let root = hole.root_id.clone();
     hole.set_extension(&root, "pdf", document["extension"].take());
+    hole.id = id.unwrap_or(hole.id);
     portable::avoid_id(&mut hole, |id| store.exists(id));
     let saved = store.put_asset(&hole.id, &asset, &bytes).and_then(|_| store.save(&hole, &hole.updated_at));
     if let Err(error) = saved {
@@ -124,6 +127,16 @@ impl Region {
         };
         let page = source.pages.into_iter().find(|page| page.number == number)?;
         Some(Region { bounds: bounds_of(anchor, number)?, asset: source.asset, page })
+    }
+
+    /// The place as another process gets it, which draws the picture.
+    pub fn write(&self) -> Value {
+        json!({ "asset": self.asset, "page": self.page.write(), "bounds": self.bounds })
+    }
+
+    pub fn read(place: &Value) -> Option<Region> {
+        let bounds: Vec<f64> = place["bounds"].as_array()?.iter().map(Value::as_f64).collect::<Option<_>>()?;
+        Some(Region { asset: place["asset"].as_str()?.to_string(), page: Page::read(&place["page"])?, bounds: bounds.try_into().ok()? })
     }
 
     pub fn page(&self) -> u64 {

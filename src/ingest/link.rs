@@ -122,7 +122,7 @@ pub fn open(store: &Store, input: &str) -> Result<Hole> {
 fn fetch(store: &Store, input: &str) -> Result<Hole> {
     let Page { url, kind, bytes } = download(address(input)?, crate::pdf::MAX_BYTES, public)?;
     if kind.starts_with("application/pdf") || url.path().to_ascii_lowercase().ends_with(".pdf") || bytes.starts_with(b"%PDF") {
-        return crate::pdf::import_pdf(store, bytes, crate::pdf::Name { title: &name(&url), fallback: "", label: "downloaded PDF" }, Some(url.as_str()), |_, _| {});
+        return crate::pdf::import_pdf(store, bytes, crate::pdf::Name { title: &name(&url), fallback: "", label: "downloaded PDF", id: None }, Some(url.as_str()), |_, _| {});
     }
     ensure!(bytes.len() <= ARTICLE, "The page is larger than {} MB.", ARTICLE / 1024 / 1024);
     save(store, article(&String::from_utf8_lossy(&bytes), &url)?)

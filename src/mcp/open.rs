@@ -111,7 +111,7 @@ fn new_pdf(store: &Store, path: &str, title: &str) -> Result<Hole> {
     let bytes = std::fs::read(&path)?;
     ensure!(bytes.starts_with(b"%PDF"), "file_path is not a PDF: {shown}");
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    crate::pdf::import_pdf(store, bytes, crate::pdf::Name { title, fallback: &stem, label: &shown.to_string() }, None, |_, _| {})
+    crate::pdf::import_pdf(store, bytes, crate::pdf::Name { title, fallback: &stem, label: &shown.to_string(), id: Some(new_id(store)) }, None, |_, _| {})
 }
 
 /// Makes and saves the document an agent starts with.
@@ -210,6 +210,9 @@ fn check_answer(args: &Value) -> Result<()> {
 pub fn answer(call: Call, args: &Value) {
     if let Err(error) = check_answer(args) {
         return call.end(Err(error));
+    }
+    if args["partial"] != true && !args["delegated"].is_boolean() {
+        call.server.pictures.forget(&id(args, "request_id").unwrap_or_default());
     }
     let Some(app) = call.server.app() else {
         return call.end(Ok(json!({ "status": "session_closed", "session_id": id(args, "session_id"), "reason": "session_closed" })));

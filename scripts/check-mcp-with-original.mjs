@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { scenes } from "./mcp-scenes.mjs";
-const [original, app, work] = process.argv.slice(2);
+const [original, app, work, only] = process.argv.slice(2);
 const target = `${process.env.CARGO_TARGET_DIR ?? `${app}/target`}/debug`;
 
 /** A running program that is spoken to in lines. */
@@ -42,7 +42,12 @@ const worlds = {
     const screen = program(`${target}/examples/app_without_window`, [], env);
     await screen.next();
     const start = (more) => program(`${target}/rabbithole`, ["mcp"], { ...env, ...more });
-    return { start, person: (_, event) => (screen.send(event), screen.next()), end: screen.end };
+    const act = (event) => (screen.send(event), screen.next());
+    const person = async (_, event) => {
+      while ((await act({ type: "look" })) === "null") await new Promise((resolve) => setTimeout(resolve, 20));
+      await act(event);
+    };
+    return { start, person, end: screen.end };
   },
 };
 
@@ -50,7 +55,7 @@ const worlds = {
 function plain(lines) {
   const names = new Map();
   const name = (id) => names.get(id) ?? (names.set(id, `<${names.size}>`), names.get(id));
-  return lines.map((line) => line.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>").replace(/ id=[a-z0-9]{5}\b/g, " id=<block>").replace(/gen-[a-z0-9]{8}/g, "gen-<name>").replace(/elapsed_ms\\":\d+/g, "elapsed_ms").replace(/\b[0-9a-f]{8}\b/g, name));
+  return lines.map((line) => line.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>").replace(/ id=[a-z0-9]{5}\b/g, " id=<block>").replace(/[^"\\]*\/region-[^"\\]*\.png/g, "<picture>").replace(/gen-[a-z0-9]{8}/g, "gen-<name>").replace(/elapsed_ms\\":\d+/g, "elapsed_ms").replace(/\b[0-9a-f]{8}\b/g, name));
 }
 
 async function play(world, scene, folder) {
@@ -62,6 +67,7 @@ async function play(world, scene, folder) {
   const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
   const api = {
     folder,
+    app,
     raw: (line) => agent.send(line),
     /** Starts a call. The result is heard later. */
     begin: async (name, args) => {
@@ -82,12 +88,17 @@ async function play(world, scene, folder) {
     call: async (name, args) => (await api.begin(name, args), api.hear()),
     request: async (method, params) => (agent.send({ jsonrpc: "2.0", id: ++number, method, params }), api.hear()),
     person: async (event) => (await person(agent, event), pause()),
+    /** Compares something else that the scene found out. */
+    note: (value) => heard.push(JSON.stringify(value)),
     /** The original saves after a while. */
     rest: () => new Promise((resolve) => setTimeout(resolve, 700)),
     restart: async (env) => (await agent.end(), (agent = start(env))),
   };
   try {
     await scene(api);
+  } catch (error) {
+    console.log(`${world} said:`, heard.at(-1));
+    throw error;
   } finally {
     await agent.end();
     await end();
@@ -97,6 +108,7 @@ async function play(world, scene, folder) {
 
 let wrong = 0;
 for (const [name, scene] of Object.entries(scenes)) {
+  if (only && only !== name) continue;
   const [theirs, ours] = await Promise.all(["original", "ours"].map((world) => play(world, scene, `${work}/${name}-${world[1]}`)));
   const length = Math.max(theirs.length, ours.length);
   for (let line = 0; line < length; line += 1) {

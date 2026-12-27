@@ -292,7 +292,16 @@ fn ask(app: &App, name: &str, args: &Value) -> Result<Value> {
 }
 
 fn plan_and_draw(call: &Call, app: &Arc<App>, session: &str, args: &Value) -> Result<Value> {
-    let plan = ask(app, "draw", args)?;
+    // A part of a page is a file of this process, which the app does not know.
+    let page = args["reference"].as_str().and_then(|path| call.server.pictures.find(path));
+    let mut asked = args.clone();
+    if page.is_some() {
+        asked["reference"] = Value::Null;
+    }
+    let mut plan = ask(app, "draw", &asked)?;
+    if let Some(page) = page {
+        plan["reference"] = page.to_string_lossy().into();
+    }
     if plan["status"] == "error" {
         return Ok(text(plan.to_string()));
     }
