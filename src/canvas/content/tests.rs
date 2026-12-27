@@ -1,0 +1,131 @@
+//! Quizzes, code and pictures in a window that exists only in memory. Nothing is drawn there, so the test brings the drawing.
+
+use super::*;
+use crate::{
+    canvas::{card::read_cards, tests::open},
+    drawing::{Drawing, Letters},
+    hole::format,
+    text::{
+        figure::{Measure, Piece},
+        markdown,
+    },
+};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+/// Shows one card with this text, at its own size in the corner of the window.
+fn show<'a>(markdown: &str, cx: &'a mut TestAppContext) -> (Entity<Canvas>, &'a mut VisualTestContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let mut hole = Hole::new("Content", markdown, None);
+        hole.set_view_state(&json!({ "view": { "x": 0, "y": 80, "scale": 1 }, "mode": "canvas", "node_id": hole.root_id }));
+        let cards = read_cards(&hole, cx.text_system());
+        canvas.show(hole, cards, window, cx);
+    });
+    cx.run_until_parked();
+    (canvas, cx)
+}
+
+fn center(area: Bounds<Pixels>) -> Point<Pixels> {
+    area.center()
+}
+
+#[gpui::test]
+fn an_answer_to_a_quiz_shows_the_right_one_and_can_be_taken_back(cx: &mut TestAppContext) {
+    let (canvas, cx) = show("```check id=quiz\n{\"question\":\"Q?\",\"options\":[\"no\",\"yes\"],\"answer\":1}\n```", cx);
+    let options = |cx: &mut VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.options(0));
+    let press = |index: usize, cx: &mut VisualTestContext| {
+        let place = center(options(cx)[index].3);
+        cx.simulate_mouse_move(place, None, Modifiers::default());
+        cx.simulate_click(place, Modifiers::default());
+        cx.run_until_parked();
+    };
+    assert_eq!(options(cx).iter().map(|option| option.2.as_str()).collect::<Vec<_>>(), ["no", "yes"]);
+    press(0, cx);
+    assert_eq!(options(cx).iter().map(|option| option.2.as_str()).collect::<Vec<_>>(), ["Try again"]);
+    press(0, cx);
+    assert_eq!(options(cx).len(), 2);
+    let state = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[0].extension("learn")["quiz"].clone());
+    assert_eq!(state, json!({ "attempts": 1, "last": { "option": 0, "correct": false }, "revealed": false }));
+}
+
+#[gpui::test]
+fn the_button_over_code_copies_it(cx: &mut TestAppContext) {
+    let (canvas, cx) = show("text\n\n```\none\n  two\n```", cx);
+    let place = canvas.read_with(cx, |canvas, _| {
+        let view = canvas.text_view(0);
+        let wide = &view.layout.wides[0];
+        view.place(wide.x + wide.width - 20., wide.y + 20., 0., 0.).origin
+    });
+    cx.simulate_mouse_move(place, None, Modifiers::default());
+    cx.simulate_click(place, Modifiers::default());
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "one\n  two");
+}
+
+#[gpui::test]
+fn formulas_that_cannot_be_drawn_show_their_source_and_are_not_tried_again(cx: &mut TestAppContext) {
+    let (canvas, cx) = show("so $x^2$ is\n\n$$y$$", cx);
+    canvas.update(cx, |canvas, cx| {
+        for placed in canvas.cards[0].layout.figures.clone() {
+            canvas.bring_drawing(0, placed.figure, placed.key, None, cx);
+        }
+    });
+    // This ends only when nothing is laid out or drawn any more.
+    cx.run_until_parked();
+    let layout = canvas.read_with(cx, |canvas, _| canvas.cards[0].layout.clone());
+    assert_eq!(layout.insets.iter().map(|inset| inset.layout.document.text.as_str()).collect::<Vec<_>>(), ["x^2", "y"]);
+}
+
+#[gpui::test]
+fn words_in_a_diagram_can_be_asked_about(cx: &mut TestAppContext) {
+    let (canvas, cx) = show("```mermaid id=dia1\ngraph LR\n```", cx);
+    let word = |at: usize, x: f32| (at..at + 1, [x, 10., 10., 20.]);
+    canvas.update(cx, |canvas, cx| {
+        let drawing = Drawing {
+            pdf: Default::default(),
+            measure: Measure { pieces: vec![Piece { width: 100., above: 50., below: 0. }], has_tag: false },
+            areas: vec![[0., 0., 100., 50.]],
+            margin: 0.,
+            letters: Letters { text: "A to B".into(), boxes: vec![word(0, 10.), word(2, 40.), word(3, 50.), word(5, 80.)] },
+            links: vec![],
+        };
+        let placed = canvas.cards[0].layout.figures[0];
+        canvas.bring_drawing(0, placed.figure, placed.key, Some(drawing), cx);
+    });
+    cx.run_until_parked();
+    let at = |x: f32, cx: &mut VisualTestContext| {
+        canvas.read_with(cx, |canvas, _| {
+            let view = canvas.text_view(0);
+            let placed = view.layout.figures[0];
+            assert!(!placed.is_unknown && (placed.h / placed.w - 0.5).abs() < 0.01, "the box has the shape of the drawing");
+            view.place(placed.x + placed.w * x / 100., placed.y + placed.h * 0.4, 0., 0.).origin
+        })
+    };
+    let (from, to) = (at(44., cx), at(86., cx));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_input("Why");
+    cx.simulate_keystrokes("cmd-enter");
+    let origin = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[1].origin.clone());
+    assert_eq!((&origin["anchor"], &origin["question"]), (&json!({ "block": { "block_id": "dia1", "selected_text": "to B" } }), &json!("Why")));
+}
+
+#[test]
+fn a_quiz_keeps_its_answers_and_never_changes_the_text() {
+    let mut hole = Hole::new("quiz", "```check id=test1\n{\"question\":\"Q?\",\"options\":[\"no\",\"yes\"],\"answer\":1,\"explanation\":\"Because.\"}\n```\nafter", None);
+    let id = hole.root_id.clone();
+    let state = |hole: &Hole| {
+        let document = markdown::parse_node(hole.node(&id).unwrap());
+        assert_eq!(document.text, "after");
+        let Kind::Check { state, .. } = document.blocks[0].kind.clone() else { panic!("the block is a quiz") };
+        state
+    };
+    choose(&mut hole, &id, "test1", Some(0), 1);
+    let mut hole = format::read(format::write(&hole, &hole.updated_at)).unwrap();
+    assert_eq!(state(&hole), json!({ "attempts": 1, "last": { "option": 0, "correct": false }, "revealed": true }));
+    choose(&mut hole, &id, "test1", None, 1);
+    choose(&mut hole, &id, "test1", None, 1);
+    assert_eq!((&state(&hole)["last"]["correct"], &state(&hole)["revealed"]), (&json!(false), &json!(false)));
+    choose(&mut hole, &id, "test1", Some(1), 1);
+    assert_eq!(state(&hole), json!({ "attempts": 2, "last": { "option": 1, "correct": true }, "revealed": true }));
+}

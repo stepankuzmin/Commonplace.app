@@ -49,7 +49,7 @@ fn frame_of(view: &TextView, placed: &Placed) -> Bounds<Pixels> {
 }
 
 impl TextView<'_> {
-    fn place(&self, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+    pub(in crate::canvas) fn place(&self, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         bounds(self.origin + point(px(x * self.scale), px(y * self.scale)), size(px(w * self.scale), px(h * self.scale)))
     }
 
@@ -84,6 +84,11 @@ impl Canvas {
     fn figure<'a>(&self, view: &TextView<'a>, placed: usize) -> (&'a Placed, &'a Figure) {
         let placed = &view.layout.figures[placed];
         (placed, &view.layout.document.figures[placed.figure])
+    }
+
+    pub(in crate::canvas) fn open_placed(&mut self, card: usize, placed: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(placed) = self.text_view(card).layout.figures.get(placed).copied() else { return };
+        self.open_figure(card, placed.figure, placed.key, window, cx);
     }
 
     fn drawing_of(&self, view: &TextView, placed: usize, theme: &Theme) -> Option<Arc<Drawing>> {

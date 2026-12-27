@@ -4,7 +4,7 @@
 //! card that the keyboard has reached and the one under the pointer, and over everything while a screen reader runs.
 
 use super::{Canvas, Part, asking::HANDLE, camera::Rect, card::HEAD, fold};
-use crate::{controls::tip, text::markdown::{Block, Document, Kind}, theme::Theme};
+use crate::{controls::tip, text::{figure, markdown::{Block, Document, Kind}}, theme::Theme};
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Window, div, size, prelude::FluentBuilder, px,
@@ -259,7 +259,36 @@ impl Canvas {
             let place = Bounds { origin: place.origin - corner, ..place };
             Some(stop(over(("passage", child), Role::Link, place), label, theme, go).tab_stop(is_tab_stop).into_any_element())
         });
-        passages.collect()
+        let mut stops: Vec<AnyElement> = passages.collect();
+        let canvas = cx.entity();
+        let mut add = |id: (&'static str, usize), label: String, place: Bounds<Pixels>, press: fn(&mut Self, usize, (usize, usize), &mut Window, &mut Context<Self>), what: (usize, usize)| {
+            let place = place.intersect(&view.clip);
+            if place.size.height > px(0.) && place.size.width > px(0.) {
+                let canvas = canvas.clone();
+                let act = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| press(canvas, card, what, window, cx));
+                let place = Bounds { origin: place.origin - corner, ..place };
+                stops.push(stop(over(id, Role::Button, place), label, theme, act).tab_stop(is_tab_stop).into_any_element());
+            }
+        };
+        // Images, diagrams, code and quizzes, in the order of the text.
+        for (index, placed) in view.layout.figures.iter().enumerate().filter(|(_, placed)| !placed.is_unknown) {
+            let label = match &view.layout.document.figures[placed.figure].kind {
+                figure::Kind::Image { alt, .. } => format!("Image: {alt}"),
+                figure::Kind::Mermaid => "Open diagram fullscreen".to_string(),
+                figure::Kind::Show => "Open visual fullscreen".to_string(),
+                figure::Kind::Math { .. } => continue,
+            };
+            add(("figure", index), label, view.place(placed.x, placed.y, placed.w, placed.h), |canvas, card, (index, _), window, cx| canvas.open_placed(card, index, window, cx), (index, 0));
+        }
+        for (index, wide) in view.layout.wides.iter().enumerate().filter(|(_, wide)| wide.code.is_some()) {
+            add(("code", index), "Copy code".to_string(), view.place(wide.x, wide.y, wide.width, wide.height), |canvas, card, (index, _), _, cx| canvas.copy_code(card, index, cx), (index, 0));
+        }
+        for (block, option, label, place) in self.options(card) {
+            // The number after the last option starts the quiz again.
+            let press = |canvas: &mut Self, card, (block, option), _: &mut Window, cx: &mut Context<Self>| canvas.choose_option(card, block, (option < 9).then_some(option), cx);
+            add(("option", block * 10 + option.unwrap_or(9)), label, place, press, (block, option.unwrap_or(9)));
+        }
+        stops
     }
 
     /// Goes to the answer or the note that a passage has.

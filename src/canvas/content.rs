@@ -15,7 +15,7 @@ use crate::{
     },
     theme::{Theme, between},
 };
-use gpui::{AnyElement, Bounds, ClipboardItem, Context, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, bounds, div, point, px, size, svg};
+use gpui::{AnyElement, Bounds, ClipboardItem, Context, BoxShadow, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, bounds, div, point, px, size, svg};
 use pictures::Pictures;
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -28,8 +28,6 @@ pub(super) struct Content {
     /// The block under the pointer, whose buttons show.
     pointed: Option<(usize, Block)>,
     copied: Option<(String, usize, Instant)>,
-    /// The options of quizzes that the keyboard can reach.
-    options: Vec<(String, FocusHandle)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -120,47 +118,41 @@ impl Canvas {
         if let Some(Block::Figure(index)) = pointed {
             controls.extend(self.figure_button(card, &view, index, &theme, cx));
         }
-        let labels = view.layout.figures.iter().enumerate().filter_map(|(index, placed)| {
-            let label = match &view.layout.document.figures[placed.figure].kind {
-                figure::Kind::Image { alt, .. } => alt.clone(),
-                figure::Kind::Mermaid => "Mermaid diagram".to_string(),
-                figure::Kind::Show => "Visual".to_string(),
-                figure::Kind::Math { .. } => view.layout.document.figures[placed.figure].source.to_string(),
-            };
-            let area = bounds(view.origin + point(px(placed.x * view.scale), px(placed.y * view.scale)), size(px(placed.w * view.scale), px(placed.h * view.scale)));
-            (placed.piece == 0 && area.intersects(&view.clip)).then(|| div().id(("figure", index)).role(gpui::Role::Image).aria_label(label).absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height).into_any_element())
-        });
-        controls.extend(labels);
         controls
     }
 
     fn copy_button(&self, card: usize, view: &TextView, index: usize, is_copied: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let wide = view.layout.wides.get(index)?;
-        let range = wide.code.clone()?;
+        wide.code.as_ref()?;
         let scale = view.scale;
         let area = bounds(view.origin + point(px((wide.x + wide.width - 33.) * scale), px((wide.y + 7.) * scale)), size(px(26. * scale), px(26. * scale)));
         if !view.clip.contains(&area.origin) || !view.clip.contains(&area.bottom_right()) {
             return None;
         }
-        let (document, id, theme) = (view.layout.document.clone(), self.cards[card].id.clone(), *theme);
+        let theme = *theme;
         let button = button(("copy-code", index), if is_copied { "Copied" } else { "Copy code" }, area, if is_copied { ("check", 14.) } else { ("copy", 14.) }, if is_copied { (theme.success, theme.success) } else { (theme.dim, theme.heading) }, scale);
         let border = if is_copied { between(theme.border, theme.success, 0.45) } else { theme.border };
         let button = button.bg(theme.code).border_color(border).hover(move |style| style.bg(theme.card).border_color(if is_copied { border } else { theme.border_strong }));
-        Some(button.on_click(cx.listener(move |canvas, _, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(document.text[range.clone()].to_owned()));
-            let now = Instant::now();
-            canvas.content.copied = Some((id.clone(), index, now));
-            cx.notify();
-            cx.spawn(async move |canvas, cx| {
-                cx.background_executor().timer(Duration::from_millis(1800)).await;
-                let _ = canvas.update(cx, |canvas, cx| {
-                    if canvas.content.copied.as_ref().is_some_and(|(_, _, last)| *last == now) {
-                        canvas.content.copied = None;
-                        cx.notify();
-                    }
-                });
-            }).detach();
-        })).into_any_element())
+        Some(button.on_click(cx.listener(move |canvas, _, _, cx| canvas.copy_code(card, index, cx))).into_any_element())
+    }
+
+    pub(super) fn copy_code(&mut self, card: usize, index: usize, cx: &mut Context<Self>) {
+        let view = self.text_view(card);
+        let Some(range) = view.layout.wides.get(index).and_then(|wide| wide.code.clone()) else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(view.layout.document.text[range].to_owned()));
+        let now = Instant::now();
+        self.content.copied = Some((self.cards[card].id.clone(), index, now));
+        cx.notify();
+        cx.spawn(async move |canvas, cx| {
+            cx.background_executor().timer(Duration::from_millis(1800)).await;
+            let _ = canvas.update(cx, |canvas, cx| {
+                if canvas.content.copied.as_ref().is_some_and(|(_, _, last)| *last == now) {
+                    canvas.content.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// The corner that changes the size of an image, or the button that enlarges a diagram or a page.
@@ -185,67 +177,58 @@ impl Canvas {
         (view.clip.contains(&area.origin) && view.clip.contains(&area.bottom_right())).then(|| button.on_click(cx.listener(move |canvas, _, window, cx| canvas.open_figure(card, placed.figure, key, window, cx))).into_any_element())
     }
 
-    /// The options of a quiz. The text itself paints them.
-    fn quiz_controls(&mut self, card: usize, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The options of the quizzes in a text that can be chosen now, and the buttons that start one again: block, option, words and place.
+    pub(super) fn options(&self, card: usize) -> Vec<(usize, Option<usize>, String, Bounds<Pixels>)> {
         let view = self.text_view(card);
-        let (id, layout, scale, origin, clip) = (self.cards[card].id.clone(), view.layout, view.scale, view.origin, view.clip);
-        let mut found = vec![];
-        for shape in &layout.shapes {
+        let buttons = view.layout.shapes.iter().filter_map(|shape| {
             let (block, option) = match shape.paint {
                 Paint::Choice(block, option, None) => (block, Some(option)),
                 Paint::Again(block) => (block, None),
-                _ => continue,
+                _ => return None,
             };
-            let Kind::Check { id: quiz, check, state } = &layout.document.blocks[block].kind else { continue };
+            let Kind::Check { check, state, .. } = &view.layout.document.blocks[block].kind else { return None };
             let Shape { x, y, w, h, .. } = *shape;
-            let bounds = bounds(origin + point(px(x * scale), px(y * scale)), size(px(w * scale), px(h * scale)));
+            let area = bounds(view.origin + point(px(x * view.scale), px(y * view.scale)), size(px(w * view.scale), px(h * view.scale)));
             // After an answer the other options cannot be chosen any more.
-            if bounds.intersects(&clip) && (option.is_none() || state["revealed"] != true) {
-                let label = option.map_or("Try again".to_string(), |option| check.options[option].clone());
-                found.push((format!("{id}/{block}/{option:?}"), bounds, quiz.clone(), option, check.answer, label));
-            }
+            let can_choose = area.intersects(&view.clip) && (option.is_none() || state["revealed"] != true);
+            can_choose.then(|| (block, option, option.map_or("Try again".to_string(), |option| check.options[option].clone()), area.intersect(&view.clip)))
+        });
+        buttons.collect()
+    }
+
+    pub(super) fn choose_option(&mut self, card: usize, block: usize, option: Option<usize>, cx: &mut Context<Self>) {
+        let id = self.cards[card].id.clone();
+        // A quiz without an id cannot keep its answer.
+        let Some(Kind::Check { id: Some(quiz), check, .. }) = self.text_view(card).layout.document.blocks.get(block).map(|block| block.kind.clone()) else { return };
+        if let Some(hole) = &mut self.hole {
+            choose(hole, &id, &quiz, option, check.answer);
+            self.lay_out_soon(&id, cx);
+            self.save_soon(false, cx);
         }
-        // The keyboard keeps its place while the same options are shown.
-        let last = std::mem::take(&mut self.content.options);
-        let theme = *theme;
-        let mut controls = vec![];
-        for (name, bounds, quiz, option, answer, label) in found {
-            let focus = last.iter().find(|(known, _)| *known == name).map_or_else(|| cx.focus_handle().tab_stop(true), |(_, focus)| focus.clone());
-            let area = bounds.intersect(&clip);
-            let (id, own_focus) = (id.clone(), focus.clone());
-            let ring = move |style: gpui::StyleRefinement| style.border_color(theme.accent).shadow(vec![gpui::BoxShadow { color: theme.accent.opacity(0.28), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2. * scale), inset: false }]);
-            controls.push(
-                div()
-                    .id(SharedString::from(name.clone()))
-                    .role(gpui::Role::Button)
-                    .aria_label(label)
-                    .track_focus(&focus)
-                    .absolute()
-                    .left(area.left())
-                    .top(area.top())
-                    .w(area.size.width)
-                    .h(area.size.height)
-                    .block_mouse_except_scroll()
-                    .cursor_pointer()
-                    .rounded(px(7. * scale))
-                    .border(px(scale.max(0.5)))
-                    .border_color(theme.border.opacity(0.))
-                    .hover(ring)
-                    .focus(ring)
-                    .on_click(cx.listener(move |canvas, _, window, cx| {
-                        let Some(hole) = &mut canvas.hole else { return };
-                        // A quiz without an id cannot keep its answer.
-                        let Some(quiz) = &quiz else { return };
-                        choose(hole, &id, quiz, option, answer);
-                        window.focus(if option.is_some() { &canvas.focus } else { &own_focus }, cx);
-                        canvas.lay_out_soon(&id, cx);
-                        canvas.save_soon(false, cx);
-                    }))
-                    .into_any_element(),
-            );
-            self.content.options.push((name, focus));
-        }
-        controls
+    }
+
+    /// The options of a quiz under the pointer. The text itself paints them.
+    fn quiz_controls(&self, card: usize, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (theme, scale) = (*theme, self.text_view(card).scale);
+        let glow = BoxShadow { color: theme.accent.opacity(0.28), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2. * scale), inset: false };
+        let controls = self.options(card).into_iter().map(|(block, option, _, area)| {
+            div()
+                .id(("option", block * 10 + option.map_or(9, |option| option)))
+                .absolute()
+                .left(area.left())
+                .top(area.top())
+                .w(area.size.width)
+                .h(area.size.height)
+                .block_mouse_except_scroll()
+                .cursor_pointer()
+                .rounded(px(7. * scale))
+                .border(px(scale.max(0.5)))
+                .border_color(theme.border.opacity(0.))
+                .hover(|style| style.border_color(theme.accent).shadow(vec![glow.clone()]))
+                .on_click(cx.listener(move |canvas, _, _, cx| canvas.choose_option(card, block, option, cx)))
+                .into_any_element()
+        });
+        controls.collect()
     }
 }
 
@@ -265,27 +248,4 @@ fn choose(hole: &mut Hole, id: &str, quiz: &str, option: Option<usize>, answer: 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{hole::format, text::markdown};
-
-    #[test]
-    fn a_quiz_keeps_its_answers_and_never_changes_the_text() {
-        let mut hole = Hole::new("quiz", "```check id=test1\n{\"question\":\"Q?\",\"options\":[\"no\",\"yes\"],\"answer\":1,\"explanation\":\"Because.\"}\n```\nafter", None);
-        let id = hole.root_id.clone();
-        let state = |hole: &Hole| {
-            let document = markdown::parse_node(hole.node(&id).unwrap());
-            assert_eq!(document.text, "after");
-            let Kind::Check { state, .. } = document.blocks[0].kind.clone() else { panic!("the block is a quiz") };
-            state
-        };
-        choose(&mut hole, &id, "test1", Some(0), 1);
-        let mut hole = format::read(format::write(&hole, &hole.updated_at)).unwrap();
-        assert_eq!(state(&hole), json!({ "attempts": 1, "last": { "option": 0, "correct": false }, "revealed": true }));
-        choose(&mut hole, &id, "test1", None, 1);
-        choose(&mut hole, &id, "test1", None, 1);
-        assert_eq!((&state(&hole)["last"]["correct"], &state(&hole)["revealed"]), (&json!(false), &json!(false)));
-        choose(&mut hole, &id, "test1", Some(1), 1);
-        assert_eq!(state(&hole), json!({ "attempts": 2, "last": { "option": 1, "correct": true }, "revealed": true }));
-    }
-}
+mod tests;

@@ -327,7 +327,10 @@ impl Builder<'_> {
             // Until it is drawn, it takes about as much room as most formulas.
             _ => Measure { pieces: vec![Piece { width: (figure.source.len() as f32 * 0.4).min((column.end - column.start) / em), above: 1.3, below: 0.9 }], has_tag: false },
         };
-        let is_unknown = !matches!(self.size(&key), Size::Known(_));
+        if matches!(self.size(&key), Size::Failed) {
+            return self.source_of(&figure.source, column.start, y, column.end - column.start).1;
+        }
+        let is_unknown = matches!(self.size(&key), Size::Unknown);
         let (body, tag) = measure.pieces.split_at(measure.pieces.len() - measure.has_tag as usize);
         let room = column.end - column.start;
         let width = body.iter().map(|piece| piece.width * em).sum::<f32>();
@@ -403,6 +406,12 @@ impl Builder<'_> {
         let bottom = y + height + 2. * pad_y;
         self.layout.shapes[frame].h = bottom - y;
         bottom
+    }
+
+    /// The TeX of a formula that could not be drawn. Returns where it ends to the right and below.
+    fn source_of(&mut self, tex: &str, x: f32, y: f32, room: f32) -> (f32, f32) {
+        let words = self.words(tex, Style { face: Face::Mono, size: 0.82, code: true, ..BODY }, 1.72, room);
+        (x + words.lines[0].width, self.inset(words, x, y))
     }
 
     /// Lays out words that are not in the text.
@@ -753,6 +762,10 @@ impl Builder<'_> {
         let key = figure.key(0., 0.);
         let Piece { width: w, above, below } = stand.size;
         let figure::Kind::Image { alt, is_pasted, .. } = &figure.kind else {
+            if matches!(self.size(&key), Size::Failed) {
+                self.source_of(&figure.source, x, y + baseline - above, f32::MAX);
+                return;
+            }
             let placed = Placed { figure: stand.figure, piece: stand.piece, key, x, y: y + baseline - above, w, h: above + below, wide, is_unknown: stand.is_unknown };
             return self.layout.figures.push(placed);
         };
@@ -796,6 +809,11 @@ impl Builder<'_> {
             (_, Size::Known(measure)) => {
                 let em = figure.size * self.em;
                 measure.pieces.iter().map(|piece| Piece { width: piece.width * em, above: piece.above * em, below: piece.below * em }).collect()
+            }
+            (_, Size::Failed) => {
+                let words = self.words(&figure.source, Style { face: Face::Mono, size: 0.82, code: true, ..BODY }, 1.72, f32::MAX);
+                let line = &words.lines[0];
+                vec![Piece { width: line.width, above: self.baseline(&BODY, line.height), below: 0. }]
             }
             _ => {
                 let letters = figure.source.chars().filter(|c| c.is_alphanumeric()).count().clamp(1, 24);

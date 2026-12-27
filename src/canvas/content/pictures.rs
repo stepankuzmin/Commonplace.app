@@ -393,6 +393,14 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Brings a drawing that a test made, or none for one that failed.
+    #[cfg(test)]
+    pub(super) fn bring_drawing(&mut self, card: usize, figure: usize, key: Key, drawing: Option<Drawing>, cx: &mut Context<Self>) {
+        let name = (key, look(&self.cards[card].document.figures[figure], cx.global::<Theme>()));
+        let measure = drawing.as_ref().map(|drawing| drawing.measure.clone());
+        self.arrived(vec![(name, drawing.map(|drawing| Source::Page(Arc::new(drawing))), measure)], cx);
+    }
+
     /// Whether a text was laid out before the size of one of its figures was known.
     pub(in crate::canvas) fn waits_for_sizes(&self, layout: &TextLayout) -> bool {
         layout.figures.iter().any(|placed| placed.is_unknown && !matches!(self.content.pictures.sizes.get(&placed.key), Size::Unknown))
@@ -507,10 +515,10 @@ impl Canvas {
             let _ = canvas.update(cx, |canvas, cx| {
                 let pictures = &mut canvas.content.pictures;
                 let Some(picture) = pictures.pictures.get_mut(&id).filter(|picture| picture.next == Some(scale)) else { return };
-                picture.next = None;
+                // A picture that cannot be drawn at this size is not tried again at the same size.
+                (picture.next, picture.scale) = (None, scale);
                 if let Some(image) = image {
                     let last = picture.image.replace(image);
-                    picture.scale = scale;
                     pictures.old.extend(last);
                 }
                 cx.notify();
