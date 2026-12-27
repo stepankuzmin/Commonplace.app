@@ -1,5 +1,7 @@
 //! Shows PDFs on their cards, in pinned windows and in the reader: the pages, the text and areas a person selects, and the marks of branches.
 
+#[cfg(test)]
+mod tests;
 mod text;
 
 use super::{
@@ -566,10 +568,16 @@ impl Canvas {
 
     // ---- Marks and links ----
 
-    /// The branches of a card with their marks on the pages, from the first page to the last.
+    /// The branches of a card with marks on the pages, from the top of the first page to the end of the last.
     pub(super) fn pdf_marks(&self, card: usize) -> Vec<usize> {
         let mut marks: Vec<usize> = self.children[card].iter().copied().filter(|child| self.cards[*child].marks.is_some()).collect();
-        marks.sort_by_key(|child| self.cards[*child].marks.as_ref().and_then(|marks| marks.0.first()).map(|(page, _)| *page));
+        let pages = self.pdfs.open.get(&self.cards[card].id).map_or(&[][..], |pdf| &pdf.source.pages);
+        let place = |child: usize| {
+            let (number, quads) = self.cards[child].marks.as_ref()?.0.first()?;
+            let page = pages.iter().find(|page| page.number == *number)?;
+            Some((*number, page.seen_bounds(around(quads.first().copied()?)?)[1]))
+        };
+        marks.sort_by(|a, b| place(*a).partial_cmp(&place(*b)).unwrap_or(std::cmp::Ordering::Equal));
         marks
     }
 
@@ -578,11 +586,14 @@ impl Canvas {
         let (point, view) = (self.pdf_point(card, surface, at)?, self.pdf_view(card, surface)?);
         let (index, place) = view.at(point)?;
         let page = &view.pages[index];
-        let is_on = |quad: &Quad| around(*quad).is_some_and(|[x0, y0, x1, y1]| (x0..=x1).contains(&place[0]) && (y0..=y1).contains(&place[1]));
-        self.pdf_marks(card).into_iter().rev().find(|child| {
-            let marks = self.cards[*child].marks.as_ref().expect("it has marks");
-            marks.0.iter().any(|(number, quads)| *number == page.number && quads.iter().any(is_on))
-        })
+        // The smallest mark at the point wins, so that one inside another can be reached.
+        let size = |child: &usize| {
+            let quads = self.cards[*child].marks.iter().flat_map(|marks| &marks.0).filter(|(number, _)| *number == page.number).flat_map(|(_, quads)| quads);
+            let on = quads.filter_map(|quad| around(*quad)).filter(|[x0, y0, x1, y1]| (*x0..=*x1).contains(&place[0]) && (*y0..=*y1).contains(&place[1]));
+            on.map(|[x0, y0, x1, y1]| (x1 - x0) * (y1 - y0)).min_by(f64::total_cmp)
+        };
+        let marks = self.children[card].iter().filter_map(|child| Some((*child, size(child)?)));
+        marks.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(child, _)| child)
     }
 
     /// Where the first mark of a branch is on the pages of its source, in the window.
