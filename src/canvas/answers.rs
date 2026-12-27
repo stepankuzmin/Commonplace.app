@@ -149,12 +149,10 @@ impl Canvas {
         };
         hole.progress(id, "", None);
         self.cards[index].set_text(Arc::default(), Arc::default());
-        let Some(provider) = settings::provider(&self.store) else {
-            return self.fail(id, &Failure::new(Kind::Settings, "Choose who answers in the settings."), cx);
-        };
         self.cards[index].tail = Tail::Writing(Instant::now());
         let (sender, mut parts) = futures::channel::mpsc::unbounded();
-        let stop = ai::ask(provider, messages, temperature, fallback, move |part| drop(sender.unbounded_send(part)));
+        let store = self.store.clone();
+        let stop = ai::ask(move || settings::provider(&store), messages, temperature, fallback, move |part| drop(sender.unbounded_send(part)));
         let own_id = id.to_string();
         let receiving = cx.spawn(async move |canvas, cx| {
             while let Some(part) = parts.next().await {

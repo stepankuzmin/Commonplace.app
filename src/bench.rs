@@ -1,8 +1,9 @@
-//! Compiled only into the benchmark build. It writes down four things, all in seconds of the same clock:
+//! Compiled only into the benchmark build. It writes down five things, all in seconds of the same clock:
 //!
 //!   event ID SENT RECEIVED TYPE X Y   an input reached the app, and how far it moves things
 //!   shown ID TIME DRAWN STATE...      the display showed a frame that was drawn after input ID was handled
 //!   busy START END LONGEST            the main thread worked, and its longest step in that time
+//!   gpu START END                     the graphics processor drew a frame
 //!   saved TIME                        changes reached the disk
 //!
 //! GPUI does not say when a frame reached the display. Every frame it draws starts with `-[CAMetalLayer nextDrawable]`,
@@ -29,6 +30,7 @@ use std::{
 
 static LOG: OnceLock<Mutex<mpsc::Sender<String>>> = OnceLock::new();
 static NEXT_DRAWABLE: OnceLock<Imp> = OnceLock::new();
+static COMMAND_BUFFER: OnceLock<Imp> = OnceLock::new();
 
 thread_local! {
     static LAST_EVENT: Cell<u64> = const { Cell::new(0) };
@@ -87,6 +89,25 @@ unsafe extern "C-unwind" fn next_drawable(layer: *mut AnyObject, selector: Sel) 
     drawable
 }
 
+unsafe extern "C-unwind" fn command_buffer(queue: *mut AnyObject, selector: Sel) -> *mut AnyObject {
+    let original = COMMAND_BUFFER.get().expect("the method was replaced");
+    // SAFETY: This is the method that was replaced, which has this signature.
+    let original: unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject = unsafe { std::mem::transmute(*original) };
+    let buffer = unsafe { original(queue, selector) };
+    let done = RcBlock::new(|buffer: NonNull<AnyObject>| {
+        // SAFETY: Metal passes the finished command buffer, which knows when it ran.
+        let (start, end): (f64, f64) = unsafe { (msg_send![buffer.as_ref(), GPUStartTime], msg_send![buffer.as_ref(), GPUEndTime]) };
+        write(format!("gpu {start:.6} {end:.6}"));
+    });
+    if !buffer.is_null() {
+        // SAFETY: The object is a new MTLCommandBuffer, and Metal copies the block.
+        unsafe {
+            let _: () = msg_send![buffer, addCompletedHandler: &*done];
+        }
+    }
+    buffer
+}
+
 /// Starts writing to the file in RABBITHOLE_BENCH_LOG.
 pub fn install() {
     let Some(path) = std::env::var_os("RABBITHOLE_BENCH_LOG") else { return };
@@ -112,6 +133,17 @@ pub fn install() {
     unsafe {
         let replacement: Imp = std::mem::transmute(next_drawable as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject);
         ffi::method_setImplementation(method as *const _ as *mut _, replacement);
+    }
+
+    if let Some(queue) = objc2_metal::MTLCreateSystemDefaultDevice().and_then(|device| objc2_metal::MTLDevice::newCommandQueue(&*device)) {
+        let queue: &AnyObject = queue.as_ref();
+        let method = queue.class().instance_method(sel!(commandBuffer)).expect("a command queue makes command buffers");
+        let _ = COMMAND_BUFFER.set(method.implementation());
+        // SAFETY: The replacement has the signature of the original and calls it.
+        unsafe {
+            let replacement: Imp = std::mem::transmute(command_buffer as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject);
+            ffi::method_setImplementation(method as *const _ as *mut _, replacement);
+        }
     }
 
     let mask = NSEventMask::ScrollWheel | NSEventMask::LeftMouseDown | NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp | NSEventMask::Magnify | NSEventMask::KeyDown;
