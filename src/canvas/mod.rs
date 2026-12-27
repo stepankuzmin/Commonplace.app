@@ -545,7 +545,8 @@ impl Canvas {
     fn flash_of(&self, card: usize) -> f32 {
         const FADE: f32 = 0.16;
         let left = |at: Instant| (FLASH.as_secs_f32() - at.elapsed().as_secs_f32()) / FADE;
-        self.flash.filter(|(flashing, _)| *flashing == card).map_or(0., |(_, at)| 1. - crate::motion::ease_out(1. - left(at).clamp(0., 1.)))
+        let strength = |at: Instant| if self.reader.stage.reduces_motion { left(at).signum().max(0.) } else { 1. - crate::motion::ease_out(1. - left(at).clamp(0., 1.)) };
+        self.flash.filter(|(flashing, _)| *flashing == card).map_or(0., |(_, at)| strength(at))
     }
 
     /// Lights the edge of the card under the pointer and the passage it is about, or those of the passage under the pointer.

@@ -573,6 +573,7 @@ impl Canvas {
         // A tab with the keyboard leans open as one under the pointer does.
         let keyed = self.reader.panes.iter().position(|pane| pane.tab.is_focused(window) && window.last_input_was_keyboard());
         self.reader.stage.reach(keyed);
+        self.reader.stage.reduces_motion = cx.reduce_motion();
         let was_moving = self.reader.stage.is_moving();
         let mut is_moving = self.reader.stage.step(now);
         if was_moving && !is_moving {

@@ -151,3 +151,29 @@ fn a_branch_that_was_read_and_left_folds_and_opens_again(cx: &mut TestAppContext
     canvas.update_in(cx, |canvas, _, cx| canvas.fold(canvas.index_of("answer").unwrap(), fold::Scope::Card, cx));
     assert!(!is_folded("answer", cx) && !is_folded("placed", cx));
 }
+
+#[gpui::test]
+fn the_reader_gives_back_the_card_and_a_pinned_card_shows_its_place(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    show_all_cards(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let (answer, root) = (canvas.index_of("answer").unwrap(), canvas.cards.iter().position(|card| card.is_root).unwrap());
+        canvas.open_in_reader("answer", window, cx);
+        // Somebody moved the canvas far away. The card must be there when the reader goes.
+        canvas.camera.x = -90_000.;
+        canvas.close_reader(window, cx);
+        assert_eq!(canvas.camera, canvas.camera_for(answer));
+        assert!(canvas.flash.is_some_and(|(card, at)| card == answer && at > Instant::now()), "the card stands out when the reader is gone");
+
+        canvas.set_pinned(answer, true, window, cx);
+        canvas.fold(root, fold::Scope::Card, cx);
+        canvas.camera.x = -90_000.;
+        canvas.show_origin(answer, true, cx);
+        assert!(!canvas.cards[root].is_collapsed, "what is above the card opens");
+        assert_eq!(canvas.camera, canvas.camera_for(answer));
+
+        canvas.set_text_size(answer, 1.4, cx);
+        let node = canvas.hole.as_ref().unwrap().node("answer").unwrap();
+        assert_eq!((node.font_scale, node.extension("canvas")["pin"]["fontScale"].as_f64()), (1., Some(1.4)), "the size belongs to the window");
+    });
+}
