@@ -169,6 +169,7 @@ impl Screen {
             "nodes": nodes,
             "away": self.host.away(&hole.id).map(|away| format!("{away:?}")),
             "ended": self.host.ended(&hole.id),
+            "usage": self.host.usage(&hole.id).map(|(usage, is_old)| json!([usage["percent"], is_old])),
         })
     }
 }

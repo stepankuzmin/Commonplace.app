@@ -5,6 +5,7 @@
 
 mod context;
 mod draw;
+mod gauge;
 mod host;
 mod open;
 mod schema;
@@ -241,6 +242,7 @@ impl Server {
         let mut app = self.app.lock().unwrap();
         if app.as_ref().is_none_or(|app| app.is_lost()) {
             *app = App::connect(&self.store).ok();
+            app.iter().cloned().for_each(gauge::watch);
         }
         app.clone()
     }

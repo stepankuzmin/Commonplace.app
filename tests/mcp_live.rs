@@ -24,9 +24,16 @@ struct Agent {
 
 impl Agent {
     fn start(store: &Store) -> Agent {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rabbithole"))
-            .arg("mcp")
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rabbithole"));
+        command.arg("mcp");
+        Agent::start_with(store, command)
+    }
+
+    fn start_with(store: &Store, mut command: Command) -> Agent {
+        let mut child = command
             .env("RABBITHOLE_APP_DIR", store.folder())
+            // The transcripts and sign-ins of the person who runs the tests are none of their business.
+            .env("HOME", store.folder().join("home"))
             .env("RABBITHOLE_PROGRESS_INTERVAL_MS", "30")
             .env("RABBITHOLE_CODEX_BIN", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stubs/codex-images.mjs"))
             .stdin(Stdio::piped())
@@ -285,6 +292,33 @@ fn an_agent_draws_when_the_person_allows_it() {
     // The app answers first and saves then.
     app.person(json!({ "type": "look" }));
     assert_eq!(store.load(hole).unwrap().unwrap().node("one").unwrap().extension("generated_images")[name]["prompt"], "A tree. Large.");
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn the_canvas_knows_how_full_the_memory_of_claude_code_is() {
+    let store = store();
+    let app = App::start(&store);
+    let home = store.folder().join("home/.claude");
+    std::fs::create_dir_all(home.join("sessions")).unwrap();
+    std::fs::create_dir_all(home.join("projects/one")).unwrap();
+    let usage = json!({ "input_tokens": 100_000, "cache_read_input_tokens": 150_000, "cache_creation_input_tokens": 0, "output_tokens": 0 });
+    let line = json!({ "type": "assistant", "message": { "model": "claude-fable-5", "usage": usage } });
+    std::fs::write(home.join("projects/one/talk.jsonl"), format!("{line}\n")).unwrap();
+    // A shell with the name of Claude Code starts the server, and says which conversation it has.
+    let claude = store.folder().join("claude");
+    std::os::unix::fs::symlink("/bin/bash", &claude).unwrap();
+    let mut command = Command::new(claude);
+    command.args(["-c", r#"echo '{"sessionId":"talk"}' > "$HOME/.claude/sessions/$$.json"; "$0" mcp; true"#, env!("CARGO_BIN_EXE_rabbithole")]);
+    let mut agent = Agent::start_with(&store, command);
+    let waiting = agent.begin("open_rabbithole", json!({ "title": "A", "content": "a" }));
+    let state = wait_until(&app, |state| state["usage"].is_array());
+    assert_eq!(state["usage"], json!([25., false]));
+    // While the agent works, the count is from before.
+    assert_eq!(app.person(ask("one", &state["root_id"], "?"))["usage"], json!([25., true]));
+    agent.end(waiting);
     drop(agent);
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();
