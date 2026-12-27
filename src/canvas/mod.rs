@@ -3,6 +3,7 @@
 pub mod agent;
 mod access;
 mod answers;
+pub mod commands;
 pub mod library;
 mod asking;
 mod attached;
@@ -16,12 +17,12 @@ pub mod camera;
 pub mod card;
 pub mod edges;
 pub mod gesture;
-mod keys;
+pub mod keys;
 pub mod letters;
 mod menu;
 mod note;
 mod paint;
-mod palette;
+pub mod palette;
 mod panes;
 mod pdf;
 pub mod pins;
@@ -885,7 +886,7 @@ impl Canvas {
         }
     }
 
-    fn copy(&mut self, _: &keys::Copy, _: &mut Window, cx: &mut Context<Self>) {
+    fn copy(&mut self, _: &gpui_base::input::Copy, _: &mut Window, cx: &mut Context<Self>) {
         if let Some((words, _)) = self.picked_words(cx.global::<Theme>()) {
             cx.write_to_clipboard(ClipboardItem::new_string(words));
         } else if let Some(selection) = self.selection.as_ref().filter(|selection| !selection.range.is_empty()) {
@@ -895,7 +896,7 @@ impl Canvas {
         }
     }
 
-    fn select_all(&mut self, _: &keys::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_all(&mut self, _: &gpui_base::input::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(selection) = &mut self.selection {
             selection.range = 0..self.cards[selection.card].document.text.len();
             cx.notify();
@@ -1090,6 +1091,7 @@ impl Render for Canvas {
             .children(self.note_panel(cx))
             .child(self.taskbar(cx))
             .map(|view| self.library_events(view, cx))
+            .map(|view| self.commands(view, cx))
             .children(self.library_overlay(window, cx))
             .children(self.open_menu(cx))
             .children(self.setup.sheet())

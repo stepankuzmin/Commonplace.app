@@ -9,9 +9,6 @@ use crate::{
 };
 use gpui::{AnyElement, AppContext, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 
-/// The original project, from which this app is rebuilt.
-const PROJECT: &str = "https://github.com/shlokkhemani/rabbithole";
-
 fn markdown(hole: &Hole, id: &str, trail: bool, questions: &Questions) -> String {
     let path = if trail { hole.lineage(id) } else { hole.node(id).into_iter().collect() };
     let parts = path.iter().enumerate().map(|(depth, node)| {
@@ -136,7 +133,7 @@ impl Canvas {
                     .w(px(264.))
                     .child(div().flex().items_center().gap(px(10.)).px(px(10.)).pt(px(8.)).pb(px(12.)).child(controls::icon("bunny", 20., theme.accent)).child(words))
                     .child(item("about", "About Rabbithole", None, |_, _| crate::menu_bar::about()))
-                    .child(item("github", "The original on GitHub", None, |_, cx| cx.open_url(PROJECT)).child(div().flex_1()).child(div().text_size(px(10.)).text_color(theme.faint).child("↗")))
+                    .child(item("github", "The original on GitHub", None, |_, cx| cx.open_url(crate::menu_bar::PROJECT)).child(div().flex_1()).child(div().text_size(px(10.)).text_color(theme.faint).child("↗")))
             }
         };
         let place = div().absolute().top(px(60.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(body);

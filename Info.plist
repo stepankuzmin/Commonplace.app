@@ -6,6 +6,8 @@
 	<string>Rabbithole</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.github.stepankuzmin.Rabbithole</string>
+	<key>CFBundleIconFile</key>
+	<string>Rabbithole</string>
 	<key>CFBundleName</key>
 	<string>Rabbithole</string>
 	<key>CFBundlePackageType</key>
@@ -16,6 +18,10 @@
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.education</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Rebuilt from Rabbithole by Shlok Khemani. MIT License.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>CFBundleDocumentTypes</key>
@@ -26,10 +32,12 @@
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
-			<string>Alternate</string>
-			<key>CFBundleTypeExtensions</key>
+			<string>Owner</string>
+			<key>CFBundleTypeIconFile</key>
+			<string>Rabbithole</string>
+			<key>LSItemContentTypes</key>
 			<array>
-				<string>rabbithole</string>
+				<string>com.github.stepankuzmin.rabbithole-file</string>
 			</array>
 		</dict>
 		<dict>
@@ -48,18 +56,42 @@
 				<string>htm</string>
 			</array>
 		</dict>
-        <dict>
-            <key>CFBundleTypeName</key>
-            <string>PDF Document</string>
-            <key>CFBundleTypeRole</key>
-            <string>Viewer</string>
-            <key>LSHandlerRank</key>
-            <string>Alternate</string>
-            <key>LSItemContentTypes</key>
-            <array>
-                <string>com.adobe.pdf</string>
-            </array>
-        </dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PDF Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.github.stepankuzmin.rabbithole-file</string>
+			<key>UTTypeDescription</key>
+			<string>Rabbithole</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>rabbithole</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/vnd.rabbithole+json</string>
+				</array>
+			</dict>
+		</dict>
 	</array>
 </dict>
 </plist>

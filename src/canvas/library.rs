@@ -80,8 +80,13 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Says that the last change is not on the disk.
+    pub fn say_unsaved(&mut self, error: &str, cx: &mut Context<Self>) {
+        self.show_toast(format!("Your last change is not saved yet. {error}"), cx);
+    }
+
     /// Starts another Rabbithole, or first the setup without which nobody could answer in it.
-    pub(super) fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup.is_ready == Some(true) {
             return self.open_entry(window, cx);
         }
@@ -146,7 +151,7 @@ impl Canvas {
         }
     }
 
-    pub(super) fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
         cx.spawn_in(window, async move |canvas, cx| {
             let result = chosen.await.map_err(anyhow::Error::from).and_then(|result| result);

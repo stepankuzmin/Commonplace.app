@@ -18,6 +18,7 @@ pub mod store;
 pub mod text;
 pub mod theme;
 pub mod trail;
+pub mod window;
 pub mod ingest;
 pub mod pdf;
 pub mod mcp;

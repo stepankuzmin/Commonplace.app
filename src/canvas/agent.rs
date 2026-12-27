@@ -13,6 +13,7 @@ use crate::{
     mcp::{Away, Change, Event, Host, QUIET, Work, serve},
     store::Store,
     theme::Theme,
+    window::{self, Source},
 };
 use futures::StreamExt;
 use gpui::{AnyElement, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, WindowTextSystem, div, px};
@@ -41,11 +42,14 @@ pub fn listen(store: &Store, cx: &mut App) {
             Err(error) => return eprintln!("Agents cannot reach this app. {error:#}"),
         };
         while let Some(event) = events.next().await {
-            cx.update(|cx| {
-                let canvas = cx.windows().into_iter().find_map(|window| window.downcast::<Canvas>());
-                if let Some(canvas) = canvas {
-                    let _ = canvas.update(cx, |canvas, window, cx| canvas.receive_from_agent(event, window, cx));
-                }
+            // An agent may open a canvas after the person has closed the window. Every other call gets its answer without one.
+            let canvas = match cx.update(|cx| window::front(cx)) {
+                None if event.opens() => cx.update(|cx| window::open(Source::Nothing, cx)).await,
+                canvas => canvas,
+            };
+            cx.update(|cx| match canvas {
+                Some(canvas) => drop(canvas.update(cx, |canvas, window, cx| canvas.receive_from_agent(event, window, cx))),
+                None => cx.global_mut::<Agents>().0.receive(event, &mut None),
             });
         }
     })

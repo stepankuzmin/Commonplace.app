@@ -1,0 +1,261 @@
+//! The window: where it stands, what it shows first, and how it comes back after someone closed it.
+
+use crate::{
+    canvas::{
+        Canvas,
+        card::{Card, read_cards},
+        library,
+    },
+    hole::Hole,
+    settings::questions::Questions,
+    store::{Saver, Store},
+};
+use futures::StreamExt;
+use gpui::{App, AppContext, Bounds, Context, Focusable, Global, Pixels, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size};
+use objc2::{msg_send, runtime::AnyObject};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use serde_json::{Value, json};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+
+/// A Rabbithole and its cards.
+type Contents = (Hole, Vec<Card>);
+type Reading = Task<anyhow::Result<Contents>>;
+
+/// How long the window may wait for its first document before it opens empty.
+const FIRST_FRAME: Duration = Duration::from_millis(100);
+/// The preference with the place of the window.
+const PLACE: &str = "window";
+
+/// What the window shows.
+pub enum Source {
+    /// The Rabbithole that was open last.
+    Last,
+    /// A file from elsewhere. The app works on its own copy.
+    File(PathBuf),
+    /// An empty canvas, for an agent that brings its own document.
+    Nothing,
+}
+
+/// What stays when there is no window.
+struct Desk {
+    store: Store,
+    saver: Saver,
+    /// Where the window is now, and on which display.
+    place: Rc<RefCell<Option<Value>>>,
+    is_opening: bool,
+    /// A file that arrived while the window was opening.
+    next: Option<PathBuf>,
+}
+
+impl Global for Desk {}
+
+pub fn prepare(store: Store, cx: &mut App) {
+    let (sender, mut results) = futures::channel::mpsc::unbounded();
+    let saver = Saver::new(store.clone(), move |error| {
+        #[cfg(feature = "bench")]
+        crate::bench::note(format!("saved {:.6}", crate::bench::now()));
+        let _ = sender.unbounded_send(error.map(|error| format!("{error:#}")));
+    });
+    cx.set_global(Desk { store, saver, place: Default::default(), is_opening: false, next: None });
+    cx.spawn(async move |cx| {
+        let mut last = None;
+        while let Some(result) = results.next().await {
+            // The app tries again every two seconds, and says it once.
+            if result != last
+                && let Some(error) = &result
+            {
+                eprintln!("The Rabbithole could not be saved. {error}");
+                cx.update(|cx| front(cx).map(|window| window.update(cx, |canvas, _, cx| canvas.say_unsaved(error, cx))));
+            }
+            last = result;
+        }
+    })
+    .detach();
+    cx.on_app_quit(|cx| {
+        // Quitting from the Dock or a logout closes no window, so both ways save.
+        let _ = front(cx).map(|window| window.update(cx, |canvas, _, cx| canvas.close(cx)));
+        keep_place(cx);
+        async {}
+    })
+    .detach();
+}
+
+/// The window, if there is one.
+pub fn front(cx: &App) -> Option<WindowHandle<Canvas>> {
+    cx.windows().into_iter().find_map(|window| window.downcast::<Canvas>())
+}
+
+/// Shows something in the window, or in a new one.
+pub fn show(source: Source, cx: &mut App) {
+    let Some(window) = front(cx) else { return open(source, cx).detach() };
+    let _ = window.update(cx, |canvas, window, cx| {
+        window.activate_window();
+        if let Source::File(file) = source {
+            canvas.open_path(file, window, cx);
+        }
+    });
+}
+
+/// Opens the window. There is only one, so it returns none while another is opening.
+pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> {
+    let desk = cx.global_mut::<Desk>();
+    if desk.is_opening {
+        if let Source::File(file) = source {
+            desk.next = Some(file);
+        }
+        return Task::ready(None);
+    }
+    desk.is_opening = true;
+    let (store, saver, place) = (desk.store.clone(), desk.saver.clone(), desk.place.clone());
+    let saved = store.preferences().get(PLACE).and_then(|place| serde_json::from_str(place.as_str()?).ok());
+    let options = options(saved.unwrap_or_default(), cx);
+    // Reading starts before the window opens, so that the first frame already shows the document.
+    let reading = start_reading(source, &store, cx);
+    let opening = cx.open_window(options, move |window, cx| {
+        let canvas = cx.new(|cx| Canvas::new(store, saver, cx));
+        window.focus(&canvas.focus_handle(cx), cx);
+        if let Some(reading) = reading {
+            // A long document may take longer. Then it appears when it is ready.
+            match cx.foreground_executor().block_with_timeout(FIRST_FRAME, reading) {
+                Ok(result) => canvas.update(cx, |canvas, cx| show_contents(result, canvas, window, cx)),
+                Err(rest) => canvas.update(cx, |_, cx| show_later(rest, window, cx)),
+            }
+        }
+        canvas.update(cx, |_, cx| {
+            let own_place = place.clone();
+            cx.observe_window_bounds(window, move |_, window, cx| note_place(&own_place, window, cx)).detach();
+            note_place(&place, window, cx);
+        });
+        let closing = canvas.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            keep_place(cx);
+            closing.update(cx, |canvas, cx| canvas.close(cx)).is_ok()
+        });
+        canvas
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| cx.global_mut::<Desk>().is_opening = false);
+        let window = opened.map_err(|error| eprintln!("The window could not be opened. {error:#}")).ok()?;
+        let _ = window.update(cx, |_, window, _| draw_now(window));
+        if let Some(file) = cx.update(|cx| cx.global_mut::<Desk>().next.take()) {
+            cx.update(|cx| show(Source::File(file), cx));
+        }
+        Some(window)
+    })
+}
+
+/// Writes down the place of the window, on the display it is on.
+fn note_place(place: &RefCell<Option<Value>>, window: &Window, cx: &App) {
+    let mut place = place.borrow_mut();
+    if window.is_fullscreen() {
+        // It comes back full, and goes back to the place it had before.
+        if let Some(place) = place.as_mut() {
+            place["full"] = true.into();
+        }
+        return;
+    }
+    // The title bar counts for the place of a window, but not for the size with which it opens.
+    let (origin, size) = (window.bounds().origin, window.viewport_size());
+    let [x, y, w, h] = [origin.x, origin.y, size.width, size.height].map(f32::from);
+    if let Some(display) = window.display(cx).and_then(|display| display.uuid().ok()) {
+        *place = Some(json!({ "x": x, "y": y, "w": w, "h": h, "full": false, "display": display.to_string() }));
+    }
+}
+
+/// Remembers where the window stands.
+pub fn keep_place(cx: &mut App) {
+    let desk = cx.global::<Desk>();
+    let place = desk.place.borrow().clone();
+    if let Some(place) = place {
+        let _ = desk.store.set_preference(PLACE, Some(&place.to_string()));
+    }
+}
+
+/// Puts a saved place on a display of a size. It is none when too little of the window would be there.
+fn fit(place: &Value, display: gpui::Size<Pixels>) -> Option<Bounds<Pixels>> {
+    let part = |name: &str| place[name].as_f64().map(|part| px(part as f32));
+    let bounds = Bounds { origin: point(part("x")?, part("y")?), size: size(part("w")?.max(px(640.)), part("h")?.max(px(420.))) };
+    let seen = bounds.intersect(&Bounds { origin: Default::default(), size: display });
+    // The title bar has to be there, or nobody could move the window.
+    let has_title = bounds.origin.y >= px(0.) && bounds.origin.y < display.height - px(60.);
+    (seen.size.width >= px(200.) && has_title).then_some(bounds)
+}
+
+fn options(place: Value, cx: &App) -> WindowOptions {
+    let usual = size(px(1280.), px(800.));
+    // The benchmark can also measure a window that fills the display.
+    #[cfg(feature = "bench")]
+    let usual = if std::env::var_os("RABBITHOLE_BENCH_LARGE_WINDOW").is_some() { cx.primary_display().map_or(usual, |display| display.bounds().size) } else { usual };
+    let display = cx.displays().into_iter().find(|display| display.uuid().is_ok_and(|id| id.to_string() == place["display"]));
+    let saved = display.and_then(|display| Some((fit(&place, display.bounds().size)?, display.id())));
+    let bounds = saved.map_or_else(|| Bounds::centered(None, usual, cx), |(bounds, _)| bounds);
+    WindowOptions {
+        window_bounds: Some(if place["full"] == true { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
+        display_id: saved.map(|(_, id)| id),
+        titlebar: Some(TitlebarOptions { title: Some("Rabbithole".into()), ..Default::default() }),
+        window_min_size: Some(size(px(640.), px(420.))),
+        ..Default::default()
+    }
+}
+
+fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
+    let (store, text_system) = (store.clone(), cx.text_system().clone());
+    let last = match &source {
+        Source::Last => Some(library::first(&store)?),
+        Source::File(_) => None,
+        Source::Nothing => return None,
+    };
+    Some(cx.background_executor().spawn(async move {
+        let hole = match (source, last) {
+            (Source::File(file), _) => crate::ingest::open(&store, &file, &|_| {})?,
+            (_, last) => library::open_saved(&store, &last.unwrap_or_default())?,
+        };
+        store.set_preference(library::LAST, Some(&hole.id))?;
+        // The cards show what the quick questions are called now.
+        Questions::load(&store);
+        let cards = read_cards(&hole, &text_system);
+        Ok((hole, cards))
+    }))
+}
+
+fn show_contents(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>) {
+    match result {
+        Ok((hole, cards)) => canvas.show(hole, cards, window, cx),
+        Err(error) => canvas.file_error(error, cx),
+    }
+}
+
+fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static, window: &mut Window, cx: &mut Context<Canvas>) {
+    cx.spawn_in(window, async move |canvas, cx| {
+        let result = reading.await;
+        let _ = canvas.update_in(cx, |canvas, window, cx| show_contents(result, canvas, window, cx));
+    })
+    .detach();
+}
+
+/// Draws the window at the end of this turn of the event loop.
+///
+/// macOS drops the first frame of a new window, and GPUI draws the second one only after its display timer has started.
+pub fn draw_now(window: &mut Window) {
+    window.refresh();
+    let Ok(RawWindowHandle::AppKit(handle)) = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) else { return };
+    // SAFETY: The handle holds the live view of this window, and this runs on the main thread.
+    unsafe {
+        let view: &AnyObject = handle.ns_view.cast().as_ref();
+        let _: () = msg_send![view, setNeedsDisplay: true];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_comes_back_only_where_someone_can_reach_it() {
+        let place = |x: i32, y: i32| fit(&json!({ "x": x, "y": y, "w": 900, "h": 100 }), size(px(1440.), px(900.)));
+        assert_eq!(place(100, 50), Some(Bounds { origin: point(px(100.), px(50.)), size: size(px(900.), px(420.)) }));
+        assert_eq!([place(1300, 50), place(-800, 50), place(100, 880), place(100, -40)], [None; 4]);
+        assert_eq!(fit(&Value::Null, size(px(1440.), px(900.))), None);
+    }
+}

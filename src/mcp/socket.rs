@@ -117,6 +117,13 @@ pub struct Event {
     pub message: Message,
 }
 
+impl Event {
+    /// Whether an agent wants to show a canvas.
+    pub fn opens(&self) -> bool {
+        matches!(&self.message, Message::Call { name, .. } if name == "open")
+    }
+}
+
 /// Starts to listen for agents. The events end when nobody receives them any more.
 pub fn serve(store: &Store) -> Result<events::UnboundedReceiver<Event>> {
     let (folder, path) = (folder(store), path(store));

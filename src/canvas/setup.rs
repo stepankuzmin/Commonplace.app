@@ -102,7 +102,7 @@ impl Canvas {
         ids.iter().for_each(|id| self.lay_out_soon(id, cx));
     }
 
-    pub(super) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup.sheet.is_some() { self.close_settings(window, cx) } else { self.open_sheet(Section::Appearance, Purpose::Settings, window, cx) }
     }
 
@@ -145,7 +145,7 @@ impl Canvas {
         cx.notify();
     }
 
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup.sheet = None;
         self.setup.after.clear();
         window.focus(&self.focus, cx);

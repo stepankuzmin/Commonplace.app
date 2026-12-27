@@ -1,0 +1,42 @@
+# Rabbithole for macOS
+
+A native macOS app that opens a document on a canvas. Select a passage and ask about it. The answer becomes a new card beside it, and you can ask about that one too.
+
+It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It reads and writes the same `.rabbithole` files and HTML snapshots.
+
+## Build and start
+
+You need macOS 15 or later, the Xcode command-line tools and [rustup](https://rustup.rs), which installs the right Rust version by itself.
+
+```sh
+make app
+open build/Rabbithole.app
+```
+
+To keep it, move `build/Rabbithole.app` to `/Applications`. `make test` runs the tests.
+
+At the first start, choose who answers: OpenRouter with your key, Claude Code or Codex with the plan you already have, Ollama on this Mac, or any server that speaks the language of OpenAI.
+
+## Where things are
+
+| What | Where |
+| --- | --- |
+| Rabbitholes, their pictures and your settings | `~/Library/Application Support/Rabbithole` |
+| API keys | the macOS Keychain, under the name `Rabbithole` |
+
+Nothing leaves your Mac except what you ask: the question and the documents above it go to the provider you chose, and pages you open come straight from their site. A build you make yourself has no developer signature, so macOS may ask once after each build whether the app may read its key again.
+
+## Let an agent use it
+
+Claude Code and Codex can open canvases in the app and answer the questions you ask there.
+
+```sh
+claude mcp add rabbithole -- /Applications/Rabbithole.app/Contents/MacOS/Rabbithole mcp
+codex mcp add rabbithole -- /Applications/Rabbithole.app/Contents/MacOS/Rabbithole mcp
+```
+
+Then ask the agent to open something in Rabbithole.
+
+## License
+
+MIT. The colors, texts, icons and file formats come from the original, whose license is in `LICENSE-ORIGINAL`. `THIRD-PARTY-NOTICES.md` lists the other software in the app.

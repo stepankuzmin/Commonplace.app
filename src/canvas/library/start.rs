@@ -47,6 +47,9 @@ fn is_address(text: &str) -> bool {
 
 impl Canvas {
     pub(super) fn open_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup.is_open() {
+            self.close_settings(window, cx);
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.library.entry = Some(Entry { focus, field: None, improves: false });

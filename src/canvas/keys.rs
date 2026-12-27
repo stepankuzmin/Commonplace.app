@@ -1,9 +1,11 @@
 //! The keys of the canvas and the reader, and what they do.
 
-use super::{Canvas, library, note, palette, rename};
+use super::{Canvas, commands, library, note, palette, rename};
 use gpui::{Context, InteractiveElement, KeyBinding, actions};
+// The menu bar has one Copy for the fields and the canvas.
+use gpui_base::input::{Copy, SelectAll, Undo};
 
-actions!(canvas, [Undo, Help, Settings, Tidy, Copy, SelectAll, Read, Back, Alone, NextMark, LastMark, Left, Right, OpenMark, Source, LineUp, LineDown, PageUp, PageDown, Top, End, NextStop, LastStop, LeaveCard]);
+actions!(canvas, [Help, Tidy, Read, Back, Alone, NextMark, LastMark, Left, Right, OpenMark, Source, LineUp, LineDown, PageUp, PageDown, Top, End, NextStop, LastStop, LeaveCard]);
 
 /// The keys of the canvas and the reader.
 pub fn keys() -> Vec<KeyBinding> {
@@ -36,7 +38,7 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-down", End, READER),
     ];
     for context in [CANVAS, READER] {
-        keys.extend([KeyBinding::new("cmd-,", Settings, context), KeyBinding::new("cmd-c", Copy, context), KeyBinding::new("cmd-a", SelectAll, context), KeyBinding::new("cmd-z", Undo, context), KeyBinding::new("?", Help, context)]);
+        keys.extend([KeyBinding::new("cmd-c", Copy, context), KeyBinding::new("cmd-a", SelectAll, context), KeyBinding::new("cmd-z", Undo, context), KeyBinding::new("?", Help, context)]);
         keys.extend([KeyBinding::new("tab", NextStop, context), KeyBinding::new("shift-tab", LastStop, context)]);
     }
     keys.push(KeyBinding::new("escape", LeaveCard, Some("Canvas && Stop")));
@@ -44,6 +46,7 @@ pub fn keys() -> Vec<KeyBinding> {
         keys.extend([KeyBinding::new("tab", NextStop, Some(field)), KeyBinding::new("shift-tab", LastStop, Some(field))]);
     }
     keys.extend(library::keys());
+    keys.extend(commands::keys());
     keys.extend(rename::keys());
     keys.extend(palette::keys());
     keys.extend(note::keys());
@@ -58,7 +61,6 @@ impl Canvas {
         element
             .key_context(context.trim())
             .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(true, cx)))
-            .on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.toggle_settings(window, cx)))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(|canvas, _: &Undo, window, cx| canvas.undo(window, cx)))
             .on_action(cx.listener(|canvas, _: &Help, _, cx| canvas.help(cx)))
