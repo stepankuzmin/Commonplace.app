@@ -234,7 +234,7 @@ impl Canvas {
             element = element.child(words("text", self.text_to_read(index), body));
         }
         if reads || self.is_keyed(index) {
-            element = element.children(self.passages(index, &theme, area.origin, is_tab_stop, cx));
+            element = element.children(self.passages(index, &theme, area.origin, is_tab_stop, cx)).children(self.margin_stops(index, &theme, area.origin, is_tab_stop, cx));
             if let Some(button) = card.tail_button() {
                 let label = if self.running.contains_key(&card.id) { "Stop" } else { "Retry" };
                 element = element.child(stop(over("tail", Role::Button, inside(button)), label, &theme, press(Part::Tail)).tab_stop(is_tab_stop));
@@ -304,6 +304,39 @@ impl Canvas {
         stops
     }
 
+    /// The dots in the margin that can be seen: each opens its note or its branch.
+    fn margin_stops(&self, card: usize, theme: &Theme, corner: gpui::Point<Pixels>, is_tab_stop: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        const SIDE: f32 = 24.;
+        let clip = if self.cards[card].is_pdf { None } else { Some(self.text_view(card).clip) };
+        let dots = self.dots_of(card).into_iter().filter(|dot| clip.is_none_or(|clip| clip.contains(&dot.center)));
+        let stops = dots.map(|dot| {
+            let (canvas, child, side) = (cx.entity(), dot.child, px(SIDE * dot.scale));
+            let place = Bounds { origin: dot.center - corner - gpui::point(side / 2., side / 2.), size: size(side, side) };
+            let go = move |window: &mut Window, cx: &mut App| {
+                canvas.update(cx, |canvas, cx| match canvas.cards[child].is_docked {
+                    true => canvas.open_note(child, true, false, window, cx),
+                    false => canvas.lead_to(child, true, window, cx),
+                })
+            };
+            stop(over(("dot", child), Role::Button, place), self.dot_label(child), theme, go).tab_stop(is_tab_stop).rounded_full().into_any_element()
+        });
+        stops.collect()
+    }
+
+    fn dot_label(&self, child: usize) -> String {
+        let card = &self.cards[child];
+        let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(&card.id)) else { return String::new() };
+        if card.is_docked && !card.is_about_a_part() {
+            return "Note on this card".into();
+        }
+        if card.is_docked {
+            let words: Vec<&str> = node.markdown.split_whitespace().take(8).collect();
+            return format!("Note: {}", if words.is_empty() { "empty".into() } else { words.join(" ") });
+        }
+        let asked = node.origin["question"].as_str().filter(|question| !question.is_empty()).map_or_else(|| self.title_of(&card.id), str::to_string);
+        format!("{}: {asked}{}", if card.is_note { "Note" } else { "Answer" }, if card.is_pending { " (writing)" } else { "" })
+    }
+
     /// Goes to the answer or the note that a passage has.
     pub(super) fn lead_to(&mut self, child: usize, is_instant: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.cards[child].is_docked {
@@ -329,7 +362,8 @@ impl Canvas {
         // The pages of a PDF have their own places and marks. A screen reader gets their text.
         if self.cards[card].is_pdf {
             let area = Bounds { origin: gpui::point(px(0.), px(0.)), size: self.pane_area(&self.reader.stage.frames()[index]).size };
-            return reads.then(|| words("text", self.text_to_read(card), area).into_any_element()).into_iter().collect();
+            let text = reads.then(|| words("text", self.text_to_read(card), area).into_any_element());
+            return text.into_iter().chain(self.margin_stops(card, &theme, corner, true, cx)).collect();
         }
         let view = self.pane_view(index);
         let place = |area: Bounds<Pixels>| Bounds { origin: area.origin - corner, ..area };
@@ -367,6 +401,7 @@ impl Canvas {
             });
         }
         stops.extend(self.passages(card, &theme, corner, true, cx));
+        stops.extend(self.margin_stops(card, &theme, corner, true, cx));
         if let Some(button) = self.tail_button(index) {
             let label = if self.running.contains_key(&pane.id) { "Stop" } else { "Retry" };
             let press = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.press_button(card, Part::Tail, true, window, cx));

@@ -257,3 +257,15 @@ fn the_question_above_an_answer_names_its_quick_question(cx: &mut TestAppContext
         assert_eq!(strips, [format!("FROM  “Rabbits” — {name}  →"), format!("FOLLOW-UP  {name}  Really?")]);
     });
 }
+
+#[gpui::test]
+fn the_keyboard_opens_a_note_from_its_dot(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    show_all_cards(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.focus, cx));
+    cx.run_until_parked();
+    // The card, its three buttons, and then the dot.
+    cx.simulate_keystrokes("tab tab tab tab tab enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    canvas.read_with(cx, |canvas, _| assert!(canvas.note.is_some(), "the note is open"));
+}
