@@ -13,10 +13,14 @@ bench = ["dep:block2", "dep:objc2-app-kit", "dep:objc2-core-foundation", "dep:ob
 
 [dependencies]
 anyhow = "1"
+base64 = "0.23"
 futures = "0.3"
+getrandom = "0.4"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 image = { version = "0.25", default-features = false }
+indexmap = "2"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 objc2 = "0.6"
 objc2-metal = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -26,6 +30,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 smallvec = "1"
 unicode-linebreak = "0.1"
 unicode-segmentation = "1"
+url = "2"
 
 block2 = { version = "0.6", optional = true }
 objc2-app-kit = { version = "0.3", optional = true }

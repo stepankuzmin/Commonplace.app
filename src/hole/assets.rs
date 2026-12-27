@@ -1,0 +1,75 @@
+//! Images and PDFs that belong to a document. Text refers to them as `asset:name.png`.
+
+use super::Node;
+use anyhow::{Result, bail};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
+const MB: usize = 1024 * 1024;
+pub const MOST_ATTACHMENTS: usize = 4;
+
+fn extension(name: &str) -> Option<&str> {
+    let (stem, extension) = name.split_once('.')?;
+    let is_letter = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let is_name = stem.bytes().next().is_some_and(is_letter) && stem.bytes().all(|b| is_letter(b) || b == b'_' || b == b'-');
+    (is_name && (IMAGES.contains(&extension) || extension == "pdf")).then_some(extension)
+}
+
+pub fn check_name<'a>(name: &'a str, what: &str) -> Result<&'a str> {
+    if extension(name).is_none() {
+        bail!("{what} must be a lowercase filename with one extension from {}, pdf; got {}", IMAGES.join(", "), Value::from(name));
+    }
+    Ok(name)
+}
+
+pub fn is_image(name: &str) -> bool {
+    extension(name).is_some_and(|extension| extension != "pdf")
+}
+
+pub fn content_type(name: &str) -> &'static str {
+    match extension(name) {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The most bytes a file may have. A source PDF may be larger than a picture.
+pub fn size_limit(name: &str) -> usize {
+    if extension(name) == Some("pdf") { 100 * MB } else { 20 * MB }
+}
+
+/// The images attached to a question, without the invalid ones.
+pub fn attachments(value: &Value) -> Vec<String> {
+    let names = value.as_array().into_iter().flatten().filter_map(Value::as_str).filter(|name| is_image(name));
+    names.take(MOST_ATTACHMENTS).map(str::to_string).collect()
+}
+
+/// Every file a card needs.
+pub fn references(node: &Node) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let text = node.markdown.to_ascii_lowercase();
+    for (at, _) in text.match_indices("asset:") {
+        let is_word_start = !text[..at].bytes().next_back().is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let rest = &text[at + "asset:".len()..];
+        let stem = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-').count();
+        if is_word_start && rest[stem..].starts_with('.') {
+            let extension = rest[stem + 1..].bytes().take_while(u8::is_ascii_alphanumeric).count();
+            let name = &rest[..stem + 1 + extension];
+            if is_image(name) {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    let pdf = &node.extensions.get("pdf").unwrap_or(&Value::Null);
+    let pages = pdf["pages"].as_array().into_iter().flatten().map(|page| &page["asset"]);
+    let named = pages.chain([&node.origin["crop_asset"], &pdf["source"]["asset"]]);
+    names.extend(named.filter_map(Value::as_str).filter(|name| extension(name).is_some()).map(str::to_string));
+    names.extend(attachments(&node.origin["attachment_assets"]));
+    names
+}
