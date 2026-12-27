@@ -4,8 +4,9 @@ use anyhow::Result;
 use futures::{FutureExt, executor::block_on, future::poll_fn};
 use objc2::MainThreadMarker;
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop};
-use rabbithole::drawing::{Drawing, Job, draw, raster, web::Web};
-use std::{net::TcpListener, sync::Arc, task::Poll};
+use rabbithole::drawing::{Drawing, Job, draw, raster, web::{News, Web}};
+use serde_json::json;
+use std::{cell::RefCell, net::TcpListener, rc::Rc, sync::Arc, task::Poll};
 
 /// Runs the main thread until a drawing is done.
 fn wait<T>(work: impl Future<Output = T>) -> T {
@@ -32,7 +33,8 @@ fn main() -> Result<()> {
     diagrams(&web)?;
     pages(&web)?;
     hostile(&web)?;
-    println!("test result: ok. 4 passed; 0 failed");
+    large()?;
+    println!("test result: ok. 5 passed; 0 failed");
     Ok(())
 }
 
@@ -86,8 +88,34 @@ fn hostile(web: &Web) -> Result<()> {
     let mut drawings = wait(draw(web, &Job::Show { source: source.as_str().into(), width: 300., em: 14., is_dark: false }))?;
     assert!(drawings.remove(0).is_some());
     wait(async { futures::future::ready(()).await });
-    let state = wait(web.call("(async () => (await new Promise((done) => setTimeout(done, 300)), JSON.stringify([document.title, document.querySelectorAll('script, iframe, form').length])))", &serde_json::json!({})))?;
-    assert_eq!(state, serde_json::json!(["", 0]));
+    let state = wait(web.call("(async () => (await new Promise((done) => setTimeout(done, 300)), JSON.stringify([document.title, document.querySelectorAll('script, iframe, form').length])))", &json!({})))?;
+    assert_eq!(state, json!(["", 0]));
     assert!(server.accept().is_err(), "the page reached the network");
+    Ok(())
+}
+
+/// In the large view, selected words and clicked links reach the app, and links open nothing by themselves.
+fn large() -> Result<()> {
+    let news = Rc::new(RefCell::new(vec![]));
+    let heard = news.clone();
+    let web = Web::new(MainThreadMarker::new().unwrap(), Box::new(move |part| heard.borrow_mut().push(part)));
+    let page = |script: &str| wait(web.call(&format!("(async () => {{ {script}; await new Promise((done) => setTimeout(done, 50)); return '1' }})"), &json!({})));
+    let source = "<p>Some words <a href='https://example.com/there'>there</a></p><details><summary>More</summary>Hidden</details>";
+    wait(web.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true })))?;
+    let root = "const root = document.querySelector('.rh-lightbox-show').shadowRoot; const words = root.querySelector('p').firstChild";
+    let press = "const at = { bubbles: true, composed: true, clientX: 300, clientY: 300 }; root.querySelector('p').dispatchEvent(new PointerEvent('pointerdown', at)); root.querySelector('p').dispatchEvent(new PointerEvent('pointerup', at))";
+    page(&format!("{root}; getSelection().setBaseAndExtent(words, 5, words, 10); {press}"))?;
+    page(&format!("{root}; getSelection().removeAllRanges(); {press}; root.querySelector('a').click(); root.querySelector('summary').click()"))?;
+    page("dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")?;
+    let open = wait(web.call("(async () => JSON.stringify(document.querySelector('.rh-lightbox-show').shadowRoot.querySelector('details').open))", &json!({})))?;
+    let news = news.borrow();
+    let [News::Message(words), News::Link(link), News::Message(end)] = news.as_slice() else { panic!("{} pieces of news", news.len()) };
+    assert_eq!((words["text"].as_str(), words["area"].as_array().map(Vec::len)), (Some("words"), Some(4)));
+    assert_eq!((link.as_str(), end, open), ("https://example.com/there", &json!({ "close": true }), json!(true)));
+    drop(news);
+    let web = Web::new(MainThreadMarker::new().unwrap(), Box::new(|_| {}));
+    wait(web.call("lightbox", &json!({ "kind": "mermaid", "source": "graph LR\nA-->B", "dark": true, "asks": true })))?;
+    let width = wait(web.call("(async () => JSON.stringify(document.querySelector('svg.rh-lightbox-diagram').getBoundingClientRect().width))", &json!({})))?;
+    assert!(width.as_f64().unwrap() > 900., "{width}");
     Ok(())
 }
