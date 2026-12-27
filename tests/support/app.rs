@@ -113,7 +113,7 @@ impl Screen {
             }
             "delete_node" => {
                 let nodes = hole.subtree(&text("node_id").unwrap());
-                hole.delete(nodes.clone()).unwrap();
+                hole.take(&nodes).unwrap();
                 let id = hole.id.clone();
                 self.host.removed(&id, &nodes);
             }

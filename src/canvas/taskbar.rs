@@ -24,7 +24,7 @@ pub(super) fn icon(name: &'static str, theme: &Theme) -> impl IntoElement {
     svg().path(name).size(px(16.)).text_color(theme.dim)
 }
 
-fn gap(theme: &Theme) -> Div {
+pub(super) fn gap(theme: &Theme) -> Div {
     div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(theme.border)
 }
 
@@ -54,6 +54,7 @@ impl Canvas {
         });
         let share = self.hole.is_some().then(|| button("share", "Share and export", &theme).child(icon("share", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Share, window, cx))));
         let session = pill(&theme)
+            .children(self.agent_usage(cx))
             .children(share)
             .child(button("theme", "Toggle theme", &theme).child(icon("theme", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_theme(window, cx))))
             .child(button("settings", "Settings", &theme).child(icon("settings", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.open_settings(window, cx))));
@@ -69,7 +70,7 @@ impl Canvas {
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.dim)
             .child(tools)
-            .child(div().flex().gap(px(8.)).children(back).child(session))
+            .child(div().flex().gap(px(8.)).children(back).child(session).children(self.done_button(cx)))
             .into_any_element()
     }
 

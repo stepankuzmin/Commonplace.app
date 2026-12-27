@@ -58,12 +58,17 @@ impl TailPainter {
         let theme = &self.theme;
         match tail {
             Tail::None => {}
-            Tail::Writing(since) => {
+            Tail::Writing(since) | Tail::Agent { since, .. } => {
                 if has_words {
-                    let width = self.words(if is_empty { "Thinking" } else { "Writing" }, (0., 0.), 12., 22., theme.dim, window, cx);
+                    let (words, color) = match tail {
+                        Tail::Agent { words, is_away, .. } => (*words, if *is_away { theme.faint } else { theme.dim }),
+                        _ => (if is_empty { "Thinking" } else { "Writing" }, theme.dim),
+                    };
+                    let width = self.words(words, (0., 0.), 12., 22., color, window, cx);
                     self.words(waited(since.elapsed()), (width + 9., 0.), 11., 22., theme.faint, window, cx);
-                    let stop = tail.button(self.width).expect("an answer that arrives can be stopped");
-                    self.words("Stop", (stop.x + 12., stop.y), 12., 22., theme.accent, window, cx);
+                    if let Some(stop) = tail.button(self.width) {
+                        self.words("Stop", (stop.x + 12., stop.y), 12., 22., theme.accent, window, cx);
+                    }
                 }
                 if is_empty {
                     for (line, share) in [0.96, 0.88, 0.93, 0.61].into_iter().enumerate() {

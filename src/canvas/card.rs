@@ -41,6 +41,8 @@ pub enum Tail {
     None,
     /// The answer is arriving since then.
     Writing(Instant),
+    /// An agent has the question since then, and this is what it does.
+    Agent { words: &'static str, since: Instant, is_away: bool },
     /// Why there is no answer. A button below it asks again.
     Unanswered(Arc<TextLayout>),
 }
@@ -53,9 +55,18 @@ impl Tail {
     pub fn height(&self, is_empty: bool) -> f32 {
         match self {
             Tail::None => 0.,
-            Tail::Writing(_) if is_empty => 122.,
-            Tail::Writing(_) => GAP + 20.,
+            Tail::Writing(_) | Tail::Agent { .. } if is_empty => 122.,
+            Tail::Writing(_) | Tail::Agent { .. } => GAP + 20.,
             Tail::Unanswered(reason) => reason.height + GAP + RETRY + self.above(is_empty),
+        }
+    }
+
+    /// When the text that still arrives began, and whether its caret moves.
+    pub fn caret(&self) -> Option<(Instant, bool)> {
+        match self {
+            Tail::Writing(since) => Some((*since, true)),
+            Tail::Agent { since, is_away, .. } => Some((*since, !is_away)),
+            _ => None,
         }
     }
 
@@ -67,7 +78,7 @@ impl Tail {
     /// The word that stops the answer or the button that asks again, from where the tail starts.
     pub fn button(&self, width: f32) -> Option<Rect> {
         match self {
-            Tail::None => None,
+            Tail::None | Tail::Agent { .. } => None,
             Tail::Writing(_) => Some(Rect { x: width - 40., y: 0., w: 40., h: 22. }),
             Tail::Unanswered(reason) => Some(Rect { x: 0., y: reason.height + GAP, w: 58., h: RETRY }),
         }

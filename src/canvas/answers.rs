@@ -167,6 +167,9 @@ impl Canvas {
     /// Starts an answer, or starts it again from the beginning.
     pub(super) fn start_answer(&mut self, id: &str, cx: &mut Context<Self>) {
         self.stop_answer(id);
+        if self.ask_agent(id, cx) {
+            return;
+        }
         let (Some(index), Some(hole)) = (self.index_of(id), &mut self.hole) else { return };
         let Some(node) = hole.node(id).filter(|node| node.is_pending) else { return };
         let (messages, temperature, fallback) = match node.origin["web_root_question"].as_str().filter(|_| node.id == hole.root_id) {
@@ -316,6 +319,8 @@ impl Canvas {
                     canvas.lay_out_soon(&own_id, cx);
                 } else if !canvas.cards[index].is_pending {
                     canvas.cards[index].change(|card| card.tail = Tail::None);
+                } else {
+                    canvas.show_agent_work(cx);
                 }
                 cx.notify();
             });

@@ -42,6 +42,7 @@ impl Canvas {
         gone.sort();
         let ids: Vec<String> = gone.iter().map(|card| self.cards[*card].id.clone()).collect();
         let Some(Ok(nodes)) = self.hole.as_mut().map(|hole| hole.take(&ids)) else { return };
+        self.tell_agent_removed(&ids, cx);
         let current = self.current.clone();
         let removal = Removal {
             nodes,
@@ -127,6 +128,12 @@ impl Canvas {
         }
         // A layout that was not done when the branch went away was given up.
         ids.iter().for_each(|id| self.lay_out_soon(id, cx));
+        // The agent was told that its questions are gone, so it gets them again.
+        for id in &ids {
+            if !self.running.contains_key(id) && self.index_of(id).is_some_and(|card| self.cards[card].is_pending) {
+                self.ask_agent(id, cx);
+            }
+        }
         if self.current != removal.current && self.index_of(&removal.current).is_some() {
             self.set_current(&removal.current, window, cx);
             if self.reader.is_shown {

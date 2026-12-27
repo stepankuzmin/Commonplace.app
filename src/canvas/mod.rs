@@ -1,5 +1,6 @@
 //! The canvas: what is on it, where it is on the screen, and what the mouse and the trackpad do to it.
 
+pub mod agent;
 mod answers;
 mod library;
 mod asking;
@@ -43,7 +44,7 @@ use crate::{
     theme::Theme,
 };
 use camera::{Camera, Rect};
-use card::{Card, Tail};
+use card::Card;
 use gesture::{Phase, Scroll, Target};
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
@@ -223,6 +224,10 @@ pub struct Canvas {
     /// The branch that can be brought back.
     removal: Option<remove::Removal>,
     palette: Option<palette::Palette>,
+    /// Waits until it is time to look for agents that have been quiet for too long.
+    agent_watch: Option<Task<()>>,
+    /// The title of the banner about the agent that the person has closed.
+    closed_banner: Option<&'static str>,
     reader: reader::Reader,
     tabs: panes::TabTitles,
     /// The document the person was in last, by its id.
@@ -285,6 +290,8 @@ impl Canvas {
             conversions: HashMap::new(),
             removal: None,
             palette: None,
+            agent_watch: None,
+            closed_banner: None,
             reader: reader::Reader::new(),
             tabs: Default::default(),
             current: String::new(),
@@ -305,6 +312,8 @@ impl Canvas {
         self.finish_removal();
         self.stop_all_answers();
         self.save();
+        let (hole, changed) = self.latest(hole, cx);
+        self.closed_banner = None;
         (self.popup, self.card_menu, self.renaming, self.note) = (None, None, None, None);
         (self.pointed, self.reaction_tip, self.flight) = (None, None, None);
         self.conversions.clear();
@@ -328,6 +337,7 @@ impl Canvas {
         self.current = known.unwrap_or(&hole.root_id).to_string();
         let state = hole.view_state.clone();
         self.hole = Some(hole);
+        self.show_latest(changed, cx);
         self.restore_reader(&state, window, cx);
         self.warm(self.current.clone());
         let timer = cx.background_executor().timer(Duration::from_secs(1));
@@ -369,11 +379,12 @@ impl Canvas {
     }
 
     /// Stops all answers and returns when everything is on disk.
-    pub fn close(&mut self) {
+    pub fn close(&mut self, cx: &mut Context<Self>) {
         self.drop_toast(true);
         self.finish_removal();
         self.stop_all_answers();
         self.save();
+        self.leave_agents(cx);
         self.saver.flush();
     }
 
@@ -557,7 +568,7 @@ impl Canvas {
             let is_on_screen = if self.reader.is_shown { self.reader.index_of(&card.id).is_some() } else { card.body().intersects(&visible) };
             // An open document shows a turning ring for each answer below it.
             let is_below_open = || self.reader.is_shown && card.parent.as_ref().is_some_and(|parent| self.reader.index_of(parent).is_some());
-            matches!(card.tail, Tail::Writing(_)) && (is_on_screen || is_below_open())
+            card.tail.caret().is_some_and(|(_, moves)| moves) && (is_on_screen || is_below_open())
         })
     }
 
@@ -1032,6 +1043,7 @@ impl Render for Canvas {
             .children(self.settings_sheet(cx))
             .children(self.toasts(cx))
             .children(self.palette(cx))
+            .children(self.agent_banner(cx))
     }
 }
 

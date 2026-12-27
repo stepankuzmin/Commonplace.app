@@ -1,0 +1,328 @@
+//! Agents such as Claude Code that open canvases here and answer the questions on them. What they do arrives through the
+//! socket in `mcp`. While an agent has a canvas, questions go to it and not to the provider in the settings.
+
+use super::{
+    Canvas,
+    card::{Tail, unanswered},
+    taskbar::{button, gap, pill},
+};
+use crate::{
+    canvas::card::read_cards,
+    controls,
+    hole::Hole,
+    mcp::{Away, Change, Event, Host, QUIET, Work, serve},
+    store::Store,
+    theme::Theme,
+};
+use futures::StreamExt;
+use gpui::{AnyElement, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, WindowTextSystem, div, px};
+use std::time::{Duration, Instant};
+
+/// Everything about agents. It belongs to the app and not to a window, so that their work goes on without one.
+pub struct Agents(Host);
+
+impl Global for Agents {}
+
+/// How often the app looks for agents that have been quiet for too long.
+const LOOK: Duration = Duration::from_secs(5);
+
+/// Canvases ask about their agents from the start, so this comes before the first window.
+pub fn prepare(store: &Store, cx: &mut App) {
+    cx.set_global(Agents(Host::new(store.clone())));
+}
+
+/// Starts to listen for agents.
+pub fn listen(store: &Store, cx: &mut App) {
+    let own_store = store.clone();
+    let serving = cx.background_spawn(async move { serve(&own_store) });
+    cx.spawn(async move |cx| {
+        let mut events = match serving.await {
+            Ok(events) => events,
+            Err(error) => return eprintln!("Agents cannot reach this app. {error:#}"),
+        };
+        while let Some(event) = events.next().await {
+            cx.update(|cx| {
+                let canvas = cx.windows().into_iter().find_map(|window| window.downcast::<Canvas>());
+                if let Some(canvas) = canvas {
+                    let _ = canvas.update(cx, |canvas, window, cx| canvas.receive_from_agent(event, window, cx));
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+fn words(work: Work, away: Option<Away>, is_empty: bool) -> &'static str {
+    match work {
+        _ if away.is_some() => "Saved — waiting for the agent",
+        Work::Queued => "Waiting for previous answer",
+        Work::Drawing => "Drawing…",
+        Work::Delegated => "Working in sub-agent…",
+        Work::Thinking if is_empty => "Thinking",
+        Work::Thinking => "Writing",
+    }
+}
+
+/// What the banner says: its title and the rest.
+fn banner_words(away: Option<Away>, ended: Option<&str>, has_questions: bool) -> Option<(&'static str, String)> {
+    let questions = if has_questions { " Your unanswered questions are saved and will be answered there." } else { "" };
+    Some(match (away, ended) {
+        (Some(Away::Quiet), _) => ("The agent went quiet", "No response for a while — it may have stopped. You can keep asking: questions are saved and answered when the agent returns.".into()),
+        (Some(Away::Cancelled), _) => {
+            ("The agent stopped listening", "The tool call was cancelled. You can keep asking — questions are saved and answered when the agent picks this hole back up.".into())
+        }
+        (None, Some("done")) => ("Session ended", format!("This Rabbithole is saved. Reopen it from your terminal any time to keep exploring with the agent.{questions}")),
+        (None, Some(_)) => ("The agent has left", format!("Everything answered so far is saved. Reopen this Rabbithole from your terminal to keep exploring with the agent.{questions}")),
+        (None, None) => return None,
+    })
+}
+
+impl Canvas {
+    fn receive_from_agent(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        cx.global_mut::<Agents>().0.receive(event, &mut self.hole);
+        self.follow_agents(window, cx);
+    }
+
+    /// Does what the agents' last calls lead to.
+    fn follow_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for change in self.agent_changes(cx) {
+            match change {
+                Change::Load(opening) => {
+                    let (store, id) = (self.store.clone(), opening.hole_id.clone());
+                    let loading = cx.background_spawn(async move { store.load(&id).transpose() });
+                    cx.spawn_in(window, async move |canvas, cx| {
+                        let loaded = loading.await;
+                        let _ = canvas.update_in(cx, |canvas, window, cx| {
+                            cx.global_mut::<Agents>().0.open(opening, loaded, &mut canvas.hole);
+                            canvas.follow_agents(window, cx);
+                        });
+                    })
+                    .detach();
+                }
+                Change::Show(id) => self.show_for_agent(id, window, cx),
+                _ => {}
+            }
+        }
+        self.watch_agents(window, cx);
+    }
+
+    /// Shows and saves what agents changed. Returns the changes that need a window.
+    fn agent_changes(&mut self, cx: &mut Context<Self>) -> Vec<Change> {
+        let mut rest = vec![];
+        for change in cx.global_mut::<Agents>().0.take_changes() {
+            let is_shown = |id: &str| self.hole.as_ref().is_some_and(|hole| hole.id == id);
+            match change {
+                Change::Load(_) | Change::Show(_) => rest.push(change),
+                Change::Status(id) if is_shown(&id) => self.show_agent_work(cx),
+                Change::Text { hole, node } if is_shown(&hole) => {
+                    self.lay_out_soon(&node, cx);
+                    self.show_agent_work(cx);
+                }
+                Change::Card { hole, node } if is_shown(&hole) => self.sync_card(&node, cx),
+                Change::Save(id) if is_shown(&id) => {
+                    self.save_soon(false, cx);
+                    self.save();
+                }
+                Change::Save(id) => {
+                    if let Some(hole) = cx.global::<Agents>().0.parked(&id) {
+                        self.saver.save(hole.clone(), false);
+                    }
+                }
+                Change::Status(_) | Change::Text { .. } | Change::Card { .. } => {}
+            }
+        }
+        rest
+    }
+
+    /// Shows a card as it is in the document now.
+    fn sync_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else { return self.add_card(id, cx) };
+        let system = WindowTextSystem::new(cx.text_system().clone());
+        let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(id)) else { return };
+        self.cards[index].change(|card| {
+            card.is_pending = node.is_pending;
+            card.set_title(&node.title, &system);
+        });
+        self.lay_out_soon(id, cx);
+    }
+
+    /// Brings the canvas of an agent on the screen.
+    fn show_for_agent(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        // Tests and benchmarks must not take the keyboard away from the person at this Mac.
+        #[cfg(not(feature = "bench"))]
+        {
+            cx.activate(true);
+            window.activate_window();
+        }
+        if self.hole.as_ref().is_some_and(|hole| hole.id == id) {
+            // The provider may be at work here. The agent has its questions now.
+            self.stop_all_answers();
+            return self.show_agent_work(cx);
+        }
+        let Some(hole) = cx.global::<Agents>().0.parked(&id).cloned() else { return };
+        let (store, text_system) = (self.store.clone(), cx.text_system().clone());
+        let reading = cx.background_spawn(async move {
+            let _ = store.set_preference("last-hole", Some(&hole.id));
+            let cards = read_cards(&hole, &text_system);
+            (hole, cards)
+        });
+        cx.spawn_in(window, async move |canvas, cx| {
+            let (hole, cards) = reading.await;
+            let _ = canvas.update_in(cx, |canvas, window, cx| canvas.show(hole, cards, window, cx));
+        })
+        .detach();
+    }
+
+    /// The document to show instead of one that was just read. When an agent has it, the app has a newer one than the file.
+    /// The second part has the cards that differ.
+    pub(super) fn latest(&mut self, read: Hole, cx: &mut Context<Self>) -> (Hole, Vec<String>) {
+        let host = &mut cx.global_mut::<Agents>().0;
+        if let Some(hole) = self.hole.take() {
+            host.park(hole);
+        }
+        let Some(latest) = host.unpark(&read.id) else { return (read, vec![]) };
+        let changed = latest.nodes.iter().filter(|(id, node)| read.nodes.get(*id) != Some(node)).map(|(id, _)| id.clone()).collect();
+        (latest, changed)
+    }
+
+    /// Shows the cards that changed while the document was read, and what the agent does.
+    pub(super) fn show_latest(&mut self, changed: Vec<String>, cx: &mut Context<Self>) {
+        changed.iter().for_each(|id| self.sync_card(id, cx));
+        self.show_agent_work(cx);
+    }
+
+    /// Writes below each question what its agent does with it.
+    pub(super) fn show_agent_work(&mut self, cx: &mut Context<Self>) {
+        let Some(hole) = &self.hole else { return };
+        let host = &cx.global::<Agents>().0;
+        let away = host.away(&hole.id);
+        let system = self.system(cx);
+        for card in self.cards.iter_mut().filter(|card| card.is_pending) {
+            match host.work(&hole.id, &card.id) {
+                Some(work) => {
+                    let since = match card.tail {
+                        Tail::Agent { since, .. } => since,
+                        _ => Instant::now(),
+                    };
+                    let words = words(work, away, card.is_empty());
+                    card.change(|card| card.tail = Tail::Agent { words, since, is_away: away.is_some() });
+                }
+                // The agent has left. Now the provider can answer, too.
+                None if matches!(card.tail, Tail::Agent { .. }) => card.change(|card| card.tail = unanswered("Saved. The agent answers it when it opens this Rabbithole again.", card.w, &system)),
+                None => {}
+            }
+        }
+        cx.notify();
+    }
+
+    /// Sends the question of a card to the agent of this canvas. Returns whether there is one.
+    pub(super) fn ask_agent(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(hole) = &self.hole else { return false };
+        if !cx.global_mut::<Agents>().0.ask(id, hole) {
+            return false;
+        }
+        self.show_agent_work(cx);
+        // A question must not get lost, whatever happens to the app or the agent.
+        self.save_soon(false, cx);
+        self.save();
+        self.agent_changes(cx);
+        true
+    }
+
+    /// Tells the agent that these cards are gone.
+    pub(super) fn tell_agent_removed(&mut self, nodes: &[String], cx: &mut Context<Self>) {
+        if let Some(hole) = &self.hole {
+            cx.global_mut::<Agents>().0.removed(&hole.id, nodes);
+        }
+    }
+
+    /// Tells every agent that the app quits.
+    pub(super) fn leave_agents(&mut self, cx: &mut Context<Self>) {
+        cx.global_mut::<Agents>().0.close_all(&mut self.hole);
+    }
+
+    fn end_session(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.hole.as_ref().map(|hole| hole.id.clone()) else { return };
+        cx.global_mut::<Agents>().0.close(&id, "done", &mut self.hole);
+        self.agent_changes(cx);
+    }
+
+    /// Looks now and then whether an agent has been quiet for too long, as long as there is one.
+    fn watch_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_watch.is_some() || cx.global::<Agents>().0.is_empty() {
+            return;
+        }
+        self.agent_watch = Some(cx.spawn_in(window, async move |canvas, cx| {
+            cx.background_executor().timer(LOOK.min(QUIET)).await;
+            let _ = canvas.update_in(cx, |canvas, window, cx| {
+                canvas.agent_watch = None;
+                cx.global_mut::<Agents>().0.check_quiet(Instant::now());
+                canvas.follow_agents(window, cx);
+            });
+        }));
+    }
+
+    /// How full the memory of the agent is, for the bar at the top.
+    pub(super) fn agent_usage(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let theme = cx.global::<Theme>();
+        let (usage, is_old) = cx.global::<Agents>().0.usage(&self.hole.as_ref()?.id)?;
+        let agent = if usage["agent"] == "claude" { "Claude Code" } else { "Codex CLI" };
+        let count = |name: &str| in_thousands(usage[name].as_u64().unwrap_or_default());
+        let detail = format!("{agent} · {} · {} / {} tokens{}", usage["model"].as_str().unwrap_or("unknown model"), count("used_tokens"), count("window_tokens"), if is_old { " · last measured" } else { "" });
+        let percent = usage["percent"].as_f64()?.round().clamp(0., 100.);
+        let share = div().id("context-usage").min_w(px(28.)).flex().justify_center().text_color(if is_old { theme.faint } else { theme.dim }).child(format!("{percent}%")).tooltip(controls::tip(detail));
+        Some(div().flex().items_center().gap(px(6.)).child(share).child(gap(theme)).into_any_element())
+    }
+
+    /// The button that ends the session with the agent.
+    pub(super) fn done_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = *cx.global::<Theme>();
+        cx.global::<Agents>().0.session(&self.hole.as_ref()?.id)?;
+        let done = button("done", "End the session (the hole stays saved)", &theme).px(px(4.)).child("Done").on_click(cx.listener(|canvas, _, _, cx| canvas.end_session(cx)));
+        Some(pill(&theme).child(done).into_any_element())
+    }
+
+    /// Tells the person when the agent does not listen or has left.
+    pub(super) fn agent_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = *cx.global::<Theme>();
+        let hole = self.hole.as_ref()?;
+        let host = &cx.global::<Agents>().0;
+        let away = host.away(&hole.id);
+        let (title, text) = banner_words(away, host.ended(&hole.id), self.cards.iter().any(|card| card.is_pending))?;
+        if self.closed_banner == Some(title) {
+            return None;
+        }
+        let close = button("close-banner", "Dismiss", &theme).child("×").on_click(cx.listener(move |canvas, _, _, cx| {
+            canvas.closed_banner = Some(title);
+            cx.notify();
+        }));
+        let words = div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(title)).child(text);
+        let banner = controls::popover(&theme).id("agent-banner").occlude().flex().items_start().gap(px(10.)).w(px(560.)).max_w_full().py(px(10.)).pl(px(14.)).pr(px(12.)).text_size(px(12.)).line_height(px(18.)).child(words).child(close);
+        Some(div().absolute().top(px(64.)).left_0().right_0().px(px(14.)).flex().justify_center().font_family(".SystemUIFont").text_color(theme.text).child(banner).into_any_element())
+    }
+}
+
+/// 12345 as 12,345.
+fn in_thousands(number: u64) -> String {
+    let digits = number.to_string();
+    let groups: Vec<&str> = digits.as_bytes().rchunks(3).rev().map(|group| std::str::from_utf8(group).expect("digits are ASCII")).collect();
+    groups.join(",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_have_commas() {
+        assert_eq!([0, 999, 1000, 1234567].map(in_thousands), ["0", "999", "1,000", "1,234,567"]);
+    }
+
+    #[test]
+    fn a_banner_says_why_nobody_answers() {
+        assert!(banner_words(None, None, true).is_none());
+        assert_eq!(banner_words(Some(Away::Quiet), None, false).unwrap().0, "The agent went quiet");
+        let (title, text) = banner_words(None, Some("agent_exited"), true).unwrap();
+        assert!(title == "The agent has left" && text.ends_with("will be answered there."));
+    }
+}

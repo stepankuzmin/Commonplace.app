@@ -1,6 +1,6 @@
 //! The dots in the margin of a document: one for each note that stays with its text, and in the reader one for each branch.
 
-use super::{BUTTONS, Canvas, card::Tail, view::TextView};
+use super::{BUTTONS, Canvas, view::TextView};
 use crate::theme::Theme;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Window, bounds, div, point, px, quad, size,
@@ -116,8 +116,8 @@ impl Canvas {
             let shown = &self.cards[child];
             let ink = if shown.is_note { theme.note_ink } else { theme.accent };
             let is_open = !shown.is_docked && self.reader.index_of(&shown.id).is_some();
-            if let Tail::Writing(since) = shown.tail {
-                let turn = if cx.reduce_motion() { 0. } else { since.elapsed().as_secs_f32() / 0.8 };
+            if let Some((since, moves)) = shown.tail.caret() {
+                let turn = if cx.reduce_motion() || !moves { 0. } else { since.elapsed().as_secs_f32() / 0.8 };
                 paint_waiting(center, turn, ink, window);
                 continue;
             }

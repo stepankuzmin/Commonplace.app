@@ -4,7 +4,7 @@ use super::{
     auto_tidy::SLIDE,
     BUTTONS, Canvas, Drag, IDLE, ZOOM_REST,
     camera::{Camera, Rect},
-    card::{Card, EM, HEAD, Tail, em_for, text_width},
+    card::{Card, EM, HEAD, em_for, text_width},
     edges,
     tail::{TailPainter, paint_caret},
     letters::{Level, Letters, level_for, readable_scale, scale_of},
@@ -312,10 +312,8 @@ impl Canvas {
                 window.paint_quad(fill(camera.place_rect(Rect { x: x - 11., y, w: 2., h: question.height }), theme.border_strong));
                 TextPainter { layout: question, origin: camera.place(x, y), scale, letters: levels[2].map(scale_of), shifts: &[], theme }.paint(body, window);
             }
-            if let Tail::Writing(since) = card.tail
-                && !card.is_empty()
-            {
-                paint_caret(&view, since, em_for(EM, card.text_scale), !cx.reduce_motion(), theme, window);
+            if let Some((since, moves)) = card.tail.caret().filter(|_| !card.is_empty()) {
+                paint_caret(&view, since, em_for(EM, card.text_scale), moves && !cx.reduce_motion(), theme, window);
             }
             let (x, y) = card.tail_origin();
             TailPainter { origin: camera.place(x, y), width: text_width(card.w), scale, theme: *theme }.paint(&card.tail, card.is_empty(), window, cx);

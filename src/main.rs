@@ -77,6 +77,7 @@ fn main() {
                 eprintln!("The Rabbithole could not be saved. {error:#}");
             }
         });
+        canvas::agent::prepare(&store, cx);
         let canvas_store = store.clone();
         let opening = cx.open_window(options, move |window, cx| {
             let canvas = cx.new(|cx| Canvas::new(canvas_store, saver, cx));
@@ -90,10 +91,10 @@ fn main() {
             }
             // Quitting from the Dock or a logout closes no window, so both ways save.
             let closing = canvas.downgrade();
-            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |canvas, _| canvas.close()).is_ok());
+            window.on_window_should_close(cx, move |_, cx| closing.update(cx, |canvas, cx| canvas.close(cx)).is_ok());
             let quitting = canvas.downgrade();
             cx.on_app_quit(move |cx| {
-                let _ = quitting.update(cx, |canvas, _| canvas.close());
+                let _ = quitting.update(cx, |canvas, cx| canvas.close(cx));
                 async {}
             })
             .detach();
@@ -107,6 +108,7 @@ fn main() {
                 rabbithole::bench::print_costs(window, cx);
                 rabbithole::bench::play_script(window, draw_now, cx);
             });
+            cx.update(|cx| canvas::agent::listen(&store, cx));
             use futures::StreamExt;
             while let Some(list) = received.next().await {
                 if let Some(file) = last_file(&list) {

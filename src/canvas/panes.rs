@@ -8,7 +8,6 @@ use super::{
     tail::{TailPainter, paint_caret},
 };
 use crate::{
-    canvas::card::Tail,
     motion::ease_in_out,
     theme::Theme,
     trail::{Frame, has_title},
@@ -222,10 +221,8 @@ impl Canvas {
         }
         let tail = &self.cards[card].tail;
         let is_empty = self.cards[card].is_empty();
-        if let Tail::Writing(since) = tail
-            && !is_empty
-        {
-            paint_caret(&view, *since, pane.em, !cx.reduce_motion(), theme, window);
+        if let Some((since, moves)) = tail.caret().filter(|_| !is_empty) {
+            paint_caret(&view, since, pane.em, moves && !cx.reduce_motion(), theme, window);
         }
         let origin = view.origin + point(px(0.), px(view.layout.height + tail.above(is_empty)));
         TailPainter { origin, width: pane.layout_width(), scale: 1., theme: *theme }.paint(tail, is_empty, window, cx);
