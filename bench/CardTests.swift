@@ -20,6 +20,7 @@ import Network
             try testNewCanvas(file)
             try testFailedAnswer(file)
             try testGroupDrag()
+            testPanSpeed()
         } catch {
             check(false, error.localizedDescription)
         }
@@ -232,9 +233,34 @@ import Network
         check(board.cards[0].frame == group, "Dragging a card leaves its group alone")
     }
 
-    private static func mouse(_ type: NSEvent.EventType, at point: CGPoint) -> NSEvent {
+    private static func testPanSpeed() {
+        let saved = preferences.object(forKey:"trackpadPanSpeed")
+        defer { preferences.set(saved,forKey:"trackpadPanSpeed") }
+        preferences.set(100,forKey:"trackpadPanSpeed")
+        settings.show()
+        settle()
+        let window = app.windows.first { $0.title == "Settings" }!
+        // SwiftUI draws the slider itself, so find its row from the switch in the row below.
+        func toggles(_ view: NSView) -> [NSView] { view is NSSwitch ? [view] : view.subviews.flatMap(toggles) }
+        let toggle = toggles(window.contentView!)[0]
+        let below = toggle.convert(toggle.bounds,to:nil)
+        func drag(to x: CGFloat) -> Int {
+            for (type,x) in [(NSEvent.EventType.leftMouseDown,below.maxX-30),(.leftMouseDragged,x),(.leftMouseUp,x)] {
+                window.sendEvent(mouse(type,at:CGPoint(x:x,y:below.midY+39),in:window))
+                settle()
+            }
+            return preferences.integer(forKey:"trackpadPanSpeed")
+        }
+        check(drag(to:below.maxX+200) == 300, "Drag the pan speed slider to 300%")
+        check(drag(to:below.minX-600) == 50, "Drag the pan speed slider to 50%")
+        let middle = drag(to:below.maxX-125)
+        check(middle > 100 && middle < 250 && middle % 10 == 0, "The pan speed slider moves in steps of 10%")
+        window.close()
+    }
+
+    private static func mouse(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow = mapWindow) -> NSEvent {
         NSEvent.mouseEvent(with:type, location:point, modifierFlags:[], timestamp:ProcessInfo.processInfo.systemUptime,
-                           windowNumber:mapWindow.windowNumber, context:nil, eventNumber:1, clickCount:1, pressure:1)!
+                           windowNumber:window.windowNumber, context:nil, eventNumber:1, clickCount:1, pressure:1)!
     }
 
     private static func click(_ card: Card, _ name: String = "expand", whileHeld: (@MainActor () throws -> Void)? = nil) {

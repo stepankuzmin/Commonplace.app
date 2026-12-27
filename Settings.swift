@@ -74,7 +74,9 @@ private struct Preferences: View {
                 Stepper("Reading size     \(size)%", value: live($size), in: 50...250, step: 5)
             }
             Section("Canvas") {
-                Stepper("Trackpad pan speed     \(panSpeed)%", value: $panSpeed, in: 50...300, step: 10)
+                Slider(value: Binding(get: { Double(panSpeed) }, set: { panSpeed = Int($0) }), in: 50...300, step: 10) {
+                    Text("Trackpad pan speed     \(panSpeed)%")
+                }
                     .help("Adjust two-finger canvas movement without changing scrolling inside cards.")
                 Toggle("Tidy the canvas automatically", isOn: live($tidy))
                 Stepper("Fold after \(minutes) \(minutes == 1 ? "minute" : "minutes")",
