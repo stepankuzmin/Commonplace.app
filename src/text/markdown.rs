@@ -22,13 +22,14 @@ pub enum Weight {
     Bold,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Ord, PartialOrd)]
 pub enum Ink {
     Text,
     Heading,
     Dim,
     Faint,
     Link,
+    Syntax(u32, u32),
 }
 
 /// How a stretch of text looks. Sizes are relative to the size of the document's text.
@@ -416,6 +417,11 @@ impl Builder<'_> {
                     }
                 }
                 self.close();
+                let block = self.document.blocks.last().unwrap();
+                if let Kind::Code { language } = &block.kind {
+                    let (language, range) = (language.clone(), block.range.clone());
+                    super::highlight::highlight(&mut self.document, &language, range);
+                }
                 self.margin(1.);
             }
             TagEnd::Item => {
@@ -534,6 +540,16 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} of {} differ\n{}", wrong.len(), samples.len(), wrong.join("\n"));
+    }
+
+    #[test]
+    fn code_colors_keep_original_unicode_and_plain_fences() {
+        let doc = parse("before\n\n```js\nconst x = '🎵'; // é\n```\n\n```unknown\nabc\n```");
+        assert_eq!(doc.text, "beforeconst x = '🎵'; // éabc");
+        let run = |text| doc.runs.iter().find(|(range, _)| &doc.text[range.clone()] == text).unwrap().1.ink;
+        assert_ne!(run("const"), run("'🎵'"));
+        assert_ne!(run("// é"), Ink::Text);
+        assert_eq!(run("abc"), Ink::Text);
     }
 
     #[test]

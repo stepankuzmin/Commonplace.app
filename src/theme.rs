@@ -63,6 +63,7 @@ impl Theme {
             Ink::Dim => self.dim,
             Ink::Faint => self.faint,
             Ink::Link => self.accent,
+            Ink::Syntax(light, dark) => rgb(if self.is_dark { dark } else { light }).into(),
         }
     }
 

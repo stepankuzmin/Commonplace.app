@@ -457,7 +457,7 @@ impl Builder<'_> {
             .filter(|span| !span.is_emoji)
             .flat_map(|span| layout.glyphs[span.glyphs.0 as usize..span.glyphs.1 as usize].iter().map(|glyph| Letter { font: span.font, id: glyph.id, size: span.size.to_bits(), ink: span.ink }))
             .collect();
-        letters.sort_unstable_by_key(|letter| (letter.font.0, letter.size, letter.id.0, letter.ink as u8));
+        letters.sort_unstable_by_key(|letter| (letter.font.0, letter.size, letter.id.0, letter.ink));
         letters.dedup();
         layout.letters = letters;
     }
