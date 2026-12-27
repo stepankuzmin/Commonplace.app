@@ -185,3 +185,75 @@ fn a_question_is_asked_again_without_the_pictures_that_failed(cx: &mut TestAppCo
         assert!(canvas.toasts.iter().any(|toast| toast.says("Answered without the pasted image(s) — the request was too large for this model.")));
     });
 }
+
+#[gpui::test]
+fn an_answer_goes_on_while_its_branch_is_removed(cx: &mut TestAppContext) {
+    use crate::ai::Part;
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.ask(canvas.index_of("answer").unwrap(), None, "And then?", None, window, cx);
+        let id = canvas.cards.last().unwrap().id.clone();
+        canvas.receive(&id, Part::Text("First. ".into()), cx);
+        canvas.remove_branch(canvas.index_of("answer").unwrap(), window, cx);
+        canvas.receive(&id, Part::Text("Second.".into()), cx);
+        canvas.receive(&id, Part::End(Ok(())), cx);
+        canvas.undo(window, cx);
+        let node = canvas.hole.as_ref().unwrap().node(&id).unwrap();
+        assert_eq!((node.markdown.as_str(), node.is_pending), ("First. Second.", false));
+    });
+}
+
+#[gpui::test]
+fn files_that_only_a_removed_branch_needs_go_with_it(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let id = canvas.hole.as_ref().unwrap().id.clone();
+        canvas.store.put_asset(&id, "a.png", b"x").unwrap();
+        canvas.write_note(canvas.index_of("docked").unwrap(), "![](asset:a.png)", cx);
+        let file = canvas.store.asset(&id, "a.png").unwrap();
+        canvas.remove_branch(canvas.index_of("docked").unwrap(), window, cx);
+        assert!(file.exists());
+        canvas.close(cx);
+        assert!(!file.exists());
+    });
+}
+
+#[gpui::test]
+fn a_field_below_a_card_keeps_its_draft_until_it_is_sent(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let open_field = |cx: &mut VisualTestContext| canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(1, window, cx));
+    open_field(cx);
+    cx.simulate_input("Why");
+    cx.simulate_keystrokes("escape");
+    open_field(cx);
+    cx.simulate_input("? 1");
+    cx.simulate_keystrokes("enter");
+    canvas.read_with(cx, |canvas, _| {
+        let note = canvas.hole.as_ref().unwrap().nodes.values().last().unwrap().clone();
+        assert_eq!((note.markdown.as_str(), note.is_note(), note.is_docked()), ("Why? 1", true, false));
+        assert_ne!(canvas.hole.as_ref().unwrap().node("answer").unwrap().extension("attention")["seen_at"], Value::Null);
+    });
+    open_field(cx);
+    cx.simulate_keystrokes("2");
+    let lens = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes.values().last().unwrap().origin["lens"].clone());
+    assert_eq!(lens, "eli5");
+}
+
+#[gpui::test]
+fn the_menu_renames_and_a_reaction_stays_with_its_text(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.rename(1, window, cx));
+    cx.simulate_input("New name");
+    cx.simulate_keystrokes("enter");
+    canvas.update_in(cx, |canvas, window, cx| canvas.rename(1, window, cx));
+    cx.simulate_input("Other");
+    cx.simulate_keystrokes("escape");
+    canvas.update_in(cx, |canvas, _, cx| {
+        assert_eq!(canvas.hole.as_ref().unwrap().node("answer").unwrap().title, "New name");
+        canvas.add_reaction(1, json!({ "offset_start": 0, "offset_end": 5 }), "Words".into(), "up", cx);
+        let reaction = canvas.cards.len() - 1;
+        assert!(canvas.is_reaction(reaction) && canvas.dots_of(1).iter().all(|dot| dot.child != reaction));
+        assert_eq!(canvas.hole.as_ref().unwrap().nodes.values().last().unwrap().origin["instruction"], "This landed well — use a similar approach.");
+        assert!(!canvas.hole.as_ref().unwrap().can_become_question(&canvas.cards[reaction].id));
+    });
+}
