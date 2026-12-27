@@ -1,7 +1,14 @@
 //! PDFKit supplies the reader's PDF page rendering, text selection and links.
 
 use super::{Canvas, reader::BAR};
-use gpui::{AnyElement, Context, InteractiveElement, IntoElement, NativeView, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
+use crate::{
+    composer::{Composer, Event},
+    hole::{New, anchor, ids},
+};
+use gpui::{
+    AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, NativeView, ParentElement, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, px,
+};
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_foundation::{NSData, NSRect};
 use objc2_pdf_kit::{PDFDocument, PDFView};
@@ -11,6 +18,7 @@ use std::ptr::NonNull;
 pub(super) struct Pdf {
     view: Retained<PDFView>,
     element: NativeView,
+    draft: Option<(Entity<Composer>, Subscription)>,
 }
 
 impl Pdf {
@@ -41,8 +49,38 @@ impl Pdf {
             let pointer = NonNull::from(&*view).cast();
             let element = NativeView::new(pointer, window, cx)?;
             element.reserve_action::<super::Back>();
-            Ok(Self { view, element })
+            Ok(Self { view, element, draft: None })
         }
+    }
+
+    fn selected_text(&self, hash: &str) -> Option<(String, Value)> {
+        let mut fragments = std::collections::BTreeMap::<usize, Vec<Value>>::new();
+        // Selection geometry from PDFKit is already in PDF page coordinates.
+        let text = unsafe {
+            let document = self.view.document()?;
+            let selection = self.view.currentSelection()?;
+            let text = selection.string()?.to_string();
+            for line in selection.selectionsByLine().iter().take(5000) {
+                for page in line.pages().iter() {
+                    let bounds = line.boundsForPage(&page);
+                    let (x, y) = (bounds.origin.x, bounds.origin.y);
+                    let (w, h) = (bounds.size.width, bounds.size.height);
+                    if w > 0. && h > 0. {
+                        fragments
+                            .entry(document.indexForPage(&page) + 1)
+                            .or_default()
+                            .push(json!([[x, y + h], [x + w, y + h], [x + w, y], [x, y]]));
+                    }
+                }
+            }
+            text.trim().to_owned()
+        };
+        if text.is_empty() {
+            return None;
+        }
+        let fragments: Vec<_> = fragments.into_iter().map(|(page, quads)| json!({"page":page,"quads":quads})).collect();
+        let pdf = anchor::normalize_pdf(&json!({"version":2,"kind":"text","source_sha256":hash,"fragments":fragments}))?;
+        Some((text, json!({"pdf":pdf,"offset_start":0,"offset_end":0})))
     }
 
     pub(super) fn place(&self) -> Option<Value> {
@@ -61,6 +99,69 @@ impl Pdf {
 }
 
 impl Canvas {
+    fn ask_pdf(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.reader.index_of(id) else { return };
+        let Some(pdf) = self.reader.panes[index].pdf.as_mut() else { return };
+        let hash = self
+            .hole
+            .as_ref()
+            .and_then(|hole| hole.node(id))
+            .and_then(|node| node.extension("pdf")["source"]["sha256"].as_str());
+        let Some((selection, anchor)) = hash.and_then(|hash| pdf.selected_text(hash)) else {
+            // With no selection, use the same composer for a question about the whole PDF.
+            self.pdf_draft(id, String::new(), Value::Null, window, cx);
+            return;
+        };
+        self.pdf_draft(id, selection, anchor, window, cx);
+    }
+
+    fn pdf_draft(&mut self, id: &str, selection: String, anchor: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.reader.index_of(id) else { return };
+        let Some(pdf) = self.reader.panes[index].pdf.as_mut() else { return };
+        let composer = cx.new(|cx| Composer::new(4, window, cx));
+        let id = id.to_owned();
+        let events = cx.subscribe_in(&composer, window, move |canvas, _, event, window, cx| {
+            if matches!(event, Event::Left) {
+                return;
+            }
+            let Some(parent) = canvas.index_of(&id) else { return };
+            if let Some(pdf) = canvas.reader.index_of(&id).and_then(|i| canvas.reader.panes[i].pdf.as_mut()) {
+                pdf.draft = None;
+                unsafe { pdf.view.clearSelection() };
+            }
+            window.focus(&canvas.focus, cx);
+            let is_followup = anchor.is_null();
+            match event {
+                Event::Ask(text) => canvas.ask_with_anchor(parent, anchor.clone(), selection.clone(), is_followup, text, None, window, cx),
+                Event::Quick(key, text) => canvas.ask_with_anchor(parent, anchor.clone(), selection.clone(), is_followup, text, Some(key), window, cx),
+                Event::Note { text, is_placed } => {
+                    let node = ids::uuid();
+                    let new = New {
+                        id: node.clone(),
+                        parent_id: Some(id.clone()),
+                        markdown: text.clone(),
+                        is_note: true,
+                        is_docked: !is_placed && !is_followup,
+                        selected_text: selection.clone(),
+                        anchor: anchor.clone(),
+                        position: canvas.place_child(parent, is_followup),
+                        ..Default::default()
+                    };
+                    if let Some(hole) = &mut canvas.hole
+                        && hole.create(new, &ids::now()).is_ok()
+                    {
+                        canvas.add_card(&node, cx);
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+        });
+        window.focus(&composer.focus_handle(cx), cx);
+        pdf.draft = Some((composer, events));
+        cx.notify();
+    }
+
     pub(super) fn pdf_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pane = &mut self.reader.panes[index];
         let node = self.hole.as_ref()?.node(&pane.id)?;
@@ -86,6 +187,7 @@ impl Canvas {
                 .child(label)
         };
         let id = pane.id.clone();
+        let ask_id = id.clone();
         let tools = div()
             .flex()
             .gap(px(4.))
@@ -112,6 +214,7 @@ impl Canvas {
                 unsafe { fit.setAutoScales(true) };
                 canvas.save_soon(true, cx);
             })))
+            .child(button("Ask or note").on_click(cx.listener(move |canvas, _, window, cx| canvas.ask_pdf(&ask_id, window, cx))))
             .child(button("Read text").on_click(cx.listener(move |canvas, _, window, cx| {
                 if let Some(index) = canvas.reader.index_of(&id) {
                     canvas.reader.panes[index].pdf_as_text = true;
@@ -129,6 +232,7 @@ impl Canvas {
                 .flex()
                 .flex_col()
                 .child(tools)
+                .children(pdf.draft.as_ref().map(|(composer, _)| composer.clone()))
                 .child(
                     div()
                         .flex_1()
