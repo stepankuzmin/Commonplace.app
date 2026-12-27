@@ -1,5 +1,7 @@
 //! Preferences belong to this Mac and never travel with a document.
 
+mod provider;
+
 use super::Canvas;
 use crate::{settings, theme::Theme};
 use gpui::{
@@ -10,6 +12,7 @@ use gpui::{
 pub(super) struct Sheet {
     appearance: Option<Subscription>,
     focus: Option<FocusHandle>,
+    profile: Option<provider::Profile>,
     theme: String,
     pub scale: f32,
     status: String,
@@ -63,12 +66,13 @@ impl Canvas {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.settings.focus = Some(focus);
-        self.settings.status.clear();
+        self.select_provider(settings::chosen(&self.store).unwrap_or(settings::Choice::OpenRouter), window, cx);
         cx.notify();
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.focus = None;
+        self.settings.profile = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -140,6 +144,7 @@ impl Canvas {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
             .child(div().mt(px(18.)).child(self.appearance_settings(cx)))
+            .child(div().mt(px(18.)).child(self.provider_settings(cx)))
             .when(!self.settings.status.is_empty(), |view| {
                 view.child(div().mt(px(12.)).child(self.settings.status.clone()))
             });
