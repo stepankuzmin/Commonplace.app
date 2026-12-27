@@ -7,7 +7,7 @@ const target = `${process.env.CARGO_TARGET_DIR ?? `${app}/target`}/debug`;
 
 /** A running program that is spoken to in lines. */
 function program(command, args, env) {
-  const child = spawn(command, args, { env: { ...process.env, HOME: work, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(command, args, { env: { ...process.env, HOME: work, RABBITHOLE_CODEX_BIN: `${app}/tests/stubs/codex-images.mjs`, ...env }, stdio: ["pipe", "pipe", "pipe"] });
   const lines = [];
   const waiting = [];
   createInterface({ input: child.stdout }).on("line", (line) => (waiting.length ? waiting.shift()(line) : lines.push(line)));
@@ -24,7 +24,7 @@ function program(command, args, env) {
 /** One side of the comparison: the MCP server, and a way to act as the person. */
 const worlds = {
   original: async (folder) => {
-    const start = () => program("node", [`${original}/bin/rabbithole.js`, "mcp"], { RABBITHOLE_DIR: folder, RABBITHOLE_NO_BROWSER: "1" });
+    const start = (more) => program("node", [`${original}/bin/rabbithole.js`, "mcp"], { RABBITHOLE_DIR: folder, RABBITHOLE_NO_BROWSER: "1", ...more });
     const pages = new Map();
     const person = async (agent, event) => {
       const find = () => agent.log.map((line) => /listening at (http:\S+)/.exec(line)?.[1]).filter(Boolean).at(-1);
@@ -41,7 +41,7 @@ const worlds = {
     const env = { RABBITHOLE_APP_DIR: folder };
     const screen = program(`${target}/examples/app_without_window`, [], env);
     await screen.next();
-    const start = () => program(`${target}/rabbithole`, ["mcp"], env);
+    const start = (more) => program(`${target}/rabbithole`, ["mcp"], { ...env, ...more });
     return { start, person: (_, event) => (screen.send(event), screen.next()), end: screen.end };
   },
 };
@@ -50,7 +50,7 @@ const worlds = {
 function plain(lines) {
   const names = new Map();
   const name = (id) => names.get(id) ?? (names.set(id, `<${names.size}>`), names.get(id));
-  return lines.map((line) => line.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>").replace(/ id=[a-z0-9]{5}\b/g, " id=<block>").replace(/\b[0-9a-f]{8}\b/g, name));
+  return lines.map((line) => line.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>").replace(/ id=[a-z0-9]{5}\b/g, " id=<block>").replace(/gen-[a-z0-9]{8}/g, "gen-<name>").replace(/elapsed_ms\\":\d+/g, "elapsed_ms").replace(/\b[0-9a-f]{8}\b/g, name));
 }
 
 async function play(world, scene, folder) {
@@ -70,7 +70,7 @@ async function play(world, scene, folder) {
     },
     /** Hears the next line. */
     hear: async () => {
-      const late = new Promise((resolve) => setTimeout(() => resolve("silence"), 1500));
+      const late = new Promise((resolve) => setTimeout(() => resolve("silence"), 4000));
       const line = await Promise.race([agent.next(), late]);
       heard.push(line);
       try {
@@ -84,7 +84,7 @@ async function play(world, scene, folder) {
     person: async (event) => (await person(agent, event), pause()),
     /** The original saves after a while. */
     rest: () => new Promise((resolve) => setTimeout(resolve, 700)),
-    restart: async () => (await agent.end(), (agent = start())),
+    restart: async (env) => (await agent.end(), (agent = start(env))),
   };
   try {
     await scene(api);

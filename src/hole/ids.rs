@@ -21,13 +21,18 @@ pub fn uuid() -> String {
 
 const LETTERS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
-fn letters(bytes: &[u8]) -> String {
+/// Random letters and digits, for names of files.
+pub fn letters(count: usize) -> String {
+    spell(&random::<16>()[..count.min(16)])
+}
+
+fn spell(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| LETTERS[*byte as usize % LETTERS.len()] as char).collect()
 }
 
 /// The id of a `show`, `mermaid` or `check` block.
 pub fn block() -> String {
-    letters(&random::<5>())
+    spell(&random::<5>())
 }
 
 const ADJECTIVES: [&str; 64] = [
@@ -46,7 +51,7 @@ const NOUNS: [&str; 64] = [
 /// The id of a new Rabbithole, such as `sunny-otter-4k2x9a`.
 pub fn whimsical() -> String {
     let bytes = random::<8>();
-    format!("{}-{}-{}", ADJECTIVES[bytes[0] as usize % 64], NOUNS[bytes[1] as usize % 64], letters(&bytes[2..]))
+    format!("{}-{}-{}", ADJECTIVES[bytes[0] as usize % 64], NOUNS[bytes[1] as usize % 64], spell(&bytes[2..]))
 }
 
 /// The time now, written as the original does: `2026-01-02T03:04:05.678Z`.

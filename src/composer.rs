@@ -67,6 +67,8 @@ pub struct Composer {
     pub scale: f32,
     /// Whether the document is complete, so that questions about it make sense.
     can_ask: bool,
+    /// What the empty field says.
+    hint: &'static str,
     pub selection: bool,
     /// Whether it holds a note and not a question about something. Then it offers only to keep the note, or to ask it if `has_ask`.
     is_note: bool,
@@ -84,6 +86,8 @@ pub struct Composer {
     _events: Subscription,
 }
 
+pub const HINT: &str = "Ask or note…";
+
 impl EventEmitter<Event> for Composer {}
 
 impl Focusable for Composer {
@@ -94,7 +98,7 @@ impl Focusable for Composer {
 
 impl Composer {
     pub fn new(rows: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, rows).submit_on_enter(true).placeholder("Ask or note…"));
+        let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, rows).submit_on_enter(true).placeholder(HINT));
         let events = cx.subscribe(&text, |composer: &mut Self, _, event, cx| match event {
             InputEvent::PressEnter { shift: true, .. } => {}
             InputEvent::PressEnter { secondary: true, .. } => composer.ask(cx),
@@ -103,7 +107,7 @@ impl Composer {
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, scale: 1., can_ask: true, selection: false, is_note: false, has_ask: true, least: 0., letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, height: px(0.), _events: events }
+        Self { text, scale: 1., can_ask: true, hint: HINT, selection: false, is_note: false, has_ask: true, least: 0., letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, height: px(0.), _events: events }
     }
 
     /// A field that holds the words of a note.
@@ -187,8 +191,13 @@ impl Composer {
     }
 
     pub fn set_can_ask(&mut self, can_ask: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.can_ask, can_ask) != can_ask {
-            let hint = if can_ask || self.is_note { "Ask or note…" } else { "This answer is still being written…" };
+        self.can_ask = can_ask;
+        self.set_hint(if can_ask || self.is_note { HINT } else { "This answer is still being written…" }, window, cx);
+    }
+
+    /// Changes what the empty field says.
+    pub fn set_hint(&mut self, hint: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.hint, hint) != hint {
             self.text.update(cx, |text, cx| text.set_placeholder(hint, window, cx));
         }
     }

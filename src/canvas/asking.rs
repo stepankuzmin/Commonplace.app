@@ -2,7 +2,7 @@
 
 use super::{Canvas, camera::Rect};
 use crate::{
-    composer::{self, Composer},
+    composer::{self, Composer, HINT},
     theme::Theme,
 };
 use gpui::{
@@ -159,9 +159,10 @@ impl Canvas {
     }
 
     /// The fields and tabs that are on the screen now: those of cards on the canvas, and those of pinned windows.
-    pub(super) fn fields(&mut self, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<AnyElement>) {
+    pub(super) fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let (mut fields, mut pinned) = (vec![], vec![]);
         let visible = self.visible();
+        let is_away = self.is_agent_away(cx);
         for index in 0..if self.reader.is_shown { 0 } else { self.cards.len() } {
             let is_hovered = self.hovered == Some(index);
             let (card, camera) = (self.cards[index].live(), self.camera_of(index));
@@ -173,7 +174,10 @@ impl Canvas {
             let frame = card.frame();
             let field = match open {
                 Some(composer) => {
-                    composer.update(cx, |composer, _| composer.scale = scale);
+                    composer.update(cx, |composer, cx| {
+                        composer.scale = scale;
+                        composer.set_hint(if is_away { "Asks are saved for the agent…" } else { HINT }, window, cx);
+                    });
                     let at = camera.place(frame.x, frame.bottom() + 5.);
                     div().absolute().left(at.x).top(at.y).w(px(frame.w * scale)).child(composer).into_any_element()
                 }

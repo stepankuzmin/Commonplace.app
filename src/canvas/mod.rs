@@ -1020,7 +1020,7 @@ impl Render for Canvas {
         let reader = self.reader(window, cx);
         // The canvas is not drawn behind the reader.
         let shows_canvas = !self.reader.is_shown || self.reader.flight.is_some();
-        let (fields, pinned_fields) = self.fields(cx);
+        let (fields, pinned_fields) = self.fields(window, cx);
         let popup = self.popup_field(window, cx);
         // The controls of a text stand right above its surface.
         let mut content = [vec![], vec![], vec![]];

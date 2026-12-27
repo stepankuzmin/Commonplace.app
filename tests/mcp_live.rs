@@ -28,6 +28,7 @@ impl Agent {
             .arg("mcp")
             .env("RABBITHOLE_APP_DIR", store.folder())
             .env("RABBITHOLE_PROGRESS_INTERVAL_MS", "30")
+            .env("RABBITHOLE_CODEX_BIN", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stubs/codex-images.mjs"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -258,6 +259,32 @@ fn a_waiting_call_reports_progress_and_files_are_copied() {
     app.person(json!({ "type": "delete_node", "node_id": "one" }));
     let waiting = agent.begin("answer_branch", json!({ "session_id": event["session_id"], "request_id": event["request_id"], "title": "T", "content": "y" }));
     assert!(agent.is_waiting(waiting));
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn an_agent_draws_when_the_person_allows_it() {
+    let store = store();
+    let app = App::start(&store);
+    let mut agent = Agent::start(&store);
+    let picture = |event: &Value| json!({ "session_id": event["session_id"], "request_id": event["request_id"], "prompt": "A tree. Large." });
+    assert_eq!(agent.call("generate_image", picture(&Value::Null)), "MCP error -32602: Tool generate_image disabled");
+    store.set_preference("rh-ai-images", Some("on")).unwrap();
+    assert_eq!(agent.receive()["method"], "notifications/tools/list_changed");
+    let waiting = agent.begin("open_rabbithole", json!({ "title": "A", "content": "a" }));
+    let state = wait_until(&app, |state| !state.is_null());
+    app.person(ask("one", &state["root_id"], "Draw"));
+    let event = agent.end(waiting);
+    let drawn = agent.call("generate_image", picture(&event));
+    assert_eq!((&drawn["status"], &drawn["width"], &drawn["height"]), (&json!("ok"), &json!(2), &json!(3)));
+    let (hole, name) = (state["hole_id"].as_str().unwrap(), drawn["asset"].as_str().unwrap());
+    assert_eq!(drawn["markdown"], format!("![A tree.](asset:{name})"));
+    assert!(store.asset(hole, name).unwrap().is_file());
+    // The app answers first and saves then.
+    app.person(json!({ "type": "look" }));
+    assert_eq!(store.load(hole).unwrap().unwrap().node("one").unwrap().extension("generated_images")[name]["prompt"], "A tree. Large.");
     drop(agent);
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();

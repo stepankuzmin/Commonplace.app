@@ -5,7 +5,7 @@
 
 use super::{
     context::SentNotes,
-    session::{Away, Session, Work},
+    session::{Away, Session, Work, problem},
     socket::{Connection, Event, Message, Reply},
     stored,
 };
@@ -139,6 +139,7 @@ impl Host {
                     "read" => self.read(&connection, &args, shown),
                     "publish" => self.publish(&connection, &args, shown),
                     "takes_files" => Ok(self.takes_files(&connection, &args)),
+                    "draw" | "drawn" => Ok(self.draw(&connection, &name, &args, shown)),
                     _ => Err(anyhow!("Unknown call {name}")),
                 };
                 reply.send(answer);
@@ -231,6 +232,15 @@ impl Host {
         let request = stored::id(args, "request_id").unwrap_or_default();
         let hole = self.own(connection, &id).filter(|session| session.takes_files(&request)).map(|session| session.hole_id.clone());
         json!({ "hole_id": hole })
+    }
+
+    fn draw(&mut self, connection: &Connection, call: &str, args: &Value, shown: &mut Option<Hole>) -> Value {
+        let id = stored::id(args, "session_id").unwrap_or_default();
+        let Some(session) = self.sessions.iter_mut().find(|session| session.connection.id == connection.id && session.id == id) else {
+            return problem("session_closed", "The Rabbithole session is closed.");
+        };
+        let hole = find(&session.hole_id, shown, &mut self.parked).expect("the document of a session is open");
+        if call == "draw" { session.draw(hole, &self.store, args, &mut self.changes) } else { session.drawn(hole, args, &mut self.changes) }
     }
 
     fn read(&mut self, connection: &Connection, args: &Value, shown: &mut Option<Hole>) -> Result<Value> {

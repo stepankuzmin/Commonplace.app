@@ -183,6 +183,36 @@ export const scenes = {
     await play.hear();
   },
 
+  images: async (play) => {
+    writeFileSync(`${play.folder}/preferences.json`, JSON.stringify({ version: 1, values: { "rh-ai-images": "on" } }));
+    await play.restart();
+    await play.request("initialize", client);
+    await play.request("tools/list", {});
+    const first = await opened(play);
+    const draw = (more, request_id = first.request_id) => play.call("generate_image", { session_id: first.session_id, request_id, prompt: "A labelled tree. Keep it v1.2 clear!", ...more });
+    const tree = await draw({ aspect: "landscape", caption: "The tree" });
+    await draw({ edit_of: tree.asset });
+    await draw({ reference: tree.asset, prompt: "No end" });
+    await draw({ edit_of: "gen-nothing.png" });
+    await draw({ reference: "../../secret.png" });
+    await draw({ reference: "/etc/passwd" });
+    await draw({ reference: tree.asset, edit_of: tree.asset });
+    await draw({ aspect: "round" });
+    await draw({}, "nope");
+    await draw({ prompt: "x".repeat(4001) });
+    for (const [FAKE_CODEX_IMAGE_MODE, more] of [["login_text"], ["signed_out"], ["turn_failed_auth"], ["quota"], ["nopng"], ["hang", { RABBITHOLE_IMAGE_DEADLINE_MS: "300" }]]) {
+      await play.restart({ FAKE_CODEX_IMAGE_MODE, ...more });
+      const again = await play.call("open_rabbithole", { hole_id: first.hole_id });
+      await play.call("generate_image", { session_id: again.session_id, request_id: again.request_id, prompt: "A tree" });
+    }
+    await play.restart({ FAKE_CODEX_IMAGE_MODE: "hang" });
+    const last = await play.call("open_rabbithole", { hole_id: first.hole_id });
+    await play.begin("generate_image", { session_id: last.session_id, request_id: last.request_id, prompt: "A tree" });
+    await play.person({ type: "done" });
+    await play.hear();
+    await play.call("generate_image", { session_id: last.session_id, request_id: last.request_id, prompt: "A tree" });
+  },
+
   cancelling: async (play) => {
     await play.begin("open_rabbithole", { title: "Trees", content: "Trees grow." });
     play.raw({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 1, reason: "x" } });

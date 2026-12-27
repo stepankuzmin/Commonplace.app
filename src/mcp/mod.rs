@@ -4,6 +4,7 @@
 //! running app through a socket. Names, texts and results are those of the original's MCP server.
 
 mod context;
+mod draw;
 mod host;
 mod open;
 mod schema;
@@ -36,6 +37,9 @@ const LINE: u64 = 64 * 1024 * 1024;
 /// How often an agent that asks for progress hears that its call still waits.
 const PROGRESS: Duration = Duration::from_secs(4 * 60);
 
+/// How often the server looks for changed settings.
+const SETTINGS: Duration = Duration::from_secs(1);
+
 struct Server {
     store: Store,
     output: Mutex<Box<dyn Write + Send>>,
@@ -43,6 +47,8 @@ struct Server {
     /// Calls without a result, by the text of their JSON-RPC ids.
     running: Mutex<HashMap<String, Stop>>,
     has_images: AtomicBool,
+    /// Lets each canvas get one picture after the other, by the ids of the sessions.
+    drawing: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 /// A tool call that has no result yet.
@@ -104,7 +110,9 @@ impl Call {
 
 /// Runs until the input ends, and then tells the app that the agent is gone.
 pub fn run(store: Store, mut input: impl BufRead, output: impl Write + Send + 'static) -> io::Result<()> {
-    let server = Arc::new(Server { store, output: Mutex::new(Box::new(output)), app: Mutex::default(), running: Mutex::default(), has_images: AtomicBool::new(false) });
+    let server = Arc::new(Server { store, output: Mutex::new(Box::new(output)), app: Mutex::default(), running: Mutex::default(), has_images: AtomicBool::new(false), drawing: Mutex::default() });
+    server.check_images();
+    server.clone().follow_settings();
     let mut line = vec![];
     loop {
         line.clear();
@@ -183,8 +191,29 @@ impl Server {
             "send_to_rabbithole" => self.publish(call, args),
             "answer_branch" => open::answer(call, args),
             "open_rabbithole" => open::open(call, args.clone()),
-            _ => call.end(Err(anyhow::anyhow!("Unknown tool"))),
+            _ => draw::draw(call, args.clone()),
         }
+    }
+
+    /// Offers the tool that draws only while the person wants it and Codex can do it. Returns whether that changed.
+    fn check_images(&self) -> bool {
+        let has_images = draw::is_wanted(&self.store) && draw::is_ready(&self.store);
+        self.has_images.swap(has_images, Ordering::SeqCst) != has_images
+    }
+
+    /// Looks now and then whether the person has changed the settings.
+    fn follow_settings(self: Arc<Self>) {
+        let changed_at = move |server: &Server| server.store.folder().join("preferences.json").metadata().and_then(|file| file.modified()).ok();
+        std::thread::spawn(move || {
+            let mut known = changed_at(&self);
+            loop {
+                std::thread::sleep(SETTINGS);
+                let now = changed_at(&self);
+                if std::mem::replace(&mut known, now) != now && self.check_images() {
+                    self.write(&json!({ "method": "notifications/tools/list_changed", "jsonrpc": "2.0" }));
+                }
+            }
+        });
     }
 
     /// Tells the agent now and then that a call still waits, if it wants to know.

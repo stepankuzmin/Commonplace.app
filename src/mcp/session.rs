@@ -77,6 +77,8 @@ pub struct Session {
     queue: VecDeque<Value>,
     waiting: Option<Reply>,
     pub away: Option<Away>,
+    /// Pictures the agent got as files, which it may use as references.
+    pictures: HashSet<String>,
     /// The documents and notes the agent already has.
     sent: HashSet<String>,
     sent_notes: SentNotes,
@@ -114,6 +116,15 @@ fn question(session: &str, request: &str, hole: &Hole, node: &Node, is_saved: bo
     event
 }
 
+/// Something that is wrong with a picture, as the agent hears it.
+pub fn problem(code: &str, message: &str) -> Value {
+    json!({ "status": "error", "code": code, "message": message })
+}
+
+fn not_pending() -> Value {
+    problem("request_not_pending", "The request is no longer pending.")
+}
+
 /// Adds the pictures of a question: those the person attached, or else the part of the page it is about.
 fn add_pictures(event: &mut Value, store: &Store, hole: &Hole, node: &Node) {
     let file = |name: &str| store.asset(&hole.id, name).ok().filter(|path| path.is_file());
@@ -144,6 +155,7 @@ impl Session {
             queue: VecDeque::new(),
             waiting: None,
             away: None,
+            pictures: HashSet::new(),
             sent: HashSet::new(),
             sent_notes: SentNotes::new(),
         };
@@ -246,6 +258,7 @@ impl Session {
                 event["notes"] = notes.into();
             }
         }
+        self.pictures.extend(event["region"]["image_path"].as_str().map(str::to_string));
         if let Some(request) = self.requests.get_mut(text(&bare, "request_id")) {
             request.quiet_at = Some(Instant::now() + QUIET);
             request.sent = Some(bare);
@@ -382,6 +395,48 @@ impl Session {
         // The text of another agent stays new to this one, which gets the next question about it.
         self.sent.insert(node);
         Ok(None)
+    }
+
+    // Pictures that the agent draws for an answer.
+
+    /// Prepares a picture: the card it is for, the earlier picture it changes and the file it starts from.
+    /// Something that is missing comes back as a code and a message for the agent.
+    pub fn draw(&mut self, hole: &Hole, store: &Store, args: &Value, changes: &mut Vec<Change>) -> Value {
+        let id = stored::id(args, "request_id").unwrap_or_default();
+        let Ok(node) = self.pending(hole, &id).map(|node| node.id.clone()) else { return not_pending() };
+        let mut plan = json!({ "hole_id": hole.id });
+        if let Some(name) = args["edit_of"].as_str().filter(|name| !name.is_empty()) {
+            let thread = hole.nodes.values().find_map(|node| node.extension("generated_images")[name]["thread_id"].as_str());
+            let Some(thread) = thread else { return problem("bad_reference", &format!("Generated image {name} was not found in this Rabbithole.")) };
+            plan["thread_id"] = thread.into();
+        }
+        if let Some(name) = args["reference"].as_str().filter(|name| !name.is_empty()) {
+            let own = || if assets::is_image(name) { store.asset(&hole.id, name).ok() } else { None };
+            let file = if self.pictures.contains(name) { Some(name.into()) } else { own() };
+            let Some(file) = file.filter(|file| file.is_file()) else { return problem("bad_reference", "The image reference is not available in this session.") };
+            plan["reference"] = file.to_string_lossy().into();
+        }
+        self.requests.get_mut(&id).expect("it is pending").is_drawing = true;
+        changes.push(Change::Status(hole.id.clone()));
+        plan["node_id"] = node.into();
+        plan
+    }
+
+    /// Ends a picture. With a name and a record, the card remembers where the picture came from.
+    pub fn drawn(&mut self, hole: &mut Hole, args: &Value, changes: &mut Vec<Change>) -> Value {
+        let id = stored::id(args, "request_id").unwrap_or_default();
+        if let Some(request) = self.requests.get_mut(&id) {
+            request.is_drawing = false;
+            changes.push(Change::Status(hole.id.clone()));
+        }
+        let Some(name) = args["asset"].as_str() else { return json!({}) };
+        let Ok(node) = self.pending(hole, &id) else { return not_pending() };
+        let mut images = Some(node.extension("generated_images")).filter(|images| images.is_object()).cloned().unwrap_or_else(|| json!({}));
+        images[name] = args["record"].clone();
+        let node = node.id.clone();
+        hole.set_extension(&node, "generated_images", images);
+        changes.push(Change::Save(hole.id.clone()));
+        json!({})
     }
 
     /// The person removed these cards. A late answer to one of them is accepted and dropped.

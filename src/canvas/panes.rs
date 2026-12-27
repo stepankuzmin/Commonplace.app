@@ -35,6 +35,10 @@ impl Canvas {
             return None;
         }
         let theme = *cx.global::<Theme>();
+        let hint = if self.is_agent_away(cx) { "The agent is away — questions are saved and answered when it returns…" } else { crate::composer::HINT };
+        if let Some((composer, _)) = &self.reader.composer {
+            composer.update(cx, |composer, cx| composer.set_hint(hint, window, cx));
+        }
         self.fit_panes(window);
         let frames = self.reader.stage.frames();
         let mut order: Vec<usize> = (0..frames.len()).filter(|index| frames[*index].exposed > 0.5).collect();

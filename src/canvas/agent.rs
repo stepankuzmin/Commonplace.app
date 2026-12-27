@@ -215,6 +215,11 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Whether questions have to wait, because the agent does not listen now.
+    pub(super) fn is_agent_away(&self, cx: &Context<Self>) -> bool {
+        self.hole.as_ref().is_some_and(|hole| cx.global::<Agents>().0.away(&hole.id).is_some())
+    }
+
     /// Sends the question of a card to the agent of this canvas. Returns whether there is one.
     pub(super) fn ask_agent(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let Some(hole) = &self.hole else { return false };

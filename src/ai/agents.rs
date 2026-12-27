@@ -81,7 +81,7 @@ fn folders() -> Vec<PathBuf> {
     tests.into_iter().chain(known).chain(inherited).collect()
 }
 
-fn find(agent: Agent) -> Result<PathBuf, Failure> {
+pub(crate) fn find(agent: Agent) -> Result<PathBuf, Failure> {
     let is_command = |path: &PathBuf| path.metadata().is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0);
     let found = folders().into_iter().map(|folder| folder.join(agent.command())).find(is_command);
     found.ok_or_else(|| Failure::new(Kind::Missing, format!("{} is not installed. Run `{}`.", agent.name(), agent.install_command())))
