@@ -1,13 +1,13 @@
 //! The field in which a person writes a question or a note, with the buttons below it.
 
-use crate::{hole::LENSES, theme::Theme};
+use crate::{settings::questions::{Questions, THUMBS}, theme::Theme};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, canvas, div, prelude::FluentBuilder, px,
 };
 use gpui_base::input::{InputEditorStyle, InputEvent, Textarea, TextareaState};
 
-actions!(composer, [PlaceNote, Close, First, Second, Third]);
+actions!(composer, [PlaceNote, Close, First, Second, Third, ThumbsUp, ThumbsDown]);
 
 /// Keys that mean something else in this field than in other fields. Bound after the ones of `gpui_base`, they come first.
 pub fn keys() -> Vec<KeyBinding> {
@@ -18,6 +18,8 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("1", First, FIELD),
         KeyBinding::new("2", Second, FIELD),
         KeyBinding::new("3", Third, FIELD),
+        KeyBinding::new("up", ThumbsUp, Some("Passage > Input")),
+        KeyBinding::new("down", ThumbsDown, Some("Passage > Input")),
     ]
 }
 
@@ -28,6 +30,7 @@ pub enum Event {
     Note { text: String, is_placed: bool },
     /// A quick question by its key, with what the person wrote.
     Quick(&'static str, String),
+    Reaction(&'static str),
     Close,
     /// The keyboard went elsewhere.
     Left,
@@ -39,6 +42,7 @@ pub struct Composer {
     pub scale: f32,
     /// Whether the document is complete, so that questions about it make sense.
     can_ask: bool,
+    pub selection: bool,
     /// How tall it was when it was last shown.
     pub height: Pixels,
     _events: Subscription,
@@ -63,7 +67,7 @@ impl Composer {
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, scale: 1., can_ask: true, height: px(0.), _events: events }
+        Self { text, scale: 1., can_ask: true, selection: false, height: px(0.), _events: events }
     }
 
     pub fn draft(&self, cx: &App) -> String {
@@ -71,7 +75,11 @@ impl Composer {
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.text.update(cx, |text, cx| text.set_value("", window, cx));
+        self.set_draft("", window, cx);
+    }
+
+    pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.text.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx));
     }
 
     pub fn set_can_ask(&mut self, can_ask: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -96,8 +104,21 @@ impl Composer {
     }
 
     fn quick(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.can_ask {
-            cx.emit(Event::Quick(LENSES[index].0, self.draft(cx)));
+        let key = cx.global::<Questions>().visible(self.selection).nth(index).map(|p| p.key);
+        if let Some(key) = key {
+            if self.can_ask {
+                cx.emit(Event::Quick(key, self.draft(cx)));
+            }
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn react(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        if self.selection && self.text.read(cx).value().is_empty() {
+            cx.emit(Event::Reaction(key));
+        } else {
+            cx.propagate();
         }
     }
 
@@ -106,13 +127,14 @@ impl Composer {
         if self.text.read(cx).value().is_empty() { self.quick(index, cx) } else { cx.propagate() }
     }
 
-    fn button(&self, id: &'static str, label: &'static str, key: &'static str, is_on: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    fn button(&self, id: &'static str, label: impl Into<SharedString>, key: &'static str, is_on: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+        let label = label.into();
         let scale = self.scale;
         let (hover, press, bold) = (theme.highlight, theme.highlight_strong, theme.heading);
         div()
             .id(id)
             .role(gpui::Role::Button)
-            .aria_label(label)
+            .aria_label(label.clone())
             .flex()
             .items_center()
             .justify_center()
@@ -157,21 +179,30 @@ impl Render for Composer {
                 .child(self.button("note", "Note", "↵", true, &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
                 .child(self.button("ask", "Ask", "⌘↵", self.can_ask, &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.ask(cx))))
         } else {
-            buttons.justify_between().children(LENSES.iter().enumerate().map(|(index, (key, label, _))| {
-                self.button(key, label, ["1", "2", "3"][index], self.can_ask, &theme).on_click(cx.listener(move |composer, _, _, cx| composer.quick(index, cx)))
-            }))
+            let presets = cx.global::<Questions>();
+            buttons.flex_wrap().justify_between().children(presets.visible(self.selection).enumerate().map(|(index, preset)| {
+                let key = preset.key;
+                self.button(key, preset.label.clone(), ["1", "2", "3"][index], self.can_ask, &theme)
+                    .max_w_full().overflow_hidden().on_click(cx.listener(move |composer, _, _, cx| composer.quick(index, cx)))
+            })).when(self.selection, |buttons| buttons.children(THUMBS.map(|(key,glyph,_)| {
+                self.button(key, glyph, if key=="up" {"↑"} else {"↓"}, true, &theme)
+                    .aria_label(if key=="up" {"Thumbs up"} else {"Thumbs down"})
+                    .on_click(cx.listener(move |composer, _, _, cx| composer.react(key, cx)))
+            })))
         };
         let this = cx.entity();
         div()
             .relative()
             .w_full()
             .occlude()
-            .key_context("Composer")
+            .key_context(if self.selection { "Composer Passage" } else { "Composer" })
             .on_action(cx.listener(|composer, _: &PlaceNote, _, cx| composer.note(true, cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(Event::Close)))
             .on_action(cx.listener(|composer, _: &First, _, cx| composer.number(0, cx)))
             .on_action(cx.listener(|composer, _: &Second, _, cx| composer.number(1, cx)))
             .on_action(cx.listener(|composer, _: &Third, _, cx| composer.number(2, cx)))
+            .on_action(cx.listener(|composer, _: &ThumbsUp, _, cx| composer.react("up", cx)))
+            .on_action(cx.listener(|composer, _: &ThumbsDown, _, cx| composer.react("down", cx)))
             .bg(theme.bar)
             .border(px(scale))
             .border_color(if is_focused { theme.focus } else { theme.border })

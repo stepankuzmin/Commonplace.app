@@ -1,4 +1,5 @@
 //! Who answers, as the person has chosen it. Keys are only in the Keychain.
+pub mod questions;
 
 use crate::{
     ai::{Provider, agents::Agent, openai::Server},

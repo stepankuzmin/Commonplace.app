@@ -8,8 +8,8 @@ use super::{
 };
 use crate::{
     ai::{self, Failure, Kind, Part, Stop, prompts, title::first_heading},
-    hole::{Ask, LENSES, New, Run, ids},
-    settings,
+    hole::{Ask, New, Run, ids},
+    settings::{self, questions::Questions},
     text::{layout::lay_out, markdown},
 };
 use futures::StreamExt;
@@ -59,7 +59,7 @@ impl Canvas {
     }
 
     /// Where a passage is, as files store it.
-    fn anchor_for(&self, card: usize, passage: &Option<Range<usize>>) -> (Value, String) {
+    pub(super) fn anchor_for(&self, card: usize, passage: &Option<Range<usize>>) -> (Value, String) {
         let Some(range) = passage else { return (Value::Null, String::new()) };
         let text = &self.cards[card].document.text;
         (json!({ "offset_start": utf16_from_bytes(text, range.start), "offset_end": utf16_from_bytes(text, range.end) }), text[range.clone()].trim().to_string())
@@ -81,7 +81,7 @@ impl Canvas {
             selected_text,
             question: question.to_string(),
             lens: quick.map(str::to_string),
-            instruction: quick.and_then(|quick| LENSES.iter().find(|(key, ..)| *key == quick)).map(|(_, _, text)| text.to_string()),
+            instruction: quick.and_then(|key| cx.global::<Questions>().find(!is_followup, key)).map(|preset| preset.instruction.clone()),
             anchor,
             is_followup,
             position: self.place_child(parent, is_followup),
@@ -94,6 +94,26 @@ impl Canvas {
         self.add_card(&id, cx);
         self.start_answer(&id, cx);
         self.open_beside(&id, window, cx);
+    }
+
+    pub(super) fn add_reaction(&mut self, parent: usize, anchor: Value, selected_text: String, key: &str, cx: &mut Context<Self>) {
+        let Some(reaction) = cx.global::<Questions>().find(true, key).filter(|q| q.reaction()) else { return };
+        let Some(hole) = &mut self.hole else { return };
+        let id = ids::uuid();
+        let new = New {
+            id: id.clone(),
+            parent_id: Some(self.cards[parent].id.clone()),
+            markdown: reaction.label.clone(),
+            instruction: Some(reaction.instruction.clone()),
+            is_note: true,
+            is_docked: true,
+            selected_text,
+            anchor,
+            ..Default::default()
+        };
+        hole.create(new, &ids::now()).expect("the parent is in the document and a reaction has a glyph");
+        hole.set_extension(&id, "note", json!({"docked":true,"reaction":true}));
+        self.add_card(&id, cx);
     }
 
     /// Writes a note on a passage of a card or on all of it, or puts it beside the card.

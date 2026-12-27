@@ -1,6 +1,7 @@
 //! Preferences belong to this Mac and never travel with a document.
 
 mod provider;
+mod questions;
 
 use super::Canvas;
 use crate::{settings, theme::Theme};
@@ -13,6 +14,7 @@ pub(super) struct Sheet {
     appearance: Option<Subscription>,
     focus: Option<FocusHandle>,
     profile: Option<provider::Profile>,
+    editor: Option<questions::Editor>,
     theme: String,
     pub scale: f32,
     status: String,
@@ -42,6 +44,7 @@ impl Canvas {
         if self.settings.appearance.is_some() {
             return;
         }
+        cx.set_global(settings::questions::Questions::load(&self.store));
         let preferences = self.store.preferences();
         let text = |key| preferences.get(key).and_then(|v| v.as_str()).unwrap_or_default();
         self.settings.theme = text("rh-theme").to_string();
@@ -73,6 +76,7 @@ impl Canvas {
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.focus = None;
         self.settings.profile = None;
+        self.settings.editor = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -137,7 +141,11 @@ impl Canvas {
             .text_color(theme.text)
             .on_key_down(cx.listener(|canvas, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    canvas.close_settings(window, cx);
+                    if canvas.settings.editor.is_some() {
+                        canvas.close_editor(window, cx);
+                    } else {
+                        canvas.close_settings(window, cx);
+                    }
                     cx.stop_propagation();
                 }
             }))
@@ -147,7 +155,8 @@ impl Canvas {
             .child(div().mt(px(18.)).child(self.provider_settings(cx)))
             .when(!self.settings.status.is_empty(), |view| {
                 view.child(div().mt(px(12.)).child(self.settings.status.clone()))
-            });
+            })
+            .child(div().mt(px(18.)).child(self.quick_settings(cx)));
         Some(
             div()
                 .absolute()

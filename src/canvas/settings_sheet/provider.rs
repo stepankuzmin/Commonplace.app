@@ -71,7 +71,7 @@ impl Profile {
     }
 }
 
-fn input(name: &'static str, field: &Entity<InputState>, theme: Theme, cx: &mut App) -> Div {
+pub(super) fn input(name: &'static str, field: &Entity<InputState>, theme: Theme, cx: &mut App) -> Div {
     field.update(cx, |field, _| {
         field.set_editor_style(InputEditorStyle {
             foreground: theme.text,

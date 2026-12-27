@@ -119,6 +119,7 @@ impl Canvas {
         let Some(index) = self.reader.index_of(id) else { return };
         let Some(pdf) = self.reader.panes[index].pdf.as_mut() else { return };
         let composer = cx.new(|cx| Composer::new(4, window, cx));
+        composer.update(cx, |composer, _| composer.selection = !anchor.is_null());
         let id = id.to_owned();
         let events = cx.subscribe_in(&composer, window, move |canvas, _, event, window, cx| {
             if matches!(event, Event::Left) {
@@ -134,6 +135,7 @@ impl Canvas {
             match event {
                 Event::Ask(text) => canvas.ask_with_anchor(parent, anchor.clone(), selection.clone(), is_followup, text, None, window, cx),
                 Event::Quick(key, text) => canvas.ask_with_anchor(parent, anchor.clone(), selection.clone(), is_followup, text, Some(key), window, cx),
+                Event::Reaction(key) => canvas.add_reaction(parent, anchor.clone(), selection.clone(), key, cx),
                 Event::Note { text, is_placed } => {
                     let node = ids::uuid();
                     let new = New {

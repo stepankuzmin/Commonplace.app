@@ -41,6 +41,7 @@ impl Canvas {
             return;
         }
         let composer = cx.new(|cx| Composer::new(5, window, cx));
+        composer.update(cx, |composer, _| composer.selection = true);
         window.focus(&composer.focus_handle(cx), cx);
         let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.popup_event(event, window, cx));
         self.popup = Some(Popup { composer, card: card.id.clone(), passage: selection.range.clone(), _events: events });
@@ -65,6 +66,10 @@ impl Canvas {
         let Some(card) = self.index_of(card) else { return };
         match event {
             composer::Event::Ask(question) => self.ask(card, passage, question, None, window, cx),
+            composer::Event::Reaction(key) => {
+                let (anchor, selected_text) = self.anchor_for(card, &passage);
+                self.add_reaction(card, anchor, selected_text, key, cx);
+            }
             composer::Event::Quick(key, question) => self.ask(card, passage, question, Some(key), window, cx),
             // A note on a whole card stands beside it. Only a note on a passage can stay with its text.
             composer::Event::Note { text, is_placed } => self.add_note(card, passage.clone(), text, *is_placed || passage.is_none(), cx),
