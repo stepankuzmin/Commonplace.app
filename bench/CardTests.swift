@@ -1,4 +1,5 @@
 import AppKit
+import Network
 
 /// Compare the same window before and during interaction, independent of theme and display density.
 @MainActor enum CardTests {
@@ -17,6 +18,7 @@ import AppKit
             defer { try? FileManager.default.removeItem(at: file) }
             try test(file)
             try testNewCanvas(file)
+            try testFailedAnswer(file)
         } catch {
             check(false, error.localizedDescription)
         }
@@ -102,13 +104,97 @@ import AppKit
         try check(!String(contentsOf:file,encoding:.utf8).contains("New idea"), "Leave the old file alone")
     }
 
+    private static func waitForAnswer(_ card: Card) {
+        let deadline = Date().addingTimeInterval(10)
+        while card.generation != nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        settle()
+    }
+
+    /// Answers every request with the same event stream.
+    private static func serve(_ events: String) throws -> NWListener {
+        let listener = try NWListener(using:.tcp, on:.any)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue:.global())
+            connection.receive(minimumIncompleteLength:1, maximumLength:1_000_000) { _,_,_,_ in
+                let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + events
+                connection.send(content:Data(reply.utf8), isComplete:true, completion:.contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue:.global())
+        let deadline = Date().addingTimeInterval(5)
+        while (listener.port ?? 0) == 0 && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        guard let port = listener.port, port != 0 else { throw Failure("The test server did not start.") }
+        Router.endpoint = URL(string:"http://127.0.0.1:\(port)/")!
+        return listener
+    }
+
+    private static func testFailedAnswer(_ file: URL) throws {
+        let endpoint = Router.endpoint
+        Router.sessionKey = "test"
+        defer { Router.endpoint = endpoint; Router.sessionKey = nil }
+        func delta(_ text: String) -> String { "data: {\"choices\":[{\"delta\":{\"content\":\"\(text)\"}}]}\n\n" }
+        let node: Record = ["id":"a", "type":"text", "text":"Source", "x":0, "y":0, "width":420, "height":460]
+        try board.load(JSONSerialization.data(withJSONObject:["nodes":[node], "edges":[]]))
+        let child = board.branch(from:board.cards[0], question:"Why?", quote:"Source")
+
+        // The connection drops after the first words.
+        let broken = try serve(delta("Half an answer"))
+        child.generate(question:"Why?", source:"Source", quote:"Source")
+        waitForAnswer(child)
+        broken.cancel()
+        check(child.raw == "# Why?\n\nHalf an answer", "Keep the error out of the card text")
+        check(child.formatted.string.contains("OpenRouter disconnected"), "Show the error on the card")
+        check(child.canRetry, "Offer to try again")
+
+        // The offer survives closing the canvas.
+        _ = try Board.Snapshot(board).write(to:file, replacing:nil)
+        try board.load(Data(contentsOf:file))
+        settle()
+        let reopened = board.cards[1]
+        check(reopened.canRetry && reopened.formatted.string.contains("interrupted"), "Offer to try again after reopening")
+
+        // A retry that also fails keeps the words that arrived before.
+        Router.endpoint = URL(string:"http://127.0.0.1:9/")!
+        board.reveal(reopened.frame)
+        settle()
+        board.hovered = nil
+        reopened.removeControlsIfUnused()
+        settle()
+        let idle = try capture()
+        board.hovered = reopened
+        reopened.use()
+        settle()
+        let hover = try capture(), header = reopened.shape.button("retry").union(reopened.shape.button("expand"))
+        check(idle.pixels(reopened, header) == hover.pixels(reopened, header), "Stable icons on hover with the retry button")
+        click(reopened, "retry")
+        waitForAnswer(reopened)
+        check(!reopened.formatted.string.contains("interrupted"), "The button asks again and shows the new error")
+        check(reopened.raw == "# Why?\n\nHalf an answer" && reopened.canRetry, "A failed retry keeps the partial answer")
+
+        let working = try serve(delta("Full answer") + "data: [DONE]\n\n")
+        board.navigate(reopened)
+        board.retry()
+        waitForAnswer(reopened)
+        working.cancel()
+        check(reopened.raw == "# Why?\n\nFull answer" && !reopened.canRetry, "A successful retry replaces the answer")
+        check(reopened.data["mindMapUnfinished"] == nil, "A finished answer leaves no mark in the file")
+        check(board.cards.count == 2, "A retry adds no card")
+
+        reopened.data["mindMapUnfinished"] = true
+        reopened.toggle()
+        check(!reopened.canRetry, "No retry while the text is being edited")
+        reopened.controls!.editor.insertText("My words", replacementRange:NSRange(location:0,length:0))
+        reopened.toggle()
+        check(!reopened.canRetry, "Editing the text keeps it from being replaced")
+    }
+
     private static func mouse(_ type: NSEvent.EventType, at point: CGPoint) -> NSEvent {
         NSEvent.mouseEvent(with:type, location:point, modifierFlags:[], timestamp:ProcessInfo.processInfo.systemUptime,
                            windowNumber:mapWindow.windowNumber, context:nil, eventNumber:1, clickCount:1, pressure:1)!
     }
 
-    private static func click(_ card: Card, whileHeld: (@MainActor () throws -> Void)? = nil) {
-        let button = card.shape.button("expand")
+    private static func click(_ card: Card, _ name: String = "expand", whileHeld: (@MainActor () throws -> Void)? = nil) {
+        let button = card.shape.button(name)
         let point = card.convert(CGPoint(x:button.midX,y:button.midY),to:nil)
         if let whileHeld {
             let timer = Timer(timeInterval:0.1,repeats:false) { _ in

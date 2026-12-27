@@ -165,6 +165,7 @@ final class Board: NSView {
             } else { card.ask() }
         }
     }
+    @objc func retry() { focused?.retry() }
     @objc func editFocused() {
         guard let card = focused, card.generation == nil else { return }
         if !card.editing { card.toggle() }
@@ -853,6 +854,7 @@ menu.addItem(withTitle:"Canvas",action:nil,keyEquivalent:"").submenu = navigatio
 }
 command("New Card","n",#selector(Toolbar.addCard),toolbar)
 command("Ask or Stop","\r",#selector(Board.question),board)
+command("Try Again","r",#selector(Board.retry),board)
 command("Parent Card","[",#selector(Board.parentCard),board)
 command("First Child Card","]",#selector(Board.childCard),board)
 navigation.addItem(.separator())

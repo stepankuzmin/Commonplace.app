@@ -67,6 +67,7 @@ type them in the question box and click **Note**.
 | Action | Keys |
 | --- | --- |
 | Ask about the selected card, or stop the answer | Command+Return |
+| Try again after an answer fails or stops | Command+R |
 | New card | Command+N |
 | New canvas | Shift+Command+N |
 | Edit the selected card | Return |

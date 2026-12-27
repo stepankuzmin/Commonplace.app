@@ -4,11 +4,13 @@ import AppKit
 struct CardLayout: Sendable {
     let size: CGSize
     let group: Bool
+    /// Whether the header has a fourth button that asks for the answer again.
+    var retry = false
     static let inset = NSSize(width:12,height:14)
-    static let buttons = ["expand","edit","ask"]
+    static let buttons = ["expand","edit","ask","retry"]
 
     var port: CGRect { CGRect(x:2,y:size.height-34,width:28,height:30) }
-    var title: CGRect { CGRect(x:30,y:size.height-28,width:max(0,size.width-133),height:18) }
+    var title: CGRect { CGRect(x:30,y:size.height-28,width:max(0,size.width-(retry ? 163 : 133)),height:18) }
     var line: CGRect { CGRect(x:0,y:size.height-38,width:size.width,height:1) }
     var text: CGRect {
         CGRect(x:2,y:group ? max(2,size.height-95) : 6,width:max(1,size.width-4),height:max(1,group ? 55 : size.height-45))
@@ -139,6 +141,7 @@ struct CardDrawing: Sendable {
         guard isMarkdown else { return }
         symbol("pencil",layout.button("edit"),stone)
         symbol(generating ? "stop.circle.fill" : "bubble.left",layout.button("ask"),stone)
+        if layout.retry { symbol("arrow.clockwise",layout.button("retry"),blue) }
     }
 
     private func symbol(_ name:String,_ frame:CGRect,_ color:NSColor,_ shape:NSImage.SymbolConfiguration = .init(scale:.medium)) {

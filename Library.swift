@@ -228,9 +228,9 @@ private final class Destination: NSButton {
         crumbs.frame.size = CGSize(width: x, height: 40)
         path.contentView.scroll(to: CGPoint(x: max(0, x - path.contentSize.width), y: 0))
         let changed = current !== card
-        if changed || (source != card.raw && card.isFormatted) {
+        if changed || (source != card.shown && card.isFormatted) {
             current = nil
-            source = card.raw
+            source = card.shown
             passage.textStorage?.setAttributedString(card.formatted)
             fitPassage()
             passage.setSelectedRange(card.selection)

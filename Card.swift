@@ -124,6 +124,7 @@ final class CardControls: NSView {
     let edit = CardButton()
     let ask = CardButton()
     let expand = CardButton()
+    let retry = CardButton()
     let title = TitleLabel()
     let scroll = CardScroll()
     let undo = UndoManager()
@@ -134,7 +135,8 @@ final class CardControls: NSView {
         addSubview(title)
         port.show("circle.fill","Connect two cards",tint:blue,shape:.init(pointSize:8,weight:.medium))
         expand.show("arrow.up.left.and.arrow.down.right","Expand or restore card")
-        for (button,action) in [(port,#selector(Card.connect)),(edit,#selector(Card.toggle)),(ask,#selector(Card.ask)),(expand,#selector(Card.enlarge))] {
+        retry.show("arrow.clockwise","Try again",tint:blue)
+        for (button,action) in [(port,#selector(Card.connect)),(edit,#selector(Card.toggle)),(ask,#selector(Card.ask)),(expand,#selector(Card.enlarge)),(retry,#selector(Card.retry))] {
             button.target = card
             button.action = action
             addSubview(button)
@@ -169,6 +171,8 @@ final class CardControls: NSView {
         expand.frame = layout.button("expand")
         edit.frame = layout.button("edit")
         ask.frame = layout.button("ask")
+        retry.frame = layout.button("retry")
+        retry.isHidden = !layout.retry
         scroll.frame = layout.text
         editor.minSize = NSSize(width:0,height:scroll.contentSize.height)
         editor.frame.size = scroll.contentSize
@@ -188,6 +192,9 @@ final class Card: NSView, NSTextViewDelegate {
     var lastViewed = Date()
     var draft = ""
     var generation: Task<Void,Never>?
+    /// Why the last answer stopped. The file keeps only the mark that the answer is unfinished.
+    private var failure: String?
+    var canRetry: Bool { data["mindMapUnfinished"] != nil && generation == nil && !editing }
     var quote = ""
     var editing = false
     /// Passages of this card that other cards were asked about.
@@ -199,15 +206,20 @@ final class Card: NSView, NSTextViewDelegate {
     var group: Bool { field == "label" }
     var isText: Bool { field == "text" }
     var raw: String { data[field] as? String ?? "" }
+    /// The text to read. An unfinished answer ends with the reason, which is not part of the card's text.
+    var shown: String {
+        guard canRetry else { return raw }
+        return raw + "\n\n> " + (failure ?? "The answer was interrupted.").replacingOccurrences(of:"\n",with:" ")
+    }
     var textSize: CGFloat { readingSize * CGFloat(data["mindMapReadingSize"] as? Int ?? 100)/100 }
-    var shape: CardLayout { CardLayout(size:bounds.size,group:group) }
+    var shape: CardLayout { CardLayout(size:bounds.size,group:group,retry:canRetry) }
     /// The text as the card shows it. The background drawing has usually formatted it already.
     var formatted: NSAttributedString {
-        preparedText ?? CardDrawing.text(raw,isMarkdown:isText && !editing,size:textSize)
+        preparedText ?? CardDrawing.text(shown,isMarkdown:isText && !editing,size:textSize)
     }
     private var preparedText: NSAttributedString? {
         if let drawnText { return drawnText }
-        guard !editing, let draft = formattedDraft, draft.raw == raw, draft.size == textSize else { return nil }
+        guard !editing, let draft = formattedDraft, draft.raw == shown, draft.size == textSize else { return nil }
         return draft.text
     }
     /// The Markdown being edited, formatted in the background, so leaving the editor does not format it on the main thread.
@@ -329,7 +341,7 @@ final class Card: NSView, NSTextViewDelegate {
         let area = scale == 0 ? .zero : pixelAligned(scale)
         // Zoom and scrolling change the pixels, but keep the same formatted document.
         let prepared = preparedText.map { CardDrawing.Formatted(text:$0) }
-        let drawing = CardDrawing(layout:shape,raw:raw,prepared:prepared,isMarkdown:isText && !editing,kind:data["type"] as! String,textSize:textSize,
+        let drawing = CardDrawing(layout:shape,raw:shown,prepared:prepared,isMarkdown:isText && !editing,kind:data["type"] as! String,textSize:textSize,
                                   passages:passages,generating:generation != nil,offset:textOffset,area:area,pixelsPerPoint:scale,
                                   appearance:effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) ?? .aqua)
         Task.detached(priority:board.visibleRect.intersects(frame) ? .userInitiated : .utility) {
@@ -454,6 +466,8 @@ final class Card: NSView, NSTextViewDelegate {
         controls.scroll.contentView.scroll(to:position)
         controls.edit.show(editing ? "checkmark.circle.fill" : "pencil",editing ? "Read formatted Markdown" : "Edit Markdown",tint:editing ? blue : stone)
         controls.edit.isEnabled = generation == nil
+        controls.title.frame = shape.title
+        controls.retry.isHidden = !canRetry
         controls.ask.show(generation == nil ? "bubble.left" : "stop.circle.fill",generation == nil ? "Ask about this card" : "Stop generating")
         updateTitle()
     }
@@ -582,7 +596,16 @@ final class Card: NSView, NSTextViewDelegate {
         let child = board.branch(from:self,question:question,quote:quote)
         child.generate(question:question,source:source,quote:quote)
     }
+    @objc func retry() {
+        guard canRetry, let question = data["mindMapQuestion"] as? String else { return }
+        let link = board.links.firstIndex { $0.1 === self }
+        generate(question:question,source:link.map { board.links[$0].0.raw } ?? "",
+                 quote:link.flatMap { board.edges[$0]["mindMapSelection"] as? String } ?? "")
+    }
     func generate(question:String,source:String,quote:String) {
+        failure = nil
+        data["mindMapUnfinished"] = true
+        board.changed()
         generation = Task {
             defer {
                 generation = nil
@@ -599,9 +622,11 @@ final class Card: NSView, NSTextViewDelegate {
                         last = Date()
                     }
                 }
+                data.removeValue(forKey:"mindMapUnfinished")
                 displayAnswer(question,body)
             } catch {
-                displayAnswer(question,body + "\n\n" + (Task.isCancelled ? "Stopped." : error.localizedDescription))
+                failure = Task.isCancelled ? "Stopped." : error.localizedDescription
+                if !body.isEmpty { displayAnswer(question,body) }
             }
         }
         render()
@@ -618,6 +643,7 @@ final class Card: NSView, NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {
         guard editing, let editor = controls?.editor else { return }
         data[field] = editor.string
+        data.removeValue(forKey:"mindMapUnfinished")
         forgetPicture()
         formatDraft()
         updateTitle()
@@ -680,6 +706,6 @@ final class Card: NSView, NSTextViewDelegate {
     override func isAccessibilityElement() -> Bool { controls == nil }
     override func accessibilityRole() -> NSAccessibility.Role? { controls == nil ? .button : .group }
     override func accessibilityLabel() -> String? { name }
-    override func accessibilityValue() -> Any? { controls == nil ? raw : nil }
+    override func accessibilityValue() -> Any? { controls == nil ? shown : nil }
     override func accessibilityPerformPress() -> Bool { use(); board.navigate(self); return true }
 }
