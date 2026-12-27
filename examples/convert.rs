@@ -11,7 +11,7 @@ fn main() -> anyhow::Result<()> {
     // A folder is a store with one Rabbithole in it.
     let (hole, files) = if file.extension().is_some_and(|extension| extension == "pdf") {
         let store = Store::at(folder.join("import"));
-        let hole = ingest::open(&store, &file)?;
+        let hole = ingest::open(&store, &file, &|_| {})?;
         let files = store.files(&hole.id)?;
         (hole, files)
     } else if file.is_dir() {

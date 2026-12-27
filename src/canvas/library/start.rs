@@ -103,9 +103,9 @@ impl Canvas {
         let Some(Entry { field: Some((way, field, _)), improves, .. }) = &self.library.entry else { return };
         let (way, improves, text) = (*way, *improves, field.read(cx).value().to_string());
         match way {
-            Way::Ask if is_address(text.trim()) => self.load("Fetching the page…", move |store, _| ingest::link::open(store, &text), window, cx),
+            Way::Ask if is_address(text.trim()) => self.load("Fetching the page…", move |store, say| ingest::link::open(store, &text, say), window, cx),
             Way::Ask => self.load("Starting Rabbithole…", move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
-            Way::Link => self.load("Fetching the page…", move |store, _| ingest::link::open(store, &text), window, cx),
+            Way::Link => self.load("Fetching the page…", move |store, say| ingest::link::open(store, &text, say), window, cx),
             Way::Paste => {
                 let import = move |store: &crate::store::Store, say: &dyn Fn(String)| {
                     let hole = if improves {

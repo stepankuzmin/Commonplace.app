@@ -11,7 +11,8 @@ use std::{fs, path::Path, sync::mpsc};
 const TEXT: u64 = 16 * 1024 * 1024;
 const WHOLE: u64 = 160 * 1024 * 1024;
 
-pub fn open(store: &Store, path: &Path) -> Result<Hole> {
+/// `say` hears what the app does while it takes long.
+pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Hole> {
     let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     let title = path.file_stem().unwrap_or_default().to_string_lossy();
     let file = path.metadata().with_context(|| format!("{} cannot be read.", path.display()))?;
@@ -25,7 +26,7 @@ pub fn open(store: &Store, path: &Path) -> Result<Hole> {
             let label = path.file_name().unwrap_or_default().to_string_lossy();
             let words = title.replace(['-', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
             let name = crate::pdf::Name { title: "", fallback: &words, label: &label, id: None };
-            crate::pdf::import_pdf(store, read(crate::pdf::MAX_BYTES as u64)?, name, None, |_, _| {}).map_err(|error| anyhow::anyhow!("PDF import failed. {error} Try a different PDF."))
+            crate::pdf::import_pdf(store, read(crate::pdf::MAX_BYTES as u64)?, name, None, |page, pages| say(format!("Preparing page {page} of {pages}…"))).map_err(|error| anyhow::anyhow!("PDF import failed. {error} Try a different PDF."))
         }
         "md" | "markdown" | "txt" | "json" => {
             let text = String::from_utf8_lossy(&read(TEXT)?).trim_start_matches('\u{feff}').to_string();
@@ -124,7 +125,7 @@ mod tests {
         let file = store.folder().join("My article.MD");
         let text = "# Title\n\nBody   \n";
         std::fs::write(&file, text).unwrap();
-        let article = open(&store, &file).unwrap();
+        let article = open(&store, &file, &|_| {}).unwrap();
         let pasted = paste(text).unwrap();
         assert_eq!(article.title, "My article");
         assert_eq!(pasted.title, "Title");
@@ -132,7 +133,7 @@ mod tests {
         assert!(paste(" \n ").is_err());
         let file = std::fs::File::create(&file).unwrap();
         file.set_len(16 * 1024 * 1024 + 1).unwrap();
-        assert!(open(&store, &store.folder().join("My article.MD")).is_err());
+        assert!(open(&store, &store.folder().join("My article.MD"), &|_| {}).is_err());
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }

@@ -136,7 +136,7 @@ impl Canvas {
     }
 
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.load("Opening the file…", move |store, _| ingest::open(store, &path), window, cx);
+        self.load("Opening the file…", move |store, say| ingest::open(store, &path, say), window, cx);
     }
 
     fn open_from_library(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

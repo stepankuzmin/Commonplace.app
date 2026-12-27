@@ -77,7 +77,7 @@ impl Job {
             if let Some(next) = batches.get(index + 1) {
                 waiting = self.ask(next, &format!("{text}{part}"))?;
             }
-            let part = self.with_figures(&part, index, &mut spent);
+            let part = with_figures(&self.document, &self.source, &self.store, &self.hole, &part, index, &mut spent);
             if !text.is_empty() && !part.is_empty() {
                 text += "\n\n";
             }
@@ -119,32 +119,33 @@ impl Job {
             }
         }
     }
+}
 
-    /// Cuts out the figures that the model points at. A figure that cannot be cut out leaves its caption.
-    fn with_figures(&self, text: &str, batch: usize, spent: &mut usize) -> String {
-        static FIGURE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[([^\]\n]*)\]\(figure:page-(\d{1,6}):([^\s)]+)\)").expect("the pattern is right"));
-        let mut count = 0;
-        let replaced = FIGURE.replace_all(text, |found: &regex::Captures| {
-            let caption = &found[1];
-            let mut cut = || {
-                let page = self.source.pages.iter().find(|page| found[2].parse() == Ok(page.number)).context("There is no such page.")?;
-                let share = share(&found[3]).context("There is no such place.")?;
-                ensure!(*spent < FIGURES && self.store.files(&self.hole)?.len() < FILES, "There are too many figures.");
-                count += 1;
-                let name = format!("fig-p{:03}-{}.png", page.number, batch * 20 + count);
-                let picture = self.document.crop(page, page.share(share), 0., FIGURE_EDGE)?;
-                ensure!(*spent + picture.len() <= FIGURES, "The figures are too large.");
-                self.store.replace_asset(&self.hole, &name, &picture)?;
-                *spent += picture.len();
-                Ok(name)
-            };
-            match cut() {
-                Ok::<String, anyhow::Error>(name) => format!("![{caption}](asset:{name})"),
-                Err(_) => format!("*{}*", if caption.is_empty() { "Figure" } else { caption }),
-            }
-        });
-        replaced.into_owned()
-    }
+/// Cuts out the figures that the model points at. A figure that cannot be cut out leaves its caption.
+/// `batch` makes the names of the files different, and `spent` counts the bytes of all figures so far.
+pub fn with_figures(document: &Document, source: &Source, store: &Store, hole: &str, text: &str, batch: usize, spent: &mut usize) -> String {
+    static FIGURE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[([^\]\n]*)\]\(figure:page-(\d{1,6}):([^\s)]+)\)").expect("the pattern is right"));
+    let mut count = 0;
+    let replaced = FIGURE.replace_all(text, |found: &regex::Captures| {
+        let caption = &found[1];
+        let mut cut = || {
+            let page = source.pages.iter().find(|page| found[2].parse() == Ok(page.number)).context("There is no such page.")?;
+            let share = share(&found[3]).context("There is no such place.")?;
+            ensure!(*spent < FIGURES && store.files(hole)?.len() < FILES, "There are too many figures.");
+            count += 1;
+            let name = format!("fig-p{:03}-{}.png", page.number, batch * 20 + count);
+            let picture = document.crop(page, page.share(share), 0., FIGURE_EDGE)?;
+            ensure!(*spent + picture.len() <= FIGURES, "The figures are too large.");
+            store.replace_asset(hole, &name, &picture)?;
+            *spent += picture.len();
+            Ok(name)
+        };
+        match cut() {
+            Ok::<String, anyhow::Error>(name) => format!("![{caption}](asset:{name})"),
+            Err(_) => format!("*{}*", if caption.is_empty() { "Figure" } else { caption }),
+        }
+    });
+    replaced.into_owned()
 }
 
 /// `x,y,w,h` as shares of the page. As in JavaScript, nothing between two commas is a zero.

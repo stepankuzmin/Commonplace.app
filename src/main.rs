@@ -131,7 +131,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Reading {
     let (store, text_system) = (store.clone(), cx.text_system().clone());
     cx.background_executor().spawn(async move {
         let hole = match source {
-            Source::File(file) => rabbithole::ingest::open(&store, &file)?,
+            Source::File(file) => rabbithole::ingest::open(&store, &file, &|_| {})?,
             Source::Saved(id) => library::open_saved(&store, &id)?,
         };
         store.set_preference(library::LAST, Some(&hole.id))?;

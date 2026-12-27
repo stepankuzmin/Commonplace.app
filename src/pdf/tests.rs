@@ -14,7 +14,7 @@ fn fixture(name: &str) -> PathBuf {
 
 fn import(name: &str) -> (Store, Hole) {
     let store = Store::at(std::env::temp_dir().join(ids::uuid()));
-    let hole = ingest::open(&store, &fixture(name)).unwrap();
+    let hole = ingest::open(&store, &fixture(name), &|_| {}).unwrap();
     (store, hole)
 }
 
