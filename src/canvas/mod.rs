@@ -143,6 +143,8 @@ enum Drag {
     /// A pinned window keeps its distance to the pointer in the window of the app.
     Window { card: usize, grab: (f32, f32) },
     Select,
+    /// The pointer went down on an image, a diagram or a page.
+    Figure(content::visual::Press),
 }
 
 /// The part of a card at a point.
@@ -334,13 +336,14 @@ impl Canvas {
         self.conversions.clear();
         self.writing = None;
         self.palette = None;
-        self.content = Default::default();
+        self.content.clear();
         self.attached.clear();
         self.layouts.clear();
         self.drawers.clear();
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
         self.pins = self.order.iter().copied().filter(|i| cards[*i].pin.is_some()).collect();
         self.cards = cards;
+        self.cards.iter_mut().for_each(|card| card.share_sizes(&self.content.pictures.sizes));
         self.link_cards();
         let view = &hole.view_state["view"];
         let part = |name: &str| view[name].as_f64().map(|part| part as f32);
@@ -668,7 +671,7 @@ impl Canvas {
                     None => self.start_answer(&id, cx),
                 }
             }
-            Part::Body if self.press_margin(card, event, window, cx) => {}
+            Part::Body if self.press_margin(card, event, window, cx) || self.press_figure(card, event, window, cx) => {}
             Part::Body if event.click_count == 2 && self.cards[card].is_note && self.passage_at(card, event.position).is_none() && self.text_view(card).link_at(event.position).is_none() => {
                 self.write_on_card(card, window, cx);
             }
@@ -712,7 +715,9 @@ impl Canvas {
             });
             let hovered = below.or_else(|| self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card));
             let before = std::mem::replace(&mut self.hovered, hovered);
-            self.point_at(hovered.filter(|card| !self.cards[*card].is_collapsed), event.position, cx);
+            let pointed = hovered.filter(|card| !self.cards[*card].is_collapsed);
+            self.point_at(pointed, event.position, cx);
+            self.point_at_block(pointed, event.position, cx);
             self.light_up(hovered, cx);
             if before != hovered {
                 if let Some(card) = before {
@@ -747,6 +752,7 @@ impl Canvas {
             }
             Drag::Window { card, grab } => self.move_window(*card, f32::from(at.x) - grab.0, f32::from(at.y) - grab.1),
             Drag::Select => self.select_to(at, cx),
+            Drag::Figure(_) => self.drag_figure(at, window, cx),
         }
         self.active_at = Instant::now();
         cx.notify();
@@ -785,6 +791,10 @@ impl Canvas {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
+        if let Drag::Figure(press) = drag {
+            self.release_figure(press, event.position, window, cx);
+            return cx.notify();
+        }
         match &drag {
             Drag::Cards { origins, .. } => self.keep_positions(origins, cx),
             Drag::Window { card, .. } | Drag::Corner { card, .. } if self.cards[*card].pin.is_some() => self.keep_window(*card, cx),
@@ -885,7 +895,9 @@ impl Canvas {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(selection) = self.selection.as_ref().filter(|selection| !selection.range.is_empty()) {
+        if let Some((words, _)) = self.picked_words(cx.global::<Theme>()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(words));
+        } else if let Some(selection) = self.selection.as_ref().filter(|selection| !selection.range.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(selected_text(&self.cards[selection.card].document, &selection.range)));
         }
     }
@@ -949,10 +961,13 @@ impl Canvas {
         if !event.dragging() {
             self.drag = Drag::None;
             if is_over {
-                self.point_at(self.index_of(&self.reader.panes[pane].id.clone()), event.position, cx);
+                let card = self.index_of(&self.reader.panes[pane].id.clone());
+                self.point_at(card, event.position, cx);
+                self.point_at_block(card, event.position, cx);
                 self.light_up(None, cx);
             }
         }
+        self.drag_figure(event.position, window, cx);
         let is_selected = self.selection.as_ref().is_some_and(|selection| self.cards[selection.card].id == self.reader.panes[pane].id);
         if matches!(self.drag, Drag::Select) && is_selected {
             self.select_to(event.position, cx);
@@ -1017,11 +1032,15 @@ impl Render for Canvas {
         }
         self.close_moved_note(window, cx);
         self.load_attached(cx);
+        self.prepare_pictures(window, cx);
         let reader = self.reader(window, cx);
         // The canvas is not drawn behind the reader.
         let shows_canvas = !self.reader.is_shown || self.reader.flight.is_some();
         let (fields, pinned_fields) = self.fields(window, cx);
         let popup = self.popup_field(window, cx);
+        let lightbox = self.lightbox(window, cx);
+        // A question about words in the lightbox stands over it.
+        let (popup, popup_above) = if lightbox.is_some() { (None, popup) } else { (popup, None) };
         // The controls of a text stand right above its surface.
         let mut content = [vec![], vec![], vec![]];
         let surface = if self.reader.is_shown { 2 } else { usize::from(self.hovered.is_some_and(|card| self.cards[card].pin.is_some())) };
@@ -1097,6 +1116,8 @@ impl Render for Canvas {
             .children(self.toasts(cx))
             .children(self.palette(cx))
             .children(self.agent_banner(cx))
+            .children(lightbox)
+            .children(popup_above)
     }
 }
 

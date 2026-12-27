@@ -212,8 +212,9 @@ impl Canvas {
         let view = self.view_of(pane, &frame);
         // While the reader rises, its lines move apart a little, and the letters stay as large as they are.
         let scale = view.scale;
-        let painter = TextPainter { layout: view.layout, origin: view.origin, scale, letters: Some(1.), shifts: view.shifts, theme };
+        let painter = TextPainter { layout: view.layout, origin: view.origin, scale, letters: Some(1.), shifts: view.shifts, pictures: Some(&self.content.pictures), theme };
         painter.paint_shapes(view.clip, window);
+        self.paint_over_figures(card, &view, theme, window, cx);
         for &child in &self.children[card] {
             let is_lit = self.reader.mark == Some(child) || Some(self.cards[child].id.as_str()) == open;
             let glow = if is_lit { 1. } else { self.mark_glow(child) };
@@ -228,7 +229,7 @@ impl Canvas {
         if let (Some(strip), Some((area, more))) = (&pane.strip, strip_place(pane, &view)) {
             window.paint_quad(fill(Bounds { size: size(px(2.), area.size.height + if pane.is_cut() { px(18.) } else { px(0.) }), ..area }, theme.border_strong));
             window.with_content_mask(Some(ContentMask { bounds: area.intersect(&view.clip) }), |window| {
-                TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], theme }.paint(area, window);
+                TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], pictures: None, theme }.paint(area, window);
             });
             self.paint_attached(&pane.attached, view.origin + point(px(14.), px(-26. - SIZE.1)), 1., window);
             if pane.is_cut() {

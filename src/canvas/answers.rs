@@ -12,12 +12,12 @@ use crate::{
     hole::{Ask, New, Run, Update, assets, ids},
     pictures,
     settings::{self, questions::Questions},
-    text::{layout::lay_out, markdown},
+    text::{layout::{Room, lay_out}, markdown},
 };
 use futures::StreamExt;
 use gpui::{AppContext, Context, Task, Window, WindowTextSystem};
 use serde_json::{Value, json};
-use std::{ops::Range, sync::Arc, time::Instant};
+use std::{collections::HashMap, ops::Range, sync::Arc, time::Instant};
 
 /// An answer that is arriving.
 pub(super) struct Running {
@@ -151,6 +151,8 @@ impl Canvas {
         let system = self.system(cx);
         let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(id)) else { return };
         let mut card = Card::new(node, false, &system);
+        card.share_sizes(&self.content.pictures.sizes);
+        let is_rough = card.document.is_rough;
         let parent = node.parent_id.as_deref().and_then(|parent| self.index_of(parent));
         card.find_anchor(node, parent.map(|parent| &*self.cards[parent].document));
         let index = self.cards.len();
@@ -167,6 +169,9 @@ impl Canvas {
         self.parents.push(parent);
         if let Some(parent) = parent {
             self.children[parent].push(index);
+        }
+        if is_rough {
+            self.lay_out_soon(id, cx);
         }
         self.save_soon(false, cx);
         cx.notify();
@@ -325,18 +330,22 @@ impl Canvas {
             return;
         }
         let markdown = node.markdown.clone();
-        let learn = node.extension("learn").clone();
-        let (width, em, text_system) = (text_width(self.cards[index].w), em_for(EM, self.cards[index].text_scale), cx.text_system().clone());
-        let pane = self.pane_measure(id);
-        let window = self.cards[index].pin.as_ref().map(|pin| (pin.card.w, pin.card.text_scale));
+        let (learn, base) = (node.extension("learn").clone(), node.base_url.clone());
+        // Where the text is shown: in the card, in a pane of the reader and in a pinned window.
+        let room = |card: &Card| (text_width(card.w), em_for(EM, card.text_scale), card.resized.clone());
+        let own = room(&self.cards[index]);
+        let pane = self.reader.index_of(id).map(|pane| (self.reader.panes[pane].width, self.reader.panes[pane].em, self.reader.panes[pane].resized.clone()));
+        let window = self.cards[index].pin.as_ref().map(|pin| room(&pin.card));
+        let (sizes, text_system) = (self.content.pictures.sizes.clone(), cx.text_system().clone());
         let id = id.to_string();
         let own_id = id.clone();
         let work = cx.background_spawn(async move {
-            let document = Arc::new(markdown::parse_with_state(&markdown, &learn));
+            let document = Arc::new(markdown::parse_in(&markdown, markdown::Context { learn: Some(&learn), base: base.as_deref() }));
             let system = WindowTextSystem::new(text_system);
-            let layout = Arc::new(lay_out(document.clone(), width, em, &system));
-            let pane = pane.map(|(width, em)| (Arc::new(lay_out(document.clone(), width, em, &system)), width, em));
-            let window = window.map(|(w, text_scale)| Arc::new(lay_out(document.clone(), text_width(w), em_for(EM, text_scale), &system)));
+            let lay_out = |(width, em, resized): (f32, f32, HashMap<usize, f32>)| Arc::new(lay_out(document.clone(), Room { width, em, sizes: Some(&sizes), resized: Some(&resized) }, &system));
+            let layout = lay_out(own);
+            let pane = pane.map(|room| (room.0, room.1, lay_out(room)));
+            let window = window.map(lay_out);
             (markdown, learn, document, layout, pane, window)
         });
         let task = cx.spawn(async move |canvas, cx| {
@@ -348,12 +357,14 @@ impl Canvas {
                 if let (Some(pin), Some(layout)) = (&mut canvas.cards[index].pin, window) {
                     pin.card.set_text(document, layout);
                 }
-                if let (Some((layout, width, em)), Some(index)) = (pane, canvas.reader.index_of(&own_id)) {
+                if let (Some((width, em, layout)), Some(index)) = (pane, canvas.reader.index_of(&own_id)) {
                     canvas.reader.panes[index].set_layout(layout, width, em);
                 }
                 canvas.find_anchors_in(index);
                 let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|node| node.markdown == markdown && node.extension("learn") == &learn);
-                if !is_current {
+                // Sizes of figures may have arrived in the meantime too.
+                let is_waiting = canvas.waits_for_sizes(&canvas.cards[index].live().layout) || canvas.reader.panes.iter().any(|pane| pane.id == own_id && canvas.waits_for_sizes(&pane.layout));
+                if !is_current || is_waiting {
                     canvas.lay_out_soon(&own_id, cx);
                 } else if !canvas.cards[index].is_pending {
                     canvas.cards[index].change(|card| card.tail = Tail::None);

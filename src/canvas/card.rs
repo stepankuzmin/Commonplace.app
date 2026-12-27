@@ -5,7 +5,8 @@ use crate::{
     hole::{Hole, Node, assets},
     settings::questions::asked,
     text::{
-        layout::{TextLayout, lay_out},
+        figure::Sizes,
+        layout::{Room, TextLayout, lay_out},
         markdown::{self, BODY, Block, Document, Face, Ink, Kind, Style, Weight},
     },
 };
@@ -114,6 +115,10 @@ pub struct Card {
     pub scroll: f32,
     /// How far each code block or table is scrolled sideways.
     pub shifts: Vec<f32>,
+    /// The sizes of the figures of the whole document, which all cards share.
+    pub sizes: Sizes,
+    /// The widths that the person gave to images.
+    pub resized: HashMap<usize, f32>,
     /// The sizes at which the title, the text and the question can be shown without drawing new letters.
     pub ready: [ReadyLevels; 3],
     /// Whether the last frame showed letters and not bars.
@@ -130,8 +135,8 @@ pub struct Card {
 
 /// Words of the app itself, in one paragraph.
 pub fn plain(document: Document, em: f32, width: f32, system: &WindowTextSystem) -> TextLayout {
-    let block = Block { range: 0..document.text.len(), kind: Kind::Text, above: 0., left: 0., line: 1.55, marker: None, is_upper: false };
-    lay_out(Arc::new(Document { blocks: vec![block], ..document }), width, em, system)
+    let block = Block { range: 0..document.text.len(), figures: 0..0, kind: Kind::Text, above: 0., left: 0., line: 1.55, marker: None, is_upper: false };
+    lay_out(Arc::new(Document { blocks: vec![block], ..document }), Room::plain(width, em), system)
 }
 
 fn in_style(text: String, style: Style) -> Document {
@@ -170,7 +175,7 @@ impl Card {
     pub fn new(node: &Node, is_root: bool, system: &WindowTextSystem) -> Card {
         let (default_w, default_h) = if is_root { ROOT_SIZE } else { CHILD_SIZE };
         let (w, max_h) = node.size.map_or((default_w, default_h), |(w, h)| (w as f32, h as f32));
-        let document = Arc::new(markdown::parse_with_state(&node.markdown, node.extension("learn")));
+        let document = Arc::new(markdown::parse_node(node));
         let mut card = Card::sized(node, document, (w, max_h), node.font_scale, system);
         card.is_root = is_root;
         card.set_title(&node.title, system);
@@ -179,7 +184,7 @@ impl Card {
     }
 
     pub fn sized(node: &Node, document: Arc<Document>, (w, max_h): (f32, f32), text_scale: f64, system: &WindowTextSystem) -> Card {
-        let layout = Arc::new(lay_out(document.clone(), text_width(w), em_for(EM, text_scale), system));
+        let layout = Arc::new(lay_out(document.clone(), Room::plain(text_width(w), em_for(EM, text_scale)), system));
         Card {
             id: node.id.clone(),
             parent: node.parent_id.clone(),
@@ -188,6 +193,8 @@ impl Card {
             attached: attached(node),
             tail: if node.is_pending { unanswered("This question has no answer yet.", w, system) } else { Tail::None },
             shifts: vec![0.; layout.wides.len()],
+            sizes: Sizes::default(),
+            resized: HashMap::new(),
             x: node.position.0 as f32,
             y: node.position.1 as f32,
             w,
@@ -270,8 +277,22 @@ impl Card {
         }
     }
 
-    /// Replaces the text. A card that is scrolled down stays where it is, if it is still long enough.
+    /// Lets the card use the sizes of figures that the canvas knows.
+    pub fn share_sizes(&mut self, sizes: &Sizes) {
+        self.change(|card| card.sizes = sizes.clone());
+    }
+
+    /// The space for the text.
+    pub fn room(&self) -> Room<'_> {
+        Room { width: text_width(self.w), em: em_for(EM, self.text_scale), sizes: Some(&self.sizes), resized: Some(&self.resized) }
+    }
+
+    /// Replaces the text. The line at the top of a card that is scrolled down stays there, whatever changed above it.
     pub fn set_text(&mut self, document: Arc<Document>, layout: Arc<TextLayout>) {
+        let above = self.above() + INSET.2;
+        if self.scroll > above && !self.layout.lines.is_empty() && !layout.lines.is_empty() {
+            self.scroll = above + layout.height_of(self.layout.place_at(self.scroll - above));
+        }
         if layout.wides.len() != self.shifts.len() {
             self.shifts.resize(layout.wides.len(), 0.);
         }
@@ -281,7 +302,7 @@ impl Card {
 
     /// Shows another document in the same card.
     pub fn set_document(&mut self, document: Arc<Document>, system: &WindowTextSystem) {
-        let layout = lay_out(document.clone(), text_width(self.w), em_for(EM, self.text_scale), system);
+        let layout = lay_out(document.clone(), self.room(), system);
         self.set_text(document, Arc::new(layout));
     }
 
@@ -303,7 +324,7 @@ impl Card {
             self.w = w;
             self.set_title(&node.title, system);
             (self.question, self.ready[2]) = (question_layout(node, text_width(w), system), ReadyLevels::default());
-            let layout = lay_out(self.document.clone(), text_width(w), em_for(EM, self.text_scale), system);
+            let layout = lay_out(self.document.clone(), self.room(), system);
             self.set_text(self.document.clone(), Arc::new(layout));
         }
         self.scroll_by(0.);

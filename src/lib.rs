@@ -4,6 +4,7 @@ pub mod bench;
 pub mod canvas;
 pub mod composer;
 pub mod controls;
+pub mod drawing;
 pub mod hole;
 pub mod icons;
 pub mod menu_bar;
