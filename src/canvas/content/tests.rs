@@ -154,3 +154,32 @@ fn a_drawing_that_arrives_above_the_window_does_not_move_the_text(cx: &mut TestA
         assert!(before.0 == after.0 && (before.1 - after.1).abs() < 0.5, "{before:?} {after:?}");
     });
 }
+
+#[gpui::test]
+fn the_keyboard_is_on_the_first_option_of_a_quiz_that_starts_again(cx: &mut TestAppContext) {
+    let (canvas, cx) = show("```check id=quiz\n{\"question\":\"Q?\",\"options\":[\"no\",\"yes\"],\"answer\":1}\n```", cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let id = canvas.current.clone();
+        canvas.open_in_reader(&id, window, cx);
+        canvas.reader.flight = None;
+        canvas.choose_option(0, 0, Some(1), cx);
+    });
+    cx.run_until_parked();
+    canvas.update(cx, |canvas, cx| canvas.choose_option(0, 0, None, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, _| assert!(canvas.content.first_option.as_ref().unwrap().2.is_focused(window)));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    let state = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[0].extension("learn")["quiz"].clone());
+    assert_eq!(state["last"], json!({ "option": 0, "correct": false }));
+}
+
+#[gpui::test]
+fn a_link_with_a_title_shows_it_under_the_pointer(cx: &mut TestAppContext) {
+    let (canvas, cx) = show("Read [this page](https://example.com \"What it is\").", cx);
+    let place = canvas.read_with(cx, |canvas, _| center(canvas.text_view(0).passage(&(5..14)).unwrap()));
+    cx.simulate_mouse_move(place, None, gpui::Modifiers::default());
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.content.titled.as_ref().map(|(card, _, title)| (*card, title.as_ref())), Some((0, "What it is"))));
+    cx.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, gpui::Modifiers::default());
+    canvas.read_with(cx, |canvas, _| assert!(canvas.content.titled.is_none()));
+}

@@ -274,13 +274,18 @@ impl Canvas {
         });
         let mut stops: Vec<AnyElement> = passages.collect();
         let canvas = cx.entity();
+        let first = self.content.first_option.as_ref().filter(|(id, ..)| *id == self.cards[card].id).map(|(_, block, focus)| (("option", block * 10), focus.clone()));
         let mut add = |id: (&'static str, usize), label: String, place: Bounds<Pixels>, press: fn(&mut Self, usize, (usize, usize), &mut Window, &mut Context<Self>), what: (usize, usize)| {
             let place = place.intersect(&view.clip);
             if place.size.height > px(0.) && place.size.width > px(0.) {
                 let canvas = canvas.clone();
                 let act = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| press(canvas, card, what, window, cx));
                 let place = Bounds { origin: place.origin - corner, ..place };
-                stops.push(stop(over(id, Role::Button, place), label, theme, act).tab_stop(is_tab_stop).into_any_element());
+                let button = stop(over(id, Role::Button, place), label, theme, act).tab_stop(is_tab_stop);
+                stops.push(match &first {
+                    Some((first, focus)) if *first == id => button.track_focus(focus).into_any_element(),
+                    _ => button.into_any_element(),
+                });
             }
         };
         // Images, diagrams, code and quizzes, in the order of the text.

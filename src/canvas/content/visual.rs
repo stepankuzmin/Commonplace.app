@@ -54,7 +54,7 @@ impl TextView<'_> {
     }
 
     /// Where a figure is on the screen, after its box was scrolled sideways.
-    fn figure(&self, placed: &Placed) -> Bounds<Pixels> {
+    pub(super) fn figure(&self, placed: &Placed) -> Bounds<Pixels> {
         let shift = placed.wide.and_then(|wide| self.shifts.get(wide as usize)).copied().unwrap_or(0.);
         self.place(placed.x - shift, placed.y, placed.w, placed.h)
     }

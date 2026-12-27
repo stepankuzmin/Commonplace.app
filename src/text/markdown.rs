@@ -111,6 +111,13 @@ pub struct Quote {
     pub left: f32,
 }
 
+/// A link or an image, as an index into `Document::links` or `Document::figures`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Titled {
+    Link(u32),
+    Image(usize),
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Document {
     pub text: String,
@@ -118,6 +125,8 @@ pub struct Document {
     pub blocks: Vec<Block>,
     pub quotes: Vec<Quote>,
     pub links: Vec<String>,
+    /// What the pointer gets to read over a link or an image.
+    pub titles: Vec<(Titled, String)>,
     pub figures: Vec<Figure>,
     /// Places in the text where a line ends without a character, and how many figures come before each.
     pub breaks: Vec<(usize, usize)>,
@@ -128,6 +137,10 @@ pub struct Document {
 }
 
 impl Document {
+    pub fn title_of(&self, titled: Titled) -> Option<&str> {
+        self.titles.iter().find(|(own, _)| *own == titled).map(|(_, title)| title.as_str())
+    }
+
     /// A place in the text as files count it: in UTF-16 units.
     pub fn place_in_file(&self, at: usize) -> usize {
         self.text[..at].encode_utf16().count() - self.uncounted.partition_point(|line_break| *line_break < at)
@@ -588,21 +601,24 @@ impl Builder<'_> {
                 }
                 self.with(|style| style.strike |= is_real);
             }
-            Tag::Link { dest_url, link_type, .. } => {
+            Tag::Link { dest_url, link_type, title, .. } => {
                 let address = if link_type == pulldown_cmark::LinkType::Email { format!("mailto:{dest_url}") } else { resolve(&dest_url, self.context.base) };
                 let link = is_safe_link(&address).then(|| {
                     self.document.links.push(address);
                     self.document.links.len() as u32 - 1
                 });
+                self.document.titles.extend(link.filter(|_| !title.is_empty()).map(|link| (Titled::Link(link), title.to_string())));
                 self.with(|style| style.link = link.or(style.link));
             }
-            Tag::Image { dest_url, .. } => {
+            Tag::Image { dest_url, title, .. } => {
                 let alt = label(&self.source[range]);
                 match image_address(&dest_url, self.context.base) {
                     Some(address) => {
                         self.ensure_open();
                         let is_pasted = dest_url.starts_with("asset:paste-");
                         self.figure(figure::Kind::Image { address, alt, is_pasted }, "", None, self.document.text.len());
+                        let image = self.document.figures.len() - 1;
+                        self.document.titles.extend((!title.is_empty()).then(|| (Titled::Image(image), title.to_string())));
                     }
                     None => self.push(&alt),
                 }
@@ -915,6 +931,13 @@ mod tests {
         let document = parse("~one~ and ~~two~~");
         let struck: Vec<_> = document.runs.iter().filter(|(_, style)| style.strike).map(|(range, _)| &document.text[range.clone()]).collect();
         assert_eq!((document.text.as_str(), struck), ("~one~ and two", vec!["two"]));
+    }
+
+    #[test]
+    fn links_and_images_keep_their_titles() {
+        let document = parse("[a](https://a.example) [b](https://b.example \"More \\\"here\\\"\") ![c](https://c.example/c.png 'A picture')");
+        assert_eq!(document.titles, [(Titled::Link(1), "More \"here\"".to_string()), (Titled::Image(0), "A picture".to_string())]);
+        assert_eq!((document.title_of(Titled::Link(0)), document.title_of(Titled::Image(0))), (None, Some("A picture")));
     }
 
     #[test]

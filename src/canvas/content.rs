@@ -11,11 +11,11 @@ use crate::{
     text::{
         figure,
         layout::{Paint, Shape},
-        markdown::Kind,
+        markdown::{Kind, Titled},
     },
     theme::{Theme, between},
 };
-use gpui::{AnyElement, Bounds, ClipboardItem, Context, BoxShadow, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, bounds, div, point, px, size, svg};
+use gpui::{AnyElement, Bounds, ClipboardItem, Context, BoxShadow, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, bounds, div, point, px, size, svg};
 use pictures::Pictures;
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -28,6 +28,12 @@ pub(super) struct Content {
     /// The block under the pointer, whose buttons show.
     pointed: Option<(usize, Block)>,
     copied: Option<(String, usize, Instant)>,
+    /// The link or the image under the pointer that has a title: its card, its place and the title.
+    titled: Option<(usize, Bounds<Pixels>, SharedString)>,
+    /// A quiz that starts again and waits for the keyboard, by its card and its block.
+    restarted: Option<(String, usize)>,
+    /// The first option of that quiz.
+    pub first_option: Option<(String, usize, FocusHandle)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -92,8 +98,41 @@ impl Canvas {
             let block = figure.map(Block::Figure).or_else(|| view.layout.wides.iter().position(is_on).map(Block::Code))?;
             Some((card, block))
         });
-        if std::mem::replace(&mut self.content.pointed, pointed) != pointed {
+        let titled = card.and_then(|card| self.titled_at(card, at));
+        if std::mem::replace(&mut self.content.pointed, pointed) != pointed || self.content.titled != titled {
+            self.content.titled = titled;
             cx.notify();
+        }
+    }
+
+    fn titled_at(&self, card: usize, at: Point<Pixels>) -> Option<(usize, Bounds<Pixels>, SharedString)> {
+        let view = self.text_view(card);
+        let document = &view.layout.document;
+        if document.titles.is_empty() || !view.clip.contains(&at) {
+            return None;
+        }
+        let (titled, place) = match self.figure_at(card, at) {
+            Some(index) => (Titled::Image(view.layout.figures[index].figure), view.figure(&view.layout.figures[index])),
+            None => {
+                let (x, y) = view.to_text(at);
+                let link = view.layout.link_index_at(x, y, view.shifts)?;
+                let mut runs = document.runs.iter().filter(|(_, style)| style.link == Some(link)).map(|(range, _)| range);
+                let first = runs.next()?;
+                (Titled::Link(link), view.passage(&(first.start..runs.next_back().unwrap_or(first).end))?)
+            }
+        };
+        Some((card, place.intersect(&view.clip), document.title_of(titled)?.to_string().into()))
+    }
+
+    /// Gives the keyboard to the first option of a quiz that was just started again, as soon as it is there.
+    pub(super) fn focus_first_option(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, block)) = self.content.restarted.clone() else { return };
+        let Some(card) = self.index_of(&id) else { return self.content.restarted = None };
+        if self.options(card).iter().any(|(own, option, ..)| (*own, *option) == (block, Some(0))) {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            self.content.restarted = None;
+            self.content.first_option = Some((id, block, focus));
         }
     }
 
@@ -106,6 +145,9 @@ impl Canvas {
         };
         let Some(card) = active else { return vec![] };
         let mut controls = self.quiz_controls(card, &theme, cx);
+        if let Some((_, place, title)) = self.content.titled.clone().filter(|(titled, ..)| *titled == card) {
+            controls.push(div().id("title").absolute().left(place.left()).top(place.top()).w(place.size.width).h(place.size.height).tooltip(crate::controls::tip(title)).into_any_element());
+        }
         let view = self.text_view(card);
         let id = &self.cards[card].id;
         let copied = self.content.copied.as_ref().filter(|(node, ..)| node == id).map(|(_, block, _)| *block);
@@ -202,6 +244,10 @@ impl Canvas {
         let Some(Kind::Check { id: Some(quiz), check, .. }) = self.text_view(card).layout.document.blocks.get(block).map(|block| block.kind.clone()) else { return };
         if let Some(hole) = &mut self.hole {
             choose(hole, &id, &quiz, option, check.answer);
+            // On the canvas only a card that the keyboard has reached has options for the keyboard.
+            if option.is_none() && (self.reader.is_shown || self.is_keyed(card)) {
+                self.content.restarted = Some((id.clone(), block));
+            }
             self.lay_out_soon(&id, cx);
             self.save_soon(false, cx);
         }

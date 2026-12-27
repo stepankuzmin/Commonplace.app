@@ -1052,6 +1052,7 @@ impl Render for Canvas {
         self.reader.field_height = self.reader.composer.as_ref().map_or(80., |(composer, _)| f32::from(composer.read(cx).height).max(72.));
         self.prepare_pdfs(window, cx);
         self.prepare_pictures(window, cx);
+        self.focus_first_option(window, cx);
         let reader = self.reader(window, cx);
         // The canvas is not drawn behind the reader.
         let shows_canvas = !self.reader.is_shown || self.reader.flight.is_some();

@@ -1149,6 +1149,10 @@ impl TextLayout {
 
     /// The address of the link under a point.
     pub fn link_at(&self, x: f32, y: f32, shifts: &[f32]) -> Option<&str> {
+        self.document.links.get(self.link_index_at(x, y, shifts)? as usize).map(String::as_str)
+    }
+
+    pub fn link_index_at(&self, x: f32, y: f32, shifts: &[f32]) -> Option<u32> {
         let line = self.lines.iter().find(|line| {
             let shift = line.wide.and_then(|wide| shifts.get(wide as usize)).copied().unwrap_or(0.);
             y >= line.y && y < line.y + line.height && x + shift >= line.x && x + shift < line.x + line.width
@@ -1156,7 +1160,7 @@ impl TextLayout {
         let shift = line.wide.and_then(|wide| shifts.get(wide as usize)).copied().unwrap_or(0.);
         let glyph = self.glyphs[line.glyphs.clone()].iter().rfind(|glyph| glyph.x <= x + shift - line.x)?;
         let (_, style) = self.document.runs.get(style_at(&self.document, glyph.index as usize))?;
-        self.document.links.get(style.link? as usize).map(String::as_str)
+        style.link
     }
 }
 
