@@ -363,6 +363,9 @@ pub(crate) fn prepare_home(home: &Path) -> std::io::Result<()> {
 
 fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<(), Failure> {
     let (system, transcript, images) = split(messages);
+    if !images.is_empty() && codex_models(folder, home)?.iter().any(|known| known.id == model && known.sees == Some(false)) {
+        return Err(Failure::new(Kind::NoImages, "Codex cannot use this image with the selected model."));
+    }
     let (mut server, mode) = Server::start(folder, home, started)?;
     #[rustfmt::skip]
     let thread = server.request("thread/start", json!({

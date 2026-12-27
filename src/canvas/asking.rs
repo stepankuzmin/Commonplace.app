@@ -55,13 +55,13 @@ impl Canvas {
     }
 
     fn popup_event(&mut self, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
-        if *event == composer::Event::Left {
+        if matches!(event, composer::Event::Left) {
             return;
         }
         let Some(popup) = self.popup.take() else { return };
         window.focus(&self.focus, cx);
         cx.notify();
-        if *event == composer::Event::Close {
+        if matches!(event, composer::Event::Close) {
             return;
         }
         self.selection = None;
@@ -79,7 +79,7 @@ impl Canvas {
             composer::Event::Quick(key, question) => self.ask(card, passage, question, Some(key), window, cx),
             // A note on a whole card stands beside it. Only a note on a passage can stay with its text.
             composer::Event::Note { text, is_placed } => self.add_note(card, passage.clone(), text, *is_placed || passage.is_none(), cx),
-            composer::Event::Close | composer::Event::Left => {}
+            _ => {}
         }
     }
 

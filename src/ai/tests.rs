@@ -52,7 +52,7 @@ fn question(text: &str) -> Value {
 
 fn collect(provider: Provider, messages: Value, fallback: Option<&str>) -> (Option<String>, String, Result<(), Failure>) {
     let (sender, parts) = mpsc::channel();
-    ask(move || Ok(provider), messages, 0.4, fallback.map(str::to_string), move |part| drop(sender.send(part)));
+    ask(move || Ok(provider), move || messages, 0.4, fallback.map(str::to_string), move |part| drop(sender.send(part)));
     let (mut title, mut text) = (None, String::new());
     loop {
         match parts.recv_timeout(Duration::from_secs(20)).expect("the answer ends") {
@@ -111,7 +111,7 @@ fn stopping_closes_the_connection() {
     });
     let (sender, parts) = mpsc::channel();
     let provider = server(&address);
-    let stop = ask(move || Ok(provider), question("?"), 0.4, None, move |part| drop(sender.send(part)));
+    let stop = ask(move || Ok(provider), move || question("?"), 0.4, None, move |part| drop(sender.send(part)));
     assert_eq!(parts.recv_timeout(Duration::from_secs(5)).unwrap(), Part::Text("first".into()));
     stop.stop();
     assert_eq!(parts.recv_timeout(Duration::from_secs(5)).unwrap(), Part::End(Err(Failure::new(Kind::Stopped, "Stopped."))));
@@ -145,7 +145,7 @@ fn a_signed_out_tool_says_how_to_sign_in() {
 fn stopping_ends_a_tool() {
     for tool in [Agent::Claude, Agent::Codex] {
         let (sender, parts) = mpsc::channel();
-        let stop = ask(move || Ok(agent(tool, "m")), question("SLOW"), 0.4, None, move |part| drop(sender.send(part)));
+        let stop = ask(move || Ok(agent(tool, "m")), move || question("SLOW"), 0.4, None, move |part| drop(sender.send(part)));
         if tool == Agent::Claude {
             assert_eq!(parts.recv_timeout(Duration::from_secs(10)).unwrap(), Part::Text("working".into()));
         } else {

@@ -29,6 +29,8 @@ pub enum Kind {
     Missing,
     SignedOut,
     Model,
+    /// The model cannot look at pictures.
+    NoImages,
     /// The person stopped it.
     Stopped,
 }
@@ -97,8 +99,8 @@ impl Stop {
 }
 
 /// Asks on a thread of its own and hands every part to `receive`. With a fallback title, the first line may be `TITLE: …`.
-/// `provider` runs on that thread too, because the Keychain takes 30 ms to hand out a key.
-pub fn ask(provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static, messages: Value, temperature: f64, fallback_title: Option<String>, receive: impl Fn(Part) + Send + 'static) -> Stop {
+/// `provider` and `messages` run on that thread too, because the Keychain takes 30 ms to hand out a key, and pictures have to be read.
+pub fn ask(provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static, messages: impl FnOnce() -> Value + Send + 'static, temperature: f64, fallback_title: Option<String>, receive: impl Fn(Part) + Send + 'static) -> Stop {
     let stop = Stop::default();
     let stopping = stop.clone();
     std::thread::Builder::new().name("answer".into()).spawn(move || {
@@ -106,6 +108,7 @@ pub fn ask(provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static
             Ok(provider) => provider,
             Err(failure) => return receive(Part::End(Err(failure))),
         };
+        let messages = messages();
         let mut title = fallback_title.as_deref().map(TitleReader::new);
         let mut has_title = false;
         let mut push = |title: &mut Option<TitleReader>, piece: Option<&str>| {

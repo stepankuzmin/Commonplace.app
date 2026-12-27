@@ -1,13 +1,22 @@
 //! The field in which a person writes a question or a note, with the buttons below it.
 
-use crate::{settings::questions::{Questions, THUMBS}, theme::Theme};
+use crate::{
+    hole::assets::MOST_ATTACHMENTS,
+    pictures::{self, Picture, Raw},
+    settings::questions::{Questions, THUMBS},
+    text::{
+        layout::font_for,
+        markdown::{Face, Weight},
+    },
+    theme::Theme,
+};
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
+    Div, ExternalPaths, ObjectFit, StyledImage, img, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, canvas, div, prelude::FluentBuilder, px,
 };
-use gpui_base::input::{InputEditorStyle, InputEvent, Textarea, TextareaState};
+use gpui_base::input::{InputEditorStyle, InputEvent, Paste, Textarea, TextareaState};
 
-actions!(composer, [PlaceNote, Close, First, Second, Third, ThumbsUp, ThumbsDown]);
+actions!(composer, [Bold, Italic, PlaceNote, Close, First, Second, Third, ThumbsUp, ThumbsDown]);
 
 /// Keys that mean something else in this field than in other fields. Bound after the ones of `gpui_base`, they come first.
 pub fn keys() -> Vec<KeyBinding> {
@@ -15,6 +24,8 @@ pub fn keys() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("cmd-shift-enter", PlaceNote, FIELD),
         KeyBinding::new("escape", Close, Some("Composer")),
+        KeyBinding::new("cmd-b", Bold, FIELD),
+        KeyBinding::new("cmd-i", Italic, FIELD),
         KeyBinding::new("1", First, FIELD),
         KeyBinding::new("2", Second, FIELD),
         KeyBinding::new("3", Third, FIELD),
@@ -23,7 +34,7 @@ pub fn keys() -> Vec<KeyBinding> {
     ]
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub enum Event {
     Ask(String),
     /// A note on the text, or beside the card when it is placed.
@@ -34,6 +45,20 @@ pub enum Event {
     Close,
     /// The keyboard went elsewhere.
     Left,
+    /// A picture was put into a text that shows its pictures.
+    Picture(Picture),
+    /// Something the person should know.
+    Say(&'static str),
+}
+
+/// What a field does with pasted pictures.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pictures {
+    Ignored,
+    /// They stand below the text until the note or the question is sent.
+    Below,
+    /// They become part of the text. Someone else saves them.
+    InText,
 }
 
 pub struct Composer {
@@ -46,6 +71,14 @@ pub struct Composer {
     /// Whether it holds a note and not a question about something. Then it offers only to keep the note, or to ask it if `has_ask`.
     is_note: bool,
     has_ask: bool,
+    /// The least height, in the units of the canvas. A note that is written on its card covers the card and has its paper.
+    pub least: f32,
+    /// How much larger the text of a note is than usual.
+    pub letters: f32,
+    takes: Pictures,
+    pub pictures: Vec<Picture>,
+    /// How many pictures are still being made ready.
+    waiting: usize,
     /// How tall it was when it was last shown.
     pub height: Pixels,
     _events: Subscription,
@@ -70,16 +103,75 @@ impl Composer {
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, scale: 1., can_ask: true, selection: false, is_note: false, has_ask: true, height: px(0.), _events: events }
+        Self { text, scale: 1., can_ask: true, selection: false, is_note: false, has_ask: true, least: 0., letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, height: px(0.), _events: events }
     }
 
     /// A field that holds the words of a note.
-    pub fn for_note(text: &str, rows: usize, has_ask: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn for_note(text: &str, rows: usize, has_ask: bool, takes: Pictures, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut composer = Composer::new(rows, window, cx);
-        (composer.is_note, composer.has_ask) = (true, has_ask);
+        (composer.is_note, composer.has_ask, composer.takes) = (true, has_ask, takes);
         composer.set_draft(text, window, cx);
         composer.text.update(cx, |field, cx| field.set_selected_range(text.len()..text.len(), cx));
         composer
+    }
+
+    /// Whether there is something to keep or to ask.
+    pub fn has_content(&self, cx: &App) -> bool {
+        !self.pictures.is_empty() || !self.draft(cx).is_empty()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.waiting > 0
+    }
+
+    pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.text.update(cx, |field, cx| field.insert(text.to_owned(), window, cx));
+    }
+
+    /// Makes pictures ready on another thread.
+    fn take_pictures(&mut self, raw: Vec<Raw>, cx: &mut Context<Self>) {
+        let room = MOST_ATTACHMENTS.saturating_sub(self.pictures.len() + self.waiting);
+        if raw.len() > room {
+            cx.emit(Event::Say(pictures::TOO_MANY));
+        }
+        for raw in raw.into_iter().take(room) {
+            self.waiting += 1;
+            let work = cx.background_spawn(async move { pictures::prepare(raw) });
+            cx.spawn(async move |composer, cx| {
+                let picture = work.await;
+                let _ = composer.update(cx, |composer, cx| {
+                    composer.waiting -= 1;
+                    match picture {
+                        Ok(picture) if composer.takes == Pictures::InText => cx.emit(Event::Picture(picture)),
+                        Ok(picture) => composer.pictures.push(picture),
+                        Err(error) if error.to_string() == pictures::TOO_LARGE => cx.emit(Event::Say(pictures::TOO_LARGE)),
+                        Err(_) => cx.emit(Event::Say("Couldn't paste that image.")),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        let raw = if self.takes == Pictures::Ignored { vec![] } else { cx.read_from_clipboard().map(|item| pictures::in_clipboard(&item)).unwrap_or_default() };
+        if !raw.is_empty() {
+            cx.stop_propagation();
+            self.take_pictures(raw, cx);
+        }
+    }
+
+    /// Puts two or four stars around the selected text.
+    fn mark(&mut self, sign: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.text.update(cx, |field, cx| {
+            let range = field.selected_range();
+            let selected = field.selected_value();
+            field.replace(format!("{sign}{selected}{sign}"), window, cx);
+            let start = range.start + sign.len();
+            field.set_selected_range(start..start + selected.len(), cx);
+        });
     }
 
     pub fn draft(&self, cx: &App) -> String {
@@ -96,21 +188,21 @@ impl Composer {
 
     pub fn set_can_ask(&mut self, can_ask: bool, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.can_ask, can_ask) != can_ask {
-            let hint = if can_ask { "Ask or note…" } else { "This answer is still being written…" };
+            let hint = if can_ask || self.is_note { "Ask or note…" } else { "This answer is still being written…" };
             self.text.update(cx, |text, cx| text.set_placeholder(hint, window, cx));
         }
     }
 
     fn ask(&mut self, cx: &mut Context<Self>) {
         let draft = self.draft(cx);
-        if self.can_ask && self.has_ask && !draft.is_empty() {
+        if self.can_ask && self.has_ask && self.has_content(cx) && !self.is_busy() {
             cx.emit(Event::Ask(draft));
         }
     }
 
     fn note(&mut self, is_placed: bool, cx: &mut Context<Self>) {
         let text = self.draft(cx);
-        if !text.is_empty() && !(self.is_note && is_placed) {
+        if self.has_content(cx) && !self.is_busy() && !(self.is_note && is_placed) {
             cx.emit(Event::Note { text, is_placed });
         }
     }
@@ -179,11 +271,44 @@ impl Composer {
     }
 }
 
+impl Composer {
+    /// The pictures below the text, each with a button that takes it away.
+    fn strip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let scale = self.scale;
+        let picture = |(index, picture): (usize, &Picture)| {
+            let remove = div()
+                .id(("remove-picture", index))
+                .role(gpui::Role::Button)
+                .aria_label("Remove pasted image")
+                .absolute()
+                .top(px(-5. * scale))
+                .right(px(-5. * scale))
+                .size(px(20. * scale))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.card_head)
+                .border_1()
+                .border_color(theme.border_strong)
+                .cursor_pointer()
+                .child(crate::controls::icon("close", 10. * scale, theme.heading))
+                .on_click(cx.listener(move |composer, _, _, cx| {
+                    composer.pictures.remove(index);
+                    cx.notify();
+                }));
+            let shown = img(picture.preview.clone()).size_full().object_fit(ObjectFit::Cover).rounded(px(8. * scale));
+            div().relative().flex_none().w(px(58. * scale)).h(px(50. * scale)).rounded(px(8. * scale)).border_1().border_color(theme.border).child(shown).child(remove)
+        };
+        (!self.pictures.is_empty()).then(|| div().flex().gap(px(8. * scale)).px(px(16. * scale)).pt(px(6. * scale)).pb(px(8. * scale)).children(self.pictures.iter().enumerate().map(picture)))
+    }
+}
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
         let scale = self.scale;
-        let has_draft = !self.draft(cx).is_empty();
+        let has_draft = self.has_content(cx) || self.is_busy();
         let is_focused = self.focus_handle(cx).contains_focused(window, cx);
         self.text.update(cx, |text, _| {
             text.set_editor_style(InputEditorStyle { foreground: theme.text, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() })
@@ -191,8 +316,8 @@ impl Render for Composer {
         let buttons = div().flex().gap(px(2. * scale)).p(px(5. * scale)).border_t(px(scale)).border_color(theme.border).bg(theme.text.opacity(0.025));
         let buttons = if has_draft || self.is_note {
             buttons
-                .child(self.button("note", "Note", "↵", has_draft, &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
-                .when(self.has_ask, |buttons| buttons.child(self.button("ask", "Ask", "⌘↵", self.can_ask && has_draft, &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)))))
+                .child(self.button("note", "Note", "↵", has_draft && !self.is_busy(), &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
+                .when(self.has_ask, |buttons| buttons.child(self.button("ask", "Ask", "⌘↵", self.can_ask && has_draft && !self.is_busy(), &theme).flex_1().on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)))))
         } else {
             let presets = cx.global::<Questions>();
             buttons.flex_wrap().justify_between().children(presets.visible(self.selection).enumerate().map(|(index, preset)| {
@@ -206,6 +331,13 @@ impl Render for Composer {
             })))
         };
         let this = cx.entity();
+        let text = div().flex_1().text_color(theme.text).child(Textarea::new(&self.text));
+        // A note is written in the letters in which it is read.
+        let text = if self.is_note {
+            text.px(px(16. * scale)).py(px(14. * scale)).font(font_for(Face::Doc, Weight::Regular, false)).text_size(px(14. * scale * self.letters)).line_height(px(24. * scale * self.letters))
+        } else {
+            text.px(px(14. * scale)).py(px(11. * scale)).text_size(px(13. * scale)).line_height(px(19.5 * scale))
+        };
         div()
             .relative()
             .w_full()
@@ -213,18 +345,32 @@ impl Render for Composer {
             .key_context(if self.selection { "Composer Passage" } else { "Composer" })
             .on_action(cx.listener(|composer, _: &PlaceNote, _, cx| composer.note(true, cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(Event::Close)))
+            .capture_action(cx.listener(Self::paste))
+            .when(self.takes != Pictures::Ignored, |field| {
+                field.on_drop(cx.listener(|composer, paths: &ExternalPaths, _, cx| {
+                    cx.stop_propagation();
+                    composer.take_pictures(pictures::in_files(paths.paths()), cx);
+                }))
+            })
+            .when(self.is_note, |field| {
+                field.on_action(cx.listener(|composer, _: &Bold, window, cx| composer.mark("**", window, cx))).on_action(cx.listener(|composer, _: &Italic, window, cx| composer.mark("*", window, cx)))
+            })
             .on_action(cx.listener(|composer, _: &First, _, cx| composer.number(0, cx)))
             .on_action(cx.listener(|composer, _: &Second, _, cx| composer.number(1, cx)))
             .on_action(cx.listener(|composer, _: &Third, _, cx| composer.number(2, cx)))
             .on_action(cx.listener(|composer, _: &ThumbsUp, _, cx| composer.react("up", cx)))
             .on_action(cx.listener(|composer, _: &ThumbsDown, _, cx| composer.react("down", cx)))
-            .bg(theme.bar)
+            .bg(if self.least > 0. { theme.note } else { theme.bar })
             .border(px(scale))
-            .border_color(if is_focused { theme.focus } else { theme.border })
+            .border_color(if self.least > 0. { theme.note_border } else if is_focused { theme.focus } else { theme.border })
             .rounded(px(12. * scale))
             .overflow_hidden()
             .font_family(SharedString::from(".SystemUIFont"))
-            .child(div().px(px(14. * scale)).py(px(11. * scale)).text_size(px(13. * scale)).line_height(px(19.5 * scale)).text_color(theme.text).child(Textarea::new(&self.text)))
+            .min_h(px(self.least * scale))
+            .flex()
+            .flex_col()
+            .child(text)
+            .children(self.strip(&theme, cx))
             .child(buttons)
             .child(canvas(move |area, _, cx| this.update(cx, |composer, _| composer.height = area.size.height), |_, _, _, _| {}).absolute().size_full())
     }

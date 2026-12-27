@@ -1,8 +1,8 @@
 //! One card: a document at a place on the canvas.
 
-use super::{Part, camera::Rect, letters::ReadyLevels, pins::Pin};
+use super::{Part, attached::ROW, camera::Rect, letters::ReadyLevels, pins::Pin};
 use crate::{
-    hole::{Hole, Node},
+    hole::{Hole, Node, assets},
     text::{
         layout::{TextLayout, lay_out},
         markdown::{self, BODY, Block, Document, Face, Ink, Kind, Style, Weight},
@@ -93,6 +93,8 @@ pub struct Card {
     pub title: Arc<TextLayout>,
     /// The question, which stands above the answer.
     pub question: Option<Arc<TextLayout>>,
+    /// The files of the pictures below the question.
+    pub attached: Vec<String>,
     pub tail: Tail,
     pub x: f32,
     pub y: f32,
@@ -136,9 +138,18 @@ fn in_style(text: String, style: Style) -> Document {
     Document { text, runs, ..Default::default() }
 }
 
+/// The pictures the question was asked with.
+pub fn attached(node: &Node) -> Vec<String> {
+    if node.is_note() { vec![] } else { assets::attachments(&node.origin["attachment_assets"]) }
+}
+
 fn question_layout(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
-    let question = node.question().filter(|_| !node.is_note())?;
-    Some(Arc::new(plain(in_style(format!("“{question}”"), Style { italic: true, ink: Ink::Dim, ..BODY }), 12., width - 11., system)))
+    let question = match node.question().filter(|_| !node.is_note()) {
+        Some(question) => format!("“{question}”"),
+        None if attached(node).is_empty() => return None,
+        None => "Pasted image".to_string(),
+    };
+    Some(Arc::new(plain(in_style(question, Style { italic: true, ink: Ink::Dim, ..BODY }), 12., width - 11., system)))
 }
 
 pub fn title_layout(title: &str, width: f32, system: &WindowTextSystem) -> Arc<TextLayout> {
@@ -173,6 +184,7 @@ impl Card {
             parent: node.parent_id.clone(),
             title: Arc::default(),
             question: question_layout(node, text_width(w), system),
+            attached: attached(node),
             tail: if node.is_pending { unanswered("This question has no answer yet.", w, system) } else { Tail::None },
             shifts: vec![0.; layout.wides.len()],
             x: node.position.0 as f32,
@@ -319,7 +331,7 @@ impl Card {
 
     /// The height of the question above the text.
     fn above(&self) -> f32 {
-        self.question.as_ref().map_or(0., |question| question.height + GAP)
+        self.question.as_ref().map_or(0., |question| question.height + GAP) + if self.attached.is_empty() { 0. } else { ROW }
     }
 
     pub fn is_empty(&self) -> bool {

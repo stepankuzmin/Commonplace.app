@@ -3,12 +3,14 @@
 use super::{
     Canvas, Drag, answers,
     camera::Rect,
-    card::{Tail, em_for, plain},
+    attached::ROW,
+    card::{self, Tail, em_for, plain},
     letters::ReadyLevels,
     view::TextView,
 };
 use crate::{
     composer::Composer,
+    hole::Node,
     motion::Fade,
     text::{
         layout::{TextLayout, lay_out},
@@ -53,6 +55,8 @@ pub(super) struct Pane {
     pub em: f32,
     /// Where the document came from: the passage and the question.
     pub strip: Option<Arc<TextLayout>>,
+    /// The files of the pictures below the question.
+    pub attached: Vec<String>,
     pub is_strip_open: bool,
     pub scroll: f32,
     pub shifts: Vec<f32>,
@@ -125,7 +129,7 @@ impl Pane {
 
     /// The height of the question above the text, with the space around it.
     fn strip_height(&self) -> f32 {
-        self.strip.as_ref().map_or(0., |strip| 12. + self.strip_shown(strip) + if self.is_cut() { 18. } else { 0. } + 26.)
+        self.strip.as_ref().map_or(0., |strip| 12. + self.strip_shown(strip) + if self.is_cut() { 18. } else { 0. } + if self.attached.is_empty() { 0. } else { ROW } + 26.)
     }
 
     /// Whether the question is longer than what is shown at first.
@@ -374,7 +378,8 @@ impl Canvas {
             layout,
             width,
             em,
-            strip: strip(&node.origin, node.question(), width, system),
+            strip: strip(&node.origin, asked(node), width, system),
+            attached: card::attached(node),
             is_strip_open: false,
             scroll: self.reader.places.get(id).copied().unwrap_or(0.),
             ready: Default::default(),
@@ -413,7 +418,7 @@ impl Canvas {
             let layout = Arc::new(lay_out(document.clone(), column, em, &system));
             let node = self.hole.as_ref().and_then(|hole| hole.node(&pane.id));
             if pane.width != column {
-                pane.strip = node.and_then(|node| strip(&node.origin, node.question(), column, &system));
+                pane.strip = node.and_then(|node| strip(&node.origin, asked(node), column, &system));
             }
             pane.set_layout(layout, column, em);
         }
@@ -718,6 +723,10 @@ impl Pane {
         self.ready[0] = ReadyLevels::default();
         (self.layout, self.width, self.em) = (layout, width, em);
     }
+}
+
+fn asked(node: &Node) -> Option<&str> {
+    node.question().or_else(|| (!card::attached(node).is_empty()).then_some("Pasted image"))
 }
 
 /// `From “passage” — question` or `Follow-up question`, in one paragraph.

@@ -9,7 +9,8 @@ use super::{
 };
 use crate::{
     ai::{self, Failure, Kind, Part, Stop, prompts, title::first_heading},
-    hole::{Ask, New, Run, ids},
+    hole::{Ask, New, Run, assets, ids},
+    pictures,
     settings::{self, questions::Questions},
     text::{layout::lay_out, markdown},
 };
@@ -24,6 +25,10 @@ pub(super) struct Running {
     run: Run,
     title: Option<String>,
     text: String,
+    /// Whether the model got the pictures of the question.
+    has_images: bool,
+    /// Whether it is the second try, after the model did not take the pictures.
+    lost_images: bool,
     _parts: Task<()>,
 }
 
@@ -166,17 +171,34 @@ impl Canvas {
 
     /// Starts an answer, or starts it again from the beginning.
     pub(super) fn start_answer(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.start_answer_with(id, true, false, cx);
+    }
+
+    fn start_answer_with(&mut self, id: &str, has_images: bool, lost_images: bool, cx: &mut Context<Self>) {
         self.stop_answer(id);
         if self.ask_agent(id, cx) {
             return;
         }
         let (Some(index), Some(hole)) = (self.index_of(id), &mut self.hole) else { return };
         let Some(node) = hole.node(id).filter(|node| node.is_pending) else { return };
-        let (messages, temperature, fallback) = match node.origin["web_root_question"].as_str().filter(|_| node.id == hole.root_id) {
-            Some(question) => (prompts::explain(question), 0.35, None),
+        let images = if has_images { assets::attachments(&node.origin["attachment_assets"]) } else { vec![] };
+        let has_images = !images.is_empty();
+        let hole_id = hole.id.clone();
+        let store = self.store.clone();
+        type Messages = Box<dyn FnOnce() -> Value + Send>;
+        let (messages, temperature, fallback): (Messages, _, _) = match node.origin["web_root_question"].as_str().filter(|_| node.id == hole.root_id) {
+            Some(question) => {
+                let messages = prompts::explain(question);
+                (Box::new(|| messages), 0.35, None)
+            }
             None => {
-                let question = prompts::Question::new(hole, node);
-                (question.messages(), 0.4, Some(question.fallback_title))
+                let mut question = prompts::Question::new(hole, node);
+                let fallback = question.fallback_title.clone();
+                let messages = move || {
+                    question.images = pictures::for_model(&store, &hole_id, &images);
+                    question.messages()
+                };
+                (Box::new(messages), 0.4, Some(fallback))
             }
         };
         hole.progress(id, "", None);
@@ -196,7 +218,7 @@ impl Canvas {
                 }
             }
         });
-        self.running.insert(id.to_string(), Running { stop, run: Run { id: ids::uuid(), step: 0 }, title: None, text: String::new(), _parts: receiving });
+        self.running.insert(id.to_string(), Running { stop, run: Run { id: ids::uuid(), step: 0 }, title: None, text: String::new(), has_images, lost_images, _parts: receiving });
         cx.notify();
     }
 
@@ -238,16 +260,25 @@ impl Canvas {
                 }
             }
             Part::End(Err(failure)) => {
-                self.running.remove(id);
+                let has_images = self.running.remove(id).is_some_and(|running| running.has_images);
+                if has_images && !matches!(failure.kind, Kind::Stopped | Kind::NoImages) {
+                    return self.start_answer_with(id, false, true, cx);
+                }
                 match self.conversions.remove(id) {
                     Some(note) if failure.kind != Kind::Stopped => self.restore_note(id, note, cx),
                     _ => self.fail(id, &failure, cx),
+                }
+                let is_pending = self.hole.as_ref().and_then(|hole| hole.node(id)).is_some_and(|node| node.is_pending);
+                if failure.kind == Kind::NoImages && is_pending {
+                    let id = id.to_string();
+                    return self.show_toast_with(failure.message, "Ask text-only", move |canvas, _, cx| canvas.start_answer_with(&id, false, false, cx), cx);
                 }
                 self.help_after(id, failure, cx);
             }
             Part::End(Ok(())) => {
                 let running = self.running.remove(id).expect("it is running");
                 self.conversions.remove(id);
+                let lost_images = running.lost_images;
                 let is_root = id == hole.root_id;
                 if is_root && running.text.trim().is_empty() {
                     return self.fail(id, &Failure::new(Kind::Provider, "The provider returned an empty document."), cx);
@@ -267,6 +298,9 @@ impl Canvas {
                 }
                 self.lay_out_soon(id, cx);
                 self.save_soon(false, cx);
+                if lost_images {
+                    self.show_toast("Answered without the pasted image(s) — the request was too large for this model.", cx);
+                }
             }
         }
     }

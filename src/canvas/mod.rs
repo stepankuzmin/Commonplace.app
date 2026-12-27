@@ -4,6 +4,7 @@ pub mod agent;
 mod answers;
 mod library;
 mod asking;
+mod attached;
 mod auto_tidy;
 mod content;
 mod convert;
@@ -35,6 +36,7 @@ mod tidy;
 mod toast;
 mod view;
 mod wake;
+mod writing;
 
 use crate::{
     composer::Composer,
@@ -218,9 +220,11 @@ pub struct Canvas {
     /// Texts that another thread is laying out, by the id of their card.
     layouts: HashMap<String, Task<()>>,
     content: content::Content,
+    attached: attached::Attached,
     popup: Option<asking::Popup>,
     card_menu: Option<menu::Menu>,
     note: Option<note::NotePanel>,
+    writing: Option<writing::Writing>,
     reaction_tip: Option<reaction::ReactionTip>,
     /// The dot or the passage under the pointer.
     pointed: Option<dots::Pointed>,
@@ -288,9 +292,11 @@ impl Canvas {
             running: HashMap::new(),
             layouts: HashMap::new(),
             content: Default::default(),
+            attached: Default::default(),
             popup: None,
             card_menu: None,
             note: None,
+            writing: None,
             reaction_tip: None,
             pointed: None,
             flight: None,
@@ -326,8 +332,10 @@ impl Canvas {
         (self.popup, self.card_menu, self.renaming, self.note) = (None, None, None, None);
         (self.pointed, self.reaction_tip, self.flight) = (None, None, None);
         self.conversions.clear();
+        self.writing = None;
         self.palette = None;
         self.content = Default::default();
+        self.attached.clear();
         self.layouts.clear();
         self.drawers.clear();
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
@@ -614,6 +622,9 @@ impl Canvas {
         self.active_at = Instant::now();
         let Some((card, part)) = self.hit(event.position) else {
             self.selection = None;
+            if event.click_count == 2 {
+                return self.start_note(event.position, window, cx);
+            }
             self.drag = Drag::Pan { from: event.position, camera: self.camera };
             return cx.notify();
         };
@@ -658,6 +669,9 @@ impl Canvas {
                 }
             }
             Part::Body if self.press_margin(card, event, window, cx) => {}
+            Part::Body if event.click_count == 2 && self.cards[card].is_note && self.passage_at(card, event.position).is_none() && self.text_view(card).link_at(event.position).is_none() => {
+                self.write_on_card(card, window, cx);
+            }
             Part::Body => {
                 self.start_selection(card, event);
                 self.drag = Drag::Select;
@@ -1002,6 +1016,7 @@ impl Render for Canvas {
             window.request_animation_frame();
         }
         self.close_moved_note(window, cx);
+        self.load_attached(cx);
         let reader = self.reader(window, cx);
         // The canvas is not drawn behind the reader.
         let shows_canvas = !self.reader.is_shown || self.reader.flight.is_some();
@@ -1070,6 +1085,7 @@ impl Render for Canvas {
             .children(reader_content)
             .children(popup)
             .children(self.title_field(cx))
+            .children(self.writing_field(window, cx))
             .children(self.card_menu_panel(cx))
             .children(self.reaction_panel(cx))
             .children(self.note_panel(cx))

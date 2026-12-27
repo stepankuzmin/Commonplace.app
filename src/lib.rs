@@ -8,6 +8,7 @@ pub mod hole;
 pub mod icons;
 pub mod menu_bar;
 pub mod motion;
+pub mod pictures;
 pub mod search;
 pub mod settings;
 pub mod settings_sheet;

@@ -2,6 +2,7 @@
 
 use super::{
     Canvas, Drag,
+    attached::SIZE,
     letters::level_for,
     paint::TextPainter,
     reader::{BAR, LEAVE, TOP, strip_place},
@@ -225,6 +226,7 @@ impl Canvas {
             window.with_content_mask(Some(ContentMask { bounds: area.intersect(&view.clip) }), |window| {
                 TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], theme }.paint(area, window);
             });
+            self.paint_attached(&pane.attached, view.origin + point(px(14.), px(-26. - SIZE.1)), 1., window);
             if pane.is_cut() {
                 let label = if pane.is_strip_open { "LESS" } else { "MORE" };
                 super::tail::paint_label(label, more.origin, theme.faint, window, cx);

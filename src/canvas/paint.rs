@@ -1,6 +1,7 @@
 //! Paints the canvas. Only what is on the screen is painted.
 
 use super::{
+    attached::ROW,
     auto_tidy::SLIDE,
     BUTTONS, Canvas, Drag, IDLE, ZOOM_REST,
     camera::{Camera, Rect},
@@ -309,7 +310,8 @@ impl Canvas {
             text.paint(body, window);
             if let Some(question) = &card.question {
                 let (x, y) = card.question_origin();
-                window.paint_quad(fill(camera.place_rect(Rect { x: x - 11., y, w: 2., h: question.height }), theme.border_strong));
+                window.paint_quad(fill(camera.place_rect(Rect { x: x - 11., y, w: 2., h: question.height + if card.attached.is_empty() { 0. } else { ROW } }), theme.border_strong));
+                self.paint_attached(&card.attached, camera.place(x, y + question.height + 8.), scale, window);
                 TextPainter { layout: question, origin: camera.place(x, y), scale, letters: levels[2].map(scale_of), shifts: &[], theme }.paint(body, window);
             }
             if let Some((since, moves)) = card.tail.caret().filter(|_| !card.is_empty()) {
