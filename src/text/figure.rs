@@ -115,9 +115,4 @@ impl Sizes {
     pub fn set(&self, key: Key, measure: Option<Measure>) -> bool {
         self.0.write().expect("sizes are never left half changed").insert(key, measure.clone()) != Some(measure)
     }
-
-    /// How many sizes are known. A text laid out with fewer may have to be laid out again.
-    pub fn count(&self) -> usize {
-        self.0.read().expect("sizes are never left half changed").len()
-    }
 }

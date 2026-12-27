@@ -129,3 +129,28 @@ fn a_quiz_keeps_its_answers_and_never_changes_the_text() {
     choose(&mut hole, &id, "test1", Some(1), 1);
     assert_eq!(state(&hole), json!({ "attempts": 2, "last": { "option": 1, "correct": true }, "revealed": true }));
 }
+
+#[gpui::test]
+fn a_drawing_that_arrives_above_the_window_does_not_move_the_text(cx: &mut TestAppContext) {
+    let (canvas, cx) = show(&format!("```mermaid id=dia1\ngraph LR\n```\n\n{}", "A paragraph of the text.\n\n".repeat(60)), cx);
+    let line = |canvas: &Canvas| {
+        let card = &canvas.cards[0];
+        let line = &card.layout.lines[20];
+        (line.range.clone(), card.text_origin().1 + line.y)
+    };
+    let before = canvas.update(cx, |canvas, cx| {
+        canvas.cards[0].scroll_by(500.);
+        let placed = canvas.cards[0].layout.figures[0];
+        let measure = Measure { pieces: vec![Piece { width: 100., above: 90., below: 0. }], has_tag: false };
+        let drawing = Drawing { pdf: Default::default(), measure, areas: vec![[0., 0., 100., 90.]], margin: 0., letters: Letters::default(), links: vec![] };
+        let before = line(canvas);
+        canvas.bring_drawing(0, placed.figure, placed.key, Some(drawing), cx);
+        before
+    });
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        assert!(canvas.cards[0].layout.figures[0].h > 300., "the drawing is higher than the place that was kept for it");
+        let after = line(canvas);
+        assert!(before.0 == after.0 && (before.1 - after.1).abs() < 0.5, "{before:?} {after:?}");
+    });
+}
