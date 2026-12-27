@@ -428,6 +428,14 @@ impl TextPainter<'_> {
             self.within(shape.wide, window, |window| {
                 window.paint_quad(match shape.paint {
                     Paint::CodeBox => quad(area, px(8. * self.scale), theme.code, hairline, theme.border, BorderStyle::Solid),
+                    Paint::Choice(result) => {
+                        let color = match result {
+                            Some(true) => gpui::rgb(0x349e55).into(),
+                            Some(false) => gpui::rgb(0xd34f44).into(),
+                            None => theme.border_strong,
+                        };
+                        quad(area, px(7. * self.scale), color.opacity(0.10), hairline, color, BorderStyle::Solid)
+                    }
                     Paint::InlineCode => quad(area, px(4. * self.scale), theme.code, px(0.), theme.code, BorderStyle::Solid),
                     Paint::QuoteBar => fill(area, theme.border_strong),
                     Paint::Rule => fill(Bounds { size: size(area.size.width, hairline), ..area }, theme.border),

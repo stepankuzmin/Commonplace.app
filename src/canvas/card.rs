@@ -131,7 +131,7 @@ impl Card {
     pub fn new(node: &Node, is_root: bool, system: &WindowTextSystem) -> Card {
         let (default_w, default_h) = if is_root { ROOT_SIZE } else { CHILD_SIZE };
         let (w, max_h) = node.size.map_or((default_w, default_h), |(w, h)| (w as f32, h as f32));
-        let document = Arc::new(markdown::parse(&node.markdown));
+        let document = Arc::new(markdown::parse_with_state(&node.markdown, node.extension("learn")));
         let layout = Arc::new(lay_out(document.clone(), text_width(w), em_for(EM, node.font_scale), system));
         Card {
             id: node.id.clone(),

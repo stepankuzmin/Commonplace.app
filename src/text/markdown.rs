@@ -63,6 +63,7 @@ pub enum Kind {
     Text,
     /// Lines that never wrap, in a box.
     Code { language: String },
+    Choice { id: String, option: Option<usize>, answer: usize, enabled: bool, result: Option<bool> },
     /// A line across the page.
     Rule,
     Cell { table: u32, row: u32, column: u32, columns: u32, is_head: bool },
@@ -135,6 +136,8 @@ struct List {
 
 struct Builder<'a> {
     source: &'a str,
+    learn: &'a serde_json::Value,
+    block_id: Option<String>,
     document: Document,
     styles: Vec<Style>,
     lists: Vec<List>,
@@ -153,9 +156,13 @@ struct Builder<'a> {
 }
 
 pub fn parse(source: &str) -> Document {
+    parse_with_state(source, &serde_json::Value::Null)
+}
+
+pub fn parse_with_state(source: &str, learn: &serde_json::Value) -> Document {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut builder = Builder {
-        source,
+        source, learn, block_id: None,
         document: Document::default(),
         styles: vec![BODY],
         lists: vec![],
@@ -314,7 +321,11 @@ impl Builder<'_> {
             Tag::CodeBlock(kind) => {
                 self.margin(0.4);
                 let language = match kind {
-                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or_default().to_lowercase(),
+                    CodeBlockKind::Fenced(info) => {
+                        let (kind, id) = crate::hole::blocks::info(&info);
+                        self.block_id = id;
+                        kind
+                    },
                     CodeBlockKind::Indented => String::new(),
                 };
                 self.open(Kind::Code { language }, 1.24);
@@ -373,6 +384,42 @@ impl Builder<'_> {
         }
     }
 
+    fn quiz(&mut self, id: String, check: crate::hole::blocks::Check) {
+        let block = self.document.blocks.pop().unwrap();
+        self.document.text.truncate(block.range.start);
+        if let Some((run, _)) = self.document.runs.last_mut() {
+            run.end = run.end.min(block.range.start);
+            if run.start >= run.end { self.document.runs.pop(); }
+        }
+        let state = &self.learn[&id];
+        let revealed = state["revealed"] == true;
+        let mut row = |kind, text: &str, bold, space| {
+            self.margin(space);
+            self.open(kind, 1.4);
+            self.with(|style| {
+                style.face = Face::Ui;
+                style.size = 0.9;
+                if bold { style.weight = Weight::Semibold; }
+            });
+            self.push(text);
+            self.styles.pop();
+            self.close();
+        };
+        row(Kind::Text, &check.question, true, block.above);
+        for (i, label) in check.options.iter().enumerate() {
+            let selected = state["last"]["option"].as_u64() == Some(i as u64);
+            let result = (revealed && (i == check.answer || selected)).then_some(i == check.answer);
+            let button = Kind::Choice { id: id.clone(), option: Some(i), answer: check.answer, enabled: !revealed, result };
+            row(button, label, false, 0.4);
+        }
+        if revealed {
+            if let Some(reason) = check.explanation.filter(|text| !text.is_empty()) {
+                row(Kind::Text, &reason, false, 0.7);
+            }
+            row(Kind::Choice { id, option: None, answer: check.answer, enabled: true, result: None }, "Try again", true, 0.5);
+        }
+    }
+
     fn end(&mut self, tag: TagEnd, range: Range<usize>) {
         match tag {
             TagEnd::Paragraph => {
@@ -420,7 +467,14 @@ impl Builder<'_> {
                 let block = self.document.blocks.last().unwrap();
                 if let Kind::Code { language } = &block.kind {
                     let (language, range) = (language.clone(), block.range.clone());
-                    super::highlight::highlight(&mut self.document, &language, range);
+                    if language == "check"
+                        && let Some(id) = self.block_id.take()
+                        && let Ok(check) = crate::hole::blocks::Check::parse(&self.document.text[range.clone()])
+                    {
+                        self.quiz(id, check);
+                    } else {
+                        super::highlight::highlight(&mut self.document, &language, range);
+                    }
                 }
                 self.margin(1.);
             }

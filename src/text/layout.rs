@@ -58,6 +58,7 @@ pub struct Wide {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
     CodeBox,
+    Choice(Option<bool>),
     InlineCode,
     QuoteBar,
     Rule,
@@ -190,6 +191,12 @@ impl Builder<'_> {
                 y + 1.
             }
             Kind::Code { .. } => self.code(block, column, y),
+            Kind::Choice { result, .. } => {
+                let inside = column.start + 0.75 * self.em..column.end - 0.75 * self.em;
+                let bottom = self.paragraph(block, inside, y + 0.45 * self.em, None) + 0.45 * self.em;
+                self.layout.shapes.push(Shape { x: left, y, w: column.end - left, h: bottom - y, paint: Paint::Choice(*result), wide: None });
+                bottom
+            }
             Kind::Text | Kind::Cell { .. } => {
                 let first = self.layout.lines.len();
                 let bottom = self.paragraph(block, column, y, None);

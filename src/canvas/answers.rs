@@ -50,7 +50,7 @@ impl Canvas {
         self.children[card].iter().filter(|child| !self.cards[**child].is_docked).fold(frame, |all, child| all.union(&self.branch_bounds(*child)))
     }
 
-    fn place_child(&self, parent: usize, is_followup: bool) -> (f64, f64) {
+    pub(super) fn place_child(&self, parent: usize, is_followup: bool) -> (f64, f64) {
         let children = self.children[parent].iter().filter(|child| !self.cards[**child].is_docked);
         let (same, others): (Vec<usize>, Vec<usize>) = children.partition(|child| self.cards[**child].is_followup == is_followup);
         let bounds = |cards: Vec<usize>| cards.into_iter().map(|card| self.branch_bounds(card)).collect::<Vec<_>>();
@@ -67,11 +67,14 @@ impl Canvas {
 
     /// Asks about a passage of a card, or about all of it.
     pub(super) fn ask(&mut self, parent: usize, passage: Option<Range<usize>>, question: &str, quick: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let (anchor, selected_text) = self.anchor_for(parent, &passage);
+        self.ask_with_anchor(parent, anchor, selected_text, passage.is_none(), question, quick, window, cx);
+    }
+
+    pub(super) fn ask_with_anchor(&mut self, parent: usize, anchor: Value, selected_text: String, is_followup: bool, question: &str, quick: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         if self.cards[parent].is_pending {
             return;
         }
-        let (anchor, selected_text) = self.anchor_for(parent, &passage);
-        let is_followup = passage.is_none();
         let ask = Ask {
             node_id: ids::uuid(),
             parent_id: Some(self.cards[parent].id.clone()),
@@ -115,7 +118,7 @@ impl Canvas {
     }
 
     /// Shows a node that has just been added to the document.
-    fn add_card(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn add_card(&mut self, id: &str, cx: &mut Context<Self>) {
         let system = self.system(cx);
         let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(id)) else { return };
         let mut card = Card::new(node, false, &system);
@@ -241,19 +244,20 @@ impl Canvas {
             return;
         }
         let markdown = node.markdown.clone();
+        let learn = node.extension("learn").clone();
         let (width, em, text_system) = (text_width(self.cards[index].w), em_for(EM, self.cards[index].text_scale), cx.text_system().clone());
         let pane = self.pane_measure(id);
         let id = id.to_string();
         let own_id = id.clone();
         let work = cx.background_spawn(async move {
-            let document = Arc::new(markdown::parse(&markdown));
+            let document = Arc::new(markdown::parse_with_state(&markdown, &learn));
             let system = WindowTextSystem::new(text_system);
             let layout = Arc::new(lay_out(document.clone(), width, em, &system));
             let pane = pane.map(|(width, em)| (Arc::new(lay_out(document.clone(), width, em, &system)), width, em));
-            (markdown, document, layout, pane)
+            (markdown, learn, document, layout, pane)
         });
         let task = cx.spawn(async move |canvas, cx| {
-            let (markdown, document, layout, pane) = work.await;
+            let (markdown, learn, document, layout, pane) = work.await;
             let _ = canvas.update(cx, |canvas, cx| {
                 canvas.layouts.remove(&own_id);
                 let Some(index) = canvas.index_of(&own_id) else { return };
@@ -262,7 +266,7 @@ impl Canvas {
                     canvas.reader.panes[index].set_layout(layout, width, em);
                 }
                 canvas.find_anchors_in(index);
-                let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|node| node.markdown == markdown);
+                let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|node| node.markdown == markdown && node.extension("learn") == &learn);
                 if !is_current {
                     canvas.lay_out_soon(&own_id, cx);
                 } else if !canvas.cards[index].is_pending {

@@ -1,5 +1,7 @@
 //! Controls that sit over a document in both the canvas and the reader.
 use super::Canvas;
+use crate::{hole::Hole, text::{layout::Paint, markdown::Kind}};
+use serde_json::json;
 use crate::theme::Theme;
 use gpui::{AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, point, px, rgb, svg};
 use std::time::{Duration, Instant};
@@ -52,6 +54,61 @@ impl Canvas {
                     }).detach();
                 })).into_any_element());
         }
+        let options = view.layout.document.blocks.iter().filter(|block| matches!(block.kind, Kind::Choice { .. }));
+        let frames = view.layout.shapes.iter().filter(|shape| matches!(shape.paint, Paint::Choice(_)));
+        for (i, (block, shape)) in options.zip(frames).enumerate() {
+            let Kind::Choice { id: quiz, option, answer, enabled: true, .. } = block.kind.clone() else { continue };
+            let at = view.origin + point(px(shape.x * view.scale), px(shape.y * view.scale));
+            let bounds = gpui::bounds(at, gpui::size(px(shape.w * view.scale), px(shape.h * view.scale)));
+            if !bounds.intersects(&view.clip) { continue; }
+            let area = bounds.intersect(&view.clip);
+            let id = id.clone();
+            let label = &view.layout.document.text[block.range.clone()];
+            controls.push(div().id(("choice", i)).role(gpui::Role::Button).aria_label(label.to_owned())
+                .absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height)
+                .occlude().cursor_pointer().rounded(px(7. * view.scale)).hover(move |style| style.bg(theme.highlight))
+                .on_click(cx.listener(move |canvas, _, _, cx| {
+                    let Some(hole) = &mut canvas.hole else { return };
+                    choose(hole, &id, &quiz, option, answer);
+                    canvas.lay_out_soon(&id, cx);
+                    canvas.save_soon(false, cx);
+                })).into_any_element());
+        }
         controls
     }
+}
+
+fn choose(hole: &mut Hole, id: &str, quiz: &str, option: Option<usize>, answer: usize) {
+    let Some(node) = hole.node(id) else { return };
+    let state = &node.extension("learn")[quiz];
+    let revealed = state["revealed"] == true;
+    if option.is_some() == revealed { return; }
+    let attempts = state["attempts"].as_u64().unwrap_or(0);
+    let next = match option {
+        Some(i) => json!({"attempts": attempts.saturating_add(1), "last": {"option": i, "correct": i == answer}, "revealed": true}),
+        None => json!({"attempts": attempts, "last": state["last"], "revealed": false}),
+    };
+    hole.set_block_state(id, quiz, next.as_object().unwrap());
+}
+
+#[test]
+fn retry_preserves_attempts_and_reveals_the_explanation_only_after_a_choice() {
+    use crate::{hole::Hole, text::markdown, hole::format};
+    let mut hole = Hole::new("quiz", "```check id=test1\n{\"question\":\"Q?\",\"options\":[\"no\",\"yes\"],\"answer\":1,\"explanation\":\"Because.\"}\n```", None);
+    let id = hole.root_id.clone();
+    let parse = |hole: &Hole| {
+        let node = hole.node(&id).unwrap();
+        markdown::parse_with_state(&node.markdown, node.extension("learn"))
+    };
+    assert_eq!(parse(&hole).text, "Q?noyes");
+    choose(&mut hole, &id, "test1", Some(0), 1);
+    let mut hole = format::read(format::write(&hole, &hole.updated_at)).unwrap();
+    assert!(parse(&hole).text.contains("Because."));
+    choose(&mut hole, &id, "test1", None, 1);
+    assert_eq!(parse(&hole).text, "Q?noyes");
+    assert_eq!(hole.node(&id).unwrap().extension("learn")["test1"]["last"]["correct"], false);
+    choose(&mut hole, &id, "test1", Some(1), 1);
+    let state = &hole.node(&id).unwrap().extension("learn")["test1"];
+    assert_eq!(state["last"]["correct"], true);
+    assert_eq!(state["attempts"], 2);
 }
