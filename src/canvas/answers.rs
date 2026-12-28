@@ -157,7 +157,7 @@ impl Canvas {
     pub(super) fn add_card(&mut self, id: &str, cx: &mut Context<Self>) {
         let system = self.system(cx);
         let Some(node) = self.book.as_ref().and_then(|book| book.node(id)) else { return };
-        let mut card = Card::new(node, false, &system);
+        let mut card = Card::new(node, self.book.as_ref().is_some_and(|book| book.root_id == id), &system);
         card.share_sizes(&self.content.pictures.sizes);
         let is_rough = card.document.is_rough;
         let parent = node.parent_id.as_deref().and_then(|parent| self.index_of(parent));
@@ -305,7 +305,7 @@ impl Canvas {
                 if is_root && running.text.trim().is_empty() {
                     return self.fail(id, &Failure::new(Kind::Provider, "The provider returned an empty document."), cx);
                 }
-                let title = if is_root { first_heading(&running.text) } else { running.title };
+                let title = if is_root { first_heading(&running.text).or(running.title) } else { running.title };
                 book.answer(id, title.as_deref(), Some(&running.text), None);
                 let title = book.node(id).map(|node| node.title.clone()).unwrap_or_default();
                 if is_root {

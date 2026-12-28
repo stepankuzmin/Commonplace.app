@@ -285,6 +285,29 @@ fn plain_canvas_keeps_order_types_and_all_connections() {
 }
 
 #[test]
+fn a_book_starts_with_a_card_and_not_with_the_group_behind_it() {
+    let node = |id: &str, kind: &str, text: &str| json!({"id":id,"type":kind,"label":text,"text":text,"x":0,"y":0,"width":200,"height":80});
+    let (group, card) = (node("g", "group", "Ideas"), node("a", "text", "Main topic"));
+    let start = |nodes: Value, edges: Value| {
+        let book = json_canvas::read(json!({"nodes":nodes,"edges":edges})).unwrap();
+        (book.root_id, book.title)
+    };
+    assert_eq!(start(json!([group, card]), json!([])), ("a".into(), "Main topic".into()));
+    assert_eq!(start(json!([group]), json!([])), ("g".into(), "Ideas".into()));
+    assert_eq!(start(json!([group, card]), json!([{"id":"e","fromNode":"g","toNode":"a"}])), ("g".into(), "Ideas".into()));
+}
+
+#[test]
+fn a_question_with_a_picture_can_start_a_book() {
+    let mut book = json_canvas::read(json!({})).unwrap();
+    let ask = |id: &str, parent: Option<&str>| Ask { node_id: id.into(), parent_id: parent.map(str::to_string), question: "What is this?".into(), attachments: vec!["paste-1.png".into()], ..Default::default() };
+    assert!(book.ask(ask("lost", Some("missing")), "now").is_err());
+    book.ask(ask("q", None), "now").unwrap();
+    // The request for a first document has no place for pictures, so this stays an ordinary question.
+    assert_eq!((book.root_id.as_str(), &book.nodes["q"].origin["web_root_question"]), ("q", &Value::Null));
+}
+
+#[test]
 fn arrays_are_optional_and_broken_graphs_are_refused() {
     for text in ["{}", r#"{"nodes":[]}"#, r#"{"edges":[]}"#] {
         assert!(portable::import(text).unwrap().0.nodes.is_empty());

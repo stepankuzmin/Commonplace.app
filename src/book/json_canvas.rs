@@ -77,8 +77,10 @@ pub fn read(file: Value) -> Result<Book> {
             Arc::make_mut(&mut nodes[to]).parent_id = Some(from.to_owned());
         }
     }
-    let root_id =
-        meta["root"].as_str().filter(|id| nodes.contains_key(*id)).or_else(|| nodes.values().find(|node| node.parent_id.is_none()).map(|node| node.id.as_str())).unwrap_or_default().to_owned();
+    // A group lies behind its cards, so it often comes first in the file. It starts the book only when no card can.
+    let starts = || nodes.values().filter(|node| node.parent_id.is_none()).map(|node| node.id.as_str());
+    let first = || starts().find(|id| extras[*id]["type"] != "group").or_else(|| starts().next());
+    let root_id = meta["root"].as_str().filter(|id| nodes.contains_key(*id)).or_else(first).unwrap_or_default().to_owned();
     let title = meta["title"].as_str().map(str::to_owned).unwrap_or_else(|| super::shorten(nodes.get(&root_id).and_then(|node| node.markdown.lines().next()).unwrap_or("Untitled"), 80));
     let id = meta["id"].as_str().map(str::to_owned).unwrap_or_else(ids::whimsical);
     let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });

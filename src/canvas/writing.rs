@@ -138,6 +138,10 @@ impl Canvas {
             return self.show_toast(error.to_string(), cx);
         }
         self.add_card(&id, cx);
+        // The first card of an empty book.
+        if self.current.is_empty() {
+            self.set_current(&id, window, cx);
+        }
         if asks {
             self.start_answer(&id, cx);
         }
@@ -175,14 +179,14 @@ impl Canvas {
             Err((x, y)) => (self.camera, Rect { x: *x, y: *y, w: NEW.0, h: 0. }, 1.),
         };
         let scale = camera.scale;
-        let root_is_complete = self.book.as_ref().is_some_and(|book| book.node(&book.root_id).is_some_and(|root| !root.is_pending));
+        let can_ask = self.book.as_ref().is_some_and(|book| book.nodes.is_empty() || book.node(&book.root_id).is_some_and(|root| !root.is_pending));
         let is_new = writing.card.is_err();
         writing.field.update(cx, |field, cx| {
             field.scale = scale;
             field.letters = letters;
             field.least = if is_new { 80. } else { area.h - HEAD };
-            // A question on the canvas is about the whole book, so the first document has to be there.
-            field.set_can_ask(!is_new || root_is_complete, window, cx);
+            // A question on the canvas is about the whole book, so the first document has to be there. In an empty book the question starts it.
+            field.set_can_ask(!is_new || can_ask, window, cx);
         });
         let at = camera.place(area.x, area.y);
         let head = div()

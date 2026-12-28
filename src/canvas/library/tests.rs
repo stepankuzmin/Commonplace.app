@@ -165,3 +165,26 @@ fn an_empty_canvas_opens_without_a_starting_card(cx: &mut TestAppContext) {
         assert!(canvas.cards.is_empty());
     });
 }
+
+#[gpui::test]
+fn a_question_on_an_empty_canvas_starts_the_book(cx: &mut TestAppContext) {
+    use crate::ai::Part;
+    let (canvas, cx) = open(cx);
+    let path = store_of(&canvas, cx).folder().join("empty.canvas");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"nodes":[],"edges":[]}"#).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_note_in_the_middle(window, cx));
+    cx.simulate_input("Why?");
+    cx.simulate_keystrokes("cmd-enter");
+    canvas.update_in(cx, |canvas, _, cx| {
+        let root = canvas.book.as_ref().unwrap().root_id.clone();
+        let node = canvas.book.as_ref().unwrap().node(&root).expect("the question is the first card");
+        assert!(node.is_pending && node.origin["web_root_question"] == "Why?");
+        assert!(canvas.cards[0].is_root && canvas.current == root);
+        canvas.receive(&root, Part::Text("# Because\n\nIt is so.".into()), cx);
+        canvas.receive(&root, Part::End(Ok(())), cx);
+    });
+    assert_eq!(title(&canvas, cx).as_deref(), Some("Because"));
+}

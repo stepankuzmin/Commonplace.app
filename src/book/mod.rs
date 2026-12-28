@@ -257,11 +257,15 @@ impl Book {
     /// Adds an empty card that waits for its answer.
     pub fn ask(&mut self, ask: Ask, now: &str) -> Result<()> {
         let context = ask.parent_id.as_deref().unwrap_or(&self.root_id);
-        let Some(parent) = self.node(context) else { bail!("Parent node {context} not found") };
+        let parent = self.node(context);
+        let starts_book = self.nodes.is_empty() && ask.parent_id.is_none();
+        if parent.is_none() && !starts_book {
+            bail!("Parent node {context} not found");
+        }
         if ask.node_id.is_empty() {
             bail!("Branch request node_id is required");
         }
-        let base_url = parent.base_url.as_deref().and_then(anchor::web_address);
+        let base_url = parent.and_then(|parent| parent.base_url.as_deref()).and_then(anchor::web_address);
         let is_on_canvas = ask.parent_id.is_none();
         let selected_text = if is_on_canvas { "" } else { ask.selected_text.trim() };
         let question = ask.question.trim();
@@ -275,6 +279,10 @@ impl Book {
         let mut origin = Map::new();
         origin.insert("selected_text".into(), selected_text.into());
         origin.insert("question".into(), question.into());
+        // The request for a first document has no place for pictures.
+        if starts_book && ask.attachments.is_empty() {
+            origin.insert("web_root_question".into(), question.into());
+        }
         origin.insert("lens".into(), lens.into());
         if let Some(text) = instruction(ask.instruction.as_deref()).filter(|_| lens.is_some()) {
             origin.insert("instruction".into(), text.into());
