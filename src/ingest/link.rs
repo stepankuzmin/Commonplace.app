@@ -44,8 +44,12 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
-fn target(url: &Url, is_allowed: fn(IpAddr) -> bool) -> Result<SocketAddr> {
-    ensure!(matches!(url.scheme(), "http" | "https"), "Only http and https URLs can be opened.");
+/// Documents may come over both. Images load by themselves, so they come only over https, as in the original.
+const PAGES: &[&str] = &["http", "https"];
+const IMAGES: &[&str] = &["https"];
+
+fn target(url: &Url, schemes: &[&str], is_allowed: fn(IpAddr) -> bool) -> Result<SocketAddr> {
+    ensure!(schemes.contains(&url.scheme()), "Only {} URLs can be opened.", schemes.join(" and "));
     ensure!(url.username().is_empty() && url.password().is_none(), "An address with a password in it cannot be opened.");
     let addresses = url.socket_addrs(|| None).map_err(|_| anyhow!("That site could not be found."))?;
     ensure!(addresses.iter().all(|address| is_allowed(address.ip())), "Addresses in the local network cannot be opened.");
@@ -58,10 +62,10 @@ struct Page {
     bytes: Vec<u8>,
 }
 
-fn download(mut url: Url, limit: usize, is_allowed: fn(IpAddr) -> bool) -> Result<Page> {
+fn download(mut url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr) -> bool) -> Result<Page> {
     let deadline = Instant::now() + PATIENCE;
     for _ in 0..=5 {
-        let endpoint = target(&url, is_allowed)?;
+        let endpoint = target(&url, schemes, is_allowed)?;
         let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
         ensure!(remaining > 0, "The site took too long to answer.");
         // curl connects to the address that was checked, and still asks for the name. It takes no settings, proxies, cookies or passwords from the Mac.
@@ -112,7 +116,7 @@ fn problem(code: Option<i32>) -> String {
 }
 
 pub(crate) fn fetch_image(url: &Url) -> Result<Vec<u8>> {
-    Ok(download(url.clone(), 20 * 1024 * 1024, public)?.bytes)
+    Ok(download(url.clone(), 20 * 1024 * 1024, IMAGES, public)?.bytes)
 }
 
 pub fn open(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Hole> {
@@ -120,7 +124,7 @@ pub fn open(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Hole> {
 }
 
 fn fetch(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Hole> {
-    let Page { url, kind, bytes } = download(address(input)?, crate::pdf::MAX_BYTES, public)?;
+    let Page { url, kind, bytes } = download(address(input)?, crate::pdf::MAX_BYTES, PAGES, public)?;
     if kind.starts_with("application/pdf") || url.path().to_ascii_lowercase().ends_with(".pdf") || bytes.starts_with(b"%PDF") {
         return crate::pdf::import_pdf(store, bytes, crate::pdf::Name { title: &name(&url), fallback: "", label: "downloaded PDF", id: None }, Some(url.as_str()), |page, pages| say(format!("Preparing page {page} of {pages}…")));
     }
@@ -261,7 +265,7 @@ mod tests {
     fn restrict_every_hop_to_public_web_servers() {
         for raw in ["file:///etc/hosts", "http://127.1", "http://[::1]", "https://[::ffff:10.0.0.1]", "http://169.254.169.254", "http://user:pass@example.com"]
         {
-            assert!(target(&Url::parse(raw).unwrap(), public).is_err(), "{raw}");
+            assert!(target(&Url::parse(raw).unwrap(), PAGES, public).is_err(), "{raw}");
         }
         assert_eq!(address("arxiv.org/pdf/2412.01234.pdf").unwrap().as_str(), "https://ar5iv.labs.arxiv.org/html/2412.01234");
     }
@@ -293,11 +297,12 @@ mod tests {
         let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhello".to_string();
         let (port, serving) = serve(vec![here, page.clone(), away, page]);
         let start = Url::parse(&format!("http://127.0.0.1:{port}/one")).unwrap();
-        let found = download(start.clone(), 100, but_loopback).unwrap();
+        let found = download(start.clone(), 100, PAGES, but_loopback).unwrap();
         assert_eq!((found.url.path(), found.kind.as_str(), found.bytes.as_slice()), ("/two", "text/html", b"hello".as_slice()));
-        assert!(download(start.clone(), 100, but_loopback).err().unwrap().to_string().contains("local network"));
-        assert!(download(start.clone(), 4, but_loopback).err().unwrap().to_string().contains("larger"));
-        assert!(download(start, 100, public).is_err());
+        assert!(download(start.clone(), 100, PAGES, but_loopback).err().unwrap().to_string().contains("local network"));
+        assert!(download(start.clone(), 4, PAGES, but_loopback).err().unwrap().to_string().contains("larger"));
+        assert!(download(start.clone(), 100, PAGES, public).is_err());
+        assert!(download(start, 100, IMAGES, but_loopback).err().unwrap().to_string().contains("Only https"));
         let requests = serving.join().unwrap();
         assert!(requests.iter().all(|request| !request.contains("cookie:") && !request.contains("authorization:")));
     }
