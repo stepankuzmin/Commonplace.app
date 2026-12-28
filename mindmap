@@ -1,0 +1,6 @@
+#!/bin/sh
+case "$1" in
+    ask|--help) ;;
+    *) set -- --help ;;
+esac
+exec "$(dirname "$0")/build/MindMapGPUI.app/Contents/MacOS/MindMapGPUI" "$@"

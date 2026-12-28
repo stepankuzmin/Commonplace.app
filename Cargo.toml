@@ -1,0 +1,40 @@
+[package]
+name = "mindmap-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "MindMapGPUI"
+path = "src/main.rs"
+
+[features]
+# Lets a script send events to the window. Only for testing the real app; see scripts/drive.sh.
+drive = ["gpui/test-support", "gpui/profiler", "gpui_platform/test-support", "dep:raw-window-handle"]
+
+[dependencies]
+accesskit = "*"
+anyhow = "1"
+futures = "0.3"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-pdf-kit = "0.3"
+raw-window-handle = { version = "0.6", optional = true }
+pulldown-cmark = { version = "0.13", default-features = false }
+scraper = "0.29"
+security-framework = "3"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
+ureq = "3"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+
+[profile.release]
+debug = "line-tables-only"

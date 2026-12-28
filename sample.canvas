@@ -1,0 +1,66 @@
+{
+  "nodes": [
+    {
+      "id": "start",
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 420,
+      "height": 460,
+      "text": "# Try the trial\n\nThis canvas is a sample for the GPUI version of MindMap.\n\n## On the canvas\n\n- Pan with two fingers, zoom with a pinch or **Command-scroll**.\n- Drag a card by its header.\n- Double-click an empty place to add a card.\n\n## In a card\n\n- Select a *passage* to ask about it.\n- Click this card, then scroll over its text.\n- Press **Return** to edit and **Escape** to finish.\n\n| Button | What it does |\n| --- | --- |\n| Dot | Connects two cards |\n| Minus | Collapses the card |\n| Arrows | Opens the document |\n\n```\n./mindmap ask sample.canvas \"Why?\"\n```\n\nThe file format is open. Read more at [jsoncanvas.org](https://jsoncanvas.org)."
+    },
+    {
+      "id": "why",
+      "type": "text",
+      "x": 484,
+      "y": 0,
+      "width": 410,
+      "height": 440,
+      "text": "# What is a passage?\n\nA passage is any part of the text you select. The question box opens as soon as you let go.\n\nPress **1**, **2** or **3** for a quick question, or type your own.",
+      "mindMapQuestion": "What is a passage?"
+    },
+    {
+      "id": "group",
+      "type": "group",
+      "x": 0,
+      "y": 524,
+      "width": 894,
+      "height": 260,
+      "label": "Cards inside a group move with it"
+    },
+    {
+      "id": "note",
+      "type": "text",
+      "x": 40,
+      "y": 630,
+      "width": 360,
+      "height": 130,
+      "text": "A short card."
+    },
+    {
+      "id": "link",
+      "type": "link",
+      "x": 484,
+      "y": 630,
+      "width": 300,
+      "height": 100,
+      "url": "https://jsoncanvas.org"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "start",
+      "fromSide": "right",
+      "toNode": "why",
+      "toSide": "left",
+      "label": "What is a passage?",
+      "mindMapSelection": "passage"
+    },
+    {
+      "id": "e2",
+      "fromNode": "start",
+      "toNode": "note"
+    }
+  ]
+}
