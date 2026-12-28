@@ -1,7 +1,8 @@
 //! Downloads public documents. The address comes from a person, but every redirect goes through the same checks again.
 use super::{Hole, Store, save};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use scraper::{ElementRef, Html, Selector};
+use html5ever::{ParseOpts, driver, tendril::TendrilSink};
+use scraper::{ElementRef, Html, HtmlTreeSink, Selector};
 use std::{
     io::Read,
     net::{IpAddr, SocketAddr},
@@ -14,6 +15,11 @@ const ELSE: &str = "Try another link or open a file instead.";
 /// The whole way, with every redirect, may take this long.
 const PATIENCE: Duration = Duration::from_secs(300);
 const ARTICLE: usize = 25 * 1024 * 1024;
+const UNREADABLE: &str = "Couldn't extract readable article content from that URL.";
+/// How much of a page is read before the next look at it.
+const PART: usize = 8 * 1024;
+/// Browsers do not go deeper than this either.
+const DEEPEST: usize = 512;
 
 fn address(input: &str) -> Result<Url> {
     let input = input.trim();
@@ -242,19 +248,32 @@ fn blocks(node: ElementRef<'_>, base: &Url, depth: usize, out: &mut String) {
     }
 }
 
+/// Reads a page a part at a time, because the work for each element grows with the number of elements around it.
+fn parse(mut html: &str) -> Result<Html> {
+    let mut parser = driver::parse_document(HtmlTreeSink::new(Html::new_document()), ParseOpts::default());
+    while !html.is_empty() {
+        let (part, rest) = html.split_at(html.floor_char_boundary(PART));
+        parser.process(part.into());
+        let around = parser.tokenizer.sink.sink.0.borrow().tree.nodes().next_back().map_or(0, |last| last.ancestors().count());
+        ensure!(around <= DEEPEST, UNREADABLE);
+        html = rest;
+    }
+    Ok(parser.finish())
+}
+
 fn article(html: &str, base: &Url) -> Result<Hole> {
-    let document = Html::parse_document(html);
+    let document = parse(html)?;
     let first = |selector| document.select(&Selector::parse(selector).unwrap()).next();
     let title = first("meta[property='og:title']")
         .and_then(|el| el.attr("content"))
         .map(clean)
         .filter(|s| !s.is_empty())
         .or_else(|| ["h1", "title"].into_iter().filter_map(first).map(|el| clean(&el.text().collect::<String>())).find(|s| !s.is_empty()));
-    let root = ["article", "main", ".ltx_document", "#content", "body"].into_iter().find_map(first).context("Couldn't extract readable article content from that URL.")?;
+    let root = ["article", "main", ".ltx_document", "#content", "body"].into_iter().find_map(first).context(UNREADABLE)?;
     let mut markdown = title.as_ref().map(|title| format!("# {title}\n\n")).unwrap_or_default();
     blocks(root, base, 0, &mut markdown);
     let text = markdown.trim().replace(['#', '*', '_', '`', '>', '-', '[', ']', '(', ')'], "");
-    ensure!(text.trim().encode_utf16().count() >= 80 || markdown.contains("!["), "Couldn't extract readable article content from that URL.");
+    ensure!(text.trim().encode_utf16().count() >= 80 || markdown.contains("!["), UNREADABLE);
     Ok(Hole::new(&title.unwrap_or_else(|| name(base)), &format!("{}\n", markdown.trim()), Some(base.as_str())))
 }
 #[cfg(test)]
@@ -305,6 +324,16 @@ mod tests {
         assert!(download(start, 100, IMAGES, but_loopback).err().unwrap().to_string().contains("Only https"));
         let requests = serving.join().unwrap();
         assert!(requests.iter().all(|request| !request.contains("cookie:") && !request.contains("authorization:")));
+    }
+
+    #[test]
+    fn a_page_with_millions_of_elements_inside_each_other_is_refused_at_once() {
+        let text = "Word ".repeat(30);
+        let page = |count: usize| format!("{}<p>{text}</p>", "<div>".repeat(count));
+        assert!(parse(&page(400)).is_ok());
+        assert_eq!(parse(&page(5_000_000)).err().unwrap().to_string(), UNREADABLE);
+        // Many elements beside each other are fine, even when nothing closes them.
+        assert!(parse(&format!("<ul>{}</ul>", "<li>é".repeat(5000))).is_ok());
     }
 
     #[test]

@@ -4402,6 +4402,7 @@ dependencies = [
  "gpui",
  "gpui-base",
  "gpui_platform",
+ "html5ever 0.40.1",
  "image",
  "indexmap",
  "jiff 0.2.46",
