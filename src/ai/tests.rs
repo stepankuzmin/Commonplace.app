@@ -81,7 +81,7 @@ fn a_server_streams_an_answer_with_a_title() {
 fn a_refusal_and_a_dead_server_are_different_failures() {
     let refusing = serve(|_, _, stream| stream.write_all(b"HTTP/1.1 401 No\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"Wrong key\"}}").unwrap());
     let (_, _, result) = collect(server(&refusing), question("?"), None);
-    assert_eq!(result.unwrap_err().kind, Kind::Key);
+    assert_eq!(result.unwrap_err().kind, Kind::Refused);
     let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let (_, _, result) = collect(server(&format!("http://{closed}")), question("?"), None);
     assert_eq!(result.unwrap_err().kind, Kind::Network);

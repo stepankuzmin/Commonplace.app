@@ -475,3 +475,18 @@ fn selected_text_is_asked_about_without_a_question_and_a_whole_card_is_not(cx: &
     cx.simulate_keystrokes("cmd-enter enter cmd-shift-enter");
     assert_eq!(ids(&canvas, cx).len(), count);
 }
+
+#[gpui::test]
+fn retry_works_after_a_failure_but_not_after_a_refused_key(cx: &mut TestAppContext) {
+    use crate::ai::{Failure, Kind, Part};
+    let (canvas, cx) = open(cx);
+    let can_retry = |kind: Kind, cx: &mut VisualTestContext| {
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.ask(0, None, "Why?", None, window, cx);
+            let id = canvas.cards.last().unwrap().id.clone();
+            canvas.receive(&id, Part::End(Err(Failure::new(kind, "No."))), cx);
+            canvas.cards.last().unwrap().tail_button().is_some()
+        })
+    };
+    assert_eq!([can_retry(Kind::Network, cx), can_retry(Kind::Key, cx), can_retry(Kind::Refused, cx)], [true, true, false]);
+}

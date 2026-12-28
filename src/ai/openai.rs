@@ -89,8 +89,8 @@ fn refusal(status: u16, body: &str) -> Failure {
         false => json["error"]["message"].as_str().or(json["message"].as_str()).unwrap_or_default().to_string(),
     };
     let (kind, reason) = match status {
-        401 => (Kind::Key, "Bad or missing API key".to_string()),
-        403 => (Kind::Key, format!("Provider returned HTTP {status}")),
+        401 => (Kind::Refused, "Bad or missing API key".to_string()),
+        403 => (Kind::Refused, format!("Provider returned HTTP {status}")),
         413 => (Kind::TooLarge, format!("Provider returned HTTP {status}")),
         429 => (Kind::Provider, "Rate limited by the provider".to_string()),
         _ => (Kind::Provider, format!("Provider returned HTTP {status}")),
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn refusals_say_what_to_do() {
-        assert_eq!(refusal(401, r#"{"error":{"message":"No auth"}}"#), Failure::new(Kind::Key, "Bad or missing API key: No auth"));
+        assert_eq!(refusal(401, r#"{"error":{"message":"No auth"}}"#), Failure::new(Kind::Refused, "Bad or missing API key: No auth"));
         assert_eq!(refusal(500, "oops"), Failure::new(Kind::Provider, "Provider returned HTTP 500: oops"));
     }
 }

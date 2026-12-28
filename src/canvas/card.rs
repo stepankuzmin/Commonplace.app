@@ -48,8 +48,8 @@ pub enum Tail {
     Agent { words: &'static str, since: Instant, is_away: bool },
     /// Why there is no answer. A button below it asks again.
     Unanswered(Arc<TextLayout>),
-    /// What went wrong, in a box with a title and a button that asks again.
-    Failed(Arc<TextLayout>),
+    /// What went wrong, in a box with a title and a button that asks again. The button does nothing after a key was refused.
+    Failed { reason: Arc<TextLayout>, can_retry: bool },
 }
 
 const GAP: f32 = 12.;
@@ -67,7 +67,7 @@ impl Tail {
             Tail::Writing(_) | Tail::Agent { .. } if is_empty => 122.,
             Tail::Writing(_) | Tail::Agent { .. } => GAP + 20.,
             Tail::Unanswered(reason) => reason.height + GAP + RETRY + self.above(is_empty),
-            Tail::Failed(reason) => 2. * BOX + BOX_TITLE + reason.height + 10. + BOX_RETRY.1 + self.above(is_empty),
+            Tail::Failed { reason, .. } => 2. * BOX + BOX_TITLE + reason.height + 10. + BOX_RETRY.1 + self.above(is_empty),
         }
     }
 
@@ -91,9 +91,14 @@ impl Tail {
             Tail::None | Tail::Agent { .. } => None,
             Tail::Writing(_) => Some(Rect { x: width - 40., y: 0., w: 40., h: 22. }),
             Tail::Unanswered(reason) => Some(Rect { x: 0., y: reason.height + GAP, w: 58., h: RETRY }),
-            Tail::Failed(reason) => Some(Rect { x: BOX, y: BOX + BOX_TITLE + reason.height + 10., w: BOX_RETRY.0, h: BOX_RETRY.1 }),
+            Tail::Failed { reason, can_retry } => can_retry.then(|| retry_place(reason)),
         }
     }
+}
+
+/// Where the button of a failure is, from where the tail starts.
+pub(super) fn retry_place(reason: &TextLayout) -> Rect {
+    Rect { x: BOX, y: BOX + BOX_TITLE + reason.height + 10., w: BOX_RETRY.0, h: BOX_RETRY.1 }
 }
 
 pub struct Card {
@@ -471,8 +476,9 @@ pub fn unanswered(reason: &str, card_width: f32, system: &WindowTextSystem) -> T
     Tail::Unanswered(Arc::new(plain(in_style(reason.to_string(), Style { face: Face::Ui, ink: Ink::Dim, ..BODY }), 12., text_width(card_width), system)))
 }
 
-pub fn failed(reason: &str, card_width: f32, system: &WindowTextSystem) -> Tail {
-    Tail::Failed(Arc::new(plain(in_style(reason.to_string(), Style { face: Face::Ui, ..BODY }), 13., text_width(card_width) - 2. * BOX, system)))
+pub fn failed(reason: &str, can_retry: bool, card_width: f32, system: &WindowTextSystem) -> Tail {
+    let reason = Arc::new(plain(in_style(reason.to_string(), Style { face: Face::Ui, ..BODY }), 13., text_width(card_width) - 2. * BOX, system));
+    Tail::Failed { reason, can_retry }
 }
 
 /// The person's own reading size, which applies to every document. Every thread that lays out text needs it.

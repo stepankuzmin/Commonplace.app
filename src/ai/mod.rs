@@ -20,6 +20,8 @@ use title::TitleReader;
 pub enum Kind {
     /// The key is missing or wrong.
     Key,
+    /// The provider does not take the key.
+    Refused,
     /// Something else in the settings has to change.
     Settings,
     Network,

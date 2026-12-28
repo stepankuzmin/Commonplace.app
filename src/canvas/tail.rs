@@ -3,7 +3,7 @@
 use super::{
     BUTTONS,
     camera::Rect,
-    card::{BOX, BOX_TITLE, RETRY, Tail},
+    card::{BOX, BOX_TITLE, RETRY, Tail, retry_place},
     view::TextView,
 };
 use crate::{motion::hop, theme::Theme};
@@ -110,11 +110,11 @@ impl TailPainter {
                 window.paint_quad(fill(self.place(retry), theme.highlight).corner_radii(px(8. * self.scale)));
                 self.words("Retry", (retry.x + 13., retry.y), 12., RETRY, theme.accent, window, cx);
             }
-            Tail::Failed(reason) => {
+            Tail::Failed { reason, .. } => {
                 let edge = px(self.scale.max(0.5));
                 let frame = self.place(Rect { x: 0., y: 0., w: self.width, h: tail.height(true) });
                 window.paint_quad(quad(frame, px(8. * self.scale), theme.warn.opacity(0.1), edge, theme.warn, BorderStyle::Solid));
-                let retry = tail.button(self.width).expect("a failed question can be asked again");
+                let retry = retry_place(reason);
                 window.paint_quad(quad(self.place(retry), px(6. * self.scale), theme.bar, edge, theme.border, BorderStyle::Solid));
                 if has_words {
                     self.bold("Provider request failed", (BOX, BOX), 13., 16., theme.heading, window, cx);
