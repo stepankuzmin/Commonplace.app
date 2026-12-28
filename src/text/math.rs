@@ -17,6 +17,8 @@ pub struct Formula {
     pub is_display: bool,
     /// Its end has not arrived yet.
     pub is_pending: bool,
+    /// Where it stands in the Markdown, with its signs.
+    pub place: Range<usize>,
 }
 
 /// Brackets that count as punctuation, as the `$` they replace does.
@@ -39,7 +41,10 @@ pub fn lift(source: &str, options: Options) -> Option<(String, Vec<Formula>)> {
             is_line_start = source[..at].ends_with('\n');
             continue;
         }
+        // Most lines have no such formula, and to look for the marks before it takes time.
+        let may_display = |line: &str| line.contains("$$") || line.contains("\\[");
         if std::mem::take(&mut is_line_start)
+            && may_display(source[at..].split('\n').next().unwrap_or_default())
             && let Some(start) = places.content_start(source, at).filter(|start| !skips.peek().is_some_and(|skip| skip.start < *start))
             && let Some((tex, end)) = display(source, start, places.end_of_box(start).unwrap_or(source.len()))
         {
@@ -48,7 +53,7 @@ pub fn lift(source: &str, options: Options) -> Option<(String, Vec<Formula>)> {
                 out.push(' '); // A quote or a list needs a space after its mark.
             }
             let is_pending = tex.is_none();
-            put(&mut out, &mut formulas, Formula { tex: places.plain(tex.unwrap_or_default(), start), is_display: true, is_pending });
+            put(&mut out, &mut formulas, Formula { tex: places.plain(tex.unwrap_or_default(), start), is_display: true, is_pending, place: start..end });
             at = end;
             continue;
         }
@@ -59,10 +64,10 @@ pub fn lift(source: &str, options: Options) -> Option<(String, Vec<Formula>)> {
             '\\' if rest.starts_with("\\(") => find_unescaped(rest, 2, "\\)", true).map(|end| (2..end, end + 2)),
             _ => None,
         };
-        let cell = places.cells.iter().find(|cell| cell.contains(&at));
+        let cell = formula.as_ref().and_then(|_| places.cells.iter().find(|cell| cell.contains(&at)));
         if let Some((tex, length)) = formula.filter(|(_, length)| cell.is_none_or(|cell| at + length <= cell.end)) {
             let tex = if cell.is_some() { rest[tex].replace("\\|", "|") } else { rest[tex].to_string() };
-            put(&mut out, &mut formulas, Formula { tex, is_display: false, is_pending: false });
+            put(&mut out, &mut formulas, Formula { tex, is_display: false, is_pending: false, place: at..at + length });
             at += length;
             continue;
         }

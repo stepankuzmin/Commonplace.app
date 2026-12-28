@@ -5,3 +5,4 @@ pub mod markdown;
 pub mod math;
 pub mod remote;
 pub mod script;
+pub mod source;

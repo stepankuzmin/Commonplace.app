@@ -489,3 +489,18 @@ fn retry_works_after_a_failure_but_not_after_a_refused_key(cx: &mut TestAppConte
     };
     assert_eq!([can_retry(Kind::Network, cx), can_retry(Kind::Key, cx), can_retry(Kind::Refused, cx)], [true, true, false]);
 }
+
+#[gpui::test]
+fn styled_markdown_is_written_selected_and_undone_like_plain_text(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.write_on_card(canvas.index_of("placed").unwrap(), window, cx));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("# 漢字 **bold** [link](https://a.example)");
+    cx.simulate_keystrokes("cmd-left right right shift-right shift-right cmd-b");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("cmd-z cmd-z cmd-shift-z cmd-shift-z cmd-right");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("enter");
+    let text = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().node("placed").unwrap().markdown.clone());
+    assert_eq!(text, "# **x** **bold** [link](https://a.example)!");
+}

@@ -8,14 +8,16 @@ use crate::{
     text::{
         layout::font_for,
         markdown::{Face, Weight},
+        source::{Look, Part, looks},
     },
     theme::Theme,
 };
 use gpui::{
-    Div, ExternalPaths, ObjectFit, StyledImage, img, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, actions, canvas, div, prelude::FluentBuilder, px,
+    Div, ExternalPaths, ObjectFit, StyledImage, img, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, Subscription, Window, actions, canvas, div, prelude::FluentBuilder, px,
 };
-use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, Paste, Textarea, TextareaState};
+use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, Paste, TextDecoration, Textarea, TextareaState};
+use std::ops::Range;
 
 actions!(composer, [Bold, Italic, PlaceNote, Close, First, Second, Third, ThumbsUp, ThumbsDown]);
 
@@ -64,6 +66,8 @@ pub enum Pictures {
 
 pub struct Composer {
     text: Entity<TextareaState>,
+    /// Whether the text was styled for the dark theme. None after the text has changed.
+    styled: Option<bool>,
     /// Everything is this much larger, to match the zoom of the canvas.
     pub scale: f32,
     /// Whether the document is complete, so that questions about it make sense.
@@ -120,11 +124,14 @@ impl Composer {
             InputEvent::PressEnter { shift: true, .. } => {}
             InputEvent::PressEnter { secondary: true, .. } => composer.ask(cx),
             InputEvent::PressEnter { .. } => composer.note(false, cx),
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                composer.styled = None;
+                cx.notify();
+            }
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, scale: 1., can_ask: true, hint: HINT, selection: false, can_note: true, is_note: false, has_ask: true, least: 0., letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, passes_scroll: false, height: px(0.), _events: events }
+        Self { text, styled: None, scale: 1., can_ask: true, hint: HINT, selection: false, can_note: true, is_note: false, has_ask: true, least: 0., letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, passes_scroll: false, height: px(0.), _events: events }
     }
 
     /// A field that holds the words of a note.
@@ -152,6 +159,7 @@ impl Composer {
             let (above, below) = between(&all[..place.start], &all[place.end..]);
             field.insert(format!("{above}{text}{below}"), window, cx);
         });
+        self.styled = None;
     }
 
     /// Makes pictures ready on another thread.
@@ -200,6 +208,32 @@ impl Composer {
         });
     }
 
+    /// Makes the signs of Markdown quiet, and shows words as they will look.
+    fn style(&mut self, theme: &Theme, cx: &mut Context<Self>) {
+        if self.styled.replace(theme.is_dark) == Some(theme.is_dark) {
+            return;
+        }
+        let decorate = |(range, look): (Range<usize>, Look)| {
+            let style = HighlightStyle {
+                color: match look.part {
+                    Part::Words | Part::Code => None,
+                    Part::Sign => Some(theme.faint),
+                    Part::Link => Some(theme.accent),
+                },
+                background_color: (look.part == Part::Code).then_some(theme.code),
+                font_weight: look.is_bold.then_some(FontWeight::BOLD),
+                font_style: look.is_italic.then_some(FontStyle::Italic),
+                strikethrough: look.is_struck.then(|| StrikethroughStyle { thickness: px(1.), color: None }),
+                ..Default::default()
+            };
+            TextDecoration::new(range, style)
+        };
+        self.text.update(cx, |field, cx| {
+            let decorations = looks(&field.value()).into_iter().map(decorate).collect();
+            field.set_decorations(decorations, cx);
+        });
+    }
+
     pub fn draft(&self, cx: &App) -> String {
         self.text.read(cx).value().trim().to_string()
     }
@@ -210,6 +244,7 @@ impl Composer {
 
     pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.text.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx));
+        self.styled = None;
     }
 
     pub fn set_can_ask(&mut self, can_ask: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -339,6 +374,7 @@ impl Composer {
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
+        self.style(&theme, cx);
         let scale = self.scale;
         let has_draft = self.has_content(cx) || self.is_busy();
         let is_focused = self.focus_handle(cx).contains_focused(window, cx);

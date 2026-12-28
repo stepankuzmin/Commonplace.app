@@ -302,6 +302,9 @@ impl<'a> Context<'a> {
     }
 }
 
+/// The parts of Markdown that the original knows.
+pub(super) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_TASKLISTS);
+
 pub fn parse(source: &str) -> Document {
     parse_in(source, Context::default())
 }
@@ -311,8 +314,7 @@ pub fn parse_node(node: &crate::hole::Node) -> Document {
 }
 
 pub fn parse_in(source: &str, context: Context) -> Document {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let lifted = math::lift(source, options);
+    let lifted = math::lift(source, OPTIONS);
     let has_formulas = lifted.is_some();
     let (source, formulas) = lifted.unwrap_or_else(|| (source.to_string(), vec![]));
     let mut builder = Builder {
@@ -339,7 +341,7 @@ pub fn parse_in(source: &str, context: Context) -> Document {
     if let Some(region) = context.region {
         builder.region(region);
     }
-    for (event, range) in Parser::new_ext(&source, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(&source, OPTIONS).into_offset_iter() {
         builder.event(event, range);
     }
     builder.close();
@@ -918,7 +920,7 @@ fn add_bare_links(document: &mut Document) {
 }
 
 /// The first address in `text` after `from`, and where it leads.
-fn next_bare_link(text: &str, from: usize) -> Option<(Range<usize>, String)> {
+pub(super) fn next_bare_link(text: &str, from: usize) -> Option<(Range<usize>, String)> {
     let mut at = from;
     loop {
         let rest = &text[at..];
