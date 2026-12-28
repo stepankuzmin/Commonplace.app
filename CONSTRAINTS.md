@@ -1,6 +1,78 @@
-# Performance constraints
+# Constraints
 
-Never lower a threshold or weaken a check to make a change pass.
+Never lower a threshold or weaken a check to make a change pass. Only a person approves an exception or a looser limit.
+
+The checks compare the work with `origin/main`. `scripts/check.mjs` runs them and reads the limits, the module links and the exceptions from this file.
+
+| When | Command | What runs |
+| --- | --- | --- |
+| After an agent edits a file | `make check-edit` | Basics, module links, secrets |
+| Before an agent hands work back, within 90 seconds | `make check` | Also Clippy, all tests and coverage, and packages when `Cargo.lock` changed |
+| Before each push | `make check-push` | Also packages and test strength |
+
+These rules are the same for every coding agent. Hooks start the first two commands: `.codex/hooks.json` for Codex and `.claude/settings.json` for Claude Code. An agent without hooks runs them itself. Run `make hooks` once in a new clone to start the third before each push. The tools come from Homebrew: `brew install gitleaks osv-scanner cargo-llvm-cov cargo-mutants`.
+
+## Basics
+
+- All tests pass.
+- No new lint suppressions, such as `#[allow(...)]`, and no new marks that hide code from a check.
+- No stubs, such as `todo!()`, and no `TODO` or `FIXME` in the code.
+- No newly ignored tests, and no file ends up with fewer tests or assertions.
+- No secrets in the source or in the commits to push.
+- No package with a known vulnerability of high or critical severity. A vulnerability without a score counts too. A notice that a package is unmaintained does not.
+
+## Limits
+
+| Measurement | Limit | Tool | Reason |
+| --- | --- | --- | --- |
+| Clippy warnings | at most 23 | `cargo clippy` | The number on 2026-12-28. |
+| Coverage of the app | at least 80.7% | `cargo llvm-cov` | 81.2% on 2026-12-28, less half a point, because the result moves a little between runs. Test code does not count. |
+| Coverage of changed lines | at least 80% | `cargo llvm-cov` | Forces a test, and leaves room for a line that is hard to test. |
+| Test strength | at least 49% | `cargo mutants` | On 2026-12-28 the tests noticed 29 of 59 deliberate breaks spread over the whole app. Only changed lines are tried. |
+| Breaks tried for each push | at least 20 | `cargo mutants` | Each takes about 15 seconds. A change with fewer possible breaks tries them all. |
+
+When a measurement improves, tighten its limit.
+
+## Module links
+
+What each module in `src` may use. Test code may use anything.
+
+| Module | May use |
+| --- | --- |
+| ai | hole |
+| bench | canvas |
+| canvas | ai, bench, composer, controls, drawing, hole, ingest, mcp, menu_bar, motion, pdf, pictures, search, settings, settings_sheet, sideways, store, text, theme, trail, window |
+| composer | controls, hole, pictures, settings, text, theme |
+| controls | motion, theme |
+| drawing | text |
+| hole | nothing |
+| icons | nothing |
+| ingest | ai, hole, pdf, store |
+| mcp | ai, canvas, hole, pdf, settings, store |
+| menu_bar | canvas, window |
+| motion | nothing |
+| pdf | ai, hole, settings, store |
+| pictures | ai, hole, pdf, store |
+| search | hole |
+| settings | ai, hole, store |
+| settings_sheet | ai, canvas, controls, hole, settings, store, theme |
+| sideways | nothing |
+| store | hole |
+| text | hole |
+| theme | text |
+| trail | nothing |
+| window | bench, canvas, hole, ingest, settings, store, text, theme |
+
+## Exceptions
+
+A person approves each exception. It names one rule, one file, an owner and an end date at most 90 days away. Rules: `suppression`, `stub`, `skipped-test`, `removed-test`, `removed-assertion`, `module-link`, `package`. To push an approved exception or a looser limit, a person runs `CONSTRAINTS_APPROVED=1 git push`.
+
+| ID | Rule | File | Reason | Owner | Ends |
+| --- | --- | --- | --- | --- | --- |
+
+## Performance
+
+`make bench` measures these. No hook runs it, because it takes over the pointer and the keyboard focus.
 
 - Zero dropped frames at 60 Hz during continuous pan, zoom, card drag and card scrolling. The budget is 16.67 ms per refresh.
 - Zero dropped frames at 120 Hz is the optimization goal. The budget is 8.33 ms per refresh.
