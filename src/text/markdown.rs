@@ -903,14 +903,23 @@ fn add_bare_links(document: &mut Document) {
     let mut runs = Vec::with_capacity(document.runs.len());
     for (run, style) in std::mem::take(&mut document.runs) {
         let is_plain = style.link.is_none() && !style.code && !style.is_hidden && style.face != Face::Mono;
-        let mut start = run.start;
-        while is_plain && let Some((found, address)) = next_bare_link(&document.text[..run.end], start) {
+        let (mut start, mut at) = (run.start, run.start);
+        while is_plain && at < run.end {
+            // Nothing stands between two blocks in the text, so the search must stop at the end of each.
+            let next = document.blocks.partition_point(|block| block.range.end <= at);
+            let block = document.blocks.get(next).map_or(at..run.end, |block| if block.range.start <= at { block.range.clone() } else { at..block.range.start });
+            let end = block.end.min(run.end);
+            let Some((found, address)) = next_bare_link(&document.text[block.start..end], at - block.start) else {
+                at = end;
+                continue;
+            };
+            let found = block.start + found.start..block.start + found.end;
             if found.start > start {
                 runs.push((start..found.start, style));
             }
             document.links.push(address);
             runs.push((found.clone(), Style { link: Some(document.links.len() as u32 - 1), ..style }));
-            start = found.end;
+            (start, at) = (found.end, found.end);
         }
         if start < run.end {
             runs.push((start..run.end, style));
@@ -1016,6 +1025,14 @@ mod tests {
     fn bare_addresses_become_links_without_their_punctuation() {
         let document = parse("See https://example.com/a(b), or (www.example.org).");
         assert_eq!(document.links, ["https://example.com/a(b)", "http://www.example.org"]);
+    }
+
+    #[test]
+    fn a_bare_address_ends_with_its_block() {
+        let document = parse("see https://b.example\n\n1. three\n2. four\n\nwww.c.example");
+        assert_eq!(document.links, ["https://b.example", "http://www.c.example"]);
+        let linked: Vec<_> = document.runs.iter().filter(|(_, style)| style.link.is_some()).map(|(run, _)| &document.text[run.clone()]).collect();
+        assert_eq!(linked, ["https://b.example", "www.c.example"]);
     }
 
     #[test]
