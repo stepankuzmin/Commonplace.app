@@ -12,7 +12,7 @@ A PDF opens as a card with its real pages. A person can select its text or draw 
 
 ## How to get to it (user POV)
 
-- Open a PDF as in [start-canvas.md](./start-canvas.md).
+- Open a PDF as in [start-book.md](./start-book.md).
 - Use the bar at the top of the card or, in the reader, at the top of the window.
 
 ## Driving it with verify

@@ -78,7 +78,7 @@ impl Canvas {
 
     /// The words of an image and the request it was made from. Only images made by AI have a caption.
     fn words_for_image(&self, card: usize, address: &str, alt: &str) -> Vec<String> {
-        let node = self.hole.as_ref().and_then(|hole| hole.node(&self.cards[card].id));
+        let node = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id));
         let Some(made) = node.zip(address.strip_prefix("asset:")).map(|(node, name)| &node.extension("generated_images")[name]).filter(|made| made.is_object()) else { return vec![] };
         let request = [&made["revised_prompt"], &made["prompt"]].into_iter().find_map(Value::as_str);
         [Some(alt).filter(|alt| !alt.is_empty()), request].into_iter().map(|words| words.unwrap_or_default().to_string()).collect()

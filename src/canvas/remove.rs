@@ -1,7 +1,7 @@
 //! Removes a branch, and brings it back until its message goes away.
 
 use super::{Canvas, Drag, answers::Running, card::Card};
-use crate::{ai::Part, hole::{Hole, Node}};
+use crate::{ai::Part, book::{Book, Node}};
 use gpui::{Context, Window};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -36,14 +36,14 @@ fn closed_up(count: usize, gone: &[usize]) -> Vec<Option<usize>> {
 
 impl Canvas {
     pub(super) fn remove_branch(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.hole.as_ref().map(|hole| hole.root_id.clone()).filter(|root| *root != self.cards[card].id) else { return };
+        let Some(root) = self.book.as_ref().map(|book| book.root_id.clone()).filter(|root| *root != self.cards[card].id) else { return };
         self.drop_toast(true);
         self.finish_removal(cx);
         let (id, parent) = (self.cards[card].id.clone(), self.cards[card].parent.clone());
         let mut gone = self.branch(card);
         gone.sort();
         let ids: Vec<String> = gone.iter().map(|card| self.cards[*card].id.clone()).collect();
-        let Some(Ok(nodes)) = self.hole.as_mut().map(|hole| hole.take(&ids)) else { return };
+        let Some(Ok(nodes)) = self.book.as_mut().map(|book| book.take(&ids)) else { return };
         let current = self.current.clone();
         let removal = Removal {
             root: id,
@@ -109,9 +109,9 @@ impl Canvas {
     }
 
     pub(super) fn undo_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(removal), Some(hole)) = (self.removal.take(), &mut self.hole) else { return };
+        let (Some(removal), Some(book)) = (self.removal.take(), &mut self.book) else { return };
         let ids: Vec<String> = removal.nodes.iter().map(|(_, node)| node.id.clone()).collect();
-        hole.put_back(removal.nodes);
+        book.put_back(removal.nodes);
         let places: Vec<usize> = removal.cards.iter().map(|(at, _)| *at).collect();
         let stay: Vec<Option<usize>> = (0..self.cards.len() + places.len()).filter(|at| !places.contains(at)).map(Some).collect();
         self.move_indices(&stay);
@@ -143,38 +143,38 @@ impl Canvas {
     }
 
     /// Lets an agent work on the whole document. A branch that can still come back is there for it, because its answers must not get lost.
-    pub(super) fn with_removed(&mut self, work: impl FnOnce(&mut Option<Hole>)) {
-        let (Some(removal), Some(hole)) = (&mut self.removal, &mut self.hole) else { return work(&mut self.hole) };
-        hole.put_back(std::mem::take(&mut removal.nodes));
-        work(&mut self.hole);
-        let hole = self.hole.as_mut().expect("an agent does not close it");
+    pub(super) fn with_removed(&mut self, work: impl FnOnce(&mut Option<Book>)) {
+        let (Some(removal), Some(book)) = (&mut self.removal, &mut self.book) else { return work(&mut self.book) };
+        book.put_back(std::mem::take(&mut removal.nodes));
+        work(&mut self.book);
+        let book = self.book.as_mut().expect("an agent does not close it");
         // What the agent added below the branch goes with it.
         let mut gone = vec![removal.root.clone()];
         let mut next = 0;
         while let Some(id) = gone.get(next) {
-            gone.extend(hole.children(id).map(|child| child.id.clone()).collect::<Vec<_>>());
+            gone.extend(book.children(id).map(|child| child.id.clone()).collect::<Vec<_>>());
             next += 1;
         }
-        removal.nodes = hole.take(&gone).expect("the first document cannot be removed");
+        removal.nodes = book.take(&gone).expect("the first document cannot be removed");
     }
 
     /// The branch is gone for good, and so are the files that only it needed.
     pub(super) fn finish_removal(&mut self, cx: &mut Context<Self>) {
-        let (Some(removal), Some(hole)) = (self.removal.take(), &self.hole) else { return };
+        let (Some(removal), Some(book)) = (self.removal.take(), &self.book) else { return };
         removal.running.values().for_each(Running::stop);
         for (_, node) in &removal.nodes {
             self.drawers.remove(&node.id);
         }
-        self.delete_assets(&hole.orphaned_assets(&removal.nodes));
+        self.delete_assets(&book.orphaned_assets(&removal.nodes));
         let ids: Vec<String> = removal.nodes.into_iter().map(|(_, node)| node.id.clone()).collect();
         self.tell_agent_removed(&ids, cx);
     }
 
     /// A file that cannot be deleted only takes up space.
     pub(super) fn delete_assets(&self, names: &[String]) {
-        let Some(hole) = &self.hole else { return };
+        let Some(book) = &self.book else { return };
         for name in names {
-            let _ = self.store.delete_asset(&hole.id, name);
+            let _ = self.store.delete_asset(&book.id, name);
         }
     }
 }

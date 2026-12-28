@@ -1,6 +1,6 @@
 //! An AI provider on this Mac that writes a long answer at a steady pace, faster than real ones do.
 
-use crate::{app::now, canvases::answer};
+use crate::{app::now, books::answer};
 use anyhow::Result;
 use std::{
     io::{BufRead, BufReader, Read, Write},

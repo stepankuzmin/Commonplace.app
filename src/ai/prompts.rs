@@ -1,6 +1,6 @@
 //! What the model is told. The texts are the original's, and so is the way context is packed when it is too long.
 
-use crate::hole::{Hole, LENSES, Node, shorten};
+use crate::book::{Book, LENSES, Node, shorten};
 use serde_json::{Value, json};
 
 const ANSWER: &str = include_str!("../../assets/prompts/answer.txt");
@@ -60,14 +60,14 @@ fn note(node: &Node) -> Note {
 
 impl Question {
     /// Collects the context of a card that waits for its answer.
-    pub fn new(hole: &Hole, node: &Node) -> Question {
+    pub fn new(book: &Book, node: &Node) -> Question {
         let text = |name: &str| node.origin[name].as_str().unwrap_or_default().to_string();
-        let parent_id = node.parent_id.as_deref().unwrap_or(&hole.root_id);
-        let lineage = hole.lineage(parent_id);
+        let parent_id = node.parent_id.as_deref().unwrap_or(&book.root_id);
+        let lineage = book.lineage(parent_id);
         let parent = lineage.last().copied();
         let is_in_lineage = |id: &str| lineage.iter().any(|node| node.id == id);
         // Notes on the way to the question, and notes on the canvas itself, which come first.
-        let mut notes: Vec<&Node> = hole.nodes.values().map(|node| &**node).filter(|node| node.is_note() && !is_in_lineage(&node.id) && node.parent_id.as_deref().is_none_or(is_in_lineage)).collect();
+        let mut notes: Vec<&Node> = book.nodes.values().map(|node| &**node).filter(|node| node.is_note() && !is_in_lineage(&node.id) && node.parent_id.as_deref().is_none_or(is_in_lineage)).collect();
         notes.sort_by_key(|node| (node.parent_id.is_some(), node.created_at.clone().unwrap_or_default()));
         let question = text("question");
         let fallback = match node.origin["lens"].as_str() {
@@ -75,7 +75,7 @@ impl Question {
             None => shorten(if question.is_empty() { &node.title } else { &question }, 72),
         };
         Question {
-            root_title: hole.node(&hole.root_id).map_or(&hole.title, |root| &root.title).clone(),
+            root_title: book.node(&book.root_id).map_or(&book.title, |root| &root.title).clone(),
             parent_id: parent_id.to_string(),
             parent_title: parent.map_or("Untitled", |parent| &parent.title).to_string(),
             parent_markdown: parent.map_or("", |parent| &parent.markdown).to_string(),
@@ -200,7 +200,7 @@ impl Question {
 pub fn explain(question: &str) -> Value {
     let question = clean(question);
     let question = if question.is_empty() { "(empty)" } else { &question };
-    json!([{ "role": "system", "content": EXPLAIN }, { "role": "user", "content": format!("Question:\n{question}\n\nWrite the root Rabbithole document.") }])
+    json!([{ "role": "system", "content": EXPLAIN }, { "role": "user", "content": format!("Question:\n{question}\n\nWrite the first document on the canvas.") }])
 }
 
 /// Asks for the text of PDF pages. Each page is its number and its picture. `tail` is the text that is already there.
@@ -286,19 +286,19 @@ mod tests {
 
     #[test]
     fn a_question_brings_its_ancestors_and_the_notes_around_them() {
-        use crate::hole::{Ask, New};
-        let mut hole = Hole::new("Root", "root text", None);
-        let root = hole.root_id.clone();
+        use crate::book::{Ask, New};
+        let mut book = Book::new("Root", "root text", None);
+        let root = book.root_id.clone();
         let ask = |id: &str, parent: &str| Ask { node_id: id.into(), parent_id: Some(parent.into()), question: id.into(), is_followup: true, ..Default::default() };
-        hole.ask(ask("a", &root), "1").unwrap();
-        hole.answer("a", Some("A"), Some("a text"), None);
-        hole.ask(ask("other", &root), "2").unwrap();
-        hole.ask(ask("b", "a"), "3").unwrap();
+        book.ask(ask("a", &root), "1").unwrap();
+        book.answer("a", Some("A"), Some("a text"), None);
+        book.ask(ask("other", &root), "2").unwrap();
+        book.ask(ask("b", "a"), "3").unwrap();
         let note = |id: &str, parent: Option<&str>| New { id: id.into(), parent_id: parent.map(str::to_string), markdown: id.into(), is_note: true, ..Default::default() };
         for (id, parent) in [("on a", Some("a")), ("on other", Some("other")), ("free", None)] {
-            hole.create(note(id, parent), "4").unwrap();
+            book.create(note(id, parent), "4").unwrap();
         }
-        let question = Question::new(&hole, hole.node("b").unwrap());
+        let question = Question::new(&book, book.node("b").unwrap());
         assert_eq!((question.parent_title.as_str(), question.parent_markdown.as_str(), question.fallback_title.as_str()), ("A", "a text", "b"));
         assert_eq!(question.ancestors.iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), ["Root"]);
         assert_eq!(question.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["free", "on a"]);

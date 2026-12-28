@@ -12,7 +12,7 @@ use super::{
     taskbar,
 };
 use crate::{
-    hole::anchor,
+    book::anchor,
     motion::ease_out,
     pdf::{
         Source,
@@ -104,7 +104,7 @@ pub(super) struct Pdfs {
     /// The widths of the words on the bar, long and short.
     widths: Option<[[f32; 2]; 2]>,
     converting: HashMap<String, text::Converting>,
-    /// Whether an agent has this canvas, and then whether it is away. The agent writes texts instead of the model.
+    /// Whether an agent has this book, and then whether it is away. The agent writes texts instead of the model.
     pub agent: Option<bool>,
     reader: text::Reader,
     /// The space between the other bars at the top of the window.
@@ -279,7 +279,7 @@ impl Canvas {
         for card in cards {
             let id = self.cards[card].id.clone();
             if !self.pdfs.open.contains_key(&id) {
-                let Some(source) = self.hole.as_ref().and_then(|hole| hole.node(&id)).and_then(Source::shown) else { continue };
+                let Some(source) = self.book.as_ref().and_then(|book| book.node(&id)).and_then(Source::shown) else { continue };
                 self.pdfs.open.insert(id.clone(), Pdf { source, shown: HashMap::new(), pieces: HashMap::new(), reading: None, selected: None, draws_area: None, has_failed: false });
             }
             for surface in [Surface::Card, Surface::Window, Surface::Reader] {
@@ -295,8 +295,8 @@ impl Canvas {
 
     fn prepare_pages(&mut self, id: &str, surface: Surface, ground: Ground, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.pdfs.places.get(&place_key(id, surface)).copied();
-        let Some(hole) = &self.hole else { return };
-        let path = self.store.asset(&hole.id, &self.pdfs.open[id].source.asset);
+        let Some(book) = &self.book else { return };
+        let path = self.store.asset(&book.id, &self.pdfs.open[id].source.asset);
         let pdf = self.pdfs.open.get_mut(id).expect("it is open");
         let Ok(path) = path else { return pdf.has_failed = true };
         let shown = pdf.shown.entry(surface).or_insert_with(|| {

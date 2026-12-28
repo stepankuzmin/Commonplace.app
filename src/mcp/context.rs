@@ -1,7 +1,7 @@
-//! What an agent is told about a Rabbithole: the map of all cards, the texts on the way to a question, and the notes.
-//! The names and the order of the fields are the original's, from its src/core/hole/context.js.
+//! What an agent is told about a book: the map of all cards, the texts on the way to a question, and the notes.
+//! The names and the order of the fields are the original's, from its src/core/book/context.js.
 
-use crate::hole::{Hole, Node};
+use crate::book::{Book, Node};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -15,15 +15,15 @@ pub fn title(node: &Node) -> &str {
     if node.title.is_empty() { "Untitled" } else { &node.title }
 }
 
-pub fn lineage_titles(hole: &Hole, id: &str) -> Vec<String> {
-    hole.lineage(id).into_iter().map(|node| title(node).to_string()).collect()
+pub fn lineage_titles(book: &Book, id: &str) -> Vec<String> {
+    book.lineage(id).into_iter().map(|node| title(node).to_string()).collect()
 }
 
 /// Every card, a branch at a time and older ones first, and the start of every note.
-pub fn map(hole: &Hole, sent: &SentNotes) -> Value {
+pub fn map(book: &Book, sent: &SentNotes) -> Value {
     let mut nodes = vec![];
     let mut seen = HashSet::new();
-    let mut by_age: Vec<&Node> = hole.nodes.values().map(|node| &**node).collect();
+    let mut by_age: Vec<&Node> = book.nodes.values().map(|node| &**node).collect();
     by_age.sort_by_key(|node| (&node.created_at, &node.id));
     let mut children: HashMap<&str, Vec<&Node>> = HashMap::new();
     for node in &by_age {
@@ -31,7 +31,7 @@ pub fn map(hole: &Hole, sent: &SentNotes) -> Value {
             children.entry(parent).or_default().push(node);
         }
     }
-    let starts = hole.node(&hole.root_id).into_iter().chain(by_age.iter().copied().filter(|node| node.parent_id.is_none())).chain(by_age.iter().copied());
+    let starts = book.node(&book.root_id).into_iter().chain(by_age.iter().copied().filter(|node| node.parent_id.is_none())).chain(by_age.iter().copied());
     for start in starts {
         let mut next = vec![start];
         while let Some(node) = next.pop() {
@@ -44,7 +44,7 @@ pub fn map(hole: &Hole, sent: &SentNotes) -> Value {
             next.extend(children.get(node.id.as_str()).into_iter().flatten().rev());
         }
     }
-    let notes: Vec<Value> = notes(hole, None)
+    let notes: Vec<Value> = notes(book, None)
         .into_iter()
         .map(|node| {
             let text = note_text(node);
@@ -56,8 +56,8 @@ pub fn map(hole: &Hole, sent: &SentNotes) -> Value {
 }
 
 /// Notes on the canvas first, then notes on cards, older ones first.
-pub fn notes<'a>(hole: &'a Hole, on: Option<&str>) -> Vec<&'a Node> {
-    let mut notes: Vec<&Node> = hole.nodes.values().map(|node| &**node).filter(|node| node.is_note() && on.is_none_or(|on| node.parent_id.as_deref() == Some(on))).collect();
+pub fn notes<'a>(book: &'a Book, on: Option<&str>) -> Vec<&'a Node> {
+    let mut notes: Vec<&Node> = book.nodes.values().map(|node| &**node).filter(|node| node.is_note() && on.is_none_or(|on| node.parent_id.as_deref() == Some(on))).collect();
     notes.sort_by_key(|node| (node.parent_id.is_some(), &node.created_at));
     notes
 }
@@ -95,25 +95,25 @@ pub fn notes_of(entries: &[Value]) -> impl Iterator<Item = &Value> {
 }
 
 /// One document with its notes.
-pub fn node(hole: &Hole, node: &Node) -> Value {
-    let notes: Vec<Value> = notes(hole, Some(&node.id)).into_iter().map(note).collect();
+pub fn node(book: &Book, node: &Node) -> Value {
+    let notes: Vec<Value> = notes(book, Some(&node.id)).into_iter().map(note).collect();
     json!({ "id": node.id, "title": title(node), "markdown": node.markdown, "notes": notes })
 }
 
 /// The documents from the start of the tree to this one.
-pub fn thread(hole: &Hole, id: &str) -> Vec<Value> {
-    hole.lineage(id).into_iter().filter(|node| !node.is_pending).map(|document| node(hole, document)).collect()
+pub fn thread(book: &Book, id: &str) -> Vec<Value> {
+    book.lineage(id).into_iter().filter(|node| !node.is_pending).map(|document| node(book, document)).collect()
 }
 
 /// The documents on the way to a question that the agent does not have. What does not fit is only named.
-pub fn unsent_thread(hole: &Hole, id: &str, sent: &HashSet<String>) -> Vec<Value> {
-    let unsent: Vec<&Node> = hole.lineage(id).into_iter().filter(|node| !node.is_note() && !node.is_pending && !sent.contains(&node.id)).collect();
+pub fn unsent_thread(book: &Book, id: &str, sent: &HashSet<String>) -> Vec<Value> {
+    let unsent: Vec<&Node> = book.lineage(id).into_iter().filter(|node| !node.is_note() && !node.is_pending && !sent.contains(&node.id)).collect();
     let mut left = THREAD;
     let mut entries: Vec<Value> = unsent
         .into_iter()
         .rev()
         .map(|document| {
-            let entry = node(hole, document);
+            let entry = node(book, document);
             let size = entry.to_string().encode_utf16().count();
             if size > left {
                 return json!({ "id": document.id, "title": title(document), "chars": document.markdown.encode_utf16().count(), "omitted": true });
@@ -127,9 +127,9 @@ pub fn unsent_thread(hole: &Hole, id: &str, sent: &HashSet<String>) -> Vec<Value
 }
 
 /// The notes to send with a question: those it replies to, and every other note the agent does not have as it is now.
-pub fn notes_for(hole: &Hole, parent: &str, sent: &SentNotes) -> Vec<Value> {
-    let lineage: Vec<&Node> = hole.lineage(parent).into_iter().filter(|node| node.is_note()).collect();
-    let others = notes(hole, None).into_iter().filter(|node| is_new(node, sent) && !lineage.iter().any(|known| known.id == node.id));
+pub fn notes_for(book: &Book, parent: &str, sent: &SentNotes) -> Vec<Value> {
+    let lineage: Vec<&Node> = book.lineage(parent).into_iter().filter(|node| node.is_note()).collect();
+    let others = notes(book, None).into_iter().filter(|node| is_new(node, sent) && !lineage.iter().any(|known| known.id == node.id));
     let replied = lineage.iter().map(|node| {
         let mut entry = note(node);
         entry["on_lineage"] = true.into();
@@ -139,6 +139,6 @@ pub fn notes_for(hole: &Hole, parent: &str, sent: &SentNotes) -> Vec<Value> {
 }
 
 /// Every note the agent does not have as it is now.
-pub fn new_notes(hole: &Hole, sent: &SentNotes) -> Vec<Value> {
-    notes(hole, None).into_iter().filter(|node| is_new(node, sent)).map(note).collect()
+pub fn new_notes(book: &Book, sent: &SentNotes) -> Vec<Value> {
+    notes(book, None).into_iter().filter(|node| is_new(node, sent)).map(note).collect()
 }

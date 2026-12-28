@@ -49,8 +49,8 @@ Keep how the code works out of the map.
 ## Features
 
 - [Set up who answers](./model-setup.md): the first start, the five providers, keys and models.
-- [Start a canvas](./start-canvas.md): a question, a file, pasted text or a link.
-- [The list of canvases](./canvas-list.md): opening another one, deleting and undoing.
+- [Start a book](./start-book.md): a question, a file, pasted text or a link.
+- [The list of books](./book-list.md): opening another one, deleting and undoing.
 - [Ask](./ask.md): about a passage or a document, quick questions, stopping and retrying.
 - [Notes and reactions](./notes.md): notes on a passage and on the canvas, thumbs, and turning a note into a question.
 - [Cards](./cards.md): moving, resizing, renaming, folding, pinning and deleting.

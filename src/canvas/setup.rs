@@ -96,7 +96,7 @@ impl Canvas {
     /// Commits to light or dark, also when the app followed the system until now.
     pub(super) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = if cx.global::<Theme>().is_dark { "light" } else { "dark" };
-        if let Err(error) = self.store.set_preference("rh-theme", Some(next)) {
+        if let Err(error) = self.store.set_preference("theme", Some(next)) {
             self.show_toast(format!("The theme could not be saved. {error:#}"), cx);
         }
         self.apply_theme(window, cx);
@@ -177,7 +177,7 @@ impl Canvas {
     }
 
     fn try_again(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(title) = self.hole.as_ref().and_then(|hole| hole.node(id)).filter(|node| node.is_pending).map(|node| node.title.clone()) {
+        if let Some(title) = self.book.as_ref().and_then(|book| book.node(id)).filter(|node| node.is_pending).map(|node| node.title.clone()) {
             self.show_toast(format!("Retrying “{}”.", if title.is_empty() { "ask" } else { &title }), cx);
             self.start_answer(id, cx);
         }
@@ -189,14 +189,14 @@ impl Canvas {
         let id = id.to_string();
         let help = help_for(choice, &failure, self.setup.retried.contains(&id));
         // A note that became a question is a note again, so there is no question to repeat.
-        if help != Help::Settings && !self.hole.as_ref().and_then(|hole| hole.node(&id)).is_some_and(|node| node.is_pending) {
+        if help != Help::Settings && !self.book.as_ref().and_then(|book| book.node(&id)).is_some_and(|node| node.is_pending) {
             return;
         }
         match help {
             Help::None => {}
             Help::Settings => {
                 if matches!(failure.kind, Kind::Key | Kind::Refused) {
-                    // The next Rabbithole must not start before the key works.
+                    // The next book must not start before the key works.
                     self.setup.is_ready = Some(false);
                     let store = self.store.clone();
                     cx.background_spawn(async move { drop(settings::set_ready(&store, false)) }).detach();

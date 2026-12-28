@@ -103,8 +103,8 @@ impl Canvas {
 
     /// The branches that were asked about words in a block, from the oldest to the newest.
     fn branches_of_block(&self, card: usize, id: &str) -> Vec<usize> {
-        let Some(hole) = &self.hole else { return vec![] };
-        let is_about = |child: &usize| hole.node(&self.cards[*child].id).is_some_and(|node| node.origin["anchor"]["block"]["block_id"] == id);
+        let Some(book) = &self.book else { return vec![] };
+        let is_about = |child: &usize| book.node(&self.cards[*child].id).is_some_and(|node| node.origin["anchor"]["block"]["block_id"] == id);
         self.children[card].iter().copied().filter(is_about).collect()
     }
 

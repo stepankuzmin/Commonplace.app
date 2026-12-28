@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     canvas::{card::read_cards, tests::open},
     drawing::{Drawing, Letters},
-    hole::{format, loads::digest},
+    book::{json_canvas, loads::digest},
     text::{
         figure::{Measure, Piece},
         markdown,
@@ -16,10 +16,10 @@ use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 fn show<'a>(markdown: &str, cx: &'a mut TestAppContext) -> (Entity<Canvas>, &'a mut VisualTestContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, window, cx| {
-        let mut hole = Hole::new("Content", markdown, None);
-        hole.set_view_state(&json!({ "view": { "x": 0, "y": 80, "scale": 1 }, "mode": "canvas", "node_id": hole.root_id }));
-        let cards = read_cards(&hole, cx.text_system());
-        canvas.show(hole, cards, window, cx);
+        let mut book = Book::new("Content", markdown, None);
+        book.set_view_state(&json!({ "view": { "x": 0, "y": 80, "scale": 1 }, "mode": "canvas", "node_id": book.root_id }));
+        let cards = read_cards(&book, cx.text_system());
+        canvas.show(book, cards, window, cx);
     });
     cx.run_until_parked();
     (canvas, cx)
@@ -44,7 +44,7 @@ fn an_answer_to_a_quiz_shows_the_right_one_and_can_be_taken_back(cx: &mut TestAp
     assert_eq!(options(cx).iter().map(|option| option.2.as_str()).collect::<Vec<_>>(), ["Try again"]);
     press(0, cx);
     assert_eq!(options(cx).len(), 3);
-    let state = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[0].extension("learn")["quiz"].clone());
+    let state = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes[0].extension("learn")["quiz"].clone());
     assert_eq!(state, json!({ "attempts": 1, "last": { "option": 0, "correct": false }, "revealed": false }));
 }
 
@@ -107,28 +107,28 @@ fn words_in_a_diagram_can_be_asked_about(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.simulate_input("Why");
     cx.simulate_keystrokes("cmd-enter");
-    let origin = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[1].origin.clone());
+    let origin = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes[1].origin.clone());
     assert_eq!((&origin["anchor"], &origin["question"]), (&json!({ "block": { "block_id": "dia1", "selected_text": "to B" } }), &json!("Why")));
 }
 
 #[test]
 fn a_quiz_keeps_its_answers_and_never_changes_the_text() {
-    let mut hole = Hole::new("quiz", "```check id=test1\n{\"question\":\"Q?\",\"options\":[\"no\",\"yes\"],\"answer\":1,\"explanation\":\"Because.\"}\n```\nafter", None);
-    let id = hole.root_id.clone();
-    let state = |hole: &Hole| {
-        let document = markdown::parse_node(hole.node(&id).unwrap());
+    let mut book = Book::new("quiz", "```check id=test1\n{\"question\":\"Q?\",\"options\":[\"no\",\"yes\"],\"answer\":1,\"explanation\":\"Because.\"}\n```\nafter", None);
+    let id = book.root_id.clone();
+    let state = |book: &Book| {
+        let document = markdown::parse_node(book.node(&id).unwrap());
         assert_eq!(document.text, "after");
         let Kind::Check { state, .. } = document.blocks[0].kind.clone() else { panic!("the block is a quiz") };
         state
     };
-    choose(&mut hole, &id, "test1", Some(0), 1);
-    let mut hole = format::read(format::write(&hole, &hole.updated_at)).unwrap();
-    assert_eq!(state(&hole), json!({ "attempts": 1, "last": { "option": 0, "correct": false }, "revealed": true }));
-    choose(&mut hole, &id, "test1", None, 1);
-    choose(&mut hole, &id, "test1", None, 1);
-    assert_eq!((&state(&hole)["last"]["correct"], &state(&hole)["revealed"]), (&json!(false), &json!(false)));
-    choose(&mut hole, &id, "test1", Some(1), 1);
-    assert_eq!(state(&hole), json!({ "attempts": 2, "last": { "option": 1, "correct": true }, "revealed": true }));
+    choose(&mut book, &id, "test1", Some(0), 1);
+    let mut book = json_canvas::read(json_canvas::write(&book, &book.updated_at)).unwrap();
+    assert_eq!(state(&book), json!({ "attempts": 1, "last": { "option": 0, "correct": false }, "revealed": true }));
+    choose(&mut book, &id, "test1", None, 1);
+    choose(&mut book, &id, "test1", None, 1);
+    assert_eq!((&state(&book)["last"]["correct"], &state(&book)["revealed"]), (&json!(false), &json!(false)));
+    choose(&mut book, &id, "test1", Some(1), 1);
+    assert_eq!(state(&book), json!({ "attempts": 2, "last": { "option": 1, "correct": true }, "revealed": true }));
 }
 
 #[gpui::test]
@@ -171,7 +171,7 @@ fn the_keyboard_is_on_the_first_option_of_a_quiz_that_starts_again(cx: &mut Test
     canvas.update_in(cx, |canvas, window, _| assert!(canvas.content.first_option.as_ref().unwrap().2.is_focused(window)));
     cx.simulate_keystrokes("enter");
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
-    let state = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[0].extension("learn")["quiz"].clone());
+    let state = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes[0].extension("learn")["quiz"].clone());
     assert_eq!(state["last"], json!({ "option": 0, "correct": false }));
 }
 
@@ -187,12 +187,12 @@ fn a_link_with_a_title_shows_it_under_the_pointer(cx: &mut TestAppContext) {
 
 #[test]
 fn a_saved_picture_of_a_region_stands_above_the_text_and_changes_no_places() {
-    use crate::hole::{Ask, Hole};
-    let mut hole = Hole::new("Root", "text", None);
-    let root = hole.root_id.clone();
-    hole.ask(Ask { node_id: "a".into(), parent_id: Some(root), question: "What?".into(), crop: Some("crop.png".into()), ..Default::default() }, "now").unwrap();
-    hole.answer("a", None, Some("# Title\n\nWords"), None);
-    let node = hole.node("a").unwrap();
+    use crate::book::{Ask, Book};
+    let mut book = Book::new("Root", "text", None);
+    let root = book.root_id.clone();
+    book.ask(Ask { node_id: "a".into(), parent_id: Some(root), question: "What?".into(), crop: Some("crop.png".into()), ..Default::default() }, "now").unwrap();
+    book.answer("a", None, Some("# Title\n\nWords"), None);
+    let node = book.node("a").unwrap();
     let (document, plain) = (markdown::parse_node(node), markdown::parse(&node.markdown));
     assert_eq!((&document.text, &document.runs), (&plain.text, &plain.runs));
     assert!(matches!(&document.figures[0].kind, figure::Kind::Image { address, origin: figure::Origin::Region, .. } if address == "asset:crop.png"));
@@ -247,10 +247,10 @@ fn pictures_from_the_web_load_after_the_click_and_the_click_is_remembered(cx: &m
 
     // The app starts again.
     let again = canvas.update(cx, |canvas, _| {
-        let hole = canvas.hole.clone().unwrap();
-        canvas.store.save(&hole, &hole.updated_at).unwrap();
+        let book = canvas.book.clone().unwrap();
+        canvas.store.save(&book, &book.updated_at).unwrap();
         canvas.saver.flush();
-        canvas.store.load(&hole.id).unwrap().unwrap()
+        canvas.store.load(&book.id).unwrap().unwrap()
     });
     assert_eq!(markdown::parse_node(again.node(&id).unwrap()).blocked().count(), 0);
 }
@@ -262,7 +262,7 @@ fn a_new_address_in_a_changed_answer_waits_again(cx: &mut TestAppContext) {
     let change = |text: &str, cx: &mut VisualTestContext| {
         canvas.update(cx, |canvas, cx| {
             // As a part of an answer that arrives.
-            canvas.hole.as_mut().unwrap().progress(&id, text, None);
+            canvas.book.as_mut().unwrap().progress(&id, text, None);
             canvas.lay_out_soon(&id, cx);
         });
         cx.run_until_parked();

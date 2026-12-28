@@ -2,7 +2,7 @@
 pub mod link;
 use crate::{
     ai::title::first_heading,
-    hole::{Hole, portable, shorten},
+    book::{Book, portable, shorten},
     store::Store,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -12,7 +12,7 @@ const TEXT: u64 = 16 * 1024 * 1024;
 const WHOLE: u64 = 160 * 1024 * 1024;
 
 /// `say` hears what the app does while it takes long.
-pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Hole> {
+pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Book> {
     let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     let title = path.file_stem().unwrap_or_default().to_string_lossy();
     let file = path.metadata().with_context(|| format!("{} cannot be read.", path.display()))?;
@@ -27,11 +27,11 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Hole> {
             let words = title.replace(['-', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
             let name = crate::pdf::Name { title: "", fallback: &words, label: &label, id: None };
             crate::pdf::import_pdf(store, read(crate::pdf::MAX_BYTES as u64)?, name, None, |page, pages| say(format!("Preparing page {page} of {pages}…"))).map_err(|error| anyhow::anyhow!("PDF import failed. {error} Try a different PDF."))
-                .and_then(|hole| by_person(store, hole))
+                .and_then(|book| by_person(store, book))
         }
         "md" | "markdown" | "txt" | "json" => {
             let text = String::from_utf8_lossy(&read(TEXT)?).trim_start_matches('\u{feff}').to_string();
-            by_person(store, save(store, Hole::new(&title, &text, None))?)
+            by_person(store, save(store, Book::new(&title, &text, None))?)
         }
         "canvas" | "html" | "htm" => store.import(&String::from_utf8_lossy(&read(WHOLE)?)),
         _ => bail!("Choose a Markdown, PDF, .canvas, or snapshot HTML file."),
@@ -39,14 +39,14 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Hole> {
 }
 
 /// A first document that waits for the answer to a question.
-pub fn ask(question: &str) -> Result<Hole> {
+pub fn ask(question: &str) -> Result<Book> {
     let question = question.trim();
     ensure!(!question.is_empty(), "Ask a question first.");
-    let mut hole = Hole::new(&shorten(question, 80), "", None);
-    let node = std::sync::Arc::make_mut(&mut hole.nodes[&hole.root_id]);
+    let mut book = Book::new(&shorten(question, 80), "", None);
+    let node = std::sync::Arc::make_mut(&mut book.nodes[&book.root_id]);
     node.is_pending = true;
     node.origin = serde_json::json!({ "web_root_question": question });
-    Ok(hole)
+    Ok(book)
 }
 
 /// Text in a file:// address, in which `%20` stands for a space.
@@ -62,36 +62,36 @@ pub fn decode(text: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
-pub fn save(store: &Store, mut hole: Hole) -> Result<Hole> {
-    portable::avoid_id(&mut hole, |id| store.exists(id));
-    store.save(&hole, &hole.updated_at)?;
-    Ok(hole)
+pub fn save(store: &Store, mut book: Book) -> Result<Book> {
+    portable::avoid_id(&mut book, |id| store.exists(id));
+    store.save(&book, &book.updated_at)?;
+    Ok(book)
 }
 
 /// Remembers that the person opened or pasted this text, so that its pictures load by themselves.
-pub fn by_person(store: &Store, mut hole: Hole) -> Result<Hole> {
-    hole.opened_by_person();
-    store.save_loads(&hole)?;
-    Ok(hole)
+pub fn by_person(store: &Store, mut book: Book) -> Result<Book> {
+    book.opened_by_person();
+    store.save_loads(&book)?;
+    Ok(book)
 }
 
-pub fn paste(markdown: &str) -> Result<Hole> {
+pub fn paste(markdown: &str) -> Result<Book> {
     ensure!(!markdown.trim().is_empty(), "Paste a document first.");
     let title = first_heading(markdown).unwrap_or_else(|| "Untitled".into());
-    Ok(Hole::new(&title, markdown, None))
+    Ok(Book::new(&title, markdown, None))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hole::ids;
+    use crate::book::ids;
 
     #[test]
     fn a_first_question_waits_for_its_answer() {
-        let hole = ask("  How does this work?\n").unwrap();
-        let node = hole.node(&hole.root_id).unwrap();
+        let book = ask("  How does this work?\n").unwrap();
+        let node = book.node(&book.root_id).unwrap();
         assert!(node.is_pending);
-        assert_eq!((node.origin["web_root_question"].as_str(), hole.title.as_str()), (Some("How does this work?"), "How does this work?"));
+        assert_eq!((node.origin["web_root_question"].as_str(), book.title.as_str()), (Some("How does this work?"), "How does this work?"));
         assert!(ask("  ").is_err());
     }
 
@@ -99,9 +99,9 @@ mod tests {
     fn only_texts_that_the_person_opened_load_pictures_by_themselves() {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
         std::fs::create_dir(store.folder()).unwrap();
-        let waits = |hole: &Hole| {
-            let saved = store.load(&hole.id).unwrap().unwrap();
-            crate::hole::loads::waits_for_click(saved.node(&saved.root_id).unwrap())
+        let waits = |book: &Book| {
+            let saved = store.load(&book.id).unwrap().unwrap();
+            crate::book::loads::waits_for_click(saved.node(&saved.root_id).unwrap())
         };
         let write = |name: &str, text: &str| {
             let file = store.folder().join(name);

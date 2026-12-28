@@ -1,4 +1,4 @@
-//! The list of all Canvases at the left of the canvas.
+//! The list of all books at the left of the canvas.
 
 use super::{Canvas, LAST};
 use crate::{
@@ -95,10 +95,10 @@ impl Canvas {
         .detach();
     }
 
-    /// Deletes a canvas at once and keeps its files until nobody can want it back.
-    pub(super) fn delete_rabbithole(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Deletes a book at once and keeps its files until nobody can want it back.
+    pub(super) fn delete_book(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.end_for_deleted(id, cx);
-        let is_current = self.hole.as_ref().is_some_and(|hole| hole.id == id);
+        let is_current = self.book.as_ref().is_some_and(|book| book.id == id);
         if is_current {
             self.show_nothing(window, cx);
         }
@@ -129,9 +129,9 @@ impl Canvas {
     }
 
     fn rail_row(&self, row: &Summary, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.hole.as_ref().filter(|hole| hole.id == row.id);
+        let current = self.book.as_ref().filter(|book| book.id == row.id);
         // The open one may have got its title from its first answer since the list was read.
-        let title = current.map_or(&row.title, |hole| &hole.title).clone();
+        let title = current.map_or(&row.title, |book| &book.title).clone();
         let shown = if title.is_empty() { "Untitled".to_string() } else { title.clone() };
         let line = div().h(px(32.)).w_full().flex().items_center().rounded(px(8.)).when(current.is_some(), |line| line.bg(theme.text.opacity(0.05)));
         let group = gpui::SharedString::from(row.id.clone());
@@ -151,7 +151,7 @@ impl Canvas {
             .child(controls::icon("delete", 14., theme.dim))
             .on_click(cx.listener(move |canvas, _, window, cx| {
                 cx.stop_propagation();
-                canvas.delete_rabbithole(&id, &old, window, cx);
+                canvas.delete_book(&id, &old, window, cx);
             }));
         let id = row.id.clone();
         let open = press("open", shown.clone(), theme)
@@ -179,7 +179,7 @@ impl Canvas {
         let count = rows.as_ref().map_or(0, Vec::len);
         let is_empty = rows.as_ref().is_some_and(Vec::is_empty);
         let list = uniform_list(
-            "rabbitholes",
+            "books",
             count,
             cx.processor(move |canvas: &mut Self, range: std::ops::Range<usize>, _, cx| {
                 let theme = *cx.global::<Theme>();
@@ -189,7 +189,7 @@ impl Canvas {
         let body = controls::popover(theme)
             .id("rail-list")
             .role(gpui::Role::Navigation)
-            .aria_label("Canvases")
+            .aria_label("Books")
             .key_context("Rail")
             .track_focus(focus)
             .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_rail(window, cx)))
@@ -202,7 +202,7 @@ impl Canvas {
             .overflow_hidden()
             .border_color(if focus.is_focused(window) { theme.focus } else { theme.border })
             .pt(px(12.))
-            .when(is_empty, |body| body.child(div().px(px(16.)).py(px(7.)).text_size(px(12.)).text_color(theme.faint).child("No canvases yet.")))
+            .when(is_empty, |body| body.child(div().px(px(16.)).py(px(7.)).text_size(px(12.)).text_color(theme.faint).child("No books yet.")))
             .child(list.track_scroll(&rail.list).flex_1().min_h_0().px(px(8.)).pb(px(12.)));
         let place = div().w(px(WIDTH)).h_full().child(body);
         Some(div().absolute().top(px(68.)).bottom(px(14.)).left(px(14.)).child(controls::enter("rail-in", place, px(8.), cx)).into_any_element())

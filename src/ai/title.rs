@@ -1,6 +1,6 @@
 //! The first line of an answer is `TITLE: …`. This takes it out of the text while the answer arrives.
 
-use crate::hole::shorten;
+use crate::book::shorten;
 
 /// The first main heading, which names a document.
 pub fn first_heading(markdown: &str) -> Option<String> {

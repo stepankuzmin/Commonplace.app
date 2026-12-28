@@ -43,7 +43,7 @@ impl Canvas {
             .on_action(cx.listener(|canvas, _: &CloseWindow, window, cx| canvas.close_window(window, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
-            .when(self.hole.is_some(), |view| {
+            .when(self.book.is_some(), |view| {
                 view.on_action(cx.listener(|canvas, _: &CopyDocument, _, cx| canvas.copy_current(false, cx)))
                     .on_action(cx.listener(|canvas, _: &CopyTrail, _, cx| canvas.copy_current(true, cx)))
                     .on_action(cx.listener(|canvas, _: &SaveSnapshot, _, cx| canvas.export_file(true, cx)))

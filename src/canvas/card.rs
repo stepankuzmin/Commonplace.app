@@ -2,7 +2,7 @@
 
 use super::{Part, attached::ROW, camera::Rect, letters::ReadyLevels, pdf::Marks, pins::Pin};
 use crate::{
-    hole::{Hole, Node, assets},
+    book::{Book, Node, assets},
     pdf::Source,
     settings::questions::asked,
     text::{
@@ -28,7 +28,7 @@ pub const HEAD: f32 = 35.;
 /// The empty space around the text: left, right, and above and below.
 pub const INSET: (f32, f32, f32) = (17., 13., 14.);
 pub(super) const COLLAPSED: f32 = 36.;
-pub use crate::hole::{CHILD_SIZE, ROOT_SIZE};
+pub use crate::book::{CHILD_SIZE, ROOT_SIZE};
 
 /// The text in another card that a card was asked about.
 #[derive(Clone, Debug, PartialEq)]
@@ -497,9 +497,9 @@ pub fn text_width(card_width: f32) -> f32 {
     card_width - INSET.0 - INSET.1
 }
 
-/// Makes the cards of a Rabbithole on every core.
-pub fn read_cards(hole: &Hole, text_system: &Arc<gpui::TextSystem>) -> Vec<Card> {
-    let nodes: Vec<&Node> = hole.nodes.values().map(|node| &**node).collect();
+/// Makes the cards of a book on every core.
+pub fn read_cards(book: &Book, text_system: &Arc<gpui::TextSystem>) -> Vec<Card> {
+    let nodes: Vec<&Node> = book.nodes.values().map(|node| &**node).collect();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(nodes.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut cards: Vec<(usize, Card)> = std::thread::scope(|scope| {
@@ -509,7 +509,7 @@ pub fn read_cards(hole: &Hole, text_system: &Arc<gpui::TextSystem>) -> Vec<Card>
             while let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 && let Some(node) = nodes.get(index)
             {
-                done.push((index, Card::new(node, node.id == hole.root_id, &system)));
+                done.push((index, Card::new(node, node.id == book.root_id, &system)));
             }
             done
         };
@@ -521,7 +521,7 @@ pub fn read_cards(hole: &Hole, text_system: &Arc<gpui::TextSystem>) -> Vec<Card>
     let texts: HashMap<String, Arc<Document>> = cards.iter().map(|card| (card.id.clone(), card.document.clone())).collect();
     for (card, node) in cards.iter_mut().zip(&nodes) {
         card.find_anchor(node, node.parent_id.as_ref().and_then(|parent| texts.get(parent)).map(|text| &**text));
-        let scroll = hole.view_state["cards"][&card.id].as_f64().unwrap_or(0.) as f32;
+        let scroll = book.view_state["cards"][&card.id].as_f64().unwrap_or(0.) as f32;
         card.live_mut().scroll_by(scroll);
     }
     cards

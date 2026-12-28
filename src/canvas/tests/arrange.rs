@@ -22,7 +22,7 @@ fn reduced_motion_opens_the_reader_without_a_flight(cx: &mut TestAppContext) {
 fn a_pinned_card_keeps_its_window_and_returns_to_its_place(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     show_all_cards(&canvas, cx);
-    let pin = |canvas: &Canvas| canvas.hole.as_ref().unwrap().node("answer").unwrap().extension("canvas")["pin"].clone();
+    let pin = |canvas: &Canvas| canvas.book.as_ref().unwrap().node("answer").unwrap().extension("canvas")["pin"].clone();
     let card = canvas.read_with(cx, |canvas, _| canvas.index_of("answer").unwrap());
     canvas.update_in(cx, |canvas, window, cx| canvas.set_pinned(card, true, window, cx));
     cx.run_until_parked();
@@ -37,7 +37,7 @@ fn a_pinned_card_keeps_its_window_and_returns_to_its_place(cx: &mut TestAppConte
     canvas.read_with(cx, |canvas, _| {
         assert_ne!(canvas.camera, before);
         assert_eq!(pin(canvas)["x"].as_f64().unwrap() as f32, moved.x);
-        let node = canvas.hole.as_ref().unwrap().node("answer").unwrap();
+        let node = canvas.book.as_ref().unwrap().node("answer").unwrap();
         assert_eq!(node.position, (600., 0.), "its place on the canvas stays");
     });
     // The corner changes only the window.
@@ -51,9 +51,9 @@ fn a_pinned_card_keeps_its_window_and_returns_to_its_place(cx: &mut TestAppConte
     canvas.read_with(cx, |canvas, _| assert!((canvas.cards[card].live().w - 420. - 50. / moved.scale).abs() < 0.1 && canvas.cards[card].w == 420.));
     // The document opens again with its window.
     canvas.update_in(cx, |canvas, window, cx| {
-        let hole = canvas.hole.clone().unwrap();
-        let cards = card::read_cards(&hole, cx.text_system());
-        canvas.show(hole, cards, window, cx);
+        let book = canvas.book.clone().unwrap();
+        let cards = card::read_cards(&book, cx.text_system());
+        canvas.show(book, cards, window, cx);
         assert_eq!((canvas.pins.len(), canvas.camera_of(card)), (1, moved));
     });
     let badge = moved.place(20., 17.);
@@ -74,7 +74,7 @@ fn tab_goes_from_card_to_card_and_enter_presses_what_it_reached(cx: &mut TestApp
     cx.simulate_keystrokes("tab enter");
     // A button is pressed when the key comes up.
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
-    canvas.read_with(cx, |canvas, _| assert!(canvas.hole.as_ref().unwrap().nodes["answer"].collapsed, "the first button folds the card"));
+    canvas.read_with(cx, |canvas, _| assert!(canvas.book.as_ref().unwrap().nodes["answer"].collapsed, "the first button folds the card"));
     for _ in 0..12 {
         cx.simulate_keystrokes("tab");
         if keyed(cx).as_deref() == Some("placed") {
@@ -96,7 +96,7 @@ fn the_search_unfolds_a_card_and_starts_a_note(cx: &mut TestAppContext) {
     cx.simulate_input("words of ans");
     cx.simulate_keystrokes("down up enter");
     canvas.read_with(cx, |canvas, _| {
-        assert!(canvas.palette.is_none() && !canvas.hole.as_ref().unwrap().nodes["answer"].collapsed);
+        assert!(canvas.palette.is_none() && !canvas.book.as_ref().unwrap().nodes["answer"].collapsed);
         assert!(canvas.glide.is_none(), "the keyboard is there at once");
         assert_eq!(canvas.flash.unwrap().0, canvas.index_of("answer").unwrap());
     });
@@ -136,14 +136,14 @@ fn a_card_at_the_edge_of_the_window_carries_the_canvas_along(cx: &mut TestAppCon
 #[gpui::test]
 fn a_branch_that_was_read_and_left_folds_and_opens_again(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    let is_folded = |id: &'static str, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[id].collapsed);
+    let is_folded = |id: &'static str, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes[id].collapsed);
     let wait = |cx: &mut VisualTestContext| {
         canvas.update_in(cx, |canvas, _, _| canvas.auto_tidy.age(Duration::from_secs(200)));
         cx.executor().advance_clock(Duration::from_secs(6));
         cx.run_until_parked();
     };
     canvas.update_in(cx, |canvas, _, cx| {
-        canvas.store.set_preference("rh-auto-tidy", Some("on")).unwrap();
+        canvas.store.set_preference("auto-tidy", Some("on")).unwrap();
         canvas.read_auto_tidy(cx);
         canvas.engage(canvas.index_of("placed").unwrap(), cx);
     });
@@ -184,7 +184,7 @@ fn the_reader_gives_back_the_card_and_a_pinned_card_shows_its_place(cx: &mut Tes
         assert_eq!(canvas.camera, canvas.camera_for(answer));
 
         canvas.set_text_size(answer, 1.4, cx);
-        let node = canvas.hole.as_ref().unwrap().node("answer").unwrap();
+        let node = canvas.book.as_ref().unwrap().node("answer").unwrap();
         assert_eq!((node.font_scale, node.extension("canvas")["pin"]["fontScale"].as_f64()), (1., Some(1.4)), "the size belongs to the window");
     });
 }
@@ -217,7 +217,7 @@ fn the_other_button_folds_the_branch_and_the_search_opens_a_docked_note(cx: &mut
         let (.., from_right) = card.buttons().find(|(part, ..)| *part == Part::Fold).unwrap();
         canvas.camera.place(card.x + card.w - from_right + 12., card.y + 17.)
     });
-    let folded = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes.values().filter(|node| node.collapsed).count());
+    let folded = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes.values().filter(|node| node.collapsed).count());
     cx.simulate_mouse_down(button, gpui::MouseButton::Right, Modifiers::none());
     assert_eq!(folded(cx), 3, "the first document, its answer and the placed note");
     cx.simulate_mouse_down(button, gpui::MouseButton::Right, Modifiers::none());

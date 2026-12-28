@@ -3,14 +3,14 @@
 use super::{Canvas, library::Menu};
 use crate::{
     controls::{self, menu_item},
-    hole::{Hole, portable, shorten},
+    book::{Book, portable, shorten},
     settings::questions::Questions,
     theme::Theme,
 };
 use gpui::{AnyElement, AppContext, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 
-fn markdown(hole: &Hole, id: &str, trail: bool, questions: &Questions) -> String {
-    let path = if trail { hole.lineage(id) } else { hole.node(id).into_iter().collect() };
+fn markdown(book: &Book, id: &str, trail: bool, questions: &Questions) -> String {
+    let path = if trail { book.lineage(id) } else { book.node(id).into_iter().collect() };
     let parts = path.iter().enumerate().map(|(depth, node)| {
         let title = if node.title.is_empty() { "Untitled" } else { &node.title };
         let text = |name: &str| node.origin[name].as_str().filter(|text| !text.is_empty());
@@ -33,14 +33,14 @@ fn markdown(hole: &Hole, id: &str, trail: bool, questions: &Questions) -> String
 impl Canvas {
     /// Copies a document, or the trail of documents that leads to it.
     pub(in crate::canvas) fn copy_document(&mut self, id: &str, trail: bool, cx: &mut Context<Self>) {
-        let Some(hole) = &self.hole else { return };
-        let count = hole.lineage(id).len();
+        let Some(book) = &self.book else { return };
+        let count = book.lineage(id).len();
         let message = match (trail, count) {
             (true, 1) => "Copied this document as Markdown".to_string(),
             (true, _) => format!("Copied the trail — {count} documents"),
-            (false, _) => format!("Copied “{}” as Markdown", shorten(hole.node(id).map(|node| node.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Untitled"), 40)),
+            (false, _) => format!("Copied “{}” as Markdown", shorten(book.node(id).map(|node| node.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Untitled"), 40)),
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(markdown(hole, id, trail, cx.global::<Questions>())));
+        cx.write_to_clipboard(ClipboardItem::new_string(markdown(book, id, trail, cx.global::<Questions>())));
         self.show_toast(message, cx);
     }
 
@@ -49,20 +49,20 @@ impl Canvas {
         self.copy_document(&id, trail, cx);
     }
 
-    /// Asks where to save the open canvas and writes it there.
+    /// Asks where to save the open book and writes it there.
     pub(super) fn export_file(&mut self, is_snapshot: bool, cx: &mut Context<Self>) {
         let state = self.view_state();
-        let Some(mut hole) = self.hole.clone() else { return };
-        hole.set_view_state(&state);
+        let Some(mut book) = self.book.clone() else { return };
+        book.set_view_state(&state);
         let store = self.store.clone();
-        let name = portable::file_name(&hole.title, if is_snapshot { "html" } else { "canvas" });
+        let name = portable::file_name(&book.title, if is_snapshot { "html" } else { "canvas" });
         let folder = std::env::home_dir().unwrap_or_default().join("Downloads");
         let chosen = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn(async move |canvas, cx| {
             let work = cx.background_spawn(async move {
                 let Some(path) = chosen.await?? else { return anyhow::Ok(None) };
-                let files = store.files(&hole.id)?;
-                let body = if is_snapshot { portable::snapshot(&hole, &files) } else { portable::export(&hole, &files) };
+                let files = store.files(&book.id)?;
+                let body = if is_snapshot { portable::snapshot(&book, &files) } else { portable::export(&book, &files) };
                 crate::store::write(&path, body.as_bytes())?;
                 Ok(Some(path))
             });
@@ -139,13 +139,13 @@ impl Canvas {
 
 #[test]
 fn a_copied_trail_keeps_headings_quotes_and_the_persons_own_labels() {
-    use crate::hole::Ask;
-    let mut hole = Hole::new("One", "First", None);
-    let ask = Ask { node_id: "two".into(), parent_id: Some(hole.root_id.clone()), selected_text: "First".into(), question: "Why?".into(), lens: Some("eli5".into()), ..Default::default() };
-    hole.ask(ask, "now").unwrap();
+    use crate::book::Ask;
+    let mut book = Book::new("One", "First", None);
+    let ask = Ask { node_id: "two".into(), parent_id: Some(book.root_id.clone()), selected_text: "First".into(), question: "Why?".into(), lens: Some("eli5".into()), ..Default::default() };
+    book.ask(ask, "now").unwrap();
     let mut questions = Questions::default();
     questions.edit(true, "eli5", "Simply", "Explain.");
-    let title = hole.node("two").unwrap().title.clone();
-    assert_eq!(markdown(&hole, "two", true, &questions), format!("# One\n\nFirst\n\n---\n\n## {title}\n\n> Asked about: “First” — Simply — Why?\n\n_(still being written)_\n"));
-    assert!(markdown(&hole, "two", false, &questions).starts_with(&format!("# {title}\n")));
+    let title = book.node("two").unwrap().title.clone();
+    assert_eq!(markdown(&book, "two", true, &questions), format!("# One\n\nFirst\n\n---\n\n## {title}\n\n> Asked about: “First” — Simply — Why?\n\n_(still being written)_\n"));
+    assert!(markdown(&book, "two", false, &questions).starts_with(&format!("# {title}\n")));
 }

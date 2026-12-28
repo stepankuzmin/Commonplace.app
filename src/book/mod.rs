@@ -1,9 +1,9 @@
-//! A Rabbithole: a tree of documents, and every change that can be made to it.
+//! A book: a tree of documents that lies on the canvas and is saved as JSON Canvas, and every change that can be made to it.
 
 pub mod anchor;
 pub mod assets;
 pub mod blocks;
-pub mod format;
+pub mod json_canvas;
 pub mod ids;
 pub mod loads;
 pub mod portable;
@@ -85,7 +85,7 @@ impl Node {
 #[derive(Clone, Debug, Default)]
 pub struct Ask {
     pub node_id: String,
-    /// None asks about the whole canvas.
+    /// None asks about the whole book.
     pub parent_id: Option<String>,
     pub selected_text: String,
     pub question: String,
@@ -137,7 +137,7 @@ pub struct Run {
 }
 
 #[derive(Clone, Debug)]
-pub struct Hole {
+pub struct Book {
     pub id: String,
     pub title: String,
     pub root_id: String,
@@ -145,15 +145,15 @@ pub struct Hole {
     pub updated_at: Value,
     /// Where the person was: the camera, the open document and how far each text is scrolled.
     pub view_state: Value,
-    /// Nodes are shared with copies of the hole, so that saving a copy costs little.
+    /// Nodes are shared with copies of the book, so that saving a copy costs little.
     pub nodes: IndexMap<String, Arc<Node>>,
-    canvas: Arc<format::Canvas>,
+    json_canvas: Arc<json_canvas::JsonCanvas>,
     /// The latest attempt for each answer that is arriving, and the attempts it replaced.
     runs: HashMap<String, (Run, Vec<String>)>,
 }
 
-impl PartialEq for Hole {
-    fn eq(&self, other: &Hole) -> bool {
+impl PartialEq for Book {
+    fn eq(&self, other: &Book) -> bool {
         self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.view_state == other.view_state && self.nodes == other.nodes
     }
 }
@@ -171,9 +171,9 @@ fn instruction(text: Option<&str>) -> Option<String> {
     text.map(|text| text.trim().chars().take(4000).collect::<String>()).filter(|text| !text.is_empty())
 }
 
-impl Hole {
-    /// A new Rabbithole with its first document.
-    pub fn new(title: &str, markdown: &str, base_url: Option<&str>) -> Hole {
+impl Book {
+    /// A new book with its first document.
+    pub fn new(title: &str, markdown: &str, base_url: Option<&str>) -> Book {
         let now = ids::now();
         let base = base_url.and_then(anchor::web_address);
         let mut root = Node {
@@ -195,7 +195,7 @@ impl Hole {
             loads: Default::default(),
         };
         apply_frontmatter(&mut root);
-        Hole {
+        Book {
             id: ids::whimsical(),
             title: title.to_string(),
             root_id: root.id.clone(),
@@ -203,7 +203,7 @@ impl Hole {
             updated_at: now.into(),
             view_state: Value::Null,
             nodes: IndexMap::from([(root.id.clone(), Arc::new(root))]),
-            canvas: Default::default(),
+            json_canvas: Default::default(),
             runs: HashMap::new(),
         }
     }
@@ -431,7 +431,7 @@ impl Hole {
         (node.is_pending, node.read) = (false, false);
         // Nobody has seen the new text yet.
         node.extensions.shift_remove("attention");
-        format::normalize_base(node);
+        json_canvas::normalize_base(node);
         apply_frontmatter(node);
     }
 
@@ -500,7 +500,7 @@ impl Hole {
     }
 
     pub fn set_view_state(&mut self, state: &Value) {
-        self.view_state = format::view_state(state);
+        self.view_state = json_canvas::view_state(state);
     }
 
     /// Files that only the removed nodes needed.

@@ -1,6 +1,6 @@
 //! One JSON Canvas file per document in the library.
 
-use crate::hole::{Hole, assets, format, ids, portable, portable::Files};
+use crate::book::{Book, assets, json_canvas, ids, portable, portable::Files};
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use std::{
@@ -15,7 +15,7 @@ pub struct Store {
     folder: PathBuf,
 }
 
-/// What the list of Canvases shows, without reading the documents.
+/// What the list of books shows, without reading the documents.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     pub id: String,
@@ -24,20 +24,20 @@ pub struct Summary {
     pub count: u64,
 }
 
-fn summary(hole: &Hole, updated_at: &Value) -> Value {
-    json!({ "hole_id": hole.id, "title": hole.title, "updated_at": updated_at, "node_count": hole.nodes.len() })
+fn summary(book: &Book, updated_at: &Value) -> Value {
+    json!({ "book_id": book.id, "title": book.title, "updated_at": updated_at, "node_count": book.nodes.len() })
 }
 
 fn read_summary(value: &Value) -> Option<Summary> {
     let text = |name: &str| value[name].as_str().map(str::to_string);
-    Some(Summary { id: text("hole_id")?, title: text("title")?, updated_at: text("updated_at").unwrap_or_default(), count: value["node_count"].as_u64()? })
+    Some(Summary { id: text("book_id")?, title: text("title")?, updated_at: text("updated_at").unwrap_or_default(), count: value["node_count"].as_u64()? })
 }
 
 /// Ids come from files, so one that could lead out of the folder is refused.
 fn check_id(id: &str) -> Result<&str> {
     let is_safe = id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
     if !is_safe {
-        bail!("Invalid hole id: {}", Value::from(id));
+        bail!("Invalid book id: {}", Value::from(id));
     }
     Ok(id)
 }
@@ -111,7 +111,7 @@ impl Store {
         Ok(self.document(id)?.exists())
     }
 
-    /// Every Rabbithole, the one that changed last first.
+    /// Every book, the one that changed last first.
     pub fn list(&self) -> Vec<Summary> {
         let names = fs::read_dir(&self.folder).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
         let ids = names.filter_map(|name| Some(name.strip_suffix(".canvas")?.to_string()));
@@ -125,44 +125,44 @@ impl Store {
         if let Some(summary) = saved.as_ref().and_then(read_summary) {
             return Some(summary);
         }
-        let hole = self.load(id).ok()??;
-        let value = summary(&hole, &hole.updated_at);
+        let book = self.load(id).ok()??;
+        let value = summary(&book, &book.updated_at);
         let _ = write(&self.summary(id).ok()?, value.to_string().as_bytes());
         read_summary(&value)
     }
 
-    pub fn load(&self, id: &str) -> Result<Option<Hole>> {
+    pub fn load(&self, id: &str) -> Result<Option<Book>> {
         let bytes = match fs::read(self.document(id)?) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             bytes => bytes?,
         };
-        let mut hole = format::read(serde_json::from_slice(&bytes)?)?;
-        hole.id = id.to_owned();
+        let mut book = json_canvas::read(serde_json::from_slice(&bytes)?)?;
+        book.id = id.to_owned();
         let view = fs::read(self.view(id)?).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-        if let Some(view) = view.filter(|view| view["hole_id"] == id) {
-            hole.set_view_state(&view["view_state"]);
+        if let Some(view) = view.filter(|view| view["book_id"] == id) {
+            book.set_view_state(&view["view_state"]);
         }
         if let Some(loads) = fs::read(self.loads(id)?).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
-            hole.read_loads(&loads);
+            book.read_loads(&loads);
         }
-        Ok(Some(hole))
+        Ok(Some(book))
     }
 
-    pub fn save(&self, hole: &Hole, updated_at: &Value) -> Result<()> {
-        let (document, summary_file) = (self.document(&hole.id)?, self.summary(&hole.id)?);
+    pub fn save(&self, book: &Book, updated_at: &Value) -> Result<()> {
+        let (document, summary_file) = (self.document(&book.id)?, self.summary(&book.id)?);
         // The list must never know more than the document, so the old summary goes first.
         remove(&summary_file)?;
-        write(&document, format::write(hole, updated_at).to_string().as_bytes())?;
-        write(&summary_file, summary(hole, updated_at).to_string().as_bytes())?;
-        remove(&self.view(&hole.id)?)
+        write(&document, json_canvas::write(book, updated_at).to_string().as_bytes())?;
+        write(&summary_file, summary(book, updated_at).to_string().as_bytes())?;
+        remove(&self.view(&book.id)?)
     }
 
     pub fn save_view(&self, id: &str, view_state: &Value) -> Result<()> {
-        write(&self.view(id)?, json!({ "hole_id": id, "view_state": view_state }).to_string().as_bytes())
+        write(&self.view(id)?, json!({ "book_id": id, "view_state": view_state }).to_string().as_bytes())
     }
 
-    pub fn save_loads(&self, hole: &Hole) -> Result<()> {
-        write(&self.loads(&hole.id)?, hole.write_loads().to_string().as_bytes())
+    pub fn save_loads(&self, book: &Book) -> Result<()> {
+        write(&self.loads(&book.id)?, book.write_loads().to_string().as_bytes())
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
@@ -175,7 +175,7 @@ impl Store {
         }
     }
 
-    /// Takes a canvas out of the list. Its files stay on the disk until `forget_removed`, so that it can come back.
+    /// Takes a book out of the list. Its files stay on the disk until `forget_removed`, so that it can come back.
     pub fn set_aside(&self, id: &str) -> Result<()> {
         let places = self.aside(id)?;
         fs::create_dir_all(places[0].1.parent().expect("a file is in a folder"))?;
@@ -202,13 +202,13 @@ impl Store {
         let _ = fs::remove_dir_all(self.folder.join("removed"));
     }
 
-    /// Where the files of a canvas are, and where they wait after it was removed.
+    /// Where the files of a book are, and where they wait after it was removed.
     fn aside(&self, id: &str) -> Result<[(PathBuf, PathBuf); 4]> {
         let folder = self.folder.join("removed").join(check_id(id)?);
         Ok([(self.document(id)?, folder.join("document.canvas")), (self.view(id)?, folder.join("view.json")), (self.loads(id)?, folder.join("loads.json")), (self.assets(id)?, folder.join("assets"))])
     }
 
-    /// Where a file of a canvas is. It may not exist.
+    /// Where a file of a book is. It may not exist.
     pub fn asset(&self, id: &str, name: &str) -> Result<PathBuf> {
         Ok(self.assets(id)?.join(assets::check_name(name, "asset name")?))
     }
@@ -224,7 +224,7 @@ impl Store {
         write(&path, bytes)
     }
 
-    /// Writes a file of a canvas over the one that has its name.
+    /// Writes a file of a book over the one that has its name.
     pub fn replace_asset(&self, id: &str, name: &str, bytes: &[u8]) -> Result<()> {
         write(&self.asset(id, name)?, bytes)
     }
@@ -239,21 +239,21 @@ impl Store {
     }
 
     /// Adds a copy of a `.canvas` file or a snapshot.
-    pub fn import(&self, text: &str) -> Result<Hole> {
-        let (mut hole, files) = portable::import(text)?;
-        portable::avoid_id(&mut hole, |id| self.exists(id));
-        let updated_at = if hole.updated_at.is_string() { hole.updated_at.clone() } else { ids::now().into() };
-        let saved = self.save(&hole, &updated_at).and_then(|()| files.iter().try_for_each(|(name, bytes)| self.put_asset(&hole.id, name, bytes)));
+    pub fn import(&self, text: &str) -> Result<Book> {
+        let (mut book, files) = portable::import(text)?;
+        portable::avoid_id(&mut book, |id| self.exists(id));
+        let updated_at = if book.updated_at.is_string() { book.updated_at.clone() } else { ids::now().into() };
+        let saved = self.save(&book, &updated_at).and_then(|()| files.iter().try_for_each(|(name, bytes)| self.put_asset(&book.id, name, bytes)));
         if let Err(error) = saved {
-            let _ = self.delete(&hole.id);
+            let _ = self.delete(&book.id);
             return Err(error);
         }
-        Ok(hole)
+        Ok(book)
     }
 
     pub fn export(&self, id: &str) -> Result<String> {
-        let hole = self.load(id)?.context("That canvas no longer exists.")?;
-        Ok(portable::export(&hole, &self.files(id)?))
+        let book = self.load(id)?.context("That book no longer exists.")?;
+        Ok(portable::export(&book, &self.files(id)?))
     }
 }
 
@@ -261,10 +261,10 @@ impl Store {
 const RETRY: Duration = Duration::from_secs(2);
 
 enum Job {
-    /// The hole as it is now, and whether only the place where the person was changed.
-    Save(Box<Hole>, bool),
-    /// Which texts of the hole may load pictures from the web.
-    SaveLoads(Box<Hole>),
+    /// The book as it is now, and whether only the place where the person was changed.
+    Save(Box<Book>, bool),
+    /// Which texts of the book may load pictures from the web.
+    SaveLoads(Box<Book>),
     Flush(mpsc::Sender<()>),
 }
 
@@ -304,12 +304,12 @@ impl Saver {
         Saver { jobs }
     }
 
-    pub fn save(&self, hole: Hole, is_only_view: bool) {
-        let _ = self.jobs.send(Job::Save(Box::new(hole), is_only_view));
+    pub fn save(&self, book: Book, is_only_view: bool) {
+        let _ = self.jobs.send(Job::Save(Box::new(book), is_only_view));
     }
 
-    pub fn save_loads(&self, hole: Hole) {
-        let _ = self.jobs.send(Job::SaveLoads(Box::new(hole)));
+    pub fn save_loads(&self, book: Book) {
+        let _ = self.jobs.send(Job::SaveLoads(Box::new(book)));
     }
 
     /// Returns when everything is on disk.
@@ -322,17 +322,17 @@ impl Saver {
 }
 
 fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow::Error>)) {
-    // The hole to save, whether only its view changed, and when to save it.
-    let mut waiting: Option<(Box<Hole>, bool, Instant)> = None;
-    let save = |waiting: &mut Option<(Box<Hole>, bool, Instant)>| {
-        let Some((hole, is_only_view, _)) = waiting.take() else { return };
+    // The book to save, whether only its view changed, and when to save it.
+    let mut waiting: Option<(Box<Book>, bool, Instant)> = None;
+    let save = |waiting: &mut Option<(Box<Book>, bool, Instant)>| {
+        let Some((book, is_only_view, _)) = waiting.take() else { return };
         // A view alone is only worth something beside its document.
-        let result = if is_only_view && store.exists(&hole.id) { store.save_view(&hole.id, &hole.view_state) } else { store.save(&hole, &ids::now().into()) };
+        let result = if is_only_view && store.exists(&book.id) { store.save_view(&book.id, &book.view_state) } else { store.save(&book, &ids::now().into()) };
         match result {
             Ok(()) => report(None),
             Err(error) => {
                 // The next save writes all of it again.
-                *waiting = Some((hole, false, Instant::now() + RETRY));
+                *waiting = Some((book, false, Instant::now() + RETRY));
                 report(Some(error));
             }
         }
@@ -344,15 +344,15 @@ fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow:
             Some((_, _, not_before)) => jobs.recv_timeout(not_before.saturating_duration_since(Instant::now())),
         };
         match job {
-            Ok(Job::Save(hole, is_only_view)) => {
-                if waiting.as_ref().is_some_and(|(before, ..)| before.id != hole.id) {
+            Ok(Job::Save(book, is_only_view)) => {
+                if waiting.as_ref().is_some_and(|(before, ..)| before.id != book.id) {
                     save(&mut waiting);
                 }
                 let (was_only_view, not_before) = waiting.as_ref().map_or((true, Instant::now()), |(_, only, not_before)| (*only, *not_before));
-                waiting = Some((hole, is_only_view && was_only_view, not_before));
+                waiting = Some((book, is_only_view && was_only_view, not_before));
             }
             // Without this file the person is only asked again.
-            Ok(Job::SaveLoads(hole)) => drop(store.save_loads(&hole)),
+            Ok(Job::SaveLoads(book)) => drop(store.save_loads(&book)),
             Ok(Job::Flush(done)) => {
                 save(&mut waiting);
                 let _ = done.send(());
@@ -366,7 +366,7 @@ fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hole::Update;
+    use crate::book::Update;
     use std::sync::Arc;
 
     pub fn temporary() -> Store {
@@ -374,47 +374,47 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_rabbithole_comes_back_with_the_last_place() {
+    fn a_saved_book_comes_back_with_the_last_place() {
         let store = temporary();
-        let mut hole = Hole::new("Title", "# Text", None);
-        store.save(&hole, &ids::now().into()).unwrap();
-        hole.set_view_state(&json!({ "mode": "canvas", "node_id": hole.root_id, "view": { "x": 4, "y": 5.5, "scale": 1 } }));
-        store.save_view(&hole.id, &hole.view_state).unwrap();
-        assert_eq!(store.load(&hole.id).unwrap().unwrap(), hole);
+        let mut book = Book::new("Title", "# Text", None);
+        store.save(&book, &ids::now().into()).unwrap();
+        book.set_view_state(&json!({ "mode": "canvas", "node_id": book.root_id, "view": { "x": 4, "y": 5.5, "scale": 1 } }));
+        store.save_view(&book.id, &book.view_state).unwrap();
+        assert_eq!(store.load(&book.id).unwrap().unwrap(), book);
         assert_eq!(store.list().iter().map(|s| (s.title.as_str(), s.count)).collect::<Vec<_>>(), [("Title", 1)]);
         assert!(store.load("missing").unwrap().is_none() && store.load("../x").is_err());
-        store.delete(&hole.id).unwrap();
-        assert!(store.list().is_empty() && store.load(&hole.id).unwrap().is_none());
+        store.delete(&book.id).unwrap();
+        assert!(store.list().is_empty() && store.load(&book.id).unwrap().is_none());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 
     #[test]
-    fn a_removed_rabbithole_comes_back_whole_with_its_files() {
+    fn a_removed_book_comes_back_whole_with_its_files() {
         let store = temporary();
-        let mut hole = store.import(include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas")).unwrap();
+        let mut book = store.import(include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas")).unwrap();
         // The click on "Load" goes away and comes back with the document.
-        let root = hole.root_id.clone();
-        hole.allow_pictures(&root, ["https://e.org/a.png".to_string()]);
-        store.save_loads(&hole).unwrap();
-        assert!(!store.export(&hole.id).unwrap().contains("https://e.org/a.png"));
-        let (before, files, list) = (store.load(&hole.id).unwrap(), store.files(&hole.id).unwrap(), store.list());
-        assert_eq!((list[0].title.as_str(), list[0].updated_at.as_str()), (hole.title.as_str(), hole.updated_at.as_str().unwrap()));
-        store.set_aside(&hole.id).unwrap();
-        assert!(store.list().is_empty() && store.load(&hole.id).unwrap().is_none() && store.files(&hole.id).unwrap().is_empty());
-        store.bring_back(&hole.id).unwrap();
-        assert_eq!((store.load(&hole.id).unwrap(), store.files(&hole.id).unwrap(), store.list()), (before, files, list));
-        store.set_aside(&hole.id).unwrap();
+        let root = book.root_id.clone();
+        book.allow_pictures(&root, ["https://e.org/a.png".to_string()]);
+        store.save_loads(&book).unwrap();
+        assert!(!store.export(&book.id).unwrap().contains("https://e.org/a.png"));
+        let (before, files, list) = (store.load(&book.id).unwrap(), store.files(&book.id).unwrap(), store.list());
+        assert_eq!((list[0].title.as_str(), list[0].updated_at.as_str()), (book.title.as_str(), book.updated_at.as_str().unwrap()));
+        store.set_aside(&book.id).unwrap();
+        assert!(store.list().is_empty() && store.load(&book.id).unwrap().is_none() && store.files(&book.id).unwrap().is_empty());
+        store.bring_back(&book.id).unwrap();
+        assert_eq!((store.load(&book.id).unwrap(), store.files(&book.id).unwrap(), store.list()), (before, files, list));
+        store.set_aside(&book.id).unwrap();
         store.forget_removed();
-        store.bring_back(&hole.id).unwrap();
-        assert!(store.list().is_empty() && !store.loads(&hole.id).unwrap().exists());
-        store.save_loads(&hole).unwrap();
-        store.delete(&hole.id).unwrap();
-        assert!(!store.loads(&hole.id).unwrap().exists());
+        store.bring_back(&book.id).unwrap();
+        assert!(store.list().is_empty() && !store.loads(&book.id).unwrap().exists());
+        store.save_loads(&book).unwrap();
+        store.delete(&book.id).unwrap();
+        assert!(!store.loads(&book.id).unwrap().exists());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 
     #[test]
-    fn importing_the_same_file_twice_makes_two_rabbitholes() {
+    fn importing_the_same_file_twice_makes_two_books() {
         let store = temporary();
         let text = include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas");
         let (first, second) = (store.import(text).unwrap(), store.import(text).unwrap());
@@ -431,13 +431,13 @@ mod tests {
         let errors = Arc::new(Mutex::new(vec![]));
         let seen = errors.clone();
         let saver = Saver::new(store.clone(), move |error| seen.lock().unwrap().extend(error));
-        let mut hole = Hole::new("Title", "text", None);
+        let mut book = Book::new("Title", "text", None);
         for step in 0..50 {
-            hole.update(&hole.root_id.clone(), Update { position: Some((step as f64, 0.)), ..Default::default() });
-            saver.save(hole.clone(), false);
+            book.update(&book.root_id.clone(), Update { position: Some((step as f64, 0.)), ..Default::default() });
+            saver.save(book.clone(), false);
         }
         saver.flush();
-        assert_eq!(store.load(&hole.id).unwrap().unwrap().nodes[&hole.root_id].position.0, 49.);
+        assert_eq!(store.load(&book.id).unwrap().unwrap().nodes[&book.root_id].position.0, 49.);
         assert!(errors.lock().unwrap().is_empty());
         fs::remove_dir_all(store.folder()).unwrap();
     }

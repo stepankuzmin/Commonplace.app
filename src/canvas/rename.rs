@@ -1,7 +1,7 @@
 //! Changes the title of a card where it stands.
 
 use super::Canvas;
-use crate::{hole::Update, theme::Theme};
+use crate::{book::Update, theme::Theme};
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Point, Pixels, Styled, Subscription, Window, actions, div, px};
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 
@@ -28,7 +28,7 @@ impl Canvas {
 
     pub(super) fn rename(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let card = &self.cards[card];
-        let title = self.hole.as_ref().and_then(|hole| hole.node(&card.id)).map(|node| node.title.clone()).unwrap_or_default();
+        let title = self.book.as_ref().and_then(|book| book.node(&card.id)).map(|node| node.title.clone()).unwrap_or_default();
         let field = cx.new(|cx| InputState::new(window, cx).default_value(title));
         field.update(cx, |field, cx| field.select_all(window, cx));
         window.focus(&field.focus_handle(cx), cx);
@@ -49,9 +49,9 @@ impl Canvas {
         cx.notify();
         let title = field.read(cx).value().trim().to_string();
         let system = self.system(cx);
-        let (Some(index), Some(hole)) = (self.index_of(&card), &mut self.hole) else { return };
-        if saves && !title.is_empty() && hole.node(&card).is_some_and(|node| node.title != title) {
-            hole.update(&card, Update { title: Some(title.clone()), ..Default::default() });
+        let (Some(index), Some(book)) = (self.index_of(&card), &mut self.book) else { return };
+        if saves && !title.is_empty() && book.node(&card).is_some_and(|node| node.title != title) {
+            book.update(&card, Update { title: Some(title.clone()), ..Default::default() });
             self.cards[index].change(|card| card.set_title(&title, &system));
             self.save_soon(false, cx);
         }

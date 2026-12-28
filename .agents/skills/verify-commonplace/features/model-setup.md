@@ -14,7 +14,7 @@ Before the first question a person chooses who answers: OpenRouter, Claude Code,
 
 ## How to get to it (user POV)
 
-- Choose `Set up AI` or `New Canvas` on the empty canvas.
+- Choose `Set up AI` or `New Book` on the empty canvas.
 - Choose `Settings` at the top right, press Command-comma, or choose `Settings…` in the `Commonplace` menu. Then choose `Model`.
 - Choose `Open settings` in the search.
 - Choose the button on a card whose question could not be answered because of the provider.

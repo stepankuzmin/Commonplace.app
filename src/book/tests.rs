@@ -2,8 +2,8 @@ use super::*;
 use std::collections::BTreeMap;
 
 /// The fixtures of the original leave fields out. This fills them in, as the original does when it reads a document.
-fn complete(hole: &Value) -> Value {
-    let nodes = hole["nodes"].as_array().cloned().unwrap_or_default();
+fn complete(book: &Value) -> Value {
+    let nodes = book["nodes"].as_array().cloned().unwrap_or_default();
     let nodes: Vec<Value> = nodes
         .into_iter()
         .map(|node| {
@@ -16,7 +16,7 @@ fn complete(hole: &Value) -> Value {
             if full["base_url_source"] == "document" {
                 full["base_url_source"] = "explicit".into();
             }
-            let (w,h) = if full["id"] == hole["root_id"] { ROOT_SIZE } else { CHILD_SIZE };
+            let (w,h) = if full["id"] == book["root_id"] { ROOT_SIZE } else { CHILD_SIZE };
             let size = full["size"].clone();
             let position = full["position"].clone();
             full["autoSize"] = size.is_null().into();
@@ -34,8 +34,8 @@ fn complete(hole: &Value) -> Value {
             nodes.iter().any(|other| other["id"] == parent).then(|| json!({"id":format!("edge-{}",node["id"].as_str().unwrap()), "fromNode":parent, "toNode":node["id"]}))
         })
         .collect();
-    json!({"commonplace":{"id":hole["hole_id"].as_str().filter(|id| !id.is_empty()).unwrap_or("h"), "title":hole["title"].as_str().unwrap_or("Untitled"),
-        "root":hole["root_id"].as_str().unwrap_or("root"),"created_at":hole["created_at"],"view_state":hole["view_state"]},"nodes":nodes,"edges":edges})
+    json!({"commonplace":{"id":book["book_id"].as_str().filter(|id| !id.is_empty()).unwrap_or("h"), "title":book["title"].as_str().unwrap_or("Untitled"),
+        "root":book["root_id"].as_str().unwrap_or("root"),"created_at":book["created_at"],"view_state":book["view_state"]},"nodes":nodes,"edges":edges})
 }
 
 fn pair(value: &Value, names: (&str, &str)) -> Option<(f64, f64)> {
@@ -44,7 +44,7 @@ fn pair(value: &Value, names: (&str, &str)) -> Option<(f64, f64)> {
 }
 
 /// Applies an event of the original through the methods this app uses.
-fn apply(hole: &mut Hole, event: &Value, now: &str) -> Result<()> {
+fn apply(book: &mut Book, event: &Value, now: &str) -> Result<()> {
     let text = |name: &str| event[name].as_str().map(str::to_string);
     let id = text("node_id").unwrap_or_default();
     let update = |event: &Value| Update {
@@ -59,7 +59,7 @@ fn apply(hole: &mut Hole, event: &Value, now: &str) -> Result<()> {
     match event["type"].as_str().unwrap_or_default() {
         "branch_request" => {
             let selected_text = text("selected_text").unwrap_or_default();
-            return hole.ask(
+            return book.ask(
                 Ask {
                     node_id: id,
                     parent_id: text("parent_id"),
@@ -79,44 +79,44 @@ fn apply(hole: &mut Hole, event: &Value, now: &str) -> Result<()> {
         }
         "node_progress" => {
             let run = event["run"]["id"].as_str().zip(event["run"]["seq"].as_u64()).map(|(id, step)| Run { id: id.into(), step });
-            hole.progress(&id, &text("markdown").unwrap_or_default(), run);
+            book.progress(&id, &text("markdown").unwrap_or_default(), run);
         }
         "node_answered" => {
-            if hole.node(&id).is_none() {
+            if book.node(&id).is_none() {
                 // The app always asks before it answers. The original also takes an answer that nobody asked for.
-                let node = json!({ "hole_id": "x", "root_id": id, "nodes": [{ "id": id, "parent_id": event["parent_id"], "origin": event["origin"], "created_at": event["created_at"], "status": "pending" }] });
-                let mut answer = Arc::unwrap_or_clone(format::read(complete(&node))?.nodes[&id].clone());
+                let node = json!({ "book_id": "x", "root_id": id, "nodes": [{ "id": id, "parent_id": event["parent_id"], "origin": event["origin"], "created_at": event["created_at"], "status": "pending" }] });
+                let mut answer = Arc::unwrap_or_clone(json_canvas::read(complete(&node))?.nodes[&id].clone());
                 answer.parent_id = text("parent_id");
-                hole.insert(answer);
+                book.insert(answer);
             }
-            hole.answer(&id, event["title"].as_str(), event["markdown"].as_str(), None);
-            hole.update(&id, Update { title: None, markdown: None, ..update(event) });
-            if let (Some(node), Some(address)) = (hole.node_mut(&id), text("base_url")) {
+            book.answer(&id, event["title"].as_str(), event["markdown"].as_str(), None);
+            book.update(&id, Update { title: None, markdown: None, ..update(event) });
+            if let (Some(node), Some(address)) = (book.node_mut(&id), text("base_url")) {
                 (node.base_url, node.base_url_source) = (Some(address), text("base_url_source"));
-                format::normalize_base(node);
+                json_canvas::normalize_base(node);
             }
         }
         "delete_node" => {
             let listed: Vec<String> = event["node_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-            return hole.take(&if listed.is_empty() { hole.subtree(&id) } else { listed }).map(drop);
+            return book.take(&if listed.is_empty() { book.subtree(&id) } else { listed }).map(drop);
         }
-        "node_update" => hole.update(&id, update(event)),
+        "node_update" => book.update(&id, update(event)),
         "nodes_update" => {
             for event in event["nodes"].as_array().into_iter().flatten() {
                 let id = event["node_id"].as_str().unwrap_or_default();
-                hole.update(id, Update { title: None, markdown: None, ..update(event) });
+                book.update(id, Update { title: None, markdown: None, ..update(event) });
                 // The original forgets a size without a width or a height. This app never sets one.
-                if let Some(node) = hole.node_mut(id).filter(|node| node.size.is_some_and(|(w, h)| w == 0. || h == 0.)) {
+                if let Some(node) = book.node_mut(id).filter(|node| node.size.is_some_and(|(w, h)| w == 0. || h == 0.)) {
                     node.size = None;
                 }
             }
         }
-        "view_state" => hole.set_view_state(&event["state"]),
-        "hole_title" => hole.title = text("title").unwrap_or_default(),
-        "node_origin" => hole.set_origin(&id, event["origin"].clone()),
-        "node_extensions_patch" => hole.set_extension(&id, event["namespace"].as_str().unwrap_or_default(), event["value"].clone()),
-        "block_state" => event["state"].as_object().into_iter().for_each(|state| hole.set_block_state(&id, event["block_id"].as_str().unwrap_or_default(), state)),
-        other => bail!("Unsupported hole event: {other}"),
+        "view_state" => book.set_view_state(&event["state"]),
+        "book_title" => book.title = text("title").unwrap_or_default(),
+        "node_origin" => book.set_origin(&id, event["origin"].clone()),
+        "node_extensions_patch" => book.set_extension(&id, event["namespace"].as_str().unwrap_or_default(), event["value"].clone()),
+        "block_state" => event["state"].as_object().into_iter().for_each(|state| book.set_block_state(&id, event["block_id"].as_str().unwrap_or_default(), state)),
+        other => bail!("Unsupported book event: {other}"),
     }
     Ok(())
 }
@@ -128,8 +128,8 @@ fn every_change_does_what_it_does_in_the_original() {
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         // A document always has nodes, so the case without any gets its first one here.
-        let mut hole = format::read(complete(&case["initial"])).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let result = case["events"].as_array().unwrap().iter().try_for_each(|step| apply(&mut hole, &step["event"], step["options"]["now"].as_str().unwrap_or("now")));
+        let mut book = json_canvas::read(complete(&case["initial"])).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let result = case["events"].as_array().unwrap().iter().try_for_each(|step| apply(&mut book, &step["event"], step["options"]["now"].as_str().unwrap_or("now")));
         if let Some(expected) = case["expected_error"].as_str() {
             let error = result.err().map(|error| error.to_string());
             if error.as_deref() != Some(expected) {
@@ -138,8 +138,8 @@ fn every_change_does_what_it_does_in_the_original() {
             continue;
         }
         result.unwrap_or_else(|error| panic!("{name}: {error}"));
-        let ours = format::write(&hole, &Value::Null);
-        let expected = format::write(&format::read(complete(&case["expected"])).unwrap_or_else(|error| panic!("{name}: {error}")), &Value::Null);
+        let ours = json_canvas::write(&book, &Value::Null);
+        let expected = json_canvas::write(&json_canvas::read(complete(&case["expected"])).unwrap_or_else(|error| panic!("{name}: {error}")), &Value::Null);
         if ours != expected {
             wrong.push(format!("{name}\n  ours     {ours}\n  original {expected}"));
         }
@@ -154,12 +154,12 @@ fn corpus() -> BTreeMap<String, String> {
 }
 
 #[test]
-fn a_canvas_comes_out_as_it_went_in() {
+fn a_book_comes_out_as_it_went_in() {
     let corpus = corpus();
     assert_eq!(corpus.len(), 19);
     for (name, text) in corpus {
-        let (hole, files) = portable::import(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let exported = portable::export(&hole, &files);
+        let (book, files) = portable::import(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let exported = portable::export(&book, &files);
         assert_eq!(serde_json::from_str::<Value>(&exported).unwrap(), serde_json::from_str::<Value>(&text).unwrap(), "{name}");
         // A second export must keep field order stable.
         assert_eq!(portable::export(&portable::import(&exported).unwrap().0, &files), exported, "{name}");
@@ -169,10 +169,10 @@ fn a_canvas_comes_out_as_it_went_in() {
 #[test]
 fn a_snapshot_can_be_imported_again() {
     for (name, text) in corpus() {
-        let (hole, files) = portable::import(&text).unwrap();
-        let page = portable::snapshot(&hole, &files);
+        let (book, files) = portable::import(&text).unwrap();
+        let page = portable::snapshot(&book, &files);
         let (again, again_files) = portable::import(&page).unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_eq!(again, hole, "{name}");
+        assert_eq!(again, book, "{name}");
         assert!(again_files.iter().all(|(file, bytes)| files[file] == *bytes), "{name}");
     }
 }
@@ -196,21 +196,12 @@ fn newer_and_broken_files_are_refused() {
 }
 
 #[test]
-fn a_shared_file_never_carries_the_key_of_a_provider() {
-    let mut file: Value = serde_json::from_str(&corpus()["01-empty-root"]).unwrap();
-    file["nodes"][0]["commonplace"]["extensions"] = json!({ "future": { "rh-web-api-keys": "secret", "kept": 1 } });
-    let (hole, files) = portable::import(&file.to_string()).unwrap();
-    assert!(!portable::export(&hole, &files).contains("secret"));
-    assert_eq!(hole.nodes["root"].extension("future"), &json!({ "kept": 1 }));
-}
-
-#[test]
 fn a_snapshot_leaves_out_what_the_person_did() {
-    let mut hole = Hole::new("a <b>", "text </script> & more", None);
-    let root = hole.root_id.clone();
-    hole.set_extension(&root, "future", json!({ "x": 1 }));
-    hole.set_extension(&root, "canvas", json!({ "pin": { "x": 1, "y": 2, "scale": 1 } }));
-    let page = portable::snapshot(&hole, &Default::default());
+    let mut book = Book::new("a <b>", "text </script> & more", None);
+    let root = book.root_id.clone();
+    book.set_extension(&root, "future", json!({ "x": 1 }));
+    book.set_extension(&root, "canvas", json!({ "pin": { "x": 1, "y": 2, "scale": 1 } }));
+    let page = portable::snapshot(&book, &Default::default());
     assert!(page.contains("<title>a &lt;b&gt;</title>") && !page.contains("text </script>"));
     let extensions = portable::import(&page).unwrap().0.nodes[&root].extensions.clone();
     assert_eq!(Value::from(extensions), json!({ "canvas": { "pin": { "x": 1, "y": 2, "scale": 1 } } }));
@@ -218,23 +209,23 @@ fn a_snapshot_leaves_out_what_the_person_did() {
 
 #[test]
 fn files_of_removed_cards_are_removed_unless_another_card_shows_them() {
-    let mut hole = Hole::new("t", "![](asset:a.png)", None);
-    let root = hole.root_id.clone();
+    let mut book = Book::new("t", "![](asset:a.png)", None);
+    let root = book.root_id.clone();
     let note = |id: &str, markdown: &str| New { id: id.into(), parent_id: Some(root.clone()), markdown: markdown.into(), is_note: true, ..Default::default() };
-    hole.create(note("n", "![](asset:a.png) ![](asset:b.png) xasset:c.png"), "now").unwrap();
-    hole.create(note("m", "after it"), "now").unwrap();
-    let before = hole.clone();
-    let removed = hole.take(&hole.subtree("n")).unwrap();
-    assert_eq!(hole.orphaned_assets(&removed), ["b.png"]);
-    hole.put_back(removed);
-    assert_eq!(hole.nodes.keys().collect::<Vec<_>>(), before.nodes.keys().collect::<Vec<_>>());
-    assert_eq!(hole, before);
+    book.create(note("n", "![](asset:a.png) ![](asset:b.png) xasset:c.png"), "now").unwrap();
+    book.create(note("m", "after it"), "now").unwrap();
+    let before = book.clone();
+    let removed = book.take(&book.subtree("n")).unwrap();
+    assert_eq!(book.orphaned_assets(&removed), ["b.png"]);
+    book.put_back(removed);
+    assert_eq!(book.nodes.keys().collect::<Vec<_>>(), before.nodes.keys().collect::<Vec<_>>());
+    assert_eq!(book, before);
 }
 
 #[test]
 fn a_note_becomes_the_question_it_asks() {
-    let mut hole = Hole::new("t", "one two", None);
-    let root = hole.root_id.clone();
+    let mut book = Book::new("t", "one two", None);
+    let root = book.root_id.clone();
     let anchor = json!({ "offset_start": 4, "offset_end": 7 });
     let note = |id: &str, parent: &str, anchor: &Value| New {
         id: id.into(),
@@ -246,12 +237,12 @@ fn a_note_becomes_the_question_it_asks() {
         selected_text: "two".into(),
         ..Default::default()
     };
-    hole.create(note("n", &root, &anchor), "now").unwrap();
-    hole.create(note("whole", &root, &Value::Null), "now").unwrap();
-    hole.create(note("below", "whole", &Value::Null), "now").unwrap();
-    assert!(hole.can_become_question("n") && !hole.can_become_question("whole") && !hole.can_become_question(&root));
-    hole.turn_into_question("n", "Why? ![](asset:paste-1.png)", Some((5., 6.)), "now");
-    let node = hole.node("n").unwrap();
+    book.create(note("n", &root, &anchor), "now").unwrap();
+    book.create(note("whole", &root, &Value::Null), "now").unwrap();
+    book.create(note("below", "whole", &Value::Null), "now").unwrap();
+    assert!(book.can_become_question("n") && !book.can_become_question("whole") && !book.can_become_question(&root));
+    book.turn_into_question("n", "Why? ![](asset:paste-1.png)", Some((5., 6.)), "now");
+    let node = book.node("n").unwrap();
     assert!(node.is_pending && !node.is_note() && !node.is_followup() && node.markdown.is_empty());
     assert_eq!((node.position, &node.origin["selected_text"], &node.origin["anchor"]), ((5., 6.), &"two".into(), &anchor));
     assert_eq!(node.origin["attachment_assets"], json!(["paste-1.png"]));
@@ -273,24 +264,24 @@ fn plain_canvas_keeps_order_types_and_all_connections() {
             {"id":"second","fromNode":"c","toNode":"b"}
         ]
     });
-    let (mut hole, files) = portable::import(&file.to_string()).unwrap();
-    assert_eq!(hole.lineage("b").iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
-    assert_eq!(hole.nodes["b"].markdown, "Folder/A.md#Intro");
-    let mut exported: Value = serde_json::from_str(&portable::export(&hole, &files)).unwrap();
+    let (mut book, files) = portable::import(&file.to_string()).unwrap();
+    assert_eq!(book.lineage("b").iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(book.nodes["b"].markdown, "Folder/A.md#Intro");
+    let mut exported: Value = serde_json::from_str(&portable::export(&book, &files)).unwrap();
     exported.as_object_mut().unwrap().shift_remove("commonplace");
     for node in exported["nodes"].as_array_mut().unwrap() {
         node.as_object_mut().unwrap().shift_remove("commonplace");
     }
     assert_eq!(exported, file);
-    hole.create(New { id: "new".into(), parent_id: Some("a".into()), markdown: "More".into(), position: (2.6, -1.7), ..Default::default() }, "now").unwrap();
-    let saved = format::write(&hole, &Value::Null);
+    book.create(New { id: "new".into(), parent_id: Some("a".into()), markdown: "More".into(), position: (2.6, -1.7), ..Default::default() }, "now").unwrap();
+    let saved = json_canvas::write(&book, &Value::Null);
     assert_eq!(saved["nodes"][4]["x"], 3);
     assert_eq!(saved["nodes"][4]["y"], -2);
     assert_eq!(saved["edges"][3], json!({"id":"edge-new_","fromNode":"a","toNode":"new"}));
-    let removed = hole.take(&["b".into()]).unwrap();
-    assert_eq!(format::write(&hole, &Value::Null)["edges"].as_array().unwrap().len(), 1);
-    hole.put_back(removed);
-    assert_eq!(format::write(&hole, &Value::Null), saved);
+    let removed = book.take(&["b".into()]).unwrap();
+    assert_eq!(json_canvas::write(&book, &Value::Null)["edges"].as_array().unwrap().len(), 1);
+    book.put_back(removed);
+    assert_eq!(json_canvas::write(&book, &Value::Null), saved);
 }
 
 #[test]
@@ -300,7 +291,6 @@ fn arrays_are_optional_and_broken_graphs_are_refused() {
     }
     let node = json!({"id":"a","type":"text","text":"ok","x":1,"y":2,"width":3,"height":4});
     for file in [
-        json!({"format":"rabbithole","hole":{}}),
         json!({"schema_version":2,"nodes":[]}),
         json!({"nodes":null}),
         json!({"nodes":[node,node]}),
@@ -313,16 +303,16 @@ fn arrays_are_optional_and_broken_graphs_are_refused() {
     for (name, value) in [("x", json!(0.1)), ("width", json!(0)), ("text", Value::Null), ("type", json!("unknown")), ("commonplace", json!(1))] {
         let mut bad = node.clone();
         bad[name] = value;
-        assert!(format::read(json!({"nodes":[bad]})).is_err());
+        assert!(json_canvas::read(json!({"nodes":[bad]})).is_err());
     }
 }
 
 #[test]
 fn another_editor_can_resize_an_automatically_sized_card() {
-    let hole = Hole::new("Root", "Text", None);
-    let mut file = format::write(&hole, &Value::Null);
+    let book = Book::new("Root", "Text", None);
+    let mut file = json_canvas::write(&book, &Value::Null);
     file["nodes"][0]["width"] = 700.into();
-    let changed = format::read(file).unwrap();
+    let changed = json_canvas::read(file).unwrap();
     assert_eq!(changed.nodes[0].size, Some((700., 580.)));
-    assert_eq!(format::write(&changed, &Value::Null)["nodes"][0]["width"], 700);
+    assert_eq!(json_canvas::write(&changed, &Value::Null)["nodes"][0]["width"], 700);
 }

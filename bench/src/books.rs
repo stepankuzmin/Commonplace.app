@@ -1,4 +1,4 @@
-//! The same test canvases every time: a grid of answers, each branched from a passage in the card on its left.
+//! The same test books every time: a grid of answers, each branched from a passage in the card on its left.
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -37,27 +37,27 @@ impl Size {
     }
 }
 
-/// A folder like the app's own, in which one canvas was open last. `provider` is the address that answers questions.
+/// A folder like the app's own, in which one book was open last. `provider` is the address that answers questions.
 pub fn store(size: Size, camera: Option<(f64, f64, f64)>, provider: &str, folder: &Path) -> Result<PathBuf> {
     let store = folder.join(format!("store-{}", size.name()));
     let _ = std::fs::remove_dir_all(&store);
     std::fs::create_dir_all(&store)?;
-    let hole = hole(size, camera);
-    let id = hole["commonplace"]["id"].as_str().expect("the canvas has an id");
-    std::fs::write(store.join(format!("{id}.canvas")), hole.to_string())?;
-    std::fs::write(store.join("preferences.json"), json!({ "version": 1, "values": { "last-hole": id, "provider": "custom", "custom-address": provider, "custom-model": "bench" } }).to_string())?;
+    let book = book(size, camera);
+    let id = book["commonplace"]["id"].as_str().expect("the book has an id");
+    std::fs::write(store.join(format!("{id}.canvas")), book.to_string())?;
+    std::fs::write(store.join("preferences.json"), json!({ "version": 1, "values": { "last-book": id, "provider": "custom", "custom-address": provider, "custom-model": "bench" } }).to_string())?;
     Ok(store)
 }
 
 /// Writes a file to open in the app.
 pub fn file(size: Size, folder: &Path) -> Result<PathBuf> {
     let file = folder.join(format!("{}.canvas", size.name()));
-    std::fs::write(&file, hole(size, None).to_string())?;
+    std::fs::write(&file, book(size, None).to_string())?;
     Ok(file)
 }
 
 /// `camera` is where the canvas opens: x, y and scale. Without it, the app shows all cards.
-fn hole(size: Size, camera: Option<(f64, f64, f64)>) -> Value {
+fn book(size: Size, camera: Option<(f64, f64, f64)>) -> Value {
     let (columns, rows) = size.grid();
     let mut nodes = vec![];
     let mut edges = vec![];

@@ -2,7 +2,7 @@
 //! It says how large they are. `drawing` draws them.
 
 use super::{markdown::Ink, remote};
-use crate::hole::loads::digest;
+use crate::book::loads::digest;
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},

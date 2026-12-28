@@ -198,7 +198,7 @@ impl Canvas {
             element = element.child(hint).child(over("name", Role::Label, words).tooltip(tip(title)));
             if card.is_root {
                 let rabbit = inside(Rect { x: card.x + left - 21., y: card.y + (HEAD - 14.) / 2., w: 14., h: 14. });
-                element = element.child(over("rabbit", Role::Label, rabbit).tooltip(tip("Where this Rabbithole begins")));
+                element = element.child(over("rabbit", Role::Label, rabbit).tooltip(tip("Where this book begins")));
             }
         }
         // Buttons read from left to right.
@@ -251,7 +251,7 @@ impl Canvas {
     /// All words of a document for a screen reader. Those of a PDF are not on its card.
     fn text_to_read(&self, card: usize) -> String {
         let card = &self.cards[card];
-        match self.hole.as_ref().and_then(|hole| hole.node(&card.id)).filter(|_| card.is_pdf) {
+        match self.book.as_ref().and_then(|book| book.node(&card.id)).filter(|_| card.is_pdf) {
             Some(node) => node.markdown.clone(),
             None => super::selected_text(&card.document, &(0..card.document.text.len())),
         }
@@ -336,7 +336,7 @@ impl Canvas {
 
     fn dot_label(&self, child: usize) -> String {
         let card = &self.cards[child];
-        let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(&card.id)) else { return String::new() };
+        let Some(node) = self.book.as_ref().and_then(|book| book.node(&card.id)) else { return String::new() };
         if card.is_docked && !card.is_about_a_part() {
             return "Note on this card".into();
         }

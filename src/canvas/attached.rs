@@ -14,13 +14,13 @@ pub(super) type Attached = HashMap<String, Option<Arc<RenderImage>>>;
 
 impl Canvas {
     pub(super) fn load_attached(&mut self, cx: &mut Context<Self>) {
-        let Some(hole) = &self.hole else { return };
+        let Some(book) = &self.book else { return };
         for name in self.cards.iter().flat_map(|card| &card.attached) {
             if self.attached.contains_key(name) {
                 continue;
             }
             self.attached.insert(name.clone(), None);
-            let Ok(path) = self.store.asset(&hole.id, name) else { continue };
+            let Ok(path) = self.store.asset(&book.id, name) else { continue };
             let work = cx.background_spawn(async move { pictures::thumbnail(&path, SIZE) });
             let name = name.clone();
             cx.spawn(async move |canvas, cx| {

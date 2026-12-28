@@ -45,11 +45,11 @@ impl Sheet {
     }
 
     pub(super) fn appearance(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let saved = self.store.preferences().get("rh-theme").and_then(|value| value.as_str()).unwrap_or("system").to_string();
+        let saved = self.store.preferences().get("theme").and_then(|value| value.as_str()).unwrap_or("system").to_string();
         let sheet = cx.entity();
         let themes = controls::segments("theme", THEMES.map(|(name, label)| (label.into(), saved == name)), false, theme, move |index, _, cx| {
             sheet.update(cx, |sheet, cx| {
-                sheet.set("rh-theme", Some(THEMES[index].0), cx);
+                sheet.set("theme", Some(THEMES[index].0), cx);
                 cx.emit(Event::Theme);
             });
         });
@@ -60,7 +60,7 @@ impl Sheet {
         ];
         let choose = |sheet: &mut Sheet, percent: u32, cx: &mut Context<Sheet>| {
             let scale = percent as f32 / 100.;
-            sheet.set("rh-reading-scale", Some(&scale.to_string()), cx);
+            sheet.set("reading-scale", Some(&scale.to_string()), cx);
             cx.emit(Event::ReadingSize(scale));
         };
         let size = self.stepper(format!("{percent}%"), steps, (percent != 100).then_some(100), choose, theme, cx);
@@ -70,7 +70,7 @@ impl Sheet {
     pub(super) fn canvas(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (is_on, delay) = settings::auto_tidy(&self.store);
         let toggle = controls::switch("auto-tidy", "Auto-tidy", is_on, theme).on_click(cx.listener(move |sheet, _, _, cx| {
-            sheet.set("rh-auto-tidy", (!is_on).then_some("on"), cx);
+            sheet.set("auto-tidy", (!is_on).then_some("on"), cx);
             cx.emit(Event::AutoTidy);
         }));
         let steps = [
@@ -78,7 +78,7 @@ impl Sheet {
             Step { id: "later", label: "Longer fold delay", sign: "+", is_enabled: is_on && delay < TIDY_DELAYS[4], value: next_delay(delay, true) },
         ];
         let choose = |sheet: &mut Sheet, delay: u32, cx: &mut Context<Sheet>| {
-            sheet.set("rh-auto-tidy-grace", Some(&delay.to_string()), cx);
+            sheet.set("auto-tidy-grace", Some(&delay.to_string()), cx);
             cx.emit(Event::AutoTidy);
         };
         let after = self.stepper(time(delay), steps, (is_on && delay != TIDY_DELAY).then_some(TIDY_DELAY), choose, theme, cx);
@@ -92,7 +92,7 @@ impl Sheet {
 
     pub(super) fn images(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_on = settings::draws_images(&self.store);
-        let toggle = controls::switch("ai-images", "AI images", is_on, theme).on_click(cx.listener(move |sheet, _, _, cx| sheet.set("rh-ai-images", (!is_on).then_some("on"), cx)));
+        let toggle = controls::switch("ai-images", "AI images", is_on, theme).on_click(cx.listener(move |sheet, _, _, cx| sheet.set("ai-images", (!is_on).then_some("on"), cx)));
         let detail = "An agent connected to Commonplace can draw a picture when you ask for one, using Codex image generation. Each picture costs extra tokens, so this is off by default. Needs Codex installed and signed in.";
         row("AI images", detail, toggle, theme)
     }

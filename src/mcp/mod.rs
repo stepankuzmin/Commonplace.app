@@ -1,7 +1,7 @@
 //! The MCP server that an agent starts: `Commonplace mcp`. It speaks JSON-RPC, one message on each line.
 //!
-//! This process has no window. Tools for saved documents work on the files, and everything about an open canvas goes to the
-//! running app through a socket. Names, texts and results are those of the original's MCP server.
+//! This process has no window. Tools for saved documents work on the files, and everything about an open book goes to the
+//! running app through a socket.
 
 mod context;
 mod draw;
@@ -53,7 +53,7 @@ struct Server {
     running: Mutex<HashMap<String, Stop>>,
     has_images: AtomicBool,
     pictures: Pictures,
-    /// Lets each canvas get one picture after the other, by the ids of the sessions.
+    /// Lets each book get one picture after the other, by the ids of the sessions.
     drawing: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
@@ -100,7 +100,7 @@ impl Call {
     fn forward(self, app: &Arc<App>, name: &str, args: &Value) {
         let (stop, canceller) = (self.stop.clone(), app.clone());
         let session = stored::id(args, "session_id");
-        let hole = stored::id(args, "hole_id");
+        let book = stored::id(args, "book_id");
         let lost = app.clone();
         let call = app.call(name, args, move |result| {
             // Drawing takes a while, and other results must not wait for it.
@@ -113,8 +113,8 @@ impl Call {
                 });
                 return;
             }
-            // The app went away with this canvas.
-            let session = session.or_else(|| lost.sessions().into_iter().find(|(_, open)| Some(open) == hole.as_ref()).map(|(session, _)| session));
+            // The app went away with this book.
+            let session = session.or_else(|| lost.sessions().into_iter().find(|(_, open)| Some(open) == book.as_ref()).map(|(session, _)| session));
             self.end(match (result, session) {
                 (Err(error), Some(session)) if error.is::<Lost>() => Ok(json!({ "status": "session_closed", "session_id": session, "reason": "server_error" })),
                 (result, _) => result,
@@ -199,15 +199,15 @@ impl Server {
         }
         let stop = Stop::default();
         self.running.lock().unwrap().insert(id.to_string(), stop.clone());
-        let is_waiting = matches!(name, "open_rabbithole" | "answer_branch");
+        let is_waiting = matches!(name, "open_book" | "answer_branch");
         let progress = is_waiting.then(|| self.report_progress(&params["_meta"]["progressToken"])).flatten();
         let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, _progress: progress };
         match name {
-            "list_rabbitholes" => call.end(Ok(stored::list(&self.store, args))),
-            "read_rabbithole" => self.read(call, args),
-            "send_to_rabbithole" => self.publish(call, args),
+            "list_books" => call.end(Ok(stored::list(&self.store, args))),
+            "read_book" => self.read(call, args),
+            "send_to_book" => self.publish(call, args),
             "answer_branch" => open::answer(call, args),
-            "open_rabbithole" => open::open(call, args.clone()),
+            "open_book" => open::open(call, args.clone()),
             _ => draw::draw(call, args.clone()),
         }
     }
@@ -238,7 +238,7 @@ impl Server {
         if !token.is_string() && !token.is_number() {
             return None;
         }
-        let configured = std::env::var("RABBITHOLE_PROGRESS_INTERVAL_MS").ok().and_then(|text| text.parse().ok()).filter(|time| *time > 0);
+        let configured = std::env::var("COMMONPLACE_PROGRESS_INTERVAL_MS").ok().and_then(|text| text.parse().ok()).filter(|time| *time > 0);
         let pause = configured.map_or(PROGRESS, Duration::from_millis);
         let (sender, ended) = mpsc::channel();
         let (server, token) = (self.clone(), token.clone());
@@ -275,12 +275,12 @@ impl Server {
     }
 
     fn read(self: &Arc<Self>, call: Call, args: &Value) {
-        if let Err(error) = stored::required_id(args, "hole_id") {
+        if let Err(error) = stored::required_id(args, "book_id") {
             return call.end(Err(error));
         }
         self.open_or_saved(call, "read", args, |store, args| {
-            let hole = stored::load(store, &stored::required_id(args, "hole_id")?)?;
-            stored::read(&hole, args, &context::SentNotes::new())
+            let book = stored::load(store, &stored::required_id(args, "book_id")?)?;
+            stored::read(&book, args, &context::SentNotes::new())
         });
     }
 
@@ -289,12 +289,12 @@ impl Server {
             return call.end(Err(error));
         }
         self.open_or_saved(call, "publish", args, |store, args| {
-            let mut hole = stored::load(store, &stored::required_id(args, "hole_id")?)?;
-            let (node, is_duplicate) = stored::publish(&mut hole, args)?;
+            let mut book = stored::load(store, &stored::required_id(args, "book_id")?)?;
+            let (node, is_duplicate) = stored::publish(&mut book, args)?;
             if !is_duplicate {
-                store.save(&hole, &crate::hole::ids::now().into())?;
+                store.save(&book, &crate::book::ids::now().into())?;
             }
-            Ok(stored::published(&hole.id, &node, is_duplicate))
+            Ok(stored::published(&book.id, &node, is_duplicate))
         });
     }
 }
@@ -306,7 +306,7 @@ fn initialize(params: &Value, has_images: bool) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": true } },
-        "serverInfo": { "name": "rabbithole", "version": env!("CARGO_PKG_VERSION") },
+        "serverInfo": { "name": "commonplace", "version": env!("CARGO_PKG_VERSION") },
         "instructions": schema::instructions(has_images),
     })
 }

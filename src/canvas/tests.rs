@@ -3,23 +3,23 @@
 mod arrange;
 
 use super::*;
-use crate::{hole::New, pictures, settings::questions::Questions, text::markdown::parse};
+use crate::{book::New, pictures, settings::questions::Questions, text::markdown::parse};
 use gpui::{Entity, ExternalPaths, Modifiers, TestAppContext, VisualTestContext, point};
 
 /// A document with an answer below it, a docked note on the answer and a placed note.
-fn example() -> Hole {
-    let mut hole = Hole::new("Root", "Rabbits live in warrens and have many rooms.", None);
-    let root = hole.root_id.clone();
+fn example() -> Book {
+    let mut book = Book::new("Root", "Rabbits live in warrens and have many rooms.", None);
+    let root = book.root_id.clone();
     let new = |id: &str, parent: &str, is_docked, x| New { id: id.into(), parent_id: Some(parent.into()), markdown: format!("Words of {id}"), is_note: id != "answer", is_docked, position: (x, 0.), ..Default::default() };
     for new in [new("answer", &root, false, 600.), new("docked", "answer", true, 0.), new("placed", &root, false, 1200.)] {
-        hole.create(new, "now").unwrap();
+        book.create(new, "now").unwrap();
     }
-    hole.set_view_state(&json!({ "view": { "x": 0, "y": 0, "scale": 1 }, "mode": "canvas", "node_id": "answer" }));
-    hole
+    book.set_view_state(&json!({ "view": { "x": 0, "y": 0, "scale": 1 }, "mode": "canvas", "node_id": "answer" }));
+    book
 }
 
 pub(super) fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
-    let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
+    let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
     cx.update(|cx| {
         cx.set_global(Theme::light());
         cx.set_global(Questions::default());
@@ -33,9 +33,9 @@ pub(super) fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestC
     let (canvas, cx) = cx.add_window_view(|_, cx| Canvas::new(store, saver, cx));
     canvas.update_in(cx, |canvas, window, cx| {
         window.activate_window();
-        let hole = example();
-        let cards = card::read_cards(&hole, cx.text_system());
-        canvas.show(hole, cards, window, cx);
+        let book = example();
+        let cards = card::read_cards(&book, cx.text_system());
+        canvas.show(book, cards, window, cx);
     });
     cx.run_until_parked();
     (canvas, cx)
@@ -46,13 +46,13 @@ pub(super) fn store_of(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Store
 }
 
 fn ids(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Vec<String> {
-    canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes.keys().skip(1).cloned().collect())
+    canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes.keys().skip(1).cloned().collect())
 }
 
 #[gpui::test]
 fn a_removed_branch_comes_back_where_it_was(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    let before = canvas.read_with(cx, |canvas, _| canvas.hole.clone().unwrap());
+    let before = canvas.read_with(cx, |canvas, _| canvas.book.clone().unwrap());
     canvas.update_in(cx, |canvas, window, cx| canvas.remove_branch(canvas.index_of("answer").unwrap(), window, cx));
     assert_eq!(ids(&canvas, cx), ["placed"]);
     canvas.read_with(cx, |canvas, _| {
@@ -61,7 +61,7 @@ fn a_removed_branch_comes_back_where_it_was(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("cmd-z");
     canvas.read_with(cx, |canvas, _| {
-        assert_eq!(canvas.hole.as_ref().unwrap().nodes, before.nodes);
+        assert_eq!(canvas.book.as_ref().unwrap().nodes, before.nodes);
         assert_eq!((canvas.cards.len(), &canvas.children[0], &canvas.children[1], canvas.current.as_str()), (4, &vec![1, 3], &vec![2], "answer"));
         assert!(!canvas.order.contains(&2), "a docked note has no card");
     });
@@ -97,7 +97,7 @@ fn a_note_is_written_on_the_empty_canvas(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(20.), px(720.)), Modifiers::default());
     cx.run_until_parked();
     canvas.read_with(cx, |canvas, _| {
-        let notes: Vec<_> = canvas.hole.as_ref().unwrap().nodes.values().skip(4).cloned().collect();
+        let notes: Vec<_> = canvas.book.as_ref().unwrap().nodes.values().skip(4).cloned().collect();
         assert_eq!(notes.iter().map(|note| note.markdown.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
         assert!(notes[0].is_note() && notes[0].parent_id.is_none() && notes[0].position == (300., 700.));
     });
@@ -106,7 +106,7 @@ fn a_note_is_written_on_the_empty_canvas(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_picture_that_is_dropped_on_a_new_note_is_saved_with_it(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    let file = std::env::temp_dir().join(format!("{}.png", crate::hole::ids::uuid()));
+    let file = std::env::temp_dir().join(format!("{}.png", crate::book::ids::uuid()));
     image::RgbaImage::new(3, 2).save(&file).unwrap();
     canvas.update_in(cx, |canvas, window, cx| canvas.start_note(point(px(300.), px(700.)), window, cx));
     cx.write_to_clipboard(ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(ExternalPaths(vec![file.clone(); 5].into()))] });
@@ -116,10 +116,10 @@ fn a_picture_that_is_dropped_on_a_new_note_is_saved_with_it(cx: &mut TestAppCont
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     canvas.read_with(cx, |canvas, _| {
-        let hole = canvas.hole.as_ref().unwrap();
-        let files = crate::hole::assets::references(hole.nodes.values().last().unwrap());
+        let book = canvas.book.as_ref().unwrap();
+        let files = crate::book::assets::references(book.nodes.values().last().unwrap());
         assert_eq!(files.len(), 4);
-        assert!(files.iter().all(|name| canvas.store.asset(&hole.id, name).unwrap().exists()));
+        assert!(files.iter().all(|name| canvas.store.asset(&book.id, name).unwrap().exists()));
     });
     std::fs::remove_file(file).unwrap();
 }
@@ -141,7 +141,7 @@ fn copied_blocks_are_separated() {
 #[gpui::test]
 fn a_note_beside_its_text_is_changed_and_gets_a_place(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    let markdown = |canvas: &Entity<Canvas>, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().node("docked").unwrap().markdown.clone());
+    let markdown = |canvas: &Entity<Canvas>, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().node("docked").unwrap().markdown.clone());
     canvas.update_in(cx, |canvas, window, cx| canvas.open_note(canvas.index_of("docked").unwrap(), true, true, window, cx));
     cx.simulate_input("!");
     cx.simulate_keystrokes("escape");
@@ -154,7 +154,7 @@ fn a_note_beside_its_text_is_changed_and_gets_a_place(cx: &mut TestAppContext) {
     canvas.read_with(cx, |canvas, _| {
         let index = canvas.index_of("docked").unwrap();
         assert!(!canvas.cards[index].is_docked && canvas.order.contains(&index) && canvas.note.is_none());
-        let node = canvas.hole.as_ref().unwrap().node("docked").unwrap();
+        let node = canvas.book.as_ref().unwrap().node("docked").unwrap();
         assert!(!node.is_docked() && node.position != (0., 0.));
     });
 }
@@ -163,12 +163,12 @@ fn a_note_beside_its_text_is_changed_and_gets_a_place(cx: &mut TestAppContext) {
 fn a_note_is_back_when_its_question_has_no_answer(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, window, cx| {
-        let before = canvas.hole.clone().unwrap();
+        let before = canvas.book.clone().unwrap();
         assert!(canvas.turn_into_question(canvas.index_of("docked").unwrap(), None, window, cx));
-        assert!(canvas.hole.as_ref().unwrap().node("docked").unwrap().is_pending);
+        assert!(canvas.book.as_ref().unwrap().node("docked").unwrap().is_pending);
         let failure = crate::ai::Failure::new(crate::ai::Kind::Network, "No network.");
         canvas.receive("docked", crate::ai::Part::End(Err(failure)), cx);
-        assert_eq!(canvas.hole.as_ref().unwrap().nodes, before.nodes);
+        assert_eq!(canvas.book.as_ref().unwrap().nodes, before.nodes);
         assert!(canvas.cards[canvas.index_of("docked").unwrap()].is_docked);
     });
 }
@@ -178,16 +178,16 @@ fn a_question_is_asked_again_without_the_pictures_that_failed(cx: &mut TestAppCo
     use crate::ai::{Failure, Kind, Part};
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, _, cx| {
-        let hole = canvas.hole.as_mut().unwrap();
-        hole.ask(crate::hole::Ask { node_id: "q".into(), attachments: vec!["paste-1.png".into()], ..Default::default() }, "now").unwrap();
-        assert_eq!(hole.node("q").unwrap().title, "Pasted image");
+        let book = canvas.book.as_mut().unwrap();
+        book.ask(crate::book::Ask { node_id: "q".into(), attachments: vec!["paste-1.png".into()], ..Default::default() }, "now").unwrap();
+        assert_eq!(book.node("q").unwrap().title, "Pasted image");
         canvas.add_card("q", cx);
         canvas.start_answer("q", cx);
         canvas.receive("q", Part::End(Err(Failure::new(Kind::Provider, "Too large."))), cx);
         assert!(matches!(canvas.cards[4].tail, card::Tail::Writing(_)), "it is asked again");
         canvas.receive("q", Part::Text("Fine.".into()), cx);
         canvas.receive("q", Part::End(Ok(())), cx);
-        assert_eq!(canvas.hole.as_ref().unwrap().node("q").unwrap().markdown, "Fine.");
+        assert_eq!(canvas.book.as_ref().unwrap().node("q").unwrap().markdown, "Fine.");
         assert!(canvas.toasts.iter().any(|toast| toast.says("Answered without the pasted image(s) — the request was too large for this model.")));
     });
 }
@@ -204,7 +204,7 @@ fn an_answer_goes_on_while_its_branch_is_removed(cx: &mut TestAppContext) {
         canvas.receive(&id, Part::Text("Second.".into()), cx);
         canvas.receive(&id, Part::End(Ok(())), cx);
         canvas.undo(window, cx);
-        let node = canvas.hole.as_ref().unwrap().node(&id).unwrap();
+        let node = canvas.book.as_ref().unwrap().node(&id).unwrap();
         assert_eq!((node.markdown.as_str(), node.is_pending), ("First. Second.", false));
     });
 }
@@ -219,8 +219,8 @@ fn an_agent_answers_a_branch_that_is_removed_and_comes_back(cx: &mut TestAppCont
         canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
         cx.run_until_parked();
     };
-    let hole = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().id.clone());
-    send(1, "open", json!({ "hole_id": hole }), cx);
+    let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    send(1, "open", json!({ "book_id": book }), cx);
     let session = heard.recv().unwrap()["opened"].clone();
     let ask = |cx: &mut VisualTestContext| {
         canvas.update_in(cx, |canvas, window, cx| canvas.ask(canvas.index_of("answer").unwrap(), None, "Why?", None, window, cx));
@@ -234,7 +234,7 @@ fn an_agent_answers_a_branch_that_is_removed_and_comes_back(cx: &mut TestAppCont
     send(2, "answer", answer(&asked, "Part ", true), cx);
     assert_eq!(heard.recv().unwrap()["value"]["ok"], true);
     remove(cx);
-    send(3, "publish", json!({ "hole_id": hole, "parent_id": id, "title": "Below", "content": "More.", "kind": "note" }), cx);
+    send(3, "publish", json!({ "book_id": book, "parent_id": id, "title": "Below", "content": "More.", "kind": "note" }), cx);
     send(4, "answer", answer(&asked, "and rest.", false), cx);
     assert_eq!(ids(&canvas, cx), ["placed"]);
     canvas.update_in(cx, |canvas, window, cx| canvas.undo(window, cx));
@@ -242,7 +242,7 @@ fn an_agent_answers_a_branch_that_is_removed_and_comes_back(cx: &mut TestAppCont
     canvas.read_with(cx, |canvas, _| {
         let card = &canvas.cards[canvas.index_of(id).unwrap()];
         assert_eq!((card.document.text.as_str(), card.is_pending, matches!(card.tail, card::Tail::None)), ("Part and rest.", false, true));
-        assert_eq!(canvas.cards.len(), canvas.hole.as_ref().unwrap().nodes.len(), "every document has its card");
+        assert_eq!(canvas.cards.len(), canvas.book.as_ref().unwrap().nodes.len(), "every document has its card");
     });
 
     // Without Undo the question is withdrawn when the message goes away.
@@ -260,7 +260,7 @@ fn an_agent_answers_a_branch_that_is_removed_and_comes_back(cx: &mut TestAppCont
 fn files_that_only_a_removed_branch_needs_go_with_it(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, window, cx| {
-        let id = canvas.hole.as_ref().unwrap().id.clone();
+        let id = canvas.book.as_ref().unwrap().id.clone();
         canvas.store.put_asset(&id, "a.png", b"x").unwrap();
         canvas.write_note(canvas.index_of("docked").unwrap(), "![](asset:a.png)", cx);
         let file = canvas.store.asset(&id, "a.png").unwrap();
@@ -282,13 +282,13 @@ fn a_field_below_a_card_keeps_its_draft_until_it_is_sent(cx: &mut TestAppContext
     cx.simulate_input("? 1");
     cx.simulate_keystrokes("enter");
     canvas.read_with(cx, |canvas, _| {
-        let note = canvas.hole.as_ref().unwrap().nodes.values().last().unwrap().clone();
+        let note = canvas.book.as_ref().unwrap().nodes.values().last().unwrap().clone();
         assert_eq!((note.markdown.as_str(), note.is_note(), note.is_docked()), ("Why? 1", true, false));
-        assert_ne!(canvas.hole.as_ref().unwrap().node("answer").unwrap().extension("attention")["seen_at"], Value::Null);
+        assert_ne!(canvas.book.as_ref().unwrap().node("answer").unwrap().extension("attention")["seen_at"], Value::Null);
     });
     open_field(cx);
     cx.simulate_keystrokes("2");
-    let lens = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes.values().last().unwrap().origin["lens"].clone());
+    let lens = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes.values().last().unwrap().origin["lens"].clone());
     assert_eq!(lens, "eli5");
 }
 
@@ -302,22 +302,22 @@ fn the_menu_renames_and_a_reaction_stays_with_its_text(cx: &mut TestAppContext) 
     cx.simulate_input("Other");
     cx.simulate_keystrokes("escape");
     canvas.update_in(cx, |canvas, _, cx| {
-        assert_eq!(canvas.hole.as_ref().unwrap().node("answer").unwrap().title, "New name");
+        assert_eq!(canvas.book.as_ref().unwrap().node("answer").unwrap().title, "New name");
         canvas.add_reaction(1, json!({ "offset_start": 0, "offset_end": 5 }), "Words".into(), "up", cx);
         let reaction = canvas.cards.len() - 1;
         assert!(canvas.is_reaction(reaction) && canvas.dots_of(1).iter().all(|dot| dot.child != reaction));
-        assert_eq!(canvas.hole.as_ref().unwrap().nodes.values().last().unwrap().origin["instruction"], "This landed well — use a similar approach.");
-        assert!(!canvas.hole.as_ref().unwrap().can_become_question(&canvas.cards[reaction].id));
+        assert_eq!(canvas.book.as_ref().unwrap().nodes.values().last().unwrap().origin["instruction"], "This landed well — use a similar approach.");
+        assert!(!canvas.book.as_ref().unwrap().can_become_question(&canvas.cards[reaction].id));
     });
 }
 
 #[gpui::test]
 fn a_picture_in_the_text_of_a_note_is_deleted_when_the_change_is_dropped(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    let file = std::env::temp_dir().join(format!("{}.png", crate::hole::ids::uuid()));
+    let file = std::env::temp_dir().join(format!("{}.png", crate::book::ids::uuid()));
     image::RgbaImage::new(3, 2).save(&file).unwrap();
     cx.write_to_clipboard(ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(ExternalPaths(vec![file.clone()].into()))] });
-    let saved = |canvas: &Entity<Canvas>, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.store.files(&canvas.hole.as_ref().unwrap().id).unwrap().len());
+    let saved = |canvas: &Entity<Canvas>, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.store.files(&canvas.book.as_ref().unwrap().id).unwrap().len());
     for (end, files) in [("escape", 0), ("enter", 1)] {
         canvas.update_in(cx, |canvas, window, cx| canvas.write_on_card(canvas.index_of("placed").unwrap(), window, cx));
         cx.simulate_keystrokes("cmd-v");
@@ -326,7 +326,7 @@ fn a_picture_in_the_text_of_a_note_is_deleted_when_the_change_is_dropped(cx: &mu
         cx.simulate_keystrokes(end);
         assert_eq!(saved(&canvas, cx), files);
     }
-    let text = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().node("placed").unwrap().markdown.clone());
+    let text = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().node("placed").unwrap().markdown.clone());
     assert!(text.starts_with("Words of placed\n\n![Pasted image](asset:paste-"), "{text}");
     std::fs::remove_file(file).unwrap();
 }
@@ -336,8 +336,8 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     use crate::mcp::{Event, Message, connection};
     let (canvas, cx) = open(cx);
     let store = canvas.read_with(cx, |canvas, _| canvas.store.clone());
-    let mut hole = example();
-    store.save(&hole, &hole.updated_at).unwrap();
+    let mut book = example();
+    store.save(&book, &book.updated_at).unwrap();
     let (connection, heard) = connection(1);
     let mut number = 0;
     let send = |message: Message, cx: &mut VisualTestContext| {
@@ -349,12 +349,12 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
         Message::Call { id: number, name: name.into(), args }
     };
     let words = |cx: &VisualTestContext, id: &str| canvas.read_with(cx, |canvas, _| if let card::Tail::Agent { words, .. } = canvas.cards[canvas.index_of(id).unwrap()].tail { words } else { "" });
-    let title = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().map(|hole| hole.title.clone()));
+    let title = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.book.as_ref().map(|book| book.title.clone()));
 
-    send(call("open", json!({ "hole_id": hole.id })), cx);
+    send(call("open", json!({ "book_id": book.id })), cx);
     let session = heard.recv().unwrap()["opened"].clone();
     assert_eq!(title(cx).as_deref(), Some("Root"));
-    let root = canvas.read_with(cx, |canvas, _| canvas.index_of(&hole.root_id).unwrap());
+    let root = canvas.read_with(cx, |canvas, _| canvas.index_of(&book.root_id).unwrap());
     canvas.update_in(cx, |canvas, window, cx| canvas.ask(root, None, "Why?", None, window, cx));
     let asked = heard.recv().unwrap()["value"].clone();
     let id = asked["node_id"].as_str().unwrap();
@@ -364,7 +364,7 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     assert_eq!(words(cx, id), "Writing");
 
     // Another document covers this one, and the agent goes on behind it.
-    let other = Hole::new("Other", "text", None);
+    let other = Book::new("Other", "text", None);
     canvas.update_in(cx, |canvas, window, cx| {
         let cards = card::read_cards(&other, cx.text_system());
         canvas.show(other.clone(), cards, window, cx);
@@ -373,8 +373,8 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     assert_eq!(title(cx).as_deref(), Some("Other"));
     // What is read from the disk is old. The canvas shows what the agent has.
     canvas.update_in(cx, |canvas, window, cx| {
-        let cards = card::read_cards(&hole, cx.text_system());
-        canvas.show(hole.clone(), cards, window, cx);
+        let cards = card::read_cards(&book, cx.text_system());
+        canvas.show(book.clone(), cards, window, cx);
     });
     cx.run_until_parked();
     canvas.read_with(cx, |canvas, _| {
@@ -383,8 +383,8 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
         canvas.saver.flush();
     });
     assert_eq!(title(cx).as_deref(), Some("Root"));
-    hole = store.load(&hole.id).unwrap().unwrap();
-    assert_eq!((hole.title.as_str(), hole.node(id).unwrap().title.as_str()), ("Root", "Because"));
+    book = store.load(&book.id).unwrap().unwrap();
+    assert_eq!((book.title.as_str(), book.node(id).unwrap().title.as_str()), ("Root", "Because"));
 
     // The agent stops to listen, then it leaves, and the question can go to the provider.
     send(Message::Cancel(3), cx);
@@ -407,15 +407,15 @@ fn a_pdf_waits_for_the_text_of_an_agent_and_shows_its_pages_again(cx: &mut TestA
     let (canvas, cx) = open(cx);
     let store = canvas.read_with(cx, |canvas, _| canvas.store.clone());
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdfs/mixed.pdf");
-    let hole = crate::ingest::open(&store, &file, &|_| {}).unwrap();
+    let book = crate::ingest::open(&store, &file, &|_| {}).unwrap();
     let (connection, _heard) = connection(1);
     let send = |message: Message, cx: &mut VisualTestContext| {
         canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
         cx.run_until_parked();
     };
     let shown = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| (canvas.cards[0].is_pdf, canvas.cards[0].is_converting, canvas.text_version_words(0)));
-    let wants = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[&hole.root_id].extension("pdf")["convert_request"] == true);
-    send(Message::Call { id: 1, name: "open".into(), args: json!({ "hole_id": hole.id }) }, cx);
+    let wants = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes[&book.root_id].extension("pdf")["convert_request"] == true);
+    send(Message::Call { id: 1, name: "open".into(), args: json!({ "book_id": book.id }) }, cx);
     assert_eq!(shown(cx), (true, false, None));
     canvas.update_in(cx, |canvas, _, cx| canvas.start_text_version(0, cx));
     assert_eq!(shown(cx), (false, true, Some("Creating text version".into())));
@@ -466,7 +466,7 @@ fn selected_text_is_asked_about_without_a_question_and_a_whole_card_is_not(cx: &
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("cmd-enter");
-    let asked = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes.last().unwrap().1.clone());
+    let asked = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes.last().unwrap().1.clone());
     assert_eq!((asked.title.as_str(), asked.is_pending, &asked.origin["selected_text"], &asked.origin["question"]), ("…", true, &json!("Rabbits"), &json!("")));
     let count = ids(&canvas, cx).len();
     canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("answer").unwrap(), window, cx));
@@ -501,6 +501,6 @@ fn styled_markdown_is_written_selected_and_undone_like_plain_text(cx: &mut TestA
     cx.simulate_keystrokes("cmd-z cmd-z cmd-shift-z cmd-shift-z cmd-right");
     cx.simulate_input("!");
     cx.simulate_keystrokes("enter");
-    let text = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().node("placed").unwrap().markdown.clone());
+    let text = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().node("placed").unwrap().markdown.clone());
     assert_eq!(text, "# **x** **bold** [link](https://a.example)!");
 }

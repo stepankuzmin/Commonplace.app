@@ -7,7 +7,7 @@ use super::{
     stored::{id, required_id},
 };
 use crate::{
-    hole::{Hole, assets, ids},
+    book::{Book, assets, ids},
     pdf::{Source, convert, draw::Document, page::Page},
     store::Store,
 };
@@ -58,9 +58,9 @@ fn check_files(args: &Value) -> Result<Vec<(String, PathBuf)>> {
 }
 
 /// Copies files into a document. A file with the same name is replaced.
-fn add_files(store: &Store, hole: &str, files: &[(String, PathBuf)]) -> Result<()> {
+fn add_files(store: &Store, book: &str, files: &[(String, PathBuf)]) -> Result<()> {
     for (name, path) in files {
-        store.replace_asset(hole, name, &std::fs::read(path)?)?;
+        store.replace_asset(book, name, &std::fs::read(path)?)?;
     }
     Ok(())
 }
@@ -69,7 +69,7 @@ fn has_pdf_name(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".pdf")
 }
 
-fn is_canvas(path: &str) -> bool {
+fn is_json_canvas(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".canvas")
 }
 
@@ -82,12 +82,12 @@ fn is_pdf(path: &str) -> bool {
 fn check_open(args: &Value) -> Result<()> {
     check_base_url(args)?;
     check_files(args)?;
-    if id(args, "hole_id").is_some() {
+    if id(args, "book_id").is_some() {
         return Ok(());
     }
     let has = |name: &str| args[name].as_str().is_some_and(|text| !text.is_empty());
-    ensure!(has("title") || args["file_path"].as_str().is_some_and(|path| is_canvas(path) || is_pdf(path)), "title is required when starting a new non-PDF Rabbithole");
-    ensure!(has("content") || has("file_path"), "Provide content or file_path when starting a new Rabbithole");
+    ensure!(has("title") || args["file_path"].as_str().is_some_and(|path| is_json_canvas(path) || is_pdf(path)), "title is required when starting a new Markdown book");
+    ensure!(has("content") || has("file_path"), "Provide content or file_path when starting a new book");
     Ok(())
 }
 
@@ -108,7 +108,7 @@ fn new_id(store: &Store) -> String {
     std::iter::repeat_with(ids::short).find(|id| !store.exists(id)).expect("there are more ids than documents")
 }
 
-fn new_pdf(store: &Store, path: &str, title: &str) -> Result<Hole> {
+fn new_pdf(store: &Store, path: &str, title: &str) -> Result<Book> {
     let path = std::path::absolute(path)?;
     let shown = path.display();
     let file = path.metadata().ok().filter(|file| file.is_file()).with_context(|| format!("PDF file does not exist: {shown}"))?;
@@ -120,40 +120,39 @@ fn new_pdf(store: &Store, path: &str, title: &str) -> Result<Hole> {
 }
 
 /// Makes and saves the document an agent starts with.
-fn new_document(store: &Store, args: &Value) -> Result<Hole> {
+fn new_document(store: &Store, args: &Value) -> Result<Book> {
     let title = args["title"].as_str().unwrap_or_default();
     let content = args["content"].as_str().filter(|text| !text.is_empty());
     let path = args["file_path"].as_str().unwrap_or_default();
     let files = check_files(args)?;
-    if content.is_none() && is_canvas(path) {
+    if content.is_none() && is_json_canvas(path) {
         let path = Path::new(path);
         ensure!(path.metadata()?.len() <= 160 * MB as u64, "Import failed: file exceeds 160 MB.");
-        let hole = store.import(&std::fs::read_to_string(path)?)?;
-        add_files(store, &hole.id, &files)?;
-        return Ok(hole);
+        let book = store.import(&std::fs::read_to_string(path)?)?;
+        add_files(store, &book.id, &files)?;
+        return Ok(book);
     }
     if content.is_none() && is_pdf(path) {
-        let hole = new_pdf(store, path, title)?;
-        add_files(store, &hole.id, &files)?;
-        return Ok(hole);
+        let book = new_pdf(store, path, title)?;
+        add_files(store, &book.id, &files)?;
+        return Ok(book);
     }
-    ensure!(content.is_some() || !path.to_ascii_lowercase().ends_with(".rabbithole"), "Expected JSON Canvas");
     let markdown = content.map_or_else(|| read_text(path), |text| Ok(text.to_string()))?;
-    let mut hole = Hole::new(if title.is_empty() { "Document" } else { title }, &markdown, args["base_url"].as_str());
-    hole.id = new_id(store);
-    add_files(store, &hole.id, &files)?;
-    store.save(&hole, &hole.updated_at)?;
-    Ok(hole)
+    let mut book = Book::new(if title.is_empty() { "Document" } else { title }, &markdown, args["base_url"].as_str());
+    book.id = new_id(store);
+    add_files(store, &book.id, &files)?;
+    store.save(&book, &book.updated_at)?;
+    Ok(book)
 }
 
 /// Starts the app and connects to it.
-fn start_app(call: &Call, hole: &str) -> Result<Arc<App>> {
+fn start_app(call: &Call, book: &str) -> Result<Arc<App>> {
     let own = std::env::current_exe()?;
     let bundle = own.ancestors().find(|path| path.extension().is_some_and(|extension| extension == "app"));
     let bundle = bundle.context("Commonplace does not run. Open the app and try again.")?;
     let store = &call.server.store;
     // The app opens with this document and not with the one that was open last.
-    store.set_preference(crate::canvas::library::LAST, Some(hole))?;
+    store.set_preference(crate::canvas::library::LAST, Some(book))?;
     let mut command = Command::new("/usr/bin/open");
     // Tests must not take the keyboard away from the person at this Mac.
     #[cfg(feature = "bench")]
@@ -183,23 +182,23 @@ pub fn open(call: Call, args: Value) {
     std::thread::spawn(move || {
         let store = &call.server.store;
         let prepare = || -> Result<(String, Arc<App>)> {
-            let hole = match id(&args, "hole_id") {
-                Some(hole) => {
+            let book = match id(&args, "book_id") {
+                Some(book) => {
                     // A mistake in the id must not start the app or leave files behind.
-                    ensure!(store.is_saved(&hole)?, "Hole {hole} not found.");
+                    ensure!(store.is_saved(&book)?, "Book {book} not found.");
                     let files = check_files(&args)?;
-                    add_files(store, &hole, &files)?;
-                    hole
+                    add_files(store, &book, &files)?;
+                    book
                 }
                 None => new_document(store, &args)?.id,
             };
-            let app = call.server.app().map_or_else(|| start_app(&call, &hole), Ok)?;
-            Ok((hole, app))
+            let app = call.server.app().map_or_else(|| start_app(&call, &book), Ok)?;
+            Ok((book, app))
         };
         match prepare() {
-            Ok((hole, app)) => {
-                let has_content = id(&args, "hole_id").is_none() && args["content"].as_str().is_some_and(|text| !text.is_empty());
-                call.forward(&app, "open", &json!({ "hole_id": hole, "focus": args["focus"] == true, "has_content": has_content }));
+            Ok((book, app)) => {
+                let has_content = id(&args, "book_id").is_none() && args["content"].as_str().is_some_and(|text| !text.is_empty());
+                call.forward(&app, "open", &json!({ "book_id": book, "focus": args["focus"] == true, "has_content": has_content }));
             }
             Err(error) => call.end(Err(error)),
         }
@@ -219,7 +218,7 @@ pub fn with_pictures(call: Call, app: &Arc<App>, mut event: Value) {
             // Without its pages the agent can do nothing. The person sees the PDF again, and the agent waits for the next question.
             eprintln!("[commonplace] the pages of a PDF could not be drawn: {error}");
             let _ = app.ask("give_up_text", &event);
-            call.forward(app, "open", &json!({ "hole_id": event["hole_id"] }));
+            call.forward(app, "open", &json!({ "book_id": event["book_id"] }));
         }
     }
 }
@@ -262,16 +261,16 @@ pub fn answer(call: Call, args: &Value) {
                 Err(error) if error.is::<Lost>() => return Ok(()),
                 target => target?,
             };
-            let Some(hole) = target["hole_id"].as_str() else { return Ok(()) };
+            let Some(book) = target["book_id"].as_str() else { return Ok(()) };
             let store = &call.server.store;
             if !is_text {
-                return add_files(store, hole, &check_files(&args)?);
+                return add_files(store, book, &check_files(&args)?);
             }
             let text = format!("{}{}", target["text"].as_str().unwrap_or_default(), args["content"].as_str().unwrap_or_default());
             let pages: Vec<Page> = target["pages"].as_array().into_iter().flatten().filter_map(Page::read).collect();
             let source = Source { asset: target["asset"].as_str().unwrap_or_default().to_string(), sha256: String::new(), pages, is_scan: false };
-            let document = Document::open(&store.asset(hole, &source.asset)?)?;
-            let whole = convert::with_figures(&document, &source, store, hole, &text, 0, &mut 0);
+            let document = Document::open(&store.asset(book, &source.asset)?)?;
+            let whole = convert::with_figures(&document, &source, store, book, &text, 0, &mut 0);
             (args["content"], args["is_whole"]) = (whole.into(), true.into());
             Ok(())
         };
@@ -290,15 +289,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opening_a_canvas_imports_its_cards() {
+    fn opening_a_json_canvas_imports_its_cards() {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/corpus/05-deep-lineage.canvas");
         let args = json!({"file_path":path});
         check_open(&args).unwrap();
-        let hole = new_document(&store, &args).unwrap();
-        assert_eq!(hole.nodes.len(), 7);
-        assert_eq!(store.load(&hole.id).unwrap().unwrap().nodes, hole.nodes);
-        assert!(new_document(&store, &json!({"file_path":"old.rabbithole"})).is_err());
+        let book = new_document(&store, &args).unwrap();
+        assert_eq!(book.nodes.len(), 7);
+        assert_eq!(store.load(&book.id).unwrap().unwrap().nodes, book.nodes);
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }

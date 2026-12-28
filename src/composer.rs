@@ -2,7 +2,7 @@
 
 use crate::{
     controls::tip,
-    hole::assets::MOST_ATTACHMENTS,
+    book::assets::MOST_ATTACHMENTS,
     pictures::{self, Picture, Raw},
     settings::questions::{Questions, THUMBS},
     text::{

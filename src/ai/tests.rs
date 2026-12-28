@@ -42,7 +42,7 @@ fn agent(agent: Agent, model: &str) -> Provider {
     static STUBS: Once = Once::new();
     // SAFETY: Only this function changes the environment, once, before a tool is started.
     STUBS.call_once(|| unsafe { std::env::set_var("COMMONPLACE_AGENT_DIR", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stubs")) });
-    let home = std::env::temp_dir().join(format!("commonplace-codex-{}", crate::hole::ids::short()));
+    let home = std::env::temp_dir().join(format!("commonplace-codex-{}", crate::book::ids::short()));
     Provider::Agent { agent, model: model.into(), reasoning: "low".into(), home }
 }
 

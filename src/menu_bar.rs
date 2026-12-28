@@ -59,7 +59,7 @@ pub fn install(cx: &mut App) {
             MenuItem::action("Quit Commonplace", Quit),
         ]),
         Menu::new("File").items([
-            MenuItem::action("New Canvas…", NewDocument),
+            MenuItem::action("New Book…", NewDocument),
             MenuItem::action("Open…", OpenFile),
             MenuItem::separator(),
             MenuItem::action("Copy Document as Markdown", CopyDocument),
@@ -82,7 +82,7 @@ pub fn install(cx: &mut App) {
             MenuItem::action("Search…", palette::Toggle),
         ]),
         Menu::new("View").items([
-            MenuItem::action("Canvases", ToggleRail),
+            MenuItem::action("Books", ToggleRail),
             MenuItem::action("Read or Return to Canvas", ReadOrReturn),
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),

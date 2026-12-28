@@ -1,13 +1,13 @@
 //! A linked follow-up row reads the selection row but keeps its own edits.
 use crate::{
-    hole::{LENSES, Node},
+    book::{LENSES, Node},
     store::Store,
 };
 use serde_json::{Value, json};
 use std::sync::RwLock;
 
-const PRESETS: &str = "rh-ask-presets-v1";
-const REACTIONS: &str = "rh-reaction-prompts-v1";
+const PRESETS: &str = "ask-presets-v1";
+const REACTIONS: &str = "reaction-prompts-v1";
 pub const THUMBS: [(&str, &str, &str); 2] = [
     ("up", "👍", "This landed well — use a similar approach."),
     ("down", "👎", "This didn't land — take a different approach."),
@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn changes_survive_restart_and_blank_edits_do_not_overwrite_them() {
-        let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
+        let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
         let mut presets = Questions::default();
         presets.edit(true, "up", "👍", " Repeat this. ");
         presets.edit(true, "up", "👍", "");
@@ -209,11 +209,11 @@ mod tests {
         assert_eq!(questions.find(true, "up").unwrap().instruction, "Repeat this.");
         assert_eq!(questions.find(true, "deeper").unwrap().instruction.len(), 4000);
         assert_eq!(questions.visible(false).count(), 2);
-        let mut hole = crate::hole::Hole::new("t", "text", None);
-        let ask = |id: &str, question: &str| crate::hole::Ask { node_id: id.into(), parent_id: Some(hole.root_id.clone()), lens: Some("deeper".into()), question: question.into(), ..Default::default() };
+        let mut book = crate::book::Book::new("t", "text", None);
+        let ask = |id: &str, question: &str| crate::book::Ask { node_id: id.into(), parent_id: Some(book.root_id.clone()), lens: Some("deeper".into()), question: question.into(), ..Default::default() };
         let asks = [ask("named", ""), ask("own", "Why?")];
-        asks.into_iter().for_each(|ask| hole.ask(ask, "now").unwrap());
-        assert_eq!((asked(hole.node("named").unwrap()).as_deref(), asked(hole.node("own").unwrap()).as_deref()), (Some("X"), Some("Why?")));
+        asks.into_iter().for_each(|ask| book.ask(ask, "now").unwrap());
+        assert_eq!((asked(book.node("named").unwrap()).as_deref(), asked(book.node("own").unwrap()).as_deref()), (Some("X"), Some("Why?")));
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }

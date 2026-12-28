@@ -24,9 +24,9 @@ Preconditions:
 - The baseline launch.
 
 - **Open.** Run `u key cmd-,`. A window `Settings` has the tabs `Appearance`, `Canvas`, `Quick questions`, `Images` and `Model`.
-- **Theme.** Run `u press Appearance` and `u press Dark`. `u shot dark.png` is dark, and `preferences.json` in the data folder has `"rh-theme":"dark"`.
+- **Theme.** Run `u press Appearance` and `u press Dark`. `u shot dark.png` is dark, and `preferences.json` in the data folder has `"theme":"dark"`.
 - **Reading size.** Run `u press "Increase reading size"`, close the settings and compare `u shot` with one from before.
-- **Auto-tidy.** Run `u press Canvas` and `u press Auto-tidy`. The box changes from 0 to 1, and `preferences.json` has `"rh-auto-tidy":"on"`.
+- **Auto-tidy.** Run `u press Canvas` and `u press Auto-tidy`. The box changes from 0 to 1, and `preferences.json` has `"auto-tidy":"on"`.
 - **Quick question.** Run `u press "Quick questions"` and `u press Explain`. Two fields hold its label and its instruction, with `Remove` and `Done` below. `u press Remove` takes it away, and a button `Bring Explain back` appears.
 - **AI images.** Run `u press Images` and `u press "AI images"`. The box changes from 0 to 1.
 - **Close.** Run `u key escape`. After `quit` and `launch NAME` the choices are the same.

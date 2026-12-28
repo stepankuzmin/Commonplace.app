@@ -1,4 +1,4 @@
-//! Every way to get another canvas on the canvas: from the list, from a file, from the web or from a question.
+//! Every way to get a book on the canvas: from the list, from a file, from the web or from a question.
 
 mod rail;
 mod start;
@@ -11,7 +11,7 @@ use super::{
     setup::After,
     taskbar::{button, icon},
 };
-use crate::{hole::Hole, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
+use crate::{book::Book, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
 use gpui::{
@@ -22,11 +22,11 @@ use std::path::PathBuf;
 
 actions!(library, [NewDocument, OpenFile, ToggleRail]);
 
-/// The canvas that was open last, by its id.
-pub const LAST: &str = "last-hole";
+/// The book that was open last, by its id.
+pub const LAST: &str = "last-book";
 /// The one that is being opened now. It is still there at the next start if opening it ended the app.
-const OPENING: &str = "opening-hole";
-/// After this long nothing of a canvas is new any more, not even an image from the web.
+const OPENING: &str = "opening-book";
+/// After this long nothing of a book is new any more, not even an image from the web.
 pub(super) const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) fn keys() -> Vec<KeyBinding> {
@@ -72,7 +72,7 @@ impl Library {
     }
 }
 
-/// The canvas to open at the start: the last one, or the one that changed last.
+/// The book to open at the start: the last one, or the one that changed last.
 pub fn first(store: &Store) -> Option<String> {
     let last = store.preferences().get(LAST).and_then(|id| id.as_str()).map(str::to_string);
     last.filter(|id| store.exists(id)).or_else(|| store.list().into_iter().next().map(|summary| summary.id))
@@ -94,8 +94,8 @@ pub fn has_ended_app(store: &Store, id: &str) -> bool {
     store.preferences().get(OPENING).is_some_and(|opening| opening == id)
 }
 
-pub fn open_saved(store: &Store, id: &str) -> Result<Hole> {
-    store.load(id)?.context("That canvas no longer exists.")
+pub fn open_saved(store: &Store, id: &str) -> Result<Book> {
+    store.load(id)?.context("That book no longer exists.")
 }
 
 impl Canvas {
@@ -110,7 +110,7 @@ impl Canvas {
         self.show_toast(format!("Your last change is not saved yet. {error}"), cx);
     }
 
-    /// Starts another canvas, or first the setup without which nobody could answer in it.
+    /// Starts another book, or first the setup without which nobody could answer in it.
     pub fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup.is_ready == Some(true) {
             return self.open_entry(window, cx);
@@ -127,8 +127,8 @@ impl Canvas {
         .detach();
     }
 
-    /// Reads a canvas on another thread and shows it. `read` may say what it is doing.
-    fn load(&mut self, busy: &str, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Hole> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads a book on another thread and shows it. `read` may say what it is doing.
+    fn load(&mut self, busy: &str, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         // The one that is open may be the one to read, so its last change goes to the disk first.
         self.save();
         self.library.status = Some(Status::Busy(busy.to_string()));
@@ -136,10 +136,10 @@ impl Canvas {
         let (sender, mut said) = futures::channel::mpsc::unbounded();
         let work = cx.background_spawn(async move {
             saver.flush();
-            let hole = read(&store, &move |words| drop(sender.unbounded_send(words)))?;
-            note_opening(&store, &hole.id)?;
-            let cards = read_cards(&hole, &text_system);
-            anyhow::Ok((hole, cards))
+            let book = read(&store, &move |words| drop(sender.unbounded_send(words)))?;
+            note_opening(&store, &book.id)?;
+            let cards = read_cards(&book, &text_system);
+            anyhow::Ok((book, cards))
         });
         self.library.loading = Some(cx.spawn_in(window, async move |canvas, cx| {
             while let Some(words) = said.next().await {
@@ -150,10 +150,10 @@ impl Canvas {
             }
             let result = work.await;
             let _ = canvas.update_in(cx, |canvas, window, cx| match result {
-                Ok((hole, cards)) => {
-                    let root = hole.root_id.clone();
-                    let asks = hole.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
-                    canvas.show(hole, cards, window, cx);
+                Ok((book, cards)) => {
+                    let root = book.root_id.clone();
+                    let asks = book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
+                    canvas.show(book, cards, window, cx);
                     canvas.refresh_rail(cx);
                     if asks {
                         canvas.start_answer(&root, cx);
@@ -170,7 +170,7 @@ impl Canvas {
     }
 
     fn open_from_library(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.hole.as_ref().is_none_or(|hole| hole.id != id) {
+        if self.book.as_ref().is_none_or(|book| book.id != id) {
             let id = id.to_string();
             self.load("Opening…", move |store, _| open_saved(store, &id), window, cx);
         }
@@ -192,7 +192,7 @@ impl Canvas {
         .detach();
     }
 
-    /// Empties the canvas, for example after the open canvas was deleted.
+    /// Empties the canvas, for example after the open book was deleted.
     fn show_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
         self.put_away(cx);
@@ -221,19 +221,19 @@ impl Canvas {
     pub(super) fn library_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let theme = *cx.global::<Theme>();
         let is_open = self.library.rail.is_open;
-        let list = button("rail", "Canvases · S", &theme)
+        let list = button("rail", "Books · S", &theme)
             .aria_expanded(is_open)
             .when(is_open, |button| button.bg(theme.highlight_strong))
             .child(icon("rail", &theme))
             .on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_rail(window, cx)));
-        let new = button("new", "New Canvas · N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)));
+        let new = button("new", "New Book · N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)));
         [list.into_any_element(), new.into_any_element()]
     }
 
     pub(super) fn library_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = *cx.global::<Theme>();
         let mut layers = vec![];
-        if self.hole.is_none() && self.library.loading.is_none() && self.library.entry.is_none() {
+        if self.book.is_none() && self.library.loading.is_none() && self.library.entry.is_none() {
             if self.setup.is_ready.is_none() {
                 self.look_if_ready(cx);
             }

@@ -1,13 +1,13 @@
 //! Turns Markdown into styled blocks of text. It knows nothing about the screen.
 //!
-//! `Document::text` holds the same characters as the page of the original Rabbithole,
+//! `Document::text` holds the same characters as the page of the original,
 //! because saved highlights are positions in that text.
 
 use super::{
     figure::{self, Figure, Web},
     math::{self, Formula},
 };
-use crate::hole::{
+use crate::book::{
     assets, blocks,
     loads::{Loads, waits_for_click},
 };
@@ -294,9 +294,9 @@ pub enum Allowed<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub fn of(node: &'a crate::hole::Node) -> Context<'a> {
+    pub fn of(node: &'a crate::book::Node) -> Context<'a> {
         // Only older versions of the original saved such a picture.
-        let region = node.origin["crop_asset"].as_str().filter(|name| !node.is_note() && crate::hole::assets::is_image(name));
+        let region = node.origin["crop_asset"].as_str().filter(|name| !node.is_note() && crate::book::assets::is_image(name));
         let web = if waits_for_click(node) { Allowed::Chosen(&node.loads) } else { Allowed::All };
         Context { learn: Some(node.extension("learn")), base: node.base_url.as_deref(), region, web }
     }
@@ -309,7 +309,7 @@ pub fn parse(source: &str) -> Document {
     parse_in(source, Context::default())
 }
 
-pub fn parse_node(node: &crate::hole::Node) -> Document {
+pub fn parse_node(node: &crate::book::Node) -> Document {
     parse_in(&node.markdown, Context::of(node))
 }
 

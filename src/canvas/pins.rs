@@ -9,7 +9,7 @@ use super::{
     tail::TailPainter,
 };
 use crate::{
-    hole::{Node, Update},
+    book::{Node, Update},
     theme::Theme,
 };
 use gpui::{
@@ -71,7 +71,7 @@ impl Canvas {
             let pin = json!({ "x": f32::from(at.x), "y": f32::from(at.y), "scale": self.camera.scale, "w": shown.w, "h": h });
             self.write_pin(card, Some(pin));
             let system = window.text_system().clone();
-            let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(&self.cards[card].id)) else { return };
+            let Some(node) = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)) else { return };
             let shown = &mut self.cards[card];
             shown.pin = Pin::read(node, shown, &system).map(Box::new);
             let scroll = shown.scroll;
@@ -91,13 +91,13 @@ impl Canvas {
 
     /// Changes where the document says that a card is pinned, and keeps everything else that is known about the card.
     fn write_pin(&mut self, card: usize, pin: Option<serde_json::Value>) {
-        let (Some(hole), id) = (&mut self.hole, &self.cards[card].id) else { return };
-        let mut view = hole.node(id).and_then(|node| node.extension("canvas").as_object().cloned()).unwrap_or_default();
+        let (Some(book), id) = (&mut self.book, &self.cards[card].id) else { return };
+        let mut view = book.node(id).and_then(|node| node.extension("canvas").as_object().cloned()).unwrap_or_default();
         match pin {
             Some(pin) => drop(view.insert("pin".into(), pin)),
             None => drop(view.shift_remove("pin")),
         }
-        hole.set_extension(id, "canvas", view.into());
+        book.set_extension(id, "canvas", view.into());
     }
 
     /// Writes where a window was moved to or how large it is now into the document.
@@ -134,8 +134,8 @@ impl Canvas {
         while let Some(parent) = above {
             if self.cards[parent].is_collapsed {
                 self.cards[parent].change(|card| card.is_collapsed = false);
-                if let Some(hole) = &mut self.hole {
-                    hole.update(&self.cards[parent].id, Update { collapsed: Some(false), ..Default::default() });
+                if let Some(book) = &mut self.book {
+                    book.update(&self.cards[parent].id, Update { collapsed: Some(false), ..Default::default() });
                 }
                 self.save_soon(false, cx);
             }

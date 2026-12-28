@@ -151,7 +151,7 @@ impl Canvas {
     }
 
     pub(super) fn title_of(&self, id: &str) -> String {
-        let title = self.hole.as_ref().and_then(|hole| hole.node(id)).map(|node| node.title.trim()).unwrap_or_default();
+        let title = self.book.as_ref().and_then(|book| book.node(id)).map(|node| node.title.trim()).unwrap_or_default();
         if title.is_empty() { "Untitled".into() } else { title.to_string() }
     }
 

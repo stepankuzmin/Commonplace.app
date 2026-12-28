@@ -1,7 +1,7 @@
 //! JSON Canvas 1.0. Only the reading trail needs a tree. Keep the complete graph for saving.
 
 use super::{
-    Hole, Node,
+    Book, Node,
     anchor::{self, number},
     assets, ids,
 };
@@ -14,7 +14,7 @@ use std::{
 };
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Canvas {
+pub(crate) struct JsonCanvas {
     fields: Map<String, Value>,
     nodes: HashMap<String, Value>,
     edges: Vec<Value>,
@@ -37,9 +37,9 @@ fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     value[key].as_str().with_context(|| format!("Canvas {key} must be a string"))
 }
 
-pub fn read(file: Value) -> Result<Hole> {
+pub fn read(file: Value) -> Result<Book> {
     let Value::Object(mut fields) = file else { bail!("Expected a JSON Canvas object") };
-    ensure!(!fields.contains_key("schema_version") && !fields.contains_key("hole") && !fields.contains_key("format_version"), "Expected JSON Canvas");
+    ensure!(!fields.contains_key("schema_version") && !fields.contains_key("format_version"), "Expected JSON Canvas");
     let mut meta = fields.shift_remove("commonplace").unwrap_or_default();
     ensure!(meta.is_null() || meta.is_object(), "Invalid Commonplace metadata");
     let mut nodes = IndexMap::new();
@@ -81,8 +81,8 @@ pub fn read(file: Value) -> Result<Hole> {
         meta["root"].as_str().filter(|id| nodes.contains_key(*id)).or_else(|| nodes.values().find(|node| node.parent_id.is_none()).map(|node| node.id.as_str())).unwrap_or_default().to_owned();
     let title = meta["title"].as_str().map(str::to_owned).unwrap_or_else(|| super::shorten(nodes.get(&root_id).and_then(|node| node.markdown.lines().next()).unwrap_or("Untitled"), 80));
     let id = meta["id"].as_str().map(str::to_owned).unwrap_or_else(ids::whimsical);
-    let canvas = Arc::new(Canvas { fields, nodes: extras, edges });
-    Ok(Hole { id, title, root_id, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, canvas, runs: HashMap::new() })
+    let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });
+    Ok(Book { id, title, root_id, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, runs: HashMap::new() })
 }
 
 fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Node> {
@@ -196,36 +196,36 @@ fn check_origin(origin: &Value, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn write(hole: &Hole, updated_at: &Value) -> Value {
-    let mut file = Value::Object(hole.canvas.fields.clone());
-    file["commonplace"] = json!({"id":hole.id,"title":hole.title,"root":hole.root_id,
-        "created_at":hole.created_at,"updated_at":updated_at,"view_state":hole.view_state});
+pub fn write(book: &Book, updated_at: &Value) -> Value {
+    let mut file = Value::Object(book.json_canvas.fields.clone());
+    file["commonplace"] = json!({"id":book.id,"title":book.title,"root":book.root_id,
+        "created_at":book.created_at,"updated_at":updated_at,"view_state":book.view_state});
     let mut edges = Vec::new();
     let mut ids = HashSet::new();
     let mut links = HashSet::new();
-    for edge in &hole.canvas.edges {
+    for edge in &book.json_canvas.edges {
         let (from, to) = (edge["fromNode"].as_str().unwrap(), edge["toNode"].as_str().unwrap());
-        if hole.nodes.contains_key(from) && hole.nodes.contains_key(to) {
+        if book.nodes.contains_key(from) && book.nodes.contains_key(to) {
             ids.insert(edge["id"].as_str().unwrap().to_owned());
             links.insert((from, to));
             edges.push(edge.clone());
         }
     }
     let mut nodes = Vec::new();
-    for node in hole.nodes.values() {
-        if let Some(from) = node.parent_id.as_deref().filter(|from| hole.nodes.contains_key(*from) && !links.contains(&(*from, node.id.as_str()))) {
+    for node in book.nodes.values() {
+        if let Some(from) = node.parent_id.as_deref().filter(|from| book.nodes.contains_key(*from) && !links.contains(&(*from, node.id.as_str()))) {
             let mut id = format!("edge-{}", node.id);
             while !ids.insert(id.clone()) {
                 id.push('_');
             }
             edges.push(json!({"id":id,"fromNode":from,"toNode":node.id}));
         }
-        let mut raw = hole.canvas.nodes.get(&node.id).cloned().unwrap_or_else(|| json!({"type":"text"}));
+        let mut raw = book.json_canvas.nodes.get(&node.id).cloned().unwrap_or_else(|| json!({"type":"text"}));
         if raw["type"] == "text" {
             raw["text"] = node.markdown.clone().into();
         }
         raw["id"] = node.id.clone().into();
-        let size = node.size.unwrap_or_else(|| default_size(node.id == hole.root_id));
+        let size = node.size.unwrap_or_else(|| default_size(node.id == book.root_id));
         raw["x"] = (node.position.0.round() as i64).into();
         raw["y"] = (node.position.1.round() as i64).into();
         raw["width"] = (size.0.round().max(1.) as i64).into();

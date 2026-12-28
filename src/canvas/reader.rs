@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     composer::Composer,
-    hole::Node,
+    book::Node,
     settings::questions,
     motion::Fade,
     text::{
@@ -365,7 +365,7 @@ impl Canvas {
     fn show_in_trail(&mut self, id: &str, keep: Option<&str>, is_instant: bool, window: &mut Window, cx: &mut Context<Self>) {
         let known = self.reader.index_of(id);
         if known.is_none() {
-            let trail = self.hole.as_ref().map_or(vec![], |hole| hole.lineage(id).iter().map(|node| node.id.clone()).collect());
+            let trail = self.book.as_ref().map_or(vec![], |book| book.lineage(id).iter().map(|node| node.id.clone()).collect());
             self.set_trail(trail, window, cx);
         }
         let (Some(index), stage) = (self.reader.index_of(id), &self.reader.stage) else { return };
@@ -407,7 +407,7 @@ impl Canvas {
     }
 
     fn make_pane(&self, id: &str, system: &WindowTextSystem, cx: &App) -> Option<Pane> {
-        let node = self.hole.as_ref()?.node(id)?;
+        let node = self.book.as_ref()?.node(id)?;
         let (width, em) = (self.reader.column(), em_for(EM, node.font_scale));
         let layout = Arc::new(lay_out(self.cards[self.index_of(id)?].document.clone(), Room { width, em, sizes: Some(&self.content.pictures.sizes), resized: None }, system));
         Some(Pane {
@@ -454,7 +454,7 @@ impl Canvas {
                 continue;
             }
             let layout = Arc::new(lay_out(document.clone(), Room { width: column, em, sizes: Some(&self.content.pictures.sizes), resized: Some(&pane.resized) }, &system));
-            let node = self.hole.as_ref().and_then(|hole| hole.node(&pane.id));
+            let node = self.book.as_ref().and_then(|book| book.node(&pane.id));
             if pane.width != column {
                 pane.strip = node.and_then(|node| strip(node, column, &system));
             }
@@ -806,7 +806,7 @@ fn strip(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextL
     let typed = questions::typed(node).or_else(|| card::words_for_pictures(node).filter(|_| quick.is_none())).map(|question| (question.to_string(), words));
     let mut parts: Vec<(String, Style)> = vec![];
     if !selected.is_empty() {
-        parts.extend([("FROM  ".into(), label), (format!("“{}”", crate::hole::shorten(selected, 200)), words)]);
+        parts.extend([("FROM  ".into(), label), (format!("“{}”", crate::book::shorten(selected, 200)), words)]);
         if let Some(asked) = quick.or(typed) {
             parts.extend([(" — ".into(), words), asked]);
         }

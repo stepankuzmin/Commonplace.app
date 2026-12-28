@@ -7,7 +7,7 @@ pub(super) mod visual;
 
 use super::{Canvas, paint::TextPainter, view::TextView};
 use crate::{
-    hole::Hole,
+    book::Book,
     text::{
         figure,
         layout::{Paint, Shape},
@@ -246,9 +246,9 @@ impl Canvas {
     pub(super) fn load_pictures(&mut self, card: usize, cx: &mut Context<Self>) {
         let id = self.cards[card].id.clone();
         let pictures: Vec<String> = self.cards[card].document.blocked().collect();
-        let Some(hole) = self.hole.as_mut().filter(|_| !pictures.is_empty()) else { return };
-        hole.allow_pictures(&id, pictures);
-        self.saver.save_loads(hole.clone());
+        let Some(book) = self.book.as_mut().filter(|_| !pictures.is_empty()) else { return };
+        book.allow_pictures(&id, pictures);
+        self.saver.save_loads(book.clone());
         self.lay_out_soon(&id, cx);
         cx.notify();
     }
@@ -276,8 +276,8 @@ impl Canvas {
         let id = self.cards[card].id.clone();
         // A quiz without an id cannot keep its answer.
         let Some(Kind::Check { id: Some(quiz), check, .. }) = self.text_view(card).layout.document.blocks.get(block).map(|block| block.kind.clone()) else { return };
-        if let Some(hole) = &mut self.hole {
-            choose(hole, &id, &quiz, option, check.answer);
+        if let Some(book) = &mut self.book {
+            choose(book, &id, &quiz, option, check.answer);
             // On the canvas only a card that the keyboard has reached has options for the keyboard.
             if option.is_none() && (self.reader.is_shown || self.is_keyed(card)) {
                 self.content.restarted = Some((id.clone(), block));
@@ -312,8 +312,8 @@ impl Canvas {
     }
 }
 
-fn choose(hole: &mut Hole, id: &str, quiz: &str, option: Option<usize>, answer: usize) {
-    let Some(node) = hole.node(id) else { return };
+fn choose(book: &mut Book, id: &str, quiz: &str, option: Option<usize>, answer: usize) {
+    let Some(node) = book.node(id) else { return };
     let state = &node.extension("learn")[quiz];
     let revealed = state["revealed"] == true;
     if option.is_some() && revealed {
@@ -324,7 +324,7 @@ fn choose(hole: &mut Hole, id: &str, quiz: &str, option: Option<usize>, answer: 
         Some(i) => json!({ "attempts": attempts.saturating_add(1), "last": { "option": i, "correct": i == answer }, "revealed": true }),
         None => json!({ "attempts": attempts, "last": state["last"], "revealed": false }),
     };
-    hole.set_block_state(id, quiz, next.as_object().expect("it was written as an object"));
+    book.set_block_state(id, quiz, next.as_object().expect("it was written as an object"));
 }
 
 #[cfg(test)]

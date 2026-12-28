@@ -1,4 +1,4 @@
-//! The search over all documents of a canvas, with commands for the canvas. Command-K opens and closes it everywhere.
+//! The search over all documents of a book, with commands for the canvas. Command-K opens and closes it everywhere.
 
 use super::{Canvas, card::Card, fold};
 use crate::{controls, search, settings::questions::Questions, theme::Theme};
@@ -52,13 +52,13 @@ impl Canvas {
         if self.palette.is_some() {
             return self.close_palette(window, cx);
         }
-        if self.hole.is_none() {
+        if self.book.is_none() {
             return;
         }
         (self.popup, self.card_menu) = (None, None);
         self.close_note(true, window, cx);
         let theme = *cx.global::<Theme>();
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Search this canvas…"));
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Search this book…"));
         controls::bare_field(&field, &theme, cx);
         window.focus(&field.focus_handle(cx), cx);
         let events = cx.subscribe(&field, |canvas, _, event, cx| {
@@ -78,9 +78,9 @@ impl Canvas {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
-        let (Some(palette), Some(hole)) = (&mut self.palette, &self.hole) else { return };
+        let (Some(palette), Some(book)) = (&mut self.palette, &self.book) else { return };
         palette.words = search::words(palette.field.read(cx).value().as_ref());
-        let documents = self.cards.iter().filter_map(|card| hole.node(&card.id).map(|node| (node, card.words(node))));
+        let documents = self.cards.iter().filter_map(|card| book.node(&card.id).map(|node| (node, card.words(node))));
         palette.found = search::find(&palette.words, documents).into_iter().map(|id| Found::Card(id.to_string())).collect();
         let canvas = [(Command::Note, "New note", None), (Command::Fit, "Zoom to fit", None), (Command::Tidy, "Tidy up layout", Some("T"))];
         let commands = canvas.into_iter().filter(|_| !self.reader.is_shown).chain([(Command::Settings, "Open settings", None)]);
@@ -188,12 +188,12 @@ impl Canvas {
             .border_t_1()
             .border_color(theme.border)
             .children(rows)
-            .when(is_empty, |list| list.child(div().px(px(12.)).pt(px(18.)).pb(px(14.)).text_center().text_size(px(12.)).text_color(theme.faint).child("Nothing in this hole matches that.")));
+            .when(is_empty, |list| list.child(div().px(px(12.)).pt(px(18.)).pb(px(14.)).text_center().text_size(px(12.)).text_color(theme.faint).child("Nothing in this book matches that.")));
         let width = (f32::from(self.area.size.width) * 0.92).min(560.);
         let panel = div()
             .id("palette")
             .role(gpui::Role::Dialog)
-            .aria_label("Search this canvas")
+            .aria_label("Search this book")
             .key_context("Palette")
             .on_action(cx.listener(|canvas, _: &Next, _, cx| canvas.step_palette(1, cx)))
             .on_action(cx.listener(|canvas, _: &Last, _, cx| canvas.step_palette(-1, cx)))
@@ -219,7 +219,7 @@ impl Canvas {
 
     /// The name of the quick question that a document answers.
     fn badge(&self, id: &str, theme: &Theme, cx: &Context<Self>) -> Option<gpui::Div> {
-        let node = self.hole.as_ref()?.node(id)?;
+        let node = self.book.as_ref()?.node(id)?;
         let key = node.origin["lens"].as_str().filter(|key| !key.is_empty())?;
         let label = cx.global::<Questions>().find(!node.is_followup(), key).map_or(key.to_string(), |question| question.label.clone());
         let pill = div().flex_shrink_0().px(px(8.)).py(px(1.5)).rounded_full().border_1().border_color(theme.accent.opacity(0.3)).bg(theme.accent.opacity(0.07));
@@ -227,7 +227,7 @@ impl Canvas {
     }
 
     fn snippet(&self, card: &Card, words: &[String], theme: &Theme) -> gpui::Div {
-        let parts = self.hole.as_ref().and_then(|hole| hole.node(&card.id)).map(|node| search::snippet(words, node, card.words(node))).unwrap_or_default();
+        let parts = self.book.as_ref().and_then(|book| book.node(&card.id)).map(|node| search::snippet(words, node, card.words(node))).unwrap_or_default();
         let (mut text, mut marks) = (String::new(), vec![]);
         for (part, is_match) in parts {
             let start = text.len();
