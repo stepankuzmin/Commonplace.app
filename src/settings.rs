@@ -128,12 +128,21 @@ const SETUP: &str = "setup";
 pub fn is_ready(store: &Store) -> bool {
     let choice = chosen(store);
     let has = |name: &str| !setting(store, choice, name).trim().is_empty();
-    let is_finished = store.preferences().get(SETUP).is_some_and(|name| name == choice.key());
-    is_finished && has("model") && (choice.agent().is_some() || has("address")) && (choice != Choice::OpenRouter || key(store, choice).is_some())
+    is_finished(store) && has("model") && (choice.agent().is_some() || has("address")) && (choice != Choice::OpenRouter || key(store, choice).is_some())
+}
+
+/// Whether the setup was finished with the provider, the address and the model of now. After a change of one of them it has to be finished again.
+pub fn is_finished(store: &Store) -> bool {
+    store.preferences().get(SETUP).is_some_and(|finished| *finished == setup(store))
+}
+
+fn setup(store: &Store) -> String {
+    let choice = chosen(store);
+    [choice.key(), setting(store, choice, "address").trim().trim_end_matches('/'), setting(store, choice, "model").trim()].join(" ")
 }
 
 pub fn set_ready(store: &Store, is_ready: bool) -> anyhow::Result<()> {
-    store.set_preference(SETUP, is_ready.then(|| chosen(store).key()))
+    store.set_preference(SETUP, is_ready.then(|| setup(store)).as_deref())
 }
 
 /// The provider for the next question.
@@ -278,7 +287,11 @@ mod tests {
         assert!(!is_ready(&store));
         set_ready(&store, true).unwrap();
         assert!(is_ready(&store));
-        // Another provider needs a setup of its own.
+        // Another model or another provider needs a setup of its own.
+        set(&store, Choice::Codex, "model", "model-c").unwrap();
+        assert!(!is_ready(&store));
+        set(&store, Choice::Codex, "model", "model-a").unwrap();
+        assert!(is_ready(&store));
         choose(&store, Choice::Custom).unwrap();
         assert!(!is_ready(&store));
         assert_eq!(provider(&store).unwrap_err().kind, Kind::Settings);

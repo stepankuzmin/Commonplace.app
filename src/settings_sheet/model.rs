@@ -69,14 +69,14 @@ enum Tone {
 pub(super) struct Pane {
     pub choice: Choice,
     purpose: Purpose,
-    is_ready: bool,
+    pub is_ready: bool,
     pub look: Look,
     _look: Option<Task<()>>,
     pub picker: Option<Picker>,
     key: Entity<InputState>,
     is_key_shown: bool,
     /// Whether the Keychain has a key for this provider. The key itself is never shown again.
-    has_key: bool,
+    pub has_key: bool,
     /// The last key that was checked, so that leaving the field does not check it again.
     checked: String,
     key_status: (String, Tone),

@@ -119,6 +119,8 @@ impl Sheet {
     fn set_provider(&mut self, choice: Choice, name: &str, value: &str, cx: &mut Context<Self>) {
         let result = settings::set(&self.store, choice, name, value);
         self.keep(result, cx);
+        // Another model or address has to be confirmed with the button that finishes the setup.
+        self.model.is_ready = settings::is_finished(&self.store) && (choice != settings::Choice::OpenRouter || self.model.has_key);
         cx.emit(Event::Provider);
     }
 
