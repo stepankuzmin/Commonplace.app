@@ -1,27 +1,27 @@
-# The list of Rabbitholes
+# The list of canvases
 
-A list at the left shows every saved Rabbithole, the one that changed last first. A person can open another one, or delete one and take that back.
+A list at the left shows every saved canvas, the one that changed last first. A person can open another one, or delete one and take that back.
 
 ## Sub-features
 
 - `list-toggle` opens and closes the list.
-- `list-open` shows another Rabbithole.
+- `list-open` shows another canvas.
 - `list-delete` deletes one at once.
 - `list-undo` brings it back while the message is there.
 
 ## How to get to it (user POV)
 
-- Choose `Rabbitholes · S` at the top left.
+- Choose `Canvases · S` at the top left.
 - Press `s` on the canvas, in the reader or in the list.
-- Choose `Rabbitholes` in the `View` menu.
+- Choose `Canvases` in the `View` menu.
 
 ## Driving it with verify
 
 Preconditions:
 
-- The baseline launch, and a second document made with the paste recipe in [start-rabbithole.md](./start-rabbithole.md).
+- The baseline launch, and a second document made with the paste recipe in [start-canvas.md](./start-canvas.md).
 
-- **Open the list.** Run `u press "Rabbitholes · S"`. A group `Rabbitholes` has a button for each document and one named `Delete` and the title.
+- **Open the list.** Run `u press "Canvases · S"`. A group `Canvases` has a button for each document and one named `Delete` and the title.
 - **Keyboard.** Run `u key s` twice. The list closes and opens again.
 - **Another document.** Run `u press tour`. The card on the canvas is `tour`.
 - **Delete.** Run `u press "Delete Pasted title"`. The row is gone, and a message `Deleted “Pasted title”` has a button `Undo`. The files are in `build/verify/NAME/data/removed`.

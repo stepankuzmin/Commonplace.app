@@ -34,6 +34,6 @@ Preconditions:
 
 - While a diagram is large, `u tree` still lists the canvas behind it and not the button `Close`. Close it with Escape before anything else.
 - After one answer the other options of a quiz cannot be pressed until `Try again`.
-- `Load` asks `example.com` for a picture that does not exist. It proves the permission, not the drawing. Use `tests/fixtures/corpus/20-multi-assets.rabbithole` for real pictures.
+- `Load` asks `example.com` for a picture that does not exist. It proves the permission, not the drawing. Launch with `tests/fixtures/corpus/20-multi-assets.canvas` to check attachment import. Its three files in `build/verify/NAME/data/assets/corpus-multi-assets` contain incomplete image data.
 - `the example page` opens the person's browser. Do not click it without permission.
 - Not driven yet: links, asking about a visual, resizing a picture, and `Try again`.

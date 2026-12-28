@@ -31,7 +31,7 @@ Preconditions:
 - **Resize.** Take the middle and the size of the card from `u tree` and `u shot`, and drag its bottom right corner. The middle of the group `tour` changes.
 - **Menu.** Run `u press "Card menu"`. A menu `Card actions` appears.
 - **Rename.** Run `u press Rename`, `u type "New title"` and `u key enter`. The heading is `New title`.
-- **Text size.** Open the menu and run `u press "Increase text size"`. The text on the card is larger, and `font_scale` in the document is 1.1.
+- **Text size.** Open the menu and run `u press "Increase text size"`. The text on the card is larger, and `nodes[0].commonplace.font_scale` in the saved `.canvas` file for `tour` is 1.1.
 - **Fold.** Run `u press "Collapse card"`. The card has only its top and a button `Expand card`. `Collapse branch` in the menu folds every card below it too, and `Expand branch` puts them back.
 - **Pin.** Open the menu and run `u press "Pin window"`. The card is in the group `Pinned windows`. Run `u scroll 1100 700 -200 0`. The pinned card stays where it is. Run `u press "Unpin window"`. The group is gone.
 - **Delete.** Open the menu of the note with `u press "Card menu" 2` and run `u press "Delete branch"`. A message `Branch removed` has a button `Undo`. Run `u press Undo`. The card is back.

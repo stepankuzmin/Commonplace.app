@@ -49,7 +49,7 @@ launch() {
   echo $! >"$run/app.pid"
   # macOS checks a new build before its first start, which takes some seconds.
   for _ in {1..60}; do
-    if doctor >/dev/null 2>&1; then break; fi
+    if (doctor) >/dev/null 2>&1; then break; fi
     sleep 0.5
   done
   doctor

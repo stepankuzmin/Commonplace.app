@@ -1,10 +1,10 @@
 # Agents
 
-Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens a document in the running app, waits, and answers the questions that a person asks there. It can also list, read and add to saved Rabbitholes.
+Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens a document in the running app, waits, and answers the questions that a person asks there. It can also list, read and add to saved canvases.
 
 ## Sub-features
 
-- `agent-open` shows a document that an agent wrote.
+- `agent-open` shows a document that an agent wrote or opened from a `.canvas` file.
 - `agent-answer` sends a question to the agent and shows its answer.
 - `agent-end` ends the session, and the document stays saved.
 - `agent-away` saves questions while the agent is gone.
@@ -13,7 +13,7 @@ Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens 
 ## How to get to it (user POV)
 
 - Connect the agent once with `claude mcp add` or `codex mcp add`, as the README says.
-- Ask the agent to open something in Rabbithole.
+- Ask the agent to open a document in Commonplace.
 - Ask on the canvas as in [ask.md](./ask.md).
 - Choose `End the session (the hole stays saved)` at the top right.
 

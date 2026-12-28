@@ -23,7 +23,7 @@ $V launch NAME .agents/skills/verify-commonplace/seed/tour.md
 
 It builds the app with `make bench-app` (about 90 seconds the first time, seconds after that), starts it and returns when the window can be driven. The last line is `NAME is ready: process …`. Any other ending is a failure with its reason.
 
-- The file is optional. It can be Markdown, a PDF, a `.rabbithole` file or a snapshot. Without it, the last document of that copy opens.
+- The file is optional. It can be Markdown, a PDF, a JSON Canvas file (`.canvas`) or a Commonplace HTML snapshot. Without it, the last document of that copy opens.
 - `launch NAME --new` starts without a provider, as at the first start.
 - `quit NAME` ends the app and keeps its data. The next `launch NAME` shows what was saved.
 
@@ -87,7 +87,7 @@ $V ui NAME tree > build/verify/NAME/evidence/after.txt
 
 - Use the path of a person: buttons, keys and the menu bar. Do not write into the data folder to reach a state.
 - Capture the action and the state before and after it, not only the last screen.
-- Check the side effect too: the document in `build/verify/NAME/data/*.json` about a second after a change, the request in `provider.jsonl`, or the exported file.
+- Check the side effect too: the document in `build/verify/NAME/data/*.canvas` about a second after a change, the request in `provider.jsonl`, or the exported file.
 - For anything that is saved, run `quit`, then `launch NAME`, and look again.
 - The provider and the agents are stand-ins. A pass says nothing about a real provider.
 
