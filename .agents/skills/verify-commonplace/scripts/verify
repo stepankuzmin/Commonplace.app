@@ -1,0 +1,99 @@
+#!/bin/bash
+# Runs copies of the app that are only for verification, each with its own data. SKILL.md explains the commands.
+# Usage: verify launch NAME [--new] [FILE] | doctor NAME | ui NAME COMMAND... | agent NAME | quit NAME | stop NAME
+set -euo pipefail
+skill=$(cd "$(dirname "$0")/.." && pwd -P)
+repo=$(cd "$skill/../../.." && pwd -P)
+binary=$repo/build/CommonplaceBench.app/Contents/MacOS/Commonplace
+fail() { echo "$*" >&2; exit 1; }
+
+[[ ${2:-} =~ ^[a-z0-9-]+$ ]] || fail "Usage: verify launch NAME [--new] [FILE] | doctor NAME | ui NAME COMMAND... | agent NAME | quit NAME | stop NAME"
+command=$1 name=$2
+shift 2
+run=$repo/build/verify/$name
+data=$run/data evidence=$run/evidence
+
+# Prints a process id that was written down, if that process is still the one that was started.
+running() {
+  local pid
+  pid=$(cat "$run/$1.pid" 2>/dev/null) && [[ $(ps -o command= -p "$pid") == *"$2"* ]] && echo "$pid"
+}
+app() { running app "$binary"; }
+
+launch() {
+  if app >/dev/null; then fail "$name is running already. Stop it first or take another name."; fi
+  mkdir -p "$data" "$evidence"
+  # Two builds at once would write the same app.
+  (cd "$repo" && lockf -k build/verify/.lock make bench-app) >"$run/build.log" 2>&1 || { tail -30 "$run/build.log" >&2; fail "The app could not be built."; }
+  if [[ ! -x $run/ui || $skill/scripts/ui.swift -nt $run/ui ]]; then swiftc -O "$skill/scripts/ui.swift" -o "$run/ui"; fi
+  rm -f "$run/address"
+  nohup node "$skill/scripts/provider.mjs" "$run/address" "$evidence/provider.jsonl" >"$run/provider.log" 2>&1 &
+  echo $! >"$run/provider.pid"
+  for _ in {1..50}; do [[ -s $run/address ]] && break; sleep 0.1; done
+  [[ -s $run/address ]] || fail "The stand-in provider did not start. See $run/provider.log"
+  address=$(cat "$run/address")
+  if [[ ${1:-} == --new ]]; then
+    shift
+  else
+    # Keeps every other choice of an earlier launch. The stand-in has a new port each time.
+    node -e '
+      const fs = require("fs"), [file, address] = process.argv.slice(1);
+      const old = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)).values : {};
+      const own = { provider: "custom", "custom-address": address, "custom-model": "stand-in", "custom-transcribe-model": "stand-in", setup: `custom ${address} stand-in` };
+      fs.writeFileSync(file, JSON.stringify({ version: 1, values: { ...old, ...own } }));' "$data/preferences.json" "$address"
+  fi
+  # An empty script keeps the window drawing while other windows cover it.
+  : >"$run/no-script"
+  COMMONPLACE_APP_DIR=$data COMMONPLACE_AGENT_DIR=$repo/tests/stubs COMMONPLACE_BENCH_OPENROUTER=$address COMMONPLACE_BENCH_SCRIPT=$run/no-script \
+    nohup "$binary" "$@" >"$run/app.log" 2>&1 &
+  echo $! >"$run/app.pid"
+  # macOS checks a new build before its first start, which takes some seconds.
+  for _ in {1..60}; do
+    if doctor >/dev/null 2>&1; then break; fi
+    sleep 0.5
+  done
+  doctor
+}
+
+doctor() {
+  local pid newer
+  pid=$(app) || fail "$name is not running. See $run/app.log"
+  newer=$(find "$repo/src" "$repo/assets" "$repo/Cargo.toml" "$repo/Cargo.lock" -newer "$binary" -type f | head -1)
+  [[ -z $newer ]] || fail "The build is older than $newer. Stop $name and launch it again."
+  lsof -a -p "$pid" -U 2>/dev/null | grep -qF "$data/mcp/app.sock" || fail "Process $pid does not use $data. Do not touch it."
+  running provider "$skill/scripts/provider.mjs" >/dev/null || fail "The stand-in provider is not running."
+  curl -sf "$(cat "$run/address")/models" >/dev/null || fail "The stand-in provider does not answer."
+  "$run/ui" "$pid" tree | grep -q '"Settings"' || fail "The window of $name shows no buttons."
+  echo "$name is ready: process $pid, data in $data, evidence in $evidence"
+}
+
+# Ends the app as a person does, so that it saves. The data stays for the next launch.
+quit() {
+  local pid
+  if pid=$(app); then
+    kill "$pid"
+    for _ in {1..50}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid"; fi
+  fi
+  if pid=$(running provider "$skill/scripts/provider.mjs"); then kill "$pid"; fi
+}
+
+stop() {
+  quit
+  # Keys that were typed into the settings of this copy.
+  while security delete-generic-password -s "Commonplace $data" >/dev/null 2>&1; do :; done
+  find "$run" -mindepth 1 -maxdepth 1 ! -name evidence -exec rm -rf {} +
+  echo "$name is gone. The evidence is in $evidence"
+}
+
+case $command in
+  launch) launch "$@" ;;
+  doctor) doctor ;;
+  ui)
+    pid=$(app) || fail "$name is not running."
+    cd "$evidence" && exec "$run/ui" "$pid" "$@" ;;
+  agent) COMMONPLACE_APP_DIR=$data exec node "$skill/scripts/agent.mjs" "$binary" "$evidence/agent.jsonl" ;;
+  quit) quit ;;
+  stop) stop ;;
+  *) fail "There is no command called $command." ;;
+esac
