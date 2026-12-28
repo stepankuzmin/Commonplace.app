@@ -28,6 +28,8 @@ pub struct Drawing {
     pub margin: f32,
     pub letters: Letters,
     pub links: Vec<(Area, String)>,
+    /// Whether pictures from the web are still missing.
+    pub is_loading: bool,
 }
 
 /// The text in a drawing and where each letter stands.
@@ -78,10 +80,16 @@ pub async fn draw(web: &Web, job: &Job) -> Result<Vec<Option<Drawing>>> {
             areas: pieces.iter().map(|piece| area(&piece["area"])).collect::<Option<_>>()?,
             margin,
             letters: letters(&answer["letters"]),
+            is_loading: answer["loading"] == true,
             links: answer["links"].as_array().into_iter().flatten().filter_map(|link| Some((area(&link["area"])?, link["address"].as_str()?.to_string()))).collect(),
         })
     });
     Ok(drawings.collect())
+}
+
+/// Waits until the pictures from the web are there, or a while has passed.
+pub async fn loaded(web: &Web) -> Result<()> {
+    web.call("loaded", &json!({})).await.map(drop)
 }
 
 fn numbers<const N: usize>(list: &Value) -> Option<[f32; N]> {

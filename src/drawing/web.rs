@@ -1,4 +1,4 @@
-//! A web view for formulas, diagrams and pages of HTML. Scripts from documents never run in it, and it never loads anything.
+//! A web view for formulas, diagrams and pages of HTML. Scripts from documents never run in it, and pictures over https are all it loads, as in the original (policy/csp.js).
 
 use anyhow::{Context, Result, anyhow, bail};
 use block2::{DynBlock, RcBlock};

@@ -380,6 +380,8 @@ impl Canvas {
         let mut has_news = false;
         for (name, source, measure) in sources {
             has_news |= self.content.pictures.sizes.set(name.0, measure);
+            // A page that is drawn again replaces its pictures. The old ones stay until then.
+            self.content.pictures.pictures.iter_mut().filter(|((own, _), _)| *own == name).for_each(|(_, picture)| (picture.scale, picture.next) = (0., None));
             self.content.pictures.sources.insert(name, source);
         }
         if has_news {
@@ -458,6 +460,21 @@ impl Canvas {
         .detach();
     }
 
+    /// Draws a page again when its pictures from the web are there.
+    fn draw_again(&mut self, want: Want, cx: &mut Context<Self>) {
+        let (Some(web), Some(hole)) = (self.content.pictures.web.clone(), self.hole.as_ref().map(|hole| hole.id.clone())) else { return };
+        cx.spawn(async move |canvas, cx| {
+            let is_loaded = drawing::loaded(&web).await.is_ok();
+            let _ = canvas.update(cx, |canvas, cx| {
+                if is_loaded && canvas.hole.as_ref().is_some_and(|now| now.id == hole) {
+                    canvas.content.pictures.wanted.push(want);
+                    canvas.draw_wanted(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn drawn(&mut self, wants: Vec<Want>, drawings: Result<Vec<Option<Drawing>>>, cx: &mut Context<Self>) {
         let mut drawings = drawings.unwrap_or_else(|_| {
             // A web view that hangs or has died makes room for a new one.
@@ -465,6 +482,9 @@ impl Canvas {
             vec![]
         });
         drawings.resize_with(wants.len(), || None);
+        if let ([want], [Some(Drawing { is_loading: true, .. })]) = (&*wants, &*drawings) {
+            self.draw_again(Want { name: want.name, figure: want.figure.clone() }, cx);
+        }
         let sources = wants.into_iter().zip(drawings).map(|(want, drawing)| {
             let measure = drawing.as_ref().map(|drawing| drawing.measure.clone());
             (want.name, drawing.map(|drawing| Source::Page(Arc::new(drawing))), measure)

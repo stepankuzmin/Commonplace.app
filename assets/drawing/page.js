@@ -12,6 +12,8 @@ const RULES = {
 };
 DOMPurify.addHook("uponSanitizeAttribute", (_node, data) => {
   if (/^on/i.test(data.attrName)) data.keepAttr = false;
+  // The page of the original has an address with https, and this page has none.
+  if (data.attrValue.startsWith("//")) data.attrValue = `https:${data.attrValue}`;
 });
 const clean = (html) => DOMPurify.sanitize(html, RULES);
 
@@ -120,18 +122,54 @@ function finish(root) {
   }
 }
 
+/** The pictures from the web, by their addresses. Each counts as done when it is there, when it failed, and after a while. */
+const pictures = new Map();
+
+function picture(address) {
+  if (!pictures.has(address)) {
+    const image = new Image();
+    const entry = { image, isDone: false };
+    entry.done = Promise.race([new Promise((done) => (image.onload = image.onerror = done)), wait(20000)]).then(() => (entry.isDone = true));
+    image.src = address;
+    pictures.set(address, entry);
+  }
+  return pictures.get(address);
+}
+
+const wait = (time) => new Promise((done) => setTimeout(done, time));
+
+/** The pictures that a page shows in its elements and its styles. */
+function picturesOf(root) {
+  const images = [...root.querySelectorAll("img, image")].map((image) => image.currentSrc || image.src || image.href?.baseVal);
+  const styles = [...root.querySelectorAll("style, [style]")].map((element) => (element.localName === "style" ? element.textContent : element.getAttribute("style")));
+  // Fonts and other styles are not pictures. The rules of the page refuse them.
+  const rules = styles.join("\n").replace(/@import[^;]*;|@font-face\s*\{[^}]*\}/gi, "");
+  const inStyles = [...rules.matchAll(/url\(\s*["']?(https:[^"')\s]+)/gi)].map((match) => match[1]);
+  return [...new Set([...images, ...inStyles])].filter((address) => /^https:/i.test(address)).map(picture);
+}
+
+/** Waits until all pictures of the last pages are there. */
+async function loaded() {
+  await Promise.all([...pictures.values()].map((picture) => picture.done));
+  return "null";
+}
+
 async function drawPage(stage, job) {
   stage.style.cssText = `width:${job.width}px;font-size:${job.em}px;background:var(--card-bg)`;
   const { host: around, frame, content } = host(stage, job.source, VISUAL_CSS);
   await settle();
-  await Promise.all([...content.querySelectorAll("img")].map((image) => image.decode().catch(() => {})));
+  // A slow picture does not hold up the page. The app asks for the page again when it is there.
+  const shown = picturesOf(content);
+  await Promise.race([Promise.all(shown.map((picture) => picture.done)), wait(300)]);
+  await Promise.race([Promise.all([...content.querySelectorAll("img")].map((image) => image.decode().catch(() => {}))), wait(300)]);
+  const loading = shown.some((picture) => !picture.isDone);
   finish(around.shadowRoot);
   const width = Math.max(job.width, frame.scrollWidth, content.scrollWidth);
   const height = Math.min(Math.max(1, frame.scrollHeight), 16000);
   stage.style.width = `${width}px`;
   around.style.width = `${job.width}px`;
   stage.style.height = `${height}px`;
-  return { page: [0, 0, width, height], figures: [{ pieces: [{ size: [width, height, 0], area: [0, 0, width, height] }] }], letters: letters(content), links: links(content) };
+  return { page: [0, 0, width, height], figures: [{ pieces: [{ size: [width, height, 0], area: [0, 0, width, height] }] }], letters: letters(content), links: links(content), loading };
 }
 
 async function diagram(source, dark) {

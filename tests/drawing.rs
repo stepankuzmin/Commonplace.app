@@ -36,8 +36,9 @@ fn main() -> Result<()> {
     diagrams(&web)?;
     pages(&web)?;
     hostile(&web)?;
+    pictures(&web)?;
     large()?;
-    println!("test result: ok. 5 passed; 0 failed");
+    println!("test result: ok. 6 passed; 0 failed");
     Ok(())
 }
 
@@ -76,25 +77,64 @@ fn pages(web: &Web) -> Result<()> {
     Ok(())
 }
 
-/// Nothing in a document may run, load anything or leave the page.
+/// Nothing in a document may run or leave the page, and pictures over https are all it may load.
 fn hostile(web: &Web) -> Result<()> {
+    let state = "(async () => (await new Promise((done) => setTimeout(done, 300)), JSON.stringify([document.title, document.querySelectorAll('script, iframe, form').length])))";
+    for scheme in ["http", "https"] {
+        let (server, source) = refused(scheme)?;
+        assert!(wait(draw(web, &Job::Show { source: source.as_str().into(), width: 300., em: 14., is_dark: false }))?.remove(0).is_some());
+        assert_eq!(wait(web.call(state, &json!({})))?, json!(["", 0]));
+        assert!(server.accept().is_err(), "the page reached the network over {scheme}");
+        // The large view shows the same page in a view of its own.
+        let large = Web::new(MainThreadMarker::new().unwrap(), Box::new(|_| {}));
+        wait(large.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true })))?;
+        assert_eq!(wait(large.call(state, &json!({})))?, json!(["", 0]));
+        assert!(server.accept().is_err(), "the large view reached the network over {scheme}");
+    }
+    Ok(())
+}
+
+/// A page that tries everything that is not allowed over one kind of address, and the server it tries to reach.
+fn refused(scheme: &str) -> Result<(TcpListener, String)> {
     let server = TcpListener::bind("127.0.0.1:0")?;
     server.set_nonblocking(true)?;
-    let to = format!("http://{}", server.local_addr()?);
+    let to = format!("{scheme}://{}", server.local_addr()?);
+    let pictures = format!(r#"<img src="{to}/a.png" onerror="document.title='bad'"><svg><image href="{to}/g.png"/></svg><style>div{{background:url({to}/b.png)}}</style>"#);
     let source = format!(
-        r#"<script>document.title='bad'</script><img src="{to}/a.png" onerror="document.title='bad'"><img src=x onerror="document.title='bad'">
-        <style>@import "{to}/a.css";@font-face{{font-family:x;src:url({to}/f)}}div{{background:url({to}/b.png);font-family:x}}</style><div>x</div>
-        <iframe srcdoc="<script>parent.document.title='bad'</script>" src="{to}/c"></iframe><object data="{to}/d"></object><video src="{to}/e" autoplay></video>
-        <svg><use href="{to}/f#a"/><image href="{to}/g.png"/><script>document.title='bad'</script><foreignObject><body onload="document.title='bad'"></foreignObject></svg>
+        r#"<script>document.title='bad'</script><script src="{to}/s.js"></script><img src=x onerror="document.title='bad'">
+        <style>@import "{to}/a.css";@import url({to}/b.css);@font-face{{font-family:x;src:url({to}/f)}}div{{font-family:x}}</style><div>x</div>
+        <iframe srcdoc="<script>parent.document.title='bad'</script>" src="{to}/c"></iframe><object data="{to}/d"></object><embed src="{to}/d2"><video src="{to}/e" autoplay></video><audio src="{to}/e2" autoplay></audio>
+        <svg><use href="{to}/f#a"/><script>document.title='bad'</script><foreignObject><body onload="document.title='bad'"></foreignObject></svg>
         <meta http-equiv="refresh" content="0;url={to}/h"><link rel="stylesheet" href="{to}/i"><form action="{to}/j"><input autofocus onfocus="document.title='bad'"></form><base href="{to}">"#
     );
-    let mut drawings = wait(draw(web, &Job::Show { source: source.as_str().into(), width: 300., em: 14., is_dark: false }))?;
-    assert!(drawings.remove(0).is_some());
-    wait(async { futures::future::ready(()).await });
-    let state = wait(web.call("(async () => (await new Promise((done) => setTimeout(done, 300)), JSON.stringify([document.title, document.querySelectorAll('script, iframe, form').length])))", &json!({})))?;
-    assert_eq!(state, json!(["", 0]));
-    assert!(server.accept().is_err(), "the page reached the network");
-    Ok(())
+    Ok((server, if scheme == "http" { pictures + &source } else { source }))
+}
+
+/// Pictures over https load wherever a page can have one, and a slow one does not hold up the page.
+fn pictures(web: &Web) -> Result<()> {
+    let begun = std::time::Instant::now();
+    let sources = [r#"<img src="TO/a.png">"#, r#"<svg><image href="TO/a.png"/></svg>"#, "<style>p{background:url('TO/a.png')}</style><p>x</p>", r#"<p style="background:url(TO/a.png)">x</p>"#, r#"<img src="//HOST/a.png">"#];
+    for source in sources {
+        // This server takes the call and never says a word, so the picture stays on its way.
+        let server = TcpListener::bind("127.0.0.1:0")?;
+        server.set_nonblocking(true)?;
+        let host = server.local_addr()?.to_string();
+        let source = source.replace("TO", &format!("https://{host}")).replace("HOST", &host);
+        let drawing = wait(draw(web, &Job::Show { source: source.as_str().into(), width: 300., em: 14., is_dark: false }))?.remove(0);
+        assert!(drawing.is_some_and(|drawing| drawing.is_loading), "{source}");
+        assert!(server.accept().is_ok(), "{source}");
+    }
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    server.set_nonblocking(true)?;
+    let large = Web::new(MainThreadMarker::new().unwrap(), Box::new(|_| {}));
+    let source = format!(r#"<img src="https://{}/a.png">"#, server.local_addr()?);
+    wait(large.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true })))?;
+    wait(large.call("(async () => (await new Promise((done) => setTimeout(done, 300)), 'null'))", &json!({})))?;
+    assert!(server.accept().is_ok(), "the large view shows pictures too");
+    assert!(begun.elapsed().as_secs() < 10, "the pictures held up the pages");
+    // All of them have failed now, so nothing is waited for any more.
+    wait(web.call("(async () => (pictures.forEach((picture) => picture.image.onerror()), 'null'))", &json!({})))?;
+    wait(rabbithole::drawing::loaded(web))
 }
 
 /// In the large view, selected words and clicked links reach the app, and links open nothing by themselves.
