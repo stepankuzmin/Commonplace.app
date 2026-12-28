@@ -12,7 +12,8 @@ use crate::{
 };
 use futures::StreamExt;
 use gpui::{App, AppContext, Bounds, Context, Focusable, Global, Pixels, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size};
-use objc2::{msg_send, runtime::AnyObject};
+use objc2::{MainThreadMarker, msg_send, runtime::AnyObject};
+use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
@@ -236,6 +237,14 @@ fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static,
         let _ = canvas.update_in(cx, |canvas, window, cx| show_contents(result, canvas, window, cx));
     })
     .detach();
+}
+
+/// Gives the title bar and the panels of the Mac the theme of the app, or the theme of the Mac if the person has chosen none.
+pub fn set_appearance(is_dark: Option<bool>) {
+    let Some(main) = MainThreadMarker::new() else { return };
+    // SAFETY: These names are constants of AppKit.
+    let name = is_dark.map(|is_dark| unsafe { if is_dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } });
+    NSApplication::sharedApplication(main).setAppearance(name.and_then(NSAppearance::appearanceNamed).as_deref());
 }
 
 /// Draws the window at the end of this turn of the event loop.

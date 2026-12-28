@@ -5,7 +5,7 @@ use objc2::{AnyThread, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{
     NSAffineTransformNSAppKitAdditions,
     NSBitmapFormat, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSFontWeightMedium, NSForegroundColorAttributeName, NSGraphicsContext,
-    NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStringDrawing,
+    NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStringDrawing, NSTextAlignment,
 };
 use objc2_foundation::{NSAffineTransform, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use std::sync::Arc;
@@ -41,6 +41,7 @@ pub fn draw(text: &str, size: f32, color: Hsla, width: f32, height: f32, scale: 
         turn.concat();
         let style = NSMutableParagraphStyle::new();
         style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        style.setAlignment(NSTextAlignment::Center);
         let font = NSFont::systemFontOfSize_weight(size.into(), NSFontWeightMedium);
         let ink = NSColor::colorWithDeviceRed_green_blue_alpha(rgb.r.into(), rgb.g.into(), rgb.b.into(), rgb.a.into());
         let values: [Retained<AnyObject>; 3] = [Retained::into_super(Retained::into_super(font)), Retained::into_super(Retained::into_super(ink)), Retained::into_super(Retained::into_super(Retained::into_super(style)))];
@@ -50,9 +51,10 @@ pub fn draw(text: &str, size: f32, color: Hsla, width: f32, height: f32, scale: 
         let area = NSRect::new(NSPoint::new(0., (f64::from(width) - line) / 2.), NSSize::new(height.into(), line));
         text.drawInRect_withAttributes(area, Some(&attributes));
         NSGraphicsContext::restoreGraphicsState_class();
-        // GPUI takes blue first, as this does not, so the outer colors change places.
+        // GPUI takes blue first and mixes the color with the paper itself, so only the coverage counts here.
+        let [red, green, blue] = [rgb.r, rgb.g, rgb.b].map(|part| (part * 255.).round() as u8);
         let bytes = std::slice::from_raw_parts(picture.bitmapData(), columns * rows * 4);
-        let pixels = bytes.as_chunks::<4>().0.iter().flat_map(|[r, g, b, a]| [*b, *g, *r, *a]).collect();
+        let pixels = bytes.as_chunks::<4>().0.iter().flat_map(|[.., coverage]| [blue, green, red, *coverage]).collect();
         let image = image::RgbaImage::from_raw(columns as u32, rows as u32, pixels)?;
         Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
     }
@@ -68,8 +70,8 @@ mod tests {
         let inked: Vec<(usize, usize)> = image.as_bytes(0).expect("it has pixels").as_chunks::<4>().0.iter().enumerate().filter(|(_, pixel)| pixel[3] > 128).map(|(at, _)| (at % 80, at / 80)).collect();
         let (left, right) = (inked.iter().map(|at| at.0).min(), inked.iter().map(|at| at.0).max());
         let (top, bottom) = (inked.iter().map(|at| at.1).min(), inked.iter().map(|at| at.1).max());
-        // About 52 points long and one line wide, in the middle and starting at the top.
-        assert!(top < Some(8) && bottom > Some(80) && bottom < Some(130), "{top:?} {bottom:?}");
+        // About 52 points long and one line wide, in the middle.
+        assert!(top > Some(50) && top < Some(80) && bottom > Some(160) && bottom < Some(190), "{top:?} {bottom:?}");
         assert!(left > Some(20) && right < Some(60), "{left:?} {right:?}");
     }
 }

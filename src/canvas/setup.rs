@@ -74,10 +74,17 @@ impl Canvas {
 
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
         let preferences = self.store.preferences();
-        let theme = match preferences.get("rh-theme").and_then(|theme| theme.as_str()) {
-            Some("dark") => Theme::dark(),
-            Some("light") => Theme::light(),
-            _ => Theme::for_appearance(window.appearance()),
+        let chosen = preferences.get("rh-theme").and_then(|theme| theme.as_str()).and_then(|theme| match theme {
+            "dark" => Some(true),
+            "light" => Some(false),
+            _ => None,
+        });
+        // The title bar tells GPUI about its change at once, so this waits until the canvas is free.
+        cx.foreground_executor().spawn(async move { crate::window::set_appearance(chosen) }).detach();
+        let theme = match chosen {
+            Some(true) => Theme::dark(),
+            Some(false) => Theme::light(),
+            None => Theme::for_appearance(window.appearance()),
         };
         if theme.is_dark != cx.global::<Theme>().is_dark {
             cx.set_global(theme);
