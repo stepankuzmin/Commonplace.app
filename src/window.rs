@@ -211,12 +211,15 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
         Source::Last => Some(library::first(&store)?),
         Source::File(_) => None,
     };
+    if last.as_ref().is_some_and(|id| library::has_ended_app(&store, id)) {
+        return Some(Task::ready(Err(anyhow::anyhow!("Rabbithole ended while it opened the last document, so it started without it. You can open it again from the list."))));
+    }
     Some(cx.background_executor().spawn(async move {
         let hole = match (source, last) {
             (Source::File(file), _) => crate::ingest::open(&store, &file, &|_| {})?,
             (_, last) => library::open_saved(&store, &last.unwrap_or_default())?,
         };
-        store.set_preference(library::LAST, Some(&hole.id))?;
+        library::note_opening(&store, &hole.id)?;
         // The cards show what the quick questions are called now.
         Questions::load(&store);
         let cards = read_cards(&hole, &text_system);
@@ -263,6 +266,21 @@ pub fn draw_now(window: &mut Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    async fn the_app_starts_without_a_document_that_ended_it(cx: &mut gpui::TestAppContext) {
+        let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
+        let hole = Hole::new("Title", "Text", None);
+        store.save(&hole, &hole.updated_at).unwrap();
+        let start = |cx: &mut gpui::TestAppContext| cx.update(|cx| start_reading(Source::Last, &store, cx)).unwrap();
+        assert!(start(cx).await.is_ok(), "the first start opens it");
+        assert!(start(cx).await.err().unwrap().to_string().contains("started without it"), "nothing said that it was shown");
+        library::note_opened(&store, "another");
+        assert!(start(cx).await.is_err());
+        library::note_opened(&store, &hole.id);
+        assert!(start(cx).await.is_ok());
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
 
     #[test]
     fn a_window_comes_back_only_where_someone_can_reach_it() {

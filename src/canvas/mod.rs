@@ -343,12 +343,19 @@ impl Canvas {
         self.camera = camera.unwrap_or(self.camera);
         let known = hole.view_state["node_id"].as_str().filter(|id| hole.node(id).is_some());
         self.current = known.unwrap_or(&hole.root_id).to_string();
-        let state = hole.view_state.clone();
+        let (state, opened) = (hole.view_state.clone(), hole.id.clone());
         self.hole = Some(hole);
         self.show_latest(changed, cx);
         self.undo_unfinished_texts(cx);
         self.restore_reader(&state, window, cx);
         self.warm(self.current.clone());
+        let (store, id) = (self.store.clone(), opened);
+        let settled = cx.background_executor().timer(library::SETTLED);
+        cx.background_spawn(async move {
+            settled.await;
+            library::note_opened(&store, &id);
+        })
+        .detach();
         let timer = cx.background_executor().timer(Duration::from_secs(1));
         let composer = cx.new(|cx| Composer::new(7, window, cx));
         composer.update(cx, |composer, _| composer.passes_scroll = true);
@@ -394,6 +401,7 @@ impl Canvas {
         self.finish_removal(cx);
         self.stop_all_answers();
         self.save();
+        self.hole.iter().for_each(|hole| library::note_opened(&self.store, &hole.id));
         // An agent goes on with it, and it comes back with the next window.
         self.put_away(cx);
         self.saver.flush();

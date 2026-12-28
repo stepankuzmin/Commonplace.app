@@ -24,6 +24,10 @@ actions!(library, [NewDocument, OpenFile, ToggleRail]);
 
 /// The Rabbithole that was open last, by its id.
 pub const LAST: &str = "last-hole";
+/// The one that is being opened now. It is still there at the next start if opening it ended the app.
+const OPENING: &str = "opening-hole";
+/// After this long nothing of a Rabbithole is new any more, not even an image from the web.
+pub(super) const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) fn keys() -> Vec<KeyBinding> {
     let mut keys = rail::keys();
@@ -74,6 +78,22 @@ pub fn first(store: &Store) -> Option<String> {
     last.filter(|id| store.exists(id)).or_else(|| store.list().into_iter().next().map(|summary| summary.id))
 }
 
+pub fn note_opening(store: &Store, id: &str) -> Result<()> {
+    store.set_preference(OPENING, Some(id))?;
+    store.set_preference(LAST, Some(id))
+}
+
+pub fn note_opened(store: &Store, id: &str) {
+    if has_ended_app(store, id) {
+        let _ = store.set_preference(OPENING, None);
+    }
+}
+
+/// Whether the app ended the last time while it opened this one. At the start nothing else is being opened.
+pub fn has_ended_app(store: &Store, id: &str) -> bool {
+    store.preferences().get(OPENING).is_some_and(|opening| opening == id)
+}
+
 pub fn open_saved(store: &Store, id: &str) -> Result<Hole> {
     store.load(id)?.context("That Rabbithole no longer exists.")
 }
@@ -117,7 +137,7 @@ impl Canvas {
         let work = cx.background_spawn(async move {
             saver.flush();
             let hole = read(&store, &move |words| drop(sender.unbounded_send(words)))?;
-            store.set_preference(LAST, Some(&hole.id))?;
+            note_opening(&store, &hole.id)?;
             let cards = read_cards(&hole, &text_system);
             anyhow::Ok((hole, cards))
         });
@@ -241,6 +261,6 @@ impl Canvas {
             Status::Busy(words) => (words, theme.accent.opacity(0.45), theme.bar),
             Status::Failed(words) => (words, theme.warn, theme.card.blend(theme.warn.opacity(0.1))),
         };
-        div().rounded(px(6.)).border_1().border_color(edge).bg(background).px(px(11.)).py(px(9.)).font_family(".SystemUIFont").text_size(px(13.)).text_color(theme.text).child(words.clone())
+        div().rounded(px(6.)).border_1().border_color(edge).bg(background).px(px(11.)).py(px(9.)).font_family(".SystemUIFont").text_size(px(13.)).text_color(theme.text).child(div().min_w_0().child(words.clone()))
     }
 }

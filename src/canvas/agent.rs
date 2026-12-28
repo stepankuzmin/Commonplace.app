@@ -220,7 +220,7 @@ impl Canvas {
         let Some(hole) = cx.global::<Agents>().0.parked(&id).cloned() else { return };
         let (store, text_system) = (self.store.clone(), cx.text_system().clone());
         let reading = cx.background_spawn(async move {
-            let _ = store.set_preference(crate::canvas::library::LAST, Some(&hole.id));
+            let _ = crate::canvas::library::note_opening(&store, &hole.id);
             let cards = read_cards(&hole, &text_system);
             (hole, cards)
         });

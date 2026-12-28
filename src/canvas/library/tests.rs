@@ -154,3 +154,21 @@ fn a_file_that_nobody_can_read_says_what_can_be_opened(cx: &mut TestAppContext) 
     }
     assert_eq!(title(&canvas, cx).as_deref(), Some("Root"));
 }
+
+#[gpui::test]
+fn a_document_that_is_shown_for_a_while_or_closed_opens_again_at_the_next_start(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    let id = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().id.clone());
+    note_opening(&store, &id).unwrap();
+    cx.executor().advance_clock(SETTLED / 2);
+    cx.run_until_parked();
+    assert!(has_ended_app(&store, &id));
+    cx.executor().advance_clock(SETTLED);
+    cx.run_until_parked();
+    assert!(!has_ended_app(&store, &id));
+    note_opening(&store, &id).unwrap();
+    canvas.update(cx, |canvas, cx| canvas.close(cx));
+    assert!(!has_ended_app(&store, &id));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
