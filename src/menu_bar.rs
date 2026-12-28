@@ -3,14 +3,14 @@
 use crate::{
     canvas::{
         Canvas,
-        commands::{ActualSize, CopyDocument, CopyTrail, Export, ReadOrReturn, SaveSnapshot, Settings, ToggleTheme, ZoomIn, ZoomOut},
+        commands::{ActualSize, CopyDocument, CopyTrail, ReadOrReturn, Save, SaveAs, Settings, Shown, ToggleTheme, ZoomIn, ZoomOut},
         keys::{Help, Tidy},
         library::{NewDocument, OpenFile, ToggleRail},
         palette,
     },
     window::{self, Source},
 };
-use gpui::{Action, App, Context, KeyBinding, Menu, MenuItem, SystemMenuType, Window, actions};
+use gpui::{Action, App, Context, Entity, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
 use gpui_base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
@@ -44,7 +44,29 @@ pub fn install(cx: &mut App) {
     reopen::<NewDocument>(cx, |canvas, window, cx| canvas.new_document(window, cx));
     reopen::<OpenFile>(cx, |canvas, window, cx| canvas.choose_file(window, cx));
     reopen::<Settings>(cx, |canvas, window, cx| canvas.toggle_settings(window, cx));
-    cx.set_menus([
+    // Some items say what they will do, so their words follow the window.
+    let canvas = window::front(cx).and_then(|window| window.entity(cx).ok());
+    cx.set_menus(menus(canvas.as_ref().map_or(Shown::default(), |canvas| canvas.read(cx).shown(cx))));
+    if let Some(canvas) = canvas {
+        follow(&canvas, cx);
+    }
+    cx.observe_new(|_: &mut Canvas, _, cx| follow(&cx.entity(), cx)).detach();
+}
+
+fn follow(canvas: &Entity<Canvas>, cx: &mut App) {
+    let mut last = None;
+    cx.observe(canvas, move |canvas, cx| {
+        let shown = canvas.read(cx).shown(cx);
+        if last != Some(shown) {
+            last = Some(shown);
+            cx.set_menus(menus(shown));
+        }
+    })
+    .detach();
+}
+
+fn menus(shown: Shown) -> [Menu; 6] {
+    [
         Menu::new("Commonplace").items([
             MenuItem::action("About Commonplace", About),
             MenuItem::separator(),
@@ -62,39 +84,39 @@ pub fn install(cx: &mut App) {
             MenuItem::action("New Book…", NewDocument),
             MenuItem::action("Open…", OpenFile),
             MenuItem::separator(),
-            MenuItem::action("Copy Document as Markdown", CopyDocument),
-            MenuItem::action("Copy Trail as Markdown", CopyTrail),
-            MenuItem::separator(),
-            MenuItem::action("Save Snapshot…", SaveSnapshot),
-            MenuItem::action("Export JSON Canvas…", Export),
-            MenuItem::separator(),
-            MenuItem::action("Close Window", CloseWindow),
+            MenuItem::action("Close", CloseWindow),
+            MenuItem::action("Save", Save),
+            MenuItem::action("Save As…", SaveAs),
         ]),
+        // macOS itself runs Cut, Copy, Paste and Select All, so that they also work in its own panels.
         Menu::new("Edit").items([
             MenuItem::action("Undo", Undo),
             MenuItem::action("Redo", Redo),
             MenuItem::separator(),
-            MenuItem::action("Cut", Cut),
-            MenuItem::action("Copy", Copy),
-            MenuItem::action("Paste", Paste),
-            MenuItem::action("Select All", SelectAll),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::action("Copy Document as Markdown", CopyDocument),
+            MenuItem::action("Copy Trail as Markdown", CopyTrail),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
             MenuItem::separator(),
-            MenuItem::action("Search…", palette::Toggle),
+            MenuItem::action("Find…", palette::Toggle),
         ]),
         Menu::new("View").items([
-            MenuItem::action("Books", ToggleRail),
-            MenuItem::action("Read or Return to Canvas", ReadOrReturn),
+            MenuItem::action(if shown.has_books { "Hide Books" } else { "Show Books" }, ToggleRail),
+            MenuItem::action(if shown.has_reader { "Back to Canvas" } else { "Open in Reader" }, ReadOrReturn),
             MenuItem::separator(),
+            MenuItem::action("Actual Size", ActualSize),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
-            MenuItem::action("Actual Size", ActualSize),
             MenuItem::action("Tidy Up", Tidy),
             MenuItem::separator(),
-            MenuItem::action("Light or Dark", ToggleTheme),
+            MenuItem::action(if shown.is_dark { "Use Light Appearance" } else { "Use Dark Appearance" }, ToggleTheme),
+            MenuItem::separator(),
         ]),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
-        Menu::new("Help").items([MenuItem::action("Keys", Help), MenuItem::action("The Original on GitHub", Project)]),
-    ]);
+        Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", Help), MenuItem::action("The Original on GitHub", Project)]),
+    ]
 }
 
 fn reopen<A: Action>(cx: &mut App, act: fn(&mut Canvas, &mut Window, &mut Context<Canvas>)) {

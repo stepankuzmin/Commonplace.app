@@ -127,6 +127,13 @@ impl Canvas {
         }
     }
 
+    /// Takes over the words that someone still writes in the open note, and leaves it open.
+    pub(super) fn keep_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((text, note)) = self.note.as_ref().and_then(|open| Some((open.field.as_ref()?.0.read(cx).draft(cx), self.index_of(&open.note)?))) else { return };
+        self.write_note(note, &text, cx);
+        self.end_edit(window, cx);
+    }
+
     /// Shows the note as it is saved. The keyboard stays with the note.
     fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.note {

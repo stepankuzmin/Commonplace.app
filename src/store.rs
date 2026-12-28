@@ -265,7 +265,7 @@ enum Job {
     Save(Box<Book>, bool),
     /// Which texts of the book may load pictures from the web.
     SaveLoads(Box<Book>),
-    Flush(mpsc::Sender<()>),
+    Flush(mpsc::Sender<Option<String>>),
 }
 
 /// Choices that are not part of a document, in the form of the original: a name and a text for each.
@@ -312,12 +312,11 @@ impl Saver {
         let _ = self.jobs.send(Job::SaveLoads(Box::new(book)));
     }
 
-    /// Returns when everything is on disk.
-    pub fn flush(&self) {
+    /// Returns when everything is on disk, or the error that kept it from there.
+    pub fn flush(&self) -> Option<String> {
         let (done, wait) = mpsc::channel();
-        if self.jobs.send(Job::Flush(done)).is_ok() {
-            let _ = wait.recv();
-        }
+        let _ = self.jobs.send(Job::Flush(done));
+        wait.recv().unwrap_or_else(|_| Some("The thread that saves has ended.".into()))
     }
 }
 
@@ -325,15 +324,20 @@ fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow:
     // The book to save, whether only its view changed, and when to save it.
     let mut waiting: Option<(Box<Book>, bool, Instant)> = None;
     let save = |waiting: &mut Option<(Box<Book>, bool, Instant)>| {
-        let Some((book, is_only_view, _)) = waiting.take() else { return };
+        let (book, is_only_view, _) = waiting.take()?;
         // A view alone is only worth something beside its document.
         let result = if is_only_view && store.exists(&book.id) { store.save_view(&book.id, &book.view_state) } else { store.save(&book, &ids::now().into()) };
         match result {
-            Ok(()) => report(None),
+            Ok(()) => {
+                report(None);
+                None
+            }
             Err(error) => {
                 // The next save writes all of it again.
                 *waiting = Some((book, false, Instant::now() + RETRY));
+                let words = format!("{error:#}");
                 report(Some(error));
+                Some(words)
             }
         }
     };
@@ -354,11 +358,10 @@ fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow:
             // Without this file the person is only asked again.
             Ok(Job::SaveLoads(book)) => drop(store.save_loads(&book)),
             Ok(Job::Flush(done)) => {
-                save(&mut waiting);
-                let _ = done.send(());
+                let _ = done.send(save(&mut waiting));
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => save(&mut waiting),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return save(&mut waiting),
+            Err(mpsc::RecvTimeoutError::Timeout) => drop(save(&mut waiting)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return drop(save(&mut waiting)),
         }
     }
 }

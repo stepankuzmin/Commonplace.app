@@ -22,6 +22,10 @@ impl Toast {
     pub fn says(&self, message: &str) -> bool {
         self.message == message
     }
+
+    pub fn starts_with(&self, words: &str) -> bool {
+        self.message.starts_with(words)
+    }
 }
 
 impl Canvas {

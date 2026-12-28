@@ -59,7 +59,7 @@ Keep how the code works out of the map.
 - [Search](./search.md): documents and commands with Command-K.
 - [What documents show](./document-content.md): formulas, code, diagrams, visuals, quizzes and pictures.
 - [PDFs](./pdf.md): pages, selections, areas and the text version.
-- [Share and export](./share-export.md): copying Markdown, snapshots and JSON Canvas files.
+- [Save and share](./save-share.md): saving, JSON Canvas files, web pages and copying Markdown.
 - [Settings](./settings.md): theme, reading size, auto-tidy, quick questions and AI images.
 - [Agents](./agents.md): Claude Code and Codex through the MCP server.
 - [Window and menu bar](./window-menu.md): the menus, the project menu, and what comes back after a restart.

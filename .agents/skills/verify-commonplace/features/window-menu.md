@@ -7,7 +7,7 @@ The app has one window, the usual menus of a Mac app, and a small menu about the
 - `window-restore` shows the last document again.
 - `window-place` keeps the place and the size of the window.
 - `menu-app` has About, Settings, Hide and Quit.
-- `menu-canvas` has the commands for the document and the canvas.
+- `menu-canvas` has the commands for the document and the canvas. `Show Books`, `Open in Reader` and `Use Dark Appearance` say the opposite after they were used.
 - `project-menu` leads to About and to the original on GitHub.
 
 ## How to get to it (user POV)
@@ -29,7 +29,7 @@ Preconditions:
 
 ## Gotchas
 
-- In a window in the background, menu items that act on the canvas do nothing. `Light or Dark` and `Zoom In` were tried. Use their keys or buttons and report the menu item as not verified.
+- In a window in the background, menu items that act on the canvas do nothing. `Use Dark Appearance` and `Zoom In` were tried. Use their keys or buttons and report the menu item as not verified.
 - `The original on GitHub` opens the person's browser.
 - `Hide Others` and `Show All` change what the person sees. Do not use them.
 - `launch` does not move the window. macOS puts it in the middle at the first start.

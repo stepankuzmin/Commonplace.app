@@ -31,6 +31,7 @@ mod reaction;
 mod reader;
 mod remove;
 mod rename;
+pub mod save;
 mod tail;
 mod setup;
 mod share;

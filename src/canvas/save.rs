@@ -1,0 +1,145 @@
+//! Saving the open book, and saving a copy of it as another file.
+
+use super::Canvas;
+use crate::{book::portable, composer};
+use futures::channel::oneshot;
+use gpui::{AppContext, Context, Focusable, Window};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject};
+use objc2_app_kit::{NSModalResponseOK, NSOpenSavePanelDelegate, NSSavePanel, NSView};
+use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString};
+use objc2_uniform_type_identifiers::UTType;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{cell::Cell, path::PathBuf};
+
+/// The files that a book can be saved as: the ending and the name of each. The first one is chosen at the start.
+const FORMATS: [(&str, &str); 2] = [("canvas", "JSON Canvas"), ("html", "Web Page")];
+
+define_class!(
+    // SAFETY: NSObject has no rules for its subclasses, and this one has no fields.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    pub struct FormatNames;
+
+    unsafe impl NSObjectProtocol for FormatNames {}
+
+    unsafe impl NSOpenSavePanelDelegate for FormatNames {
+        /// Without this, macOS shows the name that another app gave to the format.
+        #[unsafe(method_id(panel:displayNameForType:))]
+        fn name(&self, _: &NSObject, format: &UTType) -> Option<Retained<NSString>> {
+            let ending = format.preferredFilenameExtension().map(|ending| ending.to_string());
+            FORMATS.iter().find(|(known, _)| Some(*known) == ending.as_deref()).map(|(_, name)| NSString::from_str(name))
+        }
+    }
+);
+
+/// The panel that asks for a place and a format. It does not keep what names its formats, so the caller does.
+pub fn panel(name: &str, main: MainThreadMarker) -> Option<(Retained<NSSavePanel>, Retained<FormatNames>)> {
+    // SAFETY: It returns a panel, or nothing when macOS cannot make one, which the function of the library does not expect.
+    let panel: Option<Retained<NSSavePanel>> = unsafe { msg_send![NSSavePanel::class(), savePanel] };
+    let panel = panel?;
+    // SAFETY: `init` of NSObject needs nothing.
+    let names: Retained<FormatNames> = unsafe { msg_send![FormatNames::alloc(main), init] };
+    let formats: Vec<_> = FORMATS.iter().filter_map(|(ending, _)| UTType::typeWithFilenameExtension(&NSString::from_str(ending))).collect();
+    // SAFETY: The delegate has the type that the panel asks for.
+    unsafe { panel.setDelegate(Some(ProtocolObject::from_ref(&*names))) };
+    panel.setAllowedContentTypes(&NSArray::from_retained_slice(&formats));
+    panel.setShowsContentTypes(true);
+    panel.setNameFieldStringValue(&NSString::from_str(name));
+    Some((panel, names))
+}
+
+/// Asks in a sheet of the window where to save a file and in which format. The answer is none after Cancel.
+fn choose_place(name: &str, window: &Window) -> Option<oneshot::Receiver<Option<PathBuf>>> {
+    let main = MainThreadMarker::new()?;
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
+    // SAFETY: The handle holds the live view of this window, and this runs on the main thread.
+    let owner = unsafe { handle.ns_view.cast::<NSView>().as_ref() }.window()?;
+    // One question at a time.
+    if owner.attachedSheet().is_some() {
+        return None;
+    }
+    let (panel, names) = panel(name, main)?;
+    let (sender, chosen) = oneshot::channel();
+    let sender = Cell::new(Some(sender));
+    let shown = panel.clone();
+    let answer = block2::RcBlock::new(move |response| {
+        let _names = &names;
+        let path = (response == NSModalResponseOK).then(|| shown.URL()?.to_file_path()).flatten();
+        if let Some(sender) = sender.take() {
+            let _ = sender.send(path);
+        }
+    });
+    panel.beginSheetModalForWindow_completionHandler(&owner, &answer);
+    Some(chosen)
+}
+
+impl Canvas {
+    /// Writes the open book to the library now and says when it is there.
+    pub(super) fn save_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_open_text(window, cx);
+        self.save();
+        let Some(book) = &self.book else { return };
+        let title = book.title.clone();
+        let saver = self.saver.clone();
+        let saved = cx.background_spawn(async move { saver.flush() });
+        cx.spawn(async move |canvas, cx| {
+            let error = saved.await;
+            let _ = canvas.update(cx, |canvas, cx| match error {
+                None => canvas.show_toast(format!("Saved “{}”", crate::book::shorten(if title.is_empty() { "Untitled" } else { &title }, 40)), cx),
+                Some(error) => canvas.say_unsaved(&error, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Asks for a place and a format, and saves a copy of the open book there.
+    pub(super) fn save_book_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(book) = &self.book else { return };
+        let Some(chosen) = choose_place(&portable::file_name(&book.title, FORMATS[0].0), window) else { return };
+        cx.spawn_in(window, async move |canvas, cx| {
+            if let Ok(Some(path)) = chosen.await {
+                let _ = canvas.update_in(cx, |canvas, window, cx| canvas.save_copy(path, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Writes a copy of the open book. The ending of the name says in which format.
+    pub(super) fn save_copy(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_open_text(window, cx);
+        let state = self.view_state();
+        let Some(mut book) = self.book.clone() else { return };
+        book.set_view_state(&state);
+        let store = self.store.clone();
+        let work = cx.background_spawn(async move {
+            let files = store.files(&book.id)?;
+            let is_page = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm"));
+            let body = if is_page { portable::snapshot(&book, &files) } else { portable::export(&book, &files) };
+            crate::store::write(&path, body.as_bytes())?;
+            anyhow::Ok(path)
+        });
+        cx.spawn(async move |canvas, cx| {
+            let result = work.await;
+            let _ = canvas.update(cx, |canvas, cx| match result {
+                Ok(path) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    canvas.show_toast_with(format!("Saved {name}."), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx);
+                }
+                Err(error) => canvas.show_toast(format!("Couldn't save the file. {error:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Takes over a title and a note that someone still writes, as a click beside them does.
+    fn keep_open_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_rename(true, window, cx);
+        self.keep_note(window, cx);
+        if let Some(field) = self.writing_in() {
+            if field.focus_handle(cx).contains_focused(window, cx) {
+                window.focus(&self.focus, cx);
+            }
+            self.writing_event(field, &composer::Event::Left, window, cx);
+        }
+    }
+}

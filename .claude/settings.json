@@ -2,13 +2,13 @@
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "Edit|Write",
-        "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/check.mjs\" edit --hook", "timeout": 30 }]
+        "matcher": "Edit|Write|Bash",
+        "hooks": [{ "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/scripts/check.mjs\" edit --hook", "timeout": 30 }]
       }
     ],
     "Stop": [
       {
-        "hooks": [{ "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/check.mjs\" handoff --hook", "timeout": 600 }]
+        "hooks": [{ "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/scripts/check.mjs\" handoff --hook", "timeout": 600 }]
       }
     ]
   }

@@ -58,7 +58,7 @@ impl Canvas {
                 }
             })))
         });
-        let share = self.book.is_some().then(|| button("share", "Share and export", &theme).child(icon("share", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Share, window, cx))));
+        let share = self.book.is_some().then(|| button("share", "Share", &theme).child(icon("share", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Share, window, cx))));
         let session = pill(&theme)
             .children(self.agent_usage(cx))
             .children(share)
