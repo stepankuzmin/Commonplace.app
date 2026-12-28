@@ -19,6 +19,15 @@ process.chdir(join(import.meta.dirname, ".."));
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 28 });
 const lines = (text) => text.split("\n").filter(Boolean);
+const input = hook ? JSON.parse(readFileSync(0, "utf8")) : {};
+if (hook) {
+  // A hook with a fixed path checks the main folder while the agent works in a worktree.
+  const worksIn = git("-C", input.cwd, "rev-parse", "--show-toplevel").trim();
+  if (worksIn !== process.cwd()) {
+    console.error(`The hook checks ${process.cwd()}, but the agent works in ${worksIn}. Let the hook command find its folder with git rev-parse --show-toplevel.`);
+    process.exit(2);
+  }
+}
 const base = git("merge-base", process.env.CHECK_BASE ?? "origin/main", "HEAD").trim();
 const atBase = (file) => {
   try { return execFileSync("git", ["show", `${base}:${file}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return null; }
@@ -279,7 +288,7 @@ async function testStrength() {
 // ---- Run ----
 
 if (hook && stage === "handoff") {
-  const waiting = JSON.parse(readFileSync(0, "utf8")).background_tasks ?? [];
+  const waiting = input.background_tasks ?? [];
   if (waiting.length) process.exit(0); // The agent is waiting for its own work, not handing over.
 }
 const print = createHash("sha256").update(base + stage);
