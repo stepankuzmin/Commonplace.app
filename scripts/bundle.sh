@@ -8,8 +8,8 @@ cp Info.plist "$2/Contents/"
 plutil -replace CFBundleIdentifier -string "$3" "$2/Contents/Info.plist"
 cp assets/Commonplace.icns LICENSE-ORIGINAL THIRD-PARTY-NOTICES.md "$2/Contents/Resources/"
 cp "$1" "$2/Contents/MacOS/Commonplace"
-# With the same certificate for each build, macOS remembers that the app may read its key. Without one, it asks after each build.
-signer="Commonplace Local Signing"
-security find-certificate -c "$signer" >/dev/null 2>&1 || signer=-
+# macOS remembers who may read the key by the Apple team that signed the app. Without a certificate from Apple, also with one
+# you made yourself, it remembers only this build and asks again after the next one.
+signer=$(security find-identity -v -p codesigning | awk '/"Apple Development: / { print $2; exit }')
 # Other programs cannot put code into the app. JavaScriptCore, which reads PDFs, may still make machine code.
-codesign --force --options runtime --entitlements scripts/Commonplace.entitlements --sign "$signer" "$2" 2>/dev/null
+codesign --force --options runtime --entitlements scripts/Commonplace.entitlements --sign "${signer:--}" "$2" 2>/dev/null

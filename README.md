@@ -24,7 +24,7 @@ At the first start, choose who answers: OpenRouter with your key, Claude Code or
 | Books, their pictures and your settings | `~/Library/Application Support/Commonplace` |
 | API keys | the macOS Keychain, under the name `Commonplace` |
 
-Nothing leaves your Mac except what you ask: the question and the documents above it go to the provider you chose, and pages you open come straight from their site. Web images in answers load only after you click Load above the answer, because an image address can carry words of your conversation to a stranger. A build you make yourself has no developer signature, so macOS may ask once after each build whether the app may read its key again. To be asked only once, create a self-signed code signing certificate named `Commonplace Local Signing` in Keychain Access.
+Nothing leaves your Mac except what you ask: the question and the documents above it go to the provider you chose, and pages you open come straight from their site. Web images in answers load only after you click Load above the answer, because an image address can carry words of your conversation to a stranger. macOS asks after each build whether the app may read its key again, unless the build is signed with a certificate from Apple. To be asked only once, add your Apple account in the settings of Xcode and create an `Apple Development` certificate there. The build finds it by itself.
 
 ## Let an agent use it
 
