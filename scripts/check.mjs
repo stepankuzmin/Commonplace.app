@@ -6,7 +6,7 @@
 // The limits, the allowed module links and the exceptions are read from CONSTRAINTS.md.
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -281,7 +281,7 @@ if (hook && stage === "handoff") {
   if (waiting.length) process.exit(0); // The agent is waiting for its own work, not handing over.
 }
 const print = createHash("sha256").update(base + stage);
-for (const file of present) print.update(file).update(readFileSync(file));
+for (const file of present) print.update(file).update(lstatSync(file).isSymbolicLink() ? readlinkSync(file) : readFileSync(file)); // A link can point to a folder.
 print.update(changed.filter((file) => !existsSync(file)).join("\n"));
 const fingerprint = print.digest("hex");
 const passed = `target/checks-passed-${stage}`;
