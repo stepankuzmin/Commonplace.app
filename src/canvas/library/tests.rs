@@ -94,18 +94,17 @@ fn the_app_starts_with_the_last_book_or_the_newest_one() {
 }
 
 #[gpui::test]
-fn an_exported_file_and_a_snapshot_open_again_as_copies(cx: &mut TestAppContext) {
+fn a_book_that_was_saved_as_a_canvas_or_a_page_opens_again_as_a_copy(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     let store = store_of(&canvas, cx);
     store.save(&canvas.read_with(cx, |canvas, _| canvas.book.clone().unwrap()), &ids::now().into()).unwrap();
     let before = canvas.read_with(cx, |canvas, _| canvas.book.clone().unwrap());
-    for (is_snapshot, name) in [(false, "root.canvas"), (true, "root.html")] {
+    for name in ["root.canvas", "root.html"] {
         let path = store.folder().join(name);
-        let expected = path.clone();
-        canvas.update(cx, |canvas, cx| canvas.export_file(is_snapshot, cx));
-        cx.simulate_new_path_selection(move |_| Some(expected));
+        canvas.update_in(cx, |canvas, window, cx| canvas.save_copy(path.clone(), window, cx));
         cx.run_until_parked();
         canvas.read_with(cx, |canvas, _| assert!(canvas.toasts.iter().any(|toast| toast.says(&format!("Saved {name}.")))));
+        assert_eq!(std::fs::read_to_string(&path).unwrap().starts_with('<'), name == "root.html");
         canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
         cx.run_until_parked();
         let after = canvas.read_with(cx, |canvas, _| canvas.book.clone().unwrap());
@@ -113,6 +112,27 @@ fn an_exported_file_and_a_snapshot_open_again_as_copies(cx: &mut TestAppContext)
         assert_eq!(after.nodes.keys().collect::<Vec<_>>(), before.nodes.keys().collect::<Vec<_>>());
         assert_eq!(after.nodes["answer"].markdown, before.nodes["answer"].markdown);
     }
+}
+
+#[gpui::test]
+fn a_copy_that_cannot_be_written_says_so(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.save_copy("/dev/null/a.canvas".into(), window, cx));
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| assert!(canvas.toasts.iter().any(|toast| toast.starts_with("Couldn't save the file. "))));
+}
+
+#[gpui::test]
+fn the_share_menu_copies_the_trail_from_the_keyboard(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.toggle_menu(Menu::Share, window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.menu.is_none()));
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("# Root") && copied.contains("Words of answer"), "{copied}");
 }
 
 #[gpui::test]

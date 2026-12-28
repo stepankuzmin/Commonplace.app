@@ -36,7 +36,6 @@ icons!(
     "mark",
     "more",
     "new",
-    "package",
     "paste",
     "pin",
     "pin-active",

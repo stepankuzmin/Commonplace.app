@@ -57,7 +57,7 @@ impl Canvas {
         cx.notify();
     }
 
-    fn writing_event(&mut self, field: Entity<Composer>, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn writing_event(&mut self, field: Entity<Composer>, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
         // A field that was replaced has nothing more to say.
         if self.writing.as_ref().is_none_or(|writing| writing.field != field) {
             return;
@@ -161,6 +161,11 @@ impl Canvas {
             }
             cx.notify();
         }
+    }
+
+    /// The field in which someone writes on the canvas.
+    pub(super) fn writing_in(&self) -> Option<Entity<Composer>> {
+        self.writing.as_ref().map(|writing| writing.field.clone())
     }
 
     pub(super) fn is_writing_on(&self, id: &str) -> bool {

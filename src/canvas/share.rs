@@ -3,11 +3,11 @@
 use super::{Canvas, library::Menu};
 use crate::{
     controls::{self, menu_item},
-    book::{Book, portable, shorten},
+    book::{Book, shorten},
     settings::questions::Questions,
     theme::Theme,
 };
-use gpui::{AnyElement, AppContext, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
+use gpui::{AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 
 fn markdown(book: &Book, id: &str, trail: bool, questions: &Questions) -> String {
     let path = if trail { book.lineage(id) } else { book.node(id).into_iter().collect() };
@@ -49,36 +49,6 @@ impl Canvas {
         self.copy_document(&id, trail, cx);
     }
 
-    /// Asks where to save the open book and writes it there.
-    pub(super) fn export_file(&mut self, is_snapshot: bool, cx: &mut Context<Self>) {
-        let state = self.view_state();
-        let Some(mut book) = self.book.clone() else { return };
-        book.set_view_state(&state);
-        let store = self.store.clone();
-        let name = portable::file_name(&book.title, if is_snapshot { "html" } else { "canvas" });
-        let folder = std::env::home_dir().unwrap_or_default().join("Downloads");
-        let chosen = cx.prompt_for_new_path(&folder, Some(&name));
-        cx.spawn(async move |canvas, cx| {
-            let work = cx.background_spawn(async move {
-                let Some(path) = chosen.await?? else { return anyhow::Ok(None) };
-                let files = store.files(&book.id)?;
-                let body = if is_snapshot { portable::snapshot(&book, &files) } else { portable::export(&book, &files) };
-                crate::store::write(&path, body.as_bytes())?;
-                Ok(Some(path))
-            });
-            let result = work.await;
-            let _ = canvas.update(cx, |canvas, cx| match result {
-                Ok(None) => {}
-                Ok(Some(path)) => {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    canvas.show_toast_with(format!("Saved {name}."), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx);
-                }
-                Err(error) => canvas.show_toast(format!("Couldn't save the file. {error:#}"), cx),
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some_and(|(open, _)| open == menu) {
             window.focus(&self.focus, cx);
@@ -106,28 +76,27 @@ impl Canvas {
             .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_menu(window, cx)))
             .flex()
             .flex_col();
-        let item = |id: &'static str, label: &'static str, picture: Option<&'static str>, action: fn(&mut Canvas, &mut Context<Canvas>)| {
+        let item = |id: &'static str, label: &'static str, picture: Option<&'static str>, action: fn(&mut Canvas, &mut Window, &mut Context<Canvas>)| {
             menu_item(id, label, picture, &theme).on_click(cx.listener(move |canvas, _, window, cx| {
                 canvas.close_menu(window, cx);
-                action(canvas, cx);
+                action(canvas, window, cx);
             }))
         };
         let body = match menu {
             Menu::Share => body
-                .aria_label("Share and export")
+                .aria_label("Share")
                 .w(px(272.))
-                .child(item("copy-trail", "Copy trail as Markdown", Some("trail"), |canvas, cx| canvas.copy_current(true, cx)))
-                .child(item("copy-document", "Copy document as Markdown", Some("copy"), |canvas, cx| canvas.copy_current(false, cx)))
+                .child(item("copy-trail", "Copy trail as Markdown", Some("trail"), |canvas, _, cx| canvas.copy_current(true, cx)))
+                .child(item("copy-document", "Copy document as Markdown", Some("copy"), |canvas, _, cx| canvas.copy_current(false, cx)))
                 .child(controls::line(&theme).mx(px(8.)))
-                .child(item("save-snapshot", "Save snapshot (.html)…", Some("download"), |canvas, cx| canvas.export_file(true, cx)))
-                .child(item("save-canvas", "Export JSON Canvas (.canvas)…", Some("package"), |canvas, cx| canvas.export_file(false, cx))),
+                .child(item("save-as", "Save as…", Some("download"), |canvas, window, cx| canvas.save_book_as(window, cx))),
             Menu::Project => {
                 let words = div().child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Commonplace")).child(div().text_size(px(10.)).text_color(theme.dim).child("Open source · MIT"));
                 body.aria_label("Commonplace project")
                     .w(px(264.))
                     .child(div().flex().items_center().gap(px(10.)).px(px(10.)).pt(px(8.)).pb(px(12.)).child(controls::icon("mark", 20., theme.heading)).child(words))
-                    .child(item("about", "About Commonplace", None, |_, _| crate::menu_bar::about()))
-                    .child(item("github", "The original on GitHub", None, |_, cx| cx.open_url(crate::menu_bar::PROJECT)).child(div().flex_1()).child(div().text_size(px(10.)).text_color(theme.faint).child("↗")))
+                    .child(item("about", "About Commonplace", None, |_, _, _| crate::menu_bar::about()))
+                    .child(item("github", "The original on GitHub", None, |_, _, cx| cx.open_url(crate::menu_bar::PROJECT)).child(div().flex_1()).child(div().text_size(px(10.)).text_color(theme.faint).child("↗")))
             }
         };
         let place = div().absolute().top(px(60.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(body);

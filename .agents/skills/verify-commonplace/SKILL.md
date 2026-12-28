@@ -87,7 +87,7 @@ $V ui NAME tree > build/verify/NAME/evidence/after.txt
 
 - Use the path of a person: buttons, keys and the menu bar. Do not write into the data folder to reach a state.
 - Capture the action and the state before and after it, not only the last screen.
-- Check the side effect too: the document in `build/verify/NAME/data/*.canvas` about a second after a change, the request in `provider.jsonl`, or the exported file.
+- Check the side effect too: the document in `build/verify/NAME/data/*.canvas` about a second after a change, the request in `provider.jsonl`, or the file from `Save As…`.
 - For anything that is saved, run `quit`, then `launch NAME`, and look again.
 - The provider and the agents are stand-ins. A pass says nothing about a real provider.
 

@@ -41,7 +41,7 @@ impl Canvas {
         cx.notify();
     }
 
-    fn end_rename(&mut self, saves: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn end_rename(&mut self, saves: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Rename { card, field, .. }) = self.renaming.take() else { return };
         if field.focus_handle(cx).is_focused(window) {
             window.focus(&self.focus, cx);

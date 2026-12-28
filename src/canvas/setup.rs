@@ -85,6 +85,7 @@ impl Canvas {
         if theme.is_dark != cx.global::<Theme>().is_dark {
             cx.set_global(theme);
             cx.refresh_windows();
+            cx.notify();
         }
         if set_dark(theme.is_dark) {
             // Images take another size with the paper around them.

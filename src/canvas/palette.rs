@@ -1,4 +1,4 @@
-//! The search over all documents of a book, with commands for the canvas. Command-K opens and closes it everywhere.
+//! The search over all documents of a book, with commands for the canvas. Command-F and Command-K open and close it everywhere.
 
 use super::{Canvas, card::Card, fold};
 use crate::{controls, search, settings::questions::Questions, theme::Theme};
@@ -13,6 +13,8 @@ actions!(palette, [Toggle, Next, Last, Choose, Close]);
 pub(super) fn keys() -> Vec<KeyBinding> {
     const FIELD: Option<&str> = Some("Palette > Input");
     vec![
+        KeyBinding::new("cmd-f", Toggle, None),
+        KeyBinding::new("cmd-f", Toggle, Some("Input")),
         KeyBinding::new("cmd-k", Toggle, None),
         KeyBinding::new("cmd-k", Toggle, Some("Input")),
         KeyBinding::new("ctrl-k", Toggle, None),
