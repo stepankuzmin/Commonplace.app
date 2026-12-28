@@ -4,7 +4,7 @@
 mod app;
 
 use app::App;
-use rabbithole::{hole::ids, store::Store};
+use commonplace::{hole::ids, store::Store};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -24,14 +24,14 @@ struct Agent {
 
 impl Agent {
     fn start(store: &Store) -> Agent {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_rabbithole"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_commonplace"));
         command.arg("mcp");
         Agent::start_with(store, command)
     }
 
     fn start_with(store: &Store, mut command: Command) -> Agent {
         let mut child = command
-            .env("RABBITHOLE_APP_DIR", store.folder())
+            .env("COMMONPLACE_APP_DIR", store.folder())
             // The transcripts and sign-ins of the person who runs the tests are none of their business.
             .env("HOME", store.folder().join("home"))
             .env("RABBITHOLE_PROGRESS_INTERVAL_MS", "30")
@@ -316,7 +316,7 @@ fn the_canvas_knows_how_full_the_memory_of_claude_code_is() {
     let claude = store.folder().join("claude");
     std::os::unix::fs::symlink("/bin/bash", &claude).unwrap();
     let mut command = Command::new(claude);
-    command.args(["-c", r#"echo '{"sessionId":"talk"}' > "$HOME/.claude/sessions/$$.json"; "$0" mcp; true"#, env!("CARGO_BIN_EXE_rabbithole")]);
+    command.args(["-c", r#"echo '{"sessionId":"talk"}' > "$HOME/.claude/sessions/$$.json"; "$0" mcp; true"#, env!("CARGO_BIN_EXE_commonplace")]);
     let mut agent = Agent::start_with(&store, command);
     let waiting = agent.begin("open_rabbithole", json!({ "title": "A", "content": "a" }));
     let state = wait_until(&app, |state| state["usage"].is_array());
@@ -402,7 +402,7 @@ fn the_canvas_knows_how_full_the_memory_of_codex_is() {
     let codex = store.folder().join("codex");
     std::os::unix::fs::symlink("/bin/bash", &codex).unwrap();
     let mut command = Command::new(codex);
-    command.args(["-c", r#"exec 9>> "$HOME/.codex/sessions/2026/rollout-1.jsonl"; "$0" mcp 9>&-; true"#, env!("CARGO_BIN_EXE_rabbithole")]);
+    command.args(["-c", r#"exec 9>> "$HOME/.codex/sessions/2026/rollout-1.jsonl"; "$0" mcp 9>&-; true"#, env!("CARGO_BIN_EXE_commonplace")]);
     let mut agent = Agent::start_with(&store, command);
     agent.begin("open_rabbithole", json!({ "title": "A", "content": "a" }));
     assert_eq!(wait_until(&app, |state| state["usage"].is_array())["usage"], json!([30., false]));

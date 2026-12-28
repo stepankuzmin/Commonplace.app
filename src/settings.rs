@@ -79,7 +79,7 @@ const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 /// The address of OpenRouter. Only the benchmark build may use a stand-in.
 pub fn openrouter() -> String {
     #[cfg(feature = "bench")]
-    if let Ok(address) = std::env::var("RABBITHOLE_BENCH_OPENROUTER") {
+    if let Ok(address) = std::env::var("COMMONPLACE_BENCH_OPENROUTER") {
         return address;
     }
     OPENROUTER.to_string()
@@ -191,10 +191,10 @@ fn provider_with(store: &Store, model: &str) -> Result<Provider, Failure> {
 
 /// The app's own entries in the Keychain. A copy with another data folder has entries of its own.
 fn service(store: &Store) -> String {
-    if std::env::var_os("RABBITHOLE_APP_DIR").is_none() {
-        "Rabbithole".to_string()
+    if std::env::var_os("COMMONPLACE_APP_DIR").is_none() {
+        "Commonplace".to_string()
     } else {
-        format!("Rabbithole {}", store.folder().display())
+        format!("Commonplace {}", store.folder().display())
     }
 }
 
@@ -250,7 +250,7 @@ pub fn auto_tidy(store: &Store) -> (bool, u32) {
     (text("rh-auto-tidy") == Some("on"), delay.map_or(TIDY_DELAY, |value| value.round().clamp(5., 900.) as u32))
 }
 
-/// Whether an agent that uses Rabbithole may draw pictures.
+/// Whether an agent that uses Commonplace may draw pictures.
 pub fn draws_images(store: &Store) -> bool {
     store.preferences().get("rh-ai-images").is_some_and(|value| value == "on")
 }

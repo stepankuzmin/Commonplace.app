@@ -33,7 +33,7 @@ impl Canvas {
         let theme = *cx.global::<Theme>();
         let middle = self.area.origin + point(self.area.size.width / 2., self.area.size.height / 2.);
         let tools = pill(&theme)
-            .child(button("project", "About Rabbithole and project links", &theme).child(controls::icon("bunny", 16., theme.accent)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Project, window, cx))))
+            .child(button("project", "About Commonplace and project links", &theme).child(controls::icon("bunny", 16., theme.accent)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Project, window, cx))))
             .child(gap(&theme))
             .children(self.library_buttons(cx))
             .child(gap(&theme));

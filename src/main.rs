@@ -1,6 +1,6 @@
 use futures::StreamExt;
 use gpui::{App, QuitMode};
-use rabbithole::{
+use commonplace::{
     canvas, composer, controls,
     icons::Icons,
     menu_bar, settings, settings_sheet,
@@ -12,14 +12,14 @@ use std::path::PathBuf;
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
-        if let Err(error) = rabbithole::mcp::run(Store::standard(), std::io::stdin().lock(), std::io::stdout()) {
+        if let Err(error) = commonplace::mcp::run(Store::standard(), std::io::stdin().lock(), std::io::stdout()) {
             eprintln!("{error}");
             std::process::exit(1);
         }
         return;
     }
     #[cfg(feature = "bench")]
-    rabbithole::bench::install();
+    commonplace::bench::install();
     // Finding the graphics processor takes a while, and GPUI does it when the window opens. By then it is known.
     std::thread::spawn(|| drop(objc2_metal::MTLCopyAllDevices()));
     // Closing the window leaves the app in the Dock, where agents still reach it.
@@ -33,7 +33,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         cx.set_global(Theme::for_appearance(cx.window_appearance()));
         gpui_base::init(cx);
-        rabbithole::motion::follow_system(cx);
+        commonplace::motion::follow_system(cx);
         cx.bind_keys(composer::keys());
         cx.bind_keys(canvas::keys());
         cx.bind_keys(controls::keys());
@@ -48,8 +48,8 @@ fn main() {
             let _window = opening.await.expect("a window can be opened");
             #[cfg(feature = "bench")]
             cx.update(|cx| {
-                rabbithole::bench::print_costs(_window, cx);
-                rabbithole::bench::play_script(_window, window::draw_now, cx);
+                commonplace::bench::print_costs(_window, cx);
+                commonplace::bench::play_script(_window, window::draw_now, cx);
             });
             // Neither the menu bar nor agents are needed for the first frame.
             cx.update(menu_bar::install);
@@ -66,5 +66,5 @@ fn main() {
 
 /// The last file in a list of file:// addresses.
 fn last_file(list: &[String]) -> Option<PathBuf> {
-    list.iter().rev().find_map(|address| Some(rabbithole::ingest::decode(address.strip_prefix("file://")?)?.into()))
+    list.iter().rev().find_map(|address| Some(commonplace::ingest::decode(address.strip_prefix("file://")?)?.into()))
 }

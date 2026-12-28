@@ -117,7 +117,7 @@ impl Web {
         // SAFETY: Everything here belongs to the main thread, and the objects live as long as the view.
         unsafe {
             let delegate: Retained<Delegate> = msg_send![super(delegate), init];
-            let world = WKContentWorld::worldWithName(&text("rabbithole"), main);
+            let world = WKContentWorld::worldWithName(&text("commonplace"), main);
             let settings = WKWebViewConfiguration::new(main);
             settings.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(main));
             settings.defaultWebpagePreferences().setAllowsContentJavaScript(false);

@@ -25,8 +25,8 @@ impl Way {
     fn words(self) -> [&'static str; 4] {
         match self {
             Way::Ask => ["Ask a question", "What would you like to understand?", "Ask anything…", "Start exploring"],
-            Way::Paste => ["Paste text or Markdown", "Paste anything you want to explore. We'll keep the Markdown intact.", "Paste text or Markdown here…", "Open in Rabbithole"],
-            Way::Link => ["Open a link", "Paste a link to an article, paper, or webpage. arXiv works especially well.", "https://…", "Open in Rabbithole"],
+            Way::Paste => ["Paste text or Markdown", "Paste anything you want to explore. We'll keep the Markdown intact.", "Paste text or Markdown here…", "Open in Commonplace"],
+            Way::Link => ["Open a link", "Paste a link to an article, paper, or webpage. arXiv works especially well.", "https://…", "Open in Commonplace"],
         }
     }
 }

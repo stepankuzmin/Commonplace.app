@@ -762,6 +762,62 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
+name = "commonplace"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "block2 0.6.2",
+ "futures",
+ "getrandom 0.4.4",
+ "gpui",
+ "gpui-base",
+ "gpui_platform",
+ "html5ever 0.40.1",
+ "image",
+ "indexmap",
+ "jiff 0.2.46",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "objc2-pdf-kit",
+ "objc2-quartz-core 0.3.2",
+ "objc2-web-kit",
+ "pulldown-cmark",
+ "raw-window-handle",
+ "regex",
+ "resvg",
+ "rustc-hash 2.1.5",
+ "scraper",
+ "security-framework",
+ "serde_json",
+ "sha2",
+ "smallvec",
+ "unicode-linebreak",
+ "unicode-segmentation",
+ "url",
+]
+
+[[package]]
+name = "commonplace-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "serde_json",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4389,62 +4445,6 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
-
-[[package]]
-name = "rabbithole"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "block2 0.6.2",
- "futures",
- "getrandom 0.4.4",
- "gpui",
- "gpui-base",
- "gpui_platform",
- "html5ever 0.40.1",
- "image",
- "indexmap",
- "jiff 0.2.46",
- "libc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "objc2-metal 0.3.2",
- "objc2-pdf-kit",
- "objc2-quartz-core 0.3.2",
- "objc2-web-kit",
- "pulldown-cmark",
- "raw-window-handle",
- "regex",
- "resvg",
- "rustc-hash 2.1.5",
- "scraper",
- "security-framework",
- "serde_json",
- "sha2",
- "smallvec",
- "unicode-linebreak",
- "unicode-segmentation",
- "url",
-]
-
-[[package]]
-name = "rabbithole-bench"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "block2 0.6.2",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "objc2-quartz-core 0.3.2",
- "serde_json",
-]
 
 [[package]]
 name = "rand"

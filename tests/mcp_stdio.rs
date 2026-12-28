@@ -1,4 +1,4 @@
-use rabbithole::{
+use commonplace::{
     hole::{Hole, ids},
     store::Store,
 };
@@ -13,9 +13,9 @@ fn saved_holes_are_listed_read_and_published_over_stdio() {
     let store = Store::at(std::env::temp_dir().join(ids::uuid()));
     let hole = Hole::new("Solar system", "# Planets\n\nThere are eight.", None);
     store.save(&hole, &hole.updated_at).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rabbithole"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_commonplace"))
         .arg("mcp")
-        .env("RABBITHOLE_APP_DIR", store.folder())
+        .env("COMMONPLACE_APP_DIR", store.folder())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

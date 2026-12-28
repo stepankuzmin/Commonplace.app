@@ -1,4 +1,4 @@
-//! The MCP server that an agent starts: `Rabbithole mcp`. It speaks JSON-RPC, one message on each line.
+//! The MCP server that an agent starts: `Commonplace mcp`. It speaks JSON-RPC, one message on each line.
 //!
 //! This process has no window. Tools for saved documents work on the files, and everything about an open canvas goes to the
 //! running app through a socket. Names, texts and results are those of the original's MCP server.
@@ -81,7 +81,7 @@ impl Call {
     /// Sends the result. An agent that cancelled the call expects none.
     fn end(self, result: Result<Value>) {
         if result.is_err() {
-            eprintln!("[rabbithole] {} failed: {}", self.name, result.as_ref().unwrap_err());
+            eprintln!("[commonplace] {} failed: {}", self.name, result.as_ref().unwrap_err());
         }
         self.send(match result {
             Ok(value) => text(value.to_string()),

@@ -63,10 +63,10 @@ fn remove(path: &Path) -> Result<()> {
 }
 
 impl Store {
-    /// The app's folder, or the one in RABBITHOLE_APP_DIR, which tests use.
+    /// The app's folder, or the one in COMMONPLACE_APP_DIR, which tests use.
     pub fn standard() -> Store {
-        let folder = std::env::var_os("RABBITHOLE_APP_DIR").map(PathBuf::from);
-        Store::at(folder.unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join("Library/Application Support/Rabbithole")))
+        let folder = std::env::var_os("COMMONPLACE_APP_DIR").map(PathBuf::from);
+        Store::at(folder.unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join("Library/Application Support/Commonplace")))
     }
 
     pub fn at(folder: PathBuf) -> Store {
@@ -366,7 +366,7 @@ mod tests {
     use std::sync::Arc;
 
     pub fn temporary() -> Store {
-        Store::at(std::env::temp_dir().join(format!("rabbithole-test-{}", ids::short())))
+        Store::at(std::env::temp_dir().join(format!("commonplace-test-{}", ids::short())))
     }
 
     #[test]

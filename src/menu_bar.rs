@@ -45,18 +45,18 @@ pub fn install(cx: &mut App) {
     reopen::<OpenFile>(cx, |canvas, window, cx| canvas.choose_file(window, cx));
     reopen::<Settings>(cx, |canvas, window, cx| canvas.toggle_settings(window, cx));
     cx.set_menus([
-        Menu::new("Rabbithole").items([
-            MenuItem::action("About Rabbithole", About),
+        Menu::new("Commonplace").items([
+            MenuItem::action("About Commonplace", About),
             MenuItem::separator(),
             MenuItem::action("Settings…", Settings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Hide Rabbithole", Hide),
+            MenuItem::action("Hide Commonplace", Hide),
             MenuItem::action("Hide Others", HideOthers),
             MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
-            MenuItem::action("Quit Rabbithole", Quit),
+            MenuItem::action("Quit Commonplace", Quit),
         ]),
         Menu::new("File").items([
             MenuItem::action("New Rabbithole…", NewDocument),

@@ -73,7 +73,7 @@ pub fn is_ready(store: &Store) -> bool {
     match ready(store) {
         Ok(_) => true,
         Err(Failure(_, message, _)) => {
-            eprintln!("[rabbithole] AI images are on but unavailable: {message}");
+            eprintln!("[commonplace] AI images are on but unavailable: {message}");
             false
         }
     }

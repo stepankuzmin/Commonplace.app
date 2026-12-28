@@ -38,10 +38,10 @@ const worlds = {
     return { start, person, end: () => {} };
   },
   ours: async (folder) => {
-    const env = { RABBITHOLE_APP_DIR: folder };
+    const env = { COMMONPLACE_APP_DIR: folder };
     const screen = program(`${target}/examples/app_without_window`, [], env);
     await screen.next();
-    const start = (more) => program(`${target}/rabbithole`, ["mcp"], { ...env, ...more });
+    const start = (more) => program(`${target}/commonplace`, ["mcp"], { ...env, ...more });
     const act = (event) => (screen.send(event), screen.next());
     const person = async (_, event) => {
       while ((await act({ type: "look" })) === "null") await new Promise((resolve) => setTimeout(resolve, 20));

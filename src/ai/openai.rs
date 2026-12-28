@@ -29,7 +29,7 @@ pub fn stream(server: &Server, messages: &Value, temperature: f64, started: impl
     let mut headers = vec![("Content-Type", "application/json".to_string()), ("Accept", "text/event-stream".to_string())];
     headers.extend(server.key.as_ref().map(|key| ("Authorization", format!("Bearer {key}"))));
     if address.starts_with("https://openrouter.ai/") {
-        headers.push(("X-Title", "Rabbithole".to_string()));
+        headers.push(("X-Title", "Commonplace".to_string()));
     }
     let request = Request { address: &address, headers, body: Some(body.to_string().into_bytes()), follows_redirects: false, patience: web::THINKING };
     let network = |error: anyhow::Error| Failure::new(Kind::Network, error.to_string());

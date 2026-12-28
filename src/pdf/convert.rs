@@ -199,7 +199,7 @@ pub fn can_read(store: &Store) -> Result<(), String> {
         return if has_model { Ok(()) } else { Err("Choose a PDF transcription model in Model settings.".into()) };
     }
     let Ok(models) = openai::models(&settings::setting(store, choice, "address"), None) else {
-        return Err("PDF transcription is disabled because Rabbithole couldn't verify a local vision model. Check the local endpoint in Model settings.".into());
+        return Err("PDF transcription is disabled because Commonplace couldn't verify a local vision model. Check the local endpoint in Model settings.".into());
     };
     can_see(&models, model.trim()).map_err(str::to_string)
 }
@@ -208,7 +208,7 @@ fn can_see(models: &[Model], chosen: &str) -> Result<(), &'static str> {
     let sees = |model: &&Model| model.sees == Some(true);
     match models.iter().find(sees) {
         _ if models.is_empty() => Err("PDF transcription is disabled because no local models are installed."),
-        None if models.iter().any(|model| model.sees.is_none()) => Err("PDF transcription is disabled because Rabbithole couldn't confirm that an installed local model supports vision."),
+        None if models.iter().any(|model| model.sees.is_none()) => Err("PDF transcription is disabled because Commonplace couldn't confirm that an installed local model supports vision."),
         None => Err("Install a local model that supports vision to enable PDF transcription."),
         Some(_) if models.iter().filter(sees).any(|model| model.id == chosen) => Ok(()),
         Some(_) => Err("Choose an installed vision model for PDF transcription in Model settings."),

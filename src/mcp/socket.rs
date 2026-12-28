@@ -187,7 +187,7 @@ pub struct Lost;
 
 impl std::fmt::Display for Lost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Rabbithole was closed.")
+        f.write_str("Commonplace was closed.")
     }
 }
 

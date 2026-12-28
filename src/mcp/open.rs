@@ -138,7 +138,7 @@ fn new_document(store: &Store, args: &Value) -> Result<Hole> {
 fn start_app(call: &Call, hole: &str) -> Result<Arc<App>> {
     let own = std::env::current_exe()?;
     let bundle = own.ancestors().find(|path| path.extension().is_some_and(|extension| extension == "app"));
-    let bundle = bundle.context("Rabbithole does not run. Open the app and try again.")?;
+    let bundle = bundle.context("Commonplace does not run. Open the app and try again.")?;
     let store = &call.server.store;
     // The app opens with this document and not with the one that was open last.
     store.set_preference(crate::canvas::library::LAST, Some(hole))?;
@@ -146,13 +146,13 @@ fn start_app(call: &Call, hole: &str) -> Result<Arc<App>> {
     // Tests must not take the keyboard away from the person at this Mac.
     #[cfg(feature = "bench")]
     command.arg("-g");
-    if let Some(folder) = std::env::var_os("RABBITHOLE_APP_DIR") {
+    if let Some(folder) = std::env::var_os("COMMONPLACE_APP_DIR") {
         // Another folder needs its own copy of the app.
-        let mut setting = std::ffi::OsString::from("RABBITHOLE_APP_DIR=");
+        let mut setting = std::ffi::OsString::from("COMMONPLACE_APP_DIR=");
         setting.push(folder);
         command.args(["-n", "--env"]).arg(setting);
     }
-    ensure!(command.arg(bundle).status()?.success(), "Rabbithole could not be started.");
+    ensure!(command.arg(bundle).status()?.success(), "Commonplace could not be started.");
     let start = Instant::now();
     while start.elapsed() < START && !call.stop.is_stopped() {
         if let Some(app) = call.server.app() {
@@ -160,7 +160,7 @@ fn start_app(call: &Call, hole: &str) -> Result<Arc<App>> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    bail!("Rabbithole did not start in time.")
+    bail!("Commonplace did not start in time.")
 }
 
 /// Opens a new or a saved document. It takes a while, so it has its own thread.
@@ -205,7 +205,7 @@ pub fn with_pictures(call: Call, app: &Arc<App>, mut event: Value) {
         Ok(()) => call.end(Ok(event)),
         Err(error) => {
             // Without its pages the agent can do nothing. The person sees the PDF again, and the agent waits for the next question.
-            eprintln!("[rabbithole] the pages of a PDF could not be drawn: {error}");
+            eprintln!("[commonplace] the pages of a PDF could not be drawn: {error}");
             let _ = app.ask("give_up_text", &event);
             call.forward(app, "open", &json!({ "hole_id": event["hole_id"] }));
         }

@@ -1,4 +1,4 @@
-# Rabbithole for macOS
+# Commonplace for macOS
 
 A native macOS app that opens a document on a canvas. Select a passage and ask about it. The answer becomes a new card beside it, and you can ask about that one too.
 
@@ -10,10 +10,10 @@ You need macOS 15 or later, the Xcode command-line tools and [rustup](https://ru
 
 ```sh
 make app
-open build/Rabbithole.app
+open build/Commonplace.app
 ```
 
-To keep it, move `build/Rabbithole.app` to `/Applications`. `make test` runs the tests.
+To keep it, move `build/Commonplace.app` to `/Applications`. `make test` runs the tests.
 
 At the first start, choose who answers: OpenRouter with your key, Claude Code or Codex with the plan you already have, Ollama on this Mac, or any server that speaks the language of OpenAI.
 
@@ -21,8 +21,8 @@ At the first start, choose who answers: OpenRouter with your key, Claude Code or
 
 | What | Where |
 | --- | --- |
-| Rabbitholes, their pictures and your settings | `~/Library/Application Support/Rabbithole` |
-| API keys | the macOS Keychain, under the name `Rabbithole` |
+| Rabbitholes, their pictures and your settings | `~/Library/Application Support/Commonplace` |
+| API keys | the macOS Keychain, under the name `Commonplace` |
 
 Nothing leaves your Mac except what you ask: the question and the documents above it go to the provider you chose, and pages you open come straight from their site. Web images in answers load only after you click Load above the answer, because an image address can carry words of your conversation to a stranger. A build you make yourself has no developer signature, so macOS may ask once after each build whether the app may read its key again.
 
@@ -31,8 +31,8 @@ Nothing leaves your Mac except what you ask: the question and the documents abov
 Claude Code and Codex can open canvases in the app and answer the questions you ask there.
 
 ```sh
-claude mcp add rabbithole -- /Applications/Rabbithole.app/Contents/MacOS/Rabbithole mcp
-codex mcp add rabbithole -- /Applications/Rabbithole.app/Contents/MacOS/Rabbithole mcp
+claude mcp add rabbithole -- /Applications/Commonplace.app/Contents/MacOS/Commonplace mcp
+codex mcp add rabbithole -- /Applications/Commonplace.app/Contents/MacOS/Commonplace mcp
 ```
 
 Then ask the agent to open something in Rabbithole. Its call stays open while it waits for your questions, so if your agent ends long calls, raise its tool timeout. Questions are saved, and the agent answers them when it opens the Rabbithole again.

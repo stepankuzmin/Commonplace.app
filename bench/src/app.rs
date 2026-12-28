@@ -124,9 +124,9 @@ impl App {
         let requested = now();
         let path = log.to_string_lossy().to_string();
         let store = store.to_string_lossy();
-        let mut environment = vec![("RABBITHOLE_BENCH_LOG", path.as_str()), ("RABBITHOLE_APP_DIR", &store)];
+        let mut environment = vec![("COMMONPLACE_BENCH_LOG", path.as_str()), ("COMMONPLACE_APP_DIR", &store)];
         if is_full {
-            environment.push(("RABBITHOLE_BENCH_LARGE_WINDOW", "1"));
+            environment.push(("COMMONPLACE_BENCH_LARGE_WINDOW", "1"));
         }
         let process = open(&bundle, None, &environment, true)?;
         let mut app = App { process, bundle, log, frame: CGRect::default() };

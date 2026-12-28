@@ -163,7 +163,7 @@ impl Sheet {
                 .on_click(cx.listener(move |sheet, _, window, cx| sheet.show(section, window, cx)))
                 .child(*name)
         });
-        let identity = div().px(px(6.)).text_size(px(11.)).text_color(theme.faint).child(div().font_weight(FontWeight::MEDIUM).text_color(theme.dim).child("Rabbithole")).child("This Mac").child(concat!("v", env!("CARGO_PKG_VERSION")));
+        let identity = div().px(px(6.)).text_size(px(11.)).text_color(theme.faint).child(div().font_weight(FontWeight::MEDIUM).text_color(theme.dim).child("Commonplace")).child("This Mac").child(concat!("v", env!("CARGO_PKG_VERSION")));
         div()
             .w(px(176.))
             .flex_none()

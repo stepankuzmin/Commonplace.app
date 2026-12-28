@@ -77,7 +77,7 @@ fn folders() -> Vec<PathBuf> {
     let known = [home.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into(), "/usr/bin".into(), "/bin".into()];
     let inherited = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default();
     // Tests put their stand-ins first.
-    let tests = std::env::var_os("RABBITHOLE_AGENT_DIR").map(PathBuf::from);
+    let tests = std::env::var_os("COMMONPLACE_AGENT_DIR").map(PathBuf::from);
     tests.into_iter().chain(known).chain(inherited).collect()
 }
 
@@ -92,7 +92,7 @@ struct Private(PathBuf);
 
 impl Private {
     fn new() -> std::io::Result<Private> {
-        let path = std::env::temp_dir().join(format!("rabbithole-turn-{}", ids::short()));
+        let path = std::env::temp_dir().join(format!("commonplace-turn-{}", ids::short()));
         std::fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Private(path))
     }
@@ -287,7 +287,7 @@ impl Server {
         let running = start(Agent::Codex, &["app-server", "--listen", "stdio://"], folder, &[("CODEX_HOME", home)])?;
         started(Cancel(running.child.clone()));
         let mut server = Server { running, next: 1 };
-        let client = json!({ "name": "rabbithole", "title": "Rabbithole", "version": env!("CARGO_PKG_VERSION") });
+        let client = json!({ "name": "commonplace", "title": "Commonplace", "version": env!("CARGO_PKG_VERSION") });
         server.request("initialize", json!({ "clientInfo": client, "capabilities": { "experimentalApi": true } }))?;
         server.running.send(&json!({ "method": "initialized", "params": {} }))?;
         let modes = server.request("collaborationMode/list", json!({}))?;

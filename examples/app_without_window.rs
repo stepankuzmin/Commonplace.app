@@ -4,7 +4,7 @@
 #[path = "../tests/support/app.rs"]
 mod app;
 
-use rabbithole::store::Store;
+use commonplace::store::Store;
 use std::io::BufRead;
 
 fn main() {

@@ -2,7 +2,7 @@
 //! A test acts as the person with the events the original's page sends.
 
 use futures::StreamExt;
-use rabbithole::{
+use commonplace::{
     hole::{Ask, Hole, New, ids},
     mcp::{Change, Event, Host, serve},
     store::Store,
@@ -77,7 +77,7 @@ impl Screen {
     fn act(&mut self, event: &Value) {
         let text = |name: &str| event[name].as_str().map(str::to_string);
         if event["type"] == "wait_long" {
-            return self.host.check_quiet(Instant::now() + rabbithole::mcp::QUIET, &mut self.shown);
+            return self.host.check_quiet(Instant::now() + commonplace::mcp::QUIET, &mut self.shown);
         }
         let Some(hole) = &mut self.shown else { return };
         let position = (0., 0.);
@@ -108,7 +108,7 @@ impl Screen {
                 hole.create(new, &ids::now()).unwrap();
             }
             "node_update" => {
-                let update = rabbithole::hole::Update { markdown: text("markdown"), title: text("title"), ..Default::default() };
+                let update = commonplace::hole::Update { markdown: text("markdown"), title: text("title"), ..Default::default() };
                 hole.update(&text("node_id").unwrap(), update);
             }
             "convert_pdf" => assert!(self.host.ask_for_text(&text("node_id").unwrap(), hole)),

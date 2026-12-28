@@ -4,8 +4,8 @@ use anyhow::Result;
 use futures::{FutureExt, executor::block_on, future::poll_fn};
 use objc2::MainThreadMarker;
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop};
-use rabbithole::text::remote;
-use rabbithole::drawing::{Drawing, Job, draw, raster, web::{News, Web}};
+use commonplace::text::remote;
+use commonplace::drawing::{Drawing, Job, draw, raster, web::{News, Web}};
 use serde_json::json;
 use std::{cell::RefCell, net::TcpListener, rc::Rc, sync::Arc, task::Poll};
 
@@ -183,7 +183,7 @@ fn pictures(web: &Web) -> Result<()> {
     assert!(begun.elapsed().as_secs() < 10, "the pictures held up the pages");
     // All of them have failed now, so nothing is waited for any more.
     wait(web.call("(async () => (pictures.forEach((picture) => picture.image.onerror()), 'null'))", &json!({})))?;
-    wait(rabbithole::drawing::loaded(web))
+    wait(commonplace::drawing::loaded(web))
 }
 
 /// In the large view, selected words and clicked links reach the app, and links open nothing by themselves.

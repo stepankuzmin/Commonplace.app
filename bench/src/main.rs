@@ -1,6 +1,6 @@
 //! Measures the running app against the limits in CONSTRAINTS.md.
-//! Usage: rabbithole-bench APP [TEST...]
-//!        rabbithole-bench canvases FOLDER     only writes the test canvases
+//! Usage: commonplace-bench APP [TEST...]
+//!        commonplace-bench canvases FOLDER     only writes the test canvases
 
 mod app;
 mod canvases;
@@ -58,7 +58,7 @@ fn main() {
 
 fn run() -> Result<bool> {
     let mut arguments = std::env::args().skip(1);
-    let Some(bundle) = arguments.next() else { bail!("Usage: rabbithole-bench APP [TEST...]\nTests: {}", TESTS.join(" ")) };
+    let Some(bundle) = arguments.next() else { bail!("Usage: commonplace-bench APP [TEST...]\nTests: {}", TESTS.join(" ")) };
     let selected: Vec<String> = arguments.collect();
     if bundle == "canvases" {
         let folder = PathBuf::from(selected.first().map_or(".", String::as_str));

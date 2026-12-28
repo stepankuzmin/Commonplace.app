@@ -626,9 +626,9 @@ impl Sheet {
             (_, Choice::OpenRouter | Choice::Custom) => (true, None),
             (Look::Found(_), Choice::Ollama) if models.is_empty() => (false, Some("PDF transcription is disabled because no local models are installed.".to_string())),
             (Look::Found(_), Choice::Ollama) if seeing > 0 => (true, Some(format!("{seeing} installed vision {} found.", if seeing == 1 { "model" } else { "models" }))),
-            (Look::Found(_), Choice::Ollama) if models.iter().any(|model| model.sees.is_none()) => (false, Some("PDF transcription is disabled because Rabbithole couldn't confirm that an installed local model supports vision.".to_string())),
+            (Look::Found(_), Choice::Ollama) if models.iter().any(|model| model.sees.is_none()) => (false, Some("PDF transcription is disabled because Commonplace couldn't confirm that an installed local model supports vision.".to_string())),
             (Look::Found(_), Choice::Ollama) => (false, Some("Install a local model that supports vision to enable PDF transcription.".to_string())),
-            (Look::Failed(_), Choice::Ollama) => (false, Some("PDF transcription is disabled because Rabbithole couldn't verify a local vision model.".to_string())),
+            (Look::Failed(_), Choice::Ollama) => (false, Some("PDF transcription is disabled because Commonplace couldn't verify a local vision model.".to_string())),
             (_, Choice::Ollama) => (false, Some("Checking installed models for vision support…".to_string())),
             _ if seeing == 0 => (false, Some(format!("{} doesn't offer a vision-capable model for PDF transcription.", choice.name()))),
             _ => (true, None),
@@ -749,7 +749,7 @@ impl Sheet {
                 };
                 part.child(words)
                     .children(command.map(|command| self.command(command, theme, cx)))
-                    .child(if by_itself { hint("Rabbithole notices by itself — no restart needed.") } else { hint(&failure.message) })
+                    .child(if by_itself { hint("Commonplace notices by itself — no restart needed.") } else { hint(&failure.message) })
                     .into_any_element()
             }
         }

@@ -2,11 +2,11 @@
 # Makes an app from a binary: scripts/bundle.sh BINARY APP IDENTIFIER
 set -e
 # A new file for the binary. macOS ends a running app whose file is written over.
-rm -f "$2/Contents/MacOS/Rabbithole"
+rm -f "$2/Contents/MacOS/Commonplace"
 mkdir -p "$2/Contents/MacOS" "$2/Contents/Resources"
 cp Info.plist "$2/Contents/"
 plutil -replace CFBundleIdentifier -string "$3" "$2/Contents/Info.plist"
-cp assets/Rabbithole.icns LICENSE-ORIGINAL THIRD-PARTY-NOTICES.md "$2/Contents/Resources/"
-cp "$1" "$2/Contents/MacOS/Rabbithole"
+cp assets/Commonplace.icns LICENSE-ORIGINAL THIRD-PARTY-NOTICES.md "$2/Contents/Resources/"
+cp "$1" "$2/Contents/MacOS/Commonplace"
 # Other programs cannot put code into the app. JavaScriptCore, which reads PDFs, may still make machine code.
-codesign --force --options runtime --entitlements scripts/Rabbithole.entitlements --sign - "$2" 2>/dev/null
+codesign --force --options runtime --entitlements scripts/Commonplace.entitlements --sign - "$2" 2>/dev/null

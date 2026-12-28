@@ -122,11 +122,11 @@ impl Canvas {
                 .child(item("save-snapshot", "Save snapshot (.html)…", Some("download"), |canvas, cx| canvas.export_file(true, cx)))
                 .child(item("save-rabbithole", "Export Rabbithole (.rabbithole)…", Some("package"), |canvas, cx| canvas.export_file(false, cx))),
             Menu::Project => {
-                let words = div().child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Rabbithole")).child(div().text_size(px(10.)).text_color(theme.dim).child("Open source · MIT"));
-                body.aria_label("Rabbithole project")
+                let words = div().child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Commonplace")).child(div().text_size(px(10.)).text_color(theme.dim).child("Open source · MIT"));
+                body.aria_label("Commonplace project")
                     .w(px(264.))
                     .child(div().flex().items_center().gap(px(10.)).px(px(10.)).pt(px(8.)).pb(px(12.)).child(controls::icon("bunny", 20., theme.accent)).child(words))
-                    .child(item("about", "About Rabbithole", None, |_, _| crate::menu_bar::about()))
+                    .child(item("about", "About Commonplace", None, |_, _| crate::menu_bar::about()))
                     .child(item("github", "The original on GitHub", None, |_, cx| cx.open_url(crate::menu_bar::PROJECT)).child(div().flex_1()).child(div().text_size(px(10.)).text_color(theme.faint).child("↗")))
             }
         };

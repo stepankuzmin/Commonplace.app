@@ -196,14 +196,14 @@ fn options(place: Value, cx: &App) -> WindowOptions {
     let usual = size(px(1280.), px(800.));
     // The benchmark can also measure a window that fills the display.
     #[cfg(feature = "bench")]
-    let usual = if std::env::var_os("RABBITHOLE_BENCH_LARGE_WINDOW").is_some() { cx.primary_display().map_or(usual, |display| display.bounds().size) } else { usual };
+    let usual = if std::env::var_os("COMMONPLACE_BENCH_LARGE_WINDOW").is_some() { cx.primary_display().map_or(usual, |display| display.bounds().size) } else { usual };
     let display = cx.displays().into_iter().find(|display| display.uuid().is_ok_and(|id| id.to_string() == place["display"]));
     let saved = display.and_then(|display| Some((fit(&place, display.bounds().size)?, display.id())));
     let bounds = saved.map_or_else(|| Bounds::centered(None, usual, cx), |(bounds, _)| bounds);
     WindowOptions {
         window_bounds: Some(if place["full"] == true { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
         display_id: saved.map(|(_, id)| id),
-        titlebar: Some(TitlebarOptions { title: Some("Rabbithole".into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions { title: Some("Commonplace".into()), ..Default::default() }),
         window_min_size: Some(size(px(640.), px(420.))),
         // `open` gives it the keyboard.
         focus: false,
@@ -219,7 +219,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
         Source::File(_) => None,
     };
     if last.as_ref().is_some_and(|id| library::has_ended_app(&store, id)) {
-        return Some(Task::ready(Err(anyhow::anyhow!("Rabbithole ended while it opened the last document, so it started without it. You can open it again from the list."))));
+        return Some(Task::ready(Err(anyhow::anyhow!("Commonplace ended while it opened the last document, so it started without it. You can open it again from the list."))));
     }
     Some(cx.background_executor().spawn(async move {
         let hole = match (source, last) {

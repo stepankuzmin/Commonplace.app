@@ -2,7 +2,7 @@
 //!   cargo run --example convert -- FILE FOLDER
 //! scripts/check-with-original.sh uses it to compare this app with the original.
 
-use rabbithole::{hole::portable, ingest, store::Store};
+use commonplace::{hole::portable, ingest, store::Store};
 use std::path::PathBuf;
 
 fn main() -> anyhow::Result<()> {

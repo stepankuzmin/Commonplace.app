@@ -21,7 +21,7 @@ pub struct Pictures {
 
 impl Pictures {
     pub fn new() -> Pictures {
-        Pictures { folder: std::env::temp_dir().join(format!("rabbithole-pictures-{}", ids::uuid())), files: Mutex::default(), texts: Mutex::default() }
+        Pictures { folder: std::env::temp_dir().join(format!("commonplace-pictures-{}", ids::uuid())), files: Mutex::default(), texts: Mutex::default() }
     }
 
     fn keep(&self, request: &str, name: &str, bytes: &[u8]) -> Result<PathBuf> {
@@ -66,7 +66,7 @@ impl Pictures {
             let region = Region::read(&event["region"])?;
             let file = region.picture(store, &hole).and_then(|bytes| self.keep(&request, &format!("region-{}", ids::short()), &bytes));
             // The question is worth more than its picture.
-            let path = file.inspect_err(|error| eprintln!("[rabbithole] a part of a page could not be drawn: {error}")).ok()?;
+            let path = file.inspect_err(|error| eprintln!("[commonplace] a part of a page could not be drawn: {error}")).ok()?;
             Some(json!({ "page": region.page(), "image_path": path }))
         };
         match draw() {

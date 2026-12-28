@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use std::{collections::HashMap, sync::Arc};
 
 pub const VERSION: i64 = 2;
-pub const NEWER: &str = "This Rabbithole was saved by a newer version of Rabbithole — update to open it.";
+pub const NEWER: &str = "This Rabbithole was saved by a newer version of Commonplace — update to open it.";
 
 /// Reads a saved Rabbithole. It refuses anything that does not follow the format, rather than losing a part of it.
 pub fn read(mut hole: Value) -> Result<Hole> {
