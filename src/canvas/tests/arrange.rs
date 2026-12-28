@@ -309,3 +309,16 @@ fn home_and_end_reach_the_ends_of_a_menu(cx: &mut TestAppContext) {
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     canvas.read_with(cx, |canvas, _| assert!(canvas.index_of("answer").is_none(), "the last line deletes the branch"));
 }
+
+#[gpui::test]
+fn two_fingers_move_the_canvas_twice_as_far_and_a_wheel_moves_it_by_lines(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let empty = point(px(20.), px(720.));
+    let mut moved_by = |delta| {
+        let before = canvas.read_with(cx, |canvas, _| canvas.camera);
+        cx.simulate_event(ScrollEvent { position: empty, delta, ..Default::default() });
+        canvas.read_with(cx, |canvas, _| (canvas.camera.x - before.x, canvas.camera.y - before.y))
+    };
+    assert_eq!(moved_by(ScrollDelta::Pixels(point(px(10.), px(-30.)))), (20., -60.));
+    assert_eq!(moved_by(ScrollDelta::Lines(point(0., 1.))), (0., 40.));
+}

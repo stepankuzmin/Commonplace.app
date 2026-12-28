@@ -851,8 +851,9 @@ impl Canvas {
         let under = self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card);
         let has_moved = match self.scroll.target(phase, Instant::now(), || under) {
             Target::Canvas => {
-                self.camera.x += delta.0;
-                self.camera.y += delta.1;
+                let speed = if matches!(event.delta, ScrollDelta::Pixels(_)) { TRACKPAD_PAN_SPEED } else { 1. };
+                self.camera.x += delta.0 * speed;
+                self.camera.y += delta.1 * speed;
                 delta != (0., 0.)
             }
             Target::Card(card) => {
@@ -1007,6 +1008,9 @@ impl Canvas {
         self.order.iter().map(|i| &self.cards[*i]).filter(move |card| card.frame().intersects(&visible)).flat_map(|card| [&*card.title, &*card.layout].into_iter().chain(card.question.as_deref()))
     }
 }
+
+/// How much farther than two fingers the canvas moves. The content of a card moves as far as the fingers.
+const TRACKPAD_PAN_SPEED: f32 = 2.;
 
 /// How far two fingers or a wheel have moved.
 fn distance(event: &ScrollEvent) -> (f32, f32) {

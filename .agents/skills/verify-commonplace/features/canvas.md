@@ -26,7 +26,7 @@ Preconditions:
 - The baseline launch, and the placed note from [notes.md](./notes.md).
 
 - **Pan by dragging.** Run `u drag 200 600 260 640`. The heading `tour` has moved by 60 and 40.
-- **Pan by scrolling.** Run `u scroll 150 600 0 -40`. The heading has moved up by 40.
+- **Pan by scrolling.** Run `u scroll 150 600 0 -40`. The heading has moved up by 80, because the canvas moves twice as far as two fingers.
 - **Zoom.** Run `u key cmd-0`. `u read` shows `100%` at the top left. `u press "Zoom in"` shows a larger number.
 - **Show all.** Run `u key cmd-k`, `u type "Zoom to fit"` and `u key enter`. Every card is inside the window in `u shot`.
 - **Tidy.** Drag the note away, then run `u key t`. The note stands beside `tour` again.
