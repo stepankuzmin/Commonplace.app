@@ -586,7 +586,7 @@ impl TextPainter<'_> {
         let mut area = self.area(placed.x - self.shift(placed.wide), placed.y, placed.w, placed.h);
         if self.theme.is_dark && matches!(figure.kind, figure::Kind::Image { is_pasted: false, .. }) {
             // The paper around the image.
-            let edge = px(9. * self.scale).min(area.size.width / 4.);
+            let edge = px(crate::text::layout::PAPER * self.scale).min(area.size.width / 4.);
             area = Bounds { origin: area.origin + point(edge, edge), size: size(area.size.width - edge * 2., area.size.height - edge * 2.) };
         }
         if let Some(pictures) = self.pictures {

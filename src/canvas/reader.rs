@@ -33,11 +33,17 @@ const EM: f32 = 17.;
 const COLUMN: f32 = 800.;
 /// The space above the reader for the buttons of the window.
 pub(super) const TOP: f32 = 62.;
-/// The bar at the top of a pane, with the space below it.
+/// The bar at the top of a pane.
 pub(super) const BAR: f32 = 44.;
-const BELOW_BAR: f32 = 8.;
+/// Below the bar there is the line at the top of the reader and the space before a text, or before the question above it.
+const BELOW_BAR: f32 = 9.;
+const BEFORE_STRIP: f32 = 13.;
+/// The space above and below the words of the question, beside its line.
+const STRIP_PAD: f32 = 2.;
 /// The space above the field at the end of a document, and below it.
 const FOOT: (f32, f32) = (48., 36.);
+/// The original keeps this much room for the scroll bar at the right of a text.
+pub(super) const GUTTER: f32 = 10.;
 /// The question is cut after this many lines.
 const STRIP_LINES: usize = 4;
 const GLIDE: Duration = Duration::from_millis(240);
@@ -135,7 +141,7 @@ impl Pane {
 
     /// The height of the question above the text, with the space around it.
     fn strip_height(&self) -> f32 {
-        self.strip.as_ref().map_or(0., |strip| 12. + self.strip_shown(strip) + if self.is_cut() { 18. } else { 0. } + if self.attached.is_empty() { 0. } else { ROW } + 26.)
+        self.strip.as_ref().map_or(0., |strip| 2. * STRIP_PAD + self.strip_shown(strip) + if self.is_cut() { 18. } else { 0. } + if self.attached.is_empty() { 0. } else { ROW } + 26.)
     }
 
     /// Whether the question is longer than what is shown at first.
@@ -149,7 +155,7 @@ impl Pane {
 
     /// Where the text starts, from the top of the pane before it is scrolled.
     fn text_top(&self) -> f32 {
-        BAR + BELOW_BAR + self.strip_height()
+        BAR + if self.strip.is_some() { BEFORE_STRIP } else { BELOW_BAR } + self.strip_height()
     }
 }
 
@@ -201,7 +207,7 @@ impl Canvas {
 
     pub(super) fn view_of<'a>(&self, pane: &'a Pane, frame: &Frame) -> TextView<'a> {
         let (area, (scale, _)) = (self.pane_area(frame), self.flight());
-        let left = (frame.width - pane.width) / 2.;
+        let left = (frame.width - self.gutter(&pane.id, pane.strip.is_some()) - pane.width) / 2.;
         let origin = area.origin + point(px(left * scale), px((pane.text_top() - pane.scroll) * scale));
         TextView { layout: &pane.layout, shifts: &pane.shifts, origin, scale, clip: area }
     }
@@ -217,6 +223,12 @@ impl Canvas {
 
     fn is_pdf_pane(&self, index: usize) -> bool {
         self.index_of(&self.reader.panes[index].id).is_some_and(|card| self.cards[card].is_pdf)
+    }
+
+    /// The room for the scroll bar beside a text. The pages of a PDF that fill the pane have their own.
+    pub(super) fn gutter(&self, id: &str, has_strip: bool) -> f32 {
+        let is_pdf = self.index_of(id).is_some_and(|card| self.cards[card].is_pdf);
+        if is_pdf && !has_strip { 0. } else { GUTTER }
     }
 
     /// Whether a PDF takes the whole pane. Under the question it was opened for, it has only the rest.
@@ -766,7 +778,7 @@ impl Canvas {
 pub(super) fn strip_place(pane: &Pane, view: &TextView) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
     let shown = pane.strip_shown(pane.strip.as_ref()?);
     let place = |x: f32, y: f32, w: f32, h: f32| bounds(view.origin + point(px(x * view.scale), px(y * view.scale)), size(px(w * view.scale), px(h * view.scale)));
-    let top = 12. - pane.strip_height();
+    let top = STRIP_PAD - pane.strip_height();
     Some((place(0., top, pane.width, shown), place(12., top + shown, 60., 18.)))
 }
 

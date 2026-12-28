@@ -288,7 +288,7 @@ fn choose(hole: &mut Hole, id: &str, quiz: &str, option: Option<usize>, answer: 
     let Some(node) = hole.node(id) else { return };
     let state = &node.extension("learn")[quiz];
     let revealed = state["revealed"] == true;
-    if option.is_some() == revealed {
+    if option.is_some() && revealed {
         return;
     }
     let attempts = state["attempts"].as_u64().unwrap_or(0);

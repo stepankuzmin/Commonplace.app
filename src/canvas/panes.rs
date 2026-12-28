@@ -5,7 +5,7 @@ use super::{
     attached::SIZE,
     letters::level_for,
     paint::TextPainter,
-    reader::{BAR, LEAVE, TOP, strip_place},
+    reader::{BAR, GUTTER, LEAVE, TOP, strip_place},
     tail::{TailPainter, paint_caret},
 };
 use crate::{
@@ -136,7 +136,7 @@ impl Canvas {
                     .gap(px(4.))
                     .h(px(BAR))
                     .pl(px(((f32::from(self.pane_view(index).origin.x - self.reader_area().left()) - self.reader.stage.frames()[index].x) - 6.).max(4.)))
-                    .pr(px(10.))
+                    .pr(px(10. + GUTTER))
                     .font_family(".SystemUIFont")
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -160,8 +160,10 @@ impl Canvas {
         let (composer, _) = self.reader.composer.as_ref()?;
         let card = self.index_of(&self.reader.panes[index].id)?;
         let (scale, _) = self.flight();
-        let width = px(frame.width.min(self.reader.panes[index].layout_width()) * scale);
-        let left = (px(frame.width * scale) - width) / 2.;
+        let pane = &self.reader.panes[index];
+        let room = frame.width - self.gutter(&pane.id, pane.strip.is_some());
+        let width = px(room.min(pane.layout_width()) * scale);
+        let left = (px(room * scale) - width) / 2.;
         Some(div().absolute().left(left).top(px(self.foot_top(index) * scale)).w(width).when(self.cards[card].is_busy(), |field| field.invisible()).child(composer.clone()).into_any_element())
     }
 
@@ -243,13 +245,14 @@ impl Canvas {
             let bar = if is_lit { theme.accent } else { theme.border_strong };
             let mut words = *theme;
             words.dim = if is_lit { theme.text } else { theme.dim };
-            window.paint_quad(fill(Bounds { size: size(px(2.), area.size.height + if pane.is_cut() { px(18.) } else { px(0.) }), ..area }, bar));
+            let line = Bounds { origin: area.origin - point(px(0.), px(2. * scale)), size: size(px(2.), area.size.height + px(if pane.is_cut() { 22. } else { 4. } * scale)) };
+            window.paint_quad(fill(line, bar));
             window.with_content_mask(Some(ContentMask { bounds: area.intersect(&view.clip) }), |window| {
                 let text = TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], pictures: None, theme: &words };
                 text.paint_shapes(area, window);
                 text.paint(area, window);
             });
-            self.paint_attached(&pane.attached, view.origin + point(px(14.), px(-26. - SIZE.1)), 1., window);
+            self.paint_attached(&pane.attached, view.origin + point(px(14.), px(-28. - SIZE.1)), 1., window);
             if pane.is_cut() {
                 let label = if pane.is_strip_open { "LESS" } else { "MORE" };
                 super::tail::paint_label(label, more.origin, theme.faint, window, cx);

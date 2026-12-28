@@ -9,6 +9,8 @@ use crate::{
     hole::Hole,
     settings::questions::Questions,
     store::{Saver, Store},
+    text::layout::set_dark,
+    theme::Theme,
 };
 use futures::StreamExt;
 use gpui::{App, AppContext, Bounds, Context, Focusable, Global, Pixels, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size};
@@ -207,6 +209,7 @@ fn options(place: Value, cx: &App) -> WindowOptions {
 
 fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
     let (store, text_system) = (store.clone(), cx.text_system().clone());
+    set_dark(crate::settings::is_dark(&store).unwrap_or(cx.global::<Theme>().is_dark));
     let last = match &source {
         Source::Last => Some(library::first(&store)?),
         Source::File(_) => None,
@@ -269,6 +272,7 @@ mod tests {
 
     #[gpui::test]
     async fn the_app_starts_without_a_document_that_ended_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::light()));
         let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
         let hole = Hole::new("Title", "Text", None);
         store.save(&hole, &hole.updated_at).unwrap();

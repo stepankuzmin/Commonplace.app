@@ -9,7 +9,14 @@ use super::{
 use crate::hole::blocks::Check;
 use gpui::{Font, FontId, FontStyle, FontWeight, GlyphId, Hsla, TextRun, WindowTextSystem, font, px};
 use serde_json::Value;
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 /// The space a document is laid out in, and what is known about the figures in it.
 #[derive(Clone, Copy)]
@@ -226,6 +233,30 @@ struct Stand {
 struct Cut {
     text: usize,
     glyph: usize,
+}
+
+/// In the dark theme images stand on light paper, which reaches this far past them.
+pub const PAPER: f32 = 9.;
+/// Whether they do. Every thread that lays out text needs it.
+static HAS_PAPER: AtomicBool = AtomicBool::new(false);
+
+/// Says which theme the texts are laid out for. Returns whether that changes texts with images.
+pub fn set_dark(is_dark: bool) -> bool {
+    HAS_PAPER.swap(is_dark, Ordering::Relaxed) != is_dark
+}
+
+/// The size of an image with the paper around it. It is no wider than its line.
+fn image_size((width, height): (f32, f32), chosen: Option<f32>, room: f32, paper: f32) -> (f32, f32) {
+    let w = chosen.unwrap_or(width + 2. * paper).min(room).max(2. * paper + 1.);
+    (w, height * (w - 2. * paper) / width + 2. * paper)
+}
+
+#[test]
+fn the_paper_of_an_image_stands_around_it() {
+    assert_eq!(image_size((200., 100.), None, 400., 0.), (200., 100.));
+    assert_eq!(image_size((200., 100.), None, 400., PAPER), (218., 118.));
+    assert_eq!(image_size((800., 400.), None, 418., PAPER), (418., 218.), "a wide image has room for its paper");
+    assert_eq!(image_size((200., 100.), Some(118.), 400., PAPER), (118., 68.));
 }
 
 /// The space before and after inline code, in the size of its letters.
@@ -483,14 +514,15 @@ impl Builder<'_> {
             let height = text.height + 1.4 * em;
             self.shape_behind(left, y, right - left, height, Paint::Explanation);
             self.inset(text, left + 0.8 * em + 3., y + 0.7 * em);
-            y += height + 0.75 * em;
-            let again = self.words("Try again", BODY, 1.72, 1e4);
-            let (w, h) = (again.lines[0].width + 1.4 * em + 2., again.height + 0.9 * em + 2.);
-            self.shape_behind(right - w, y, w, h, Paint::Again(index));
-            self.inset(again, right - w + 0.7 * em + 1., y + 0.45 * em + 1.);
-            y += h;
+            y += height;
         }
-        let bottom = y + pad_y;
+        // On the page of the original this button is there before an answer too.
+        y += 0.75 * em;
+        let again = self.words("Try again", BODY, 1.72, 1e4);
+        let (w, h) = (again.lines[0].width + 1.4 * em + 2., again.height + 0.9 * em + 2.);
+        self.shape_behind(right - w, y, w, h, Paint::Again(index));
+        self.inset(again, right - w + 0.7 * em + 1., y + 0.45 * em + 1.);
+        let bottom = y + h + pad_y;
         let shape = &mut self.layout.shapes[frame];
         shape.h = bottom - shape.y;
         bottom
@@ -803,12 +835,13 @@ impl Builder<'_> {
         let size = self.size(&figure.key(0., 0.));
         let is_unknown = matches!(size, Size::Unknown);
         let pieces = match (&figure.kind, size) {
-            (figure::Kind::Image { .. }, Size::Known(measure)) => {
+            (figure::Kind::Image { is_pasted, .. }, Size::Known(measure)) => {
                 let Piece { width, above, .. } = measure.pieces[0];
                 let chosen = self.room.resized.and_then(|widths| widths.get(&index)).copied();
-                let w = chosen.unwrap_or(width).min(room).max(1.);
+                let paper = if !is_pasted && HAS_PAPER.load(Ordering::Relaxed) { PAPER } else { 0. };
+                let (w, h) = image_size((width, above), chosen, room, paper);
                 // The space above and below it is part of its line. An image whose width a person chose has the line for itself.
-                vec![Piece { width: if chosen.is_some() && room < f32::MAX { room } else { w }, above: above * w / width + self.em, below: 0. }]
+                vec![Piece { width: if chosen.is_some() && room < f32::MAX { room } else { w }, above: h + self.em, below: 0. }]
             }
             (figure::Kind::Image { alt, .. }, Size::Failed) => {
                 let words = self.words(if alt.is_empty() { " " } else { alt }, Style { face: Face::Ui, size: 0.82, ..BODY }, 1.4, room - 1.2 * self.em);

@@ -5,6 +5,7 @@ use crate::{
     ai::{Failure, Kind, agents},
     settings::{self, Choice, questions::Questions},
     settings_sheet::{Event, Purpose, Section, Sheet},
+    text::layout::set_dark,
     theme::Theme,
 };
 use gpui::{AnyWindowHandle, AppContext, Context, Entity, Focusable, Subscription, Window};
@@ -72,13 +73,8 @@ impl Canvas {
         }
     }
 
-    fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
-        let preferences = self.store.preferences();
-        let chosen = preferences.get("rh-theme").and_then(|theme| theme.as_str()).and_then(|theme| match theme {
-            "dark" => Some(true),
-            "light" => Some(false),
-            _ => None,
-        });
+    fn apply_theme(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let chosen = settings::is_dark(&self.store);
         // The title bar tells GPUI about its change at once, so this waits until the canvas is free.
         cx.foreground_executor().spawn(async move { crate::window::set_appearance(chosen) }).detach();
         let theme = match chosen {
@@ -89,6 +85,11 @@ impl Canvas {
         if theme.is_dark != cx.global::<Theme>().is_dark {
             cx.set_global(theme);
             cx.refresh_windows();
+        }
+        if set_dark(theme.is_dark) {
+            // Images take another size with the paper around them.
+            let ids: Vec<String> = self.cards.iter().filter(|card| !card.layout.figures.is_empty()).map(|card| card.id.clone()).collect();
+            ids.iter().for_each(|id| self.lay_out_soon(id, cx));
         }
     }
 

@@ -548,19 +548,24 @@ impl Builder<'_> {
                 self.with(|style| (style.italic, style.ink) = (true, Ink::Dim));
             }
             Tag::CodeBlock(kind) => {
-                self.margin(0.4);
                 let language = match kind {
                     CodeBlockKind::Fenced(info) => {
                         let (kind, id) = blocks::info(&info);
                         self.block_id = id;
-                        if blocks::KINDS.contains(&kind.as_str()) && !is_closed(&self.source[range]) {
+                        let is_block = blocks::KINDS.contains(&kind.as_str());
+                        // On the page of the original, blocks have no space around them.
+                        self.margin(if is_block { 0. } else { 0.4 });
+                        if is_block && !is_closed(&self.source[range]) {
                             self.pending("Drawing…");
                             self.is_hidden = true;
                             return;
                         }
                         kind
                     },
-                    CodeBlockKind::Indented => String::new(),
+                    CodeBlockKind::Indented => {
+                        self.margin(0.4);
+                        String::new()
+                    }
                 };
                 self.open(Kind::Code { language }, 1.24);
                 self.styles.push(Style { face: Face::Mono, size: 0.8, ..BODY });
@@ -639,7 +644,7 @@ impl Builder<'_> {
         self.document.text.truncate(range.start);
         // Only the code itself is written in the style of code.
         self.document.runs.retain(|(run, _)| run.start < range.start);
-        (self.marker, self.margin) = (marker, above.max(0.55));
+        (self.marker, self.margin) = (marker, above);
         let id = self.block_id.take();
         let kind = match kind {
             "check" => match blocks::Check::parse(&source) {
@@ -647,7 +652,10 @@ impl Builder<'_> {
                     let state = id.as_ref().zip(self.context.learn).map(|(id, learn)| learn[id].clone()).unwrap_or_default();
                     Kind::Check { id, check, state }
                 }
-                Err(_) => Kind::Broken { source, reason: "Unable to render visual. Showing source." },
+                Err(_) => {
+                    self.margin(0.55);
+                    Kind::Broken { source, reason: "Unable to render visual. Showing source." }
+                }
             },
             kind => {
                 self.open(Kind::Figure, BODY_LINE);
@@ -712,6 +720,9 @@ impl Builder<'_> {
                 let (language, range) = (language.clone(), range.clone());
                 if blocks::KINDS.contains(&language.as_str()) {
                     self.block(&language, range);
+                    if !matches!(self.document.blocks.last(), Some(Block { kind: Kind::Broken { .. }, .. })) {
+                        return;
+                    }
                 } else {
                     super::highlight::highlight(&mut self.document, &language, range);
                 }
@@ -955,6 +966,13 @@ mod tests {
     fn unsafe_addresses_are_only_text() {
         assert!(parse("[x](java\tscript:alert)").links.is_empty());
         assert!(!is_safe_link("java\tscript:alert(1)") && !is_safe_link("data:text/html,x") && is_safe_link("notes/a:b.md"));
+    }
+
+    #[test]
+    fn blocks_have_no_space_of_their_own_around_them() {
+        let quiz = "```check\n{\"question\":\"?\",\"options\":[\"a\",\"b\"],\"answer\":0}\n```";
+        let document = parse(&format!("a\n\n```show\n<p>x</p>\n```\n\n{quiz}\n\nb\n\n```check\nbroken\n```\n\nc"));
+        assert_eq!(document.blocks.iter().map(|block| block.above).collect::<Vec<_>>(), [0., 0.85, 0., 0., 0.85, 1.]);
     }
 
     #[test]

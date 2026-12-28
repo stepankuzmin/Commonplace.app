@@ -39,11 +39,11 @@ fn an_answer_to_a_quiz_shows_the_right_one_and_can_be_taken_back(cx: &mut TestAp
         cx.simulate_click(place, Modifiers::default());
         cx.run_until_parked();
     };
-    assert_eq!(options(cx).iter().map(|option| option.2.as_str()).collect::<Vec<_>>(), ["no", "yes"]);
+    assert_eq!(options(cx).iter().map(|option| option.2.as_str()).collect::<Vec<_>>(), ["no", "yes", "Try again"]);
     press(0, cx);
     assert_eq!(options(cx).iter().map(|option| option.2.as_str()).collect::<Vec<_>>(), ["Try again"]);
     press(0, cx);
-    assert_eq!(options(cx).len(), 2);
+    assert_eq!(options(cx).len(), 3);
     let state = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes[0].extension("learn")["quiz"].clone());
     assert_eq!(state, json!({ "attempts": 1, "last": { "option": 0, "correct": false }, "revealed": false }));
 }

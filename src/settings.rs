@@ -145,6 +145,15 @@ pub fn set_ready(store: &Store, is_ready: bool) -> anyhow::Result<()> {
     store.set_preference(SETUP, is_ready.then(|| setup(store)).as_deref())
 }
 
+/// Whether the person has chosen the dark or the light theme. Without a choice the app follows the Mac.
+pub fn is_dark(store: &Store) -> Option<bool> {
+    match store.preferences().get("rh-theme")?.as_str()? {
+        "dark" => Some(true),
+        "light" => Some(false),
+        _ => None,
+    }
+}
+
 /// The provider for the next question.
 pub fn provider(store: &Store) -> Result<Provider, Failure> {
     provider_with(store, "model")
