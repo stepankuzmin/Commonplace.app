@@ -52,13 +52,17 @@ fn question(text: &str) -> Value {
 
 fn collect(provider: Provider, messages: Value, fallback: Option<&str>) -> (Option<String>, String, Result<(), Failure>) {
     let (sender, parts) = mpsc::channel();
+    let home = if let Provider::Agent { home, .. } = &provider { Some(home.clone()) } else { None };
     ask(move || Ok(provider), move || messages, 0.4, fallback.map(str::to_string), move |part| drop(sender.send(part)));
     let (mut title, mut text) = (None, String::new());
     loop {
         match parts.recv_timeout(Duration::from_secs(20)).expect("the answer ends") {
             Part::Title(found) => assert!(title.replace(found).is_none(), "one title"),
             Part::Text(part) => text += &part,
-            Part::End(result) => return (title, text, result),
+            Part::End(result) => {
+                home.map(std::fs::remove_dir_all);
+                return (title, text, result);
+            }
         }
     }
 }
@@ -147,7 +151,9 @@ fn a_signed_out_tool_says_how_to_sign_in() {
 fn stopping_ends_a_tool() {
     for tool in [Agent::Claude, Agent::Codex] {
         let (sender, parts) = mpsc::channel();
-        let stop = ask(move || Ok(agent(tool, "m")), move || question("SLOW"), 0.4, None, move |part| drop(sender.send(part)));
+        let provider = agent(tool, "m");
+        let Provider::Agent { home, .. } = provider.clone() else { unreachable!() };
+        let stop = ask(move || Ok(provider), move || question("SLOW"), 0.4, None, move |part| drop(sender.send(part)));
         if tool == Agent::Claude {
             assert_eq!(parts.recv_timeout(Duration::from_secs(10)).unwrap(), Part::Text("working".into()));
         } else {
@@ -155,6 +161,7 @@ fn stopping_ends_a_tool() {
         }
         stop.stop();
         assert_eq!(parts.recv_timeout(Duration::from_secs(5)).unwrap(), Part::End(Err(Failure::new(Kind::Stopped, "Stopped."))), "{tool:?}");
+        let _ = std::fs::remove_dir_all(home);
     }
 }
 
@@ -164,6 +171,7 @@ fn both_tools_list_their_models() {
     let claude = agents::models(Agent::Claude, &home).unwrap();
     assert_eq!(claude.iter().map(|model| model.name.as_str()).collect::<Vec<_>>(), ["Sonnet", "Opus", "Haiku", "Fable", "Sonnet · 1M context", "Opus · 1M context", "Fable · 1M context", "Opusplan"]);
     let codex = agents::models(Agent::Codex, &home).unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
     assert_eq!(codex.iter().map(|model| (model.id.as_str(), model.sees, model.reasoning.len())).collect::<Vec<_>>(), [("gpt-fake", Some(true), 3), ("gpt-second", Some(false), 1)]);
 }
 
