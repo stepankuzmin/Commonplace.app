@@ -275,13 +275,15 @@ impl Canvas {
         let frame = camera.place_rect(card.frame());
         let radius = px(10. * scale);
         let (paper, head, border) = if card.is_note { (theme.note, theme.note_head, theme.note_border) } else { (theme.card, theme.card_head, theme.border) };
-        let border = if card.is_root || card.id == self.current { theme.border_strong } else { border };
+        // A pinned card is active in its window and not at its place on the canvas.
+        let is_active = self.active.as_ref() == Some(&card.id) && card.is_window == self.cards[index].pin.is_some();
+        let border = if is_active { theme.accent } else if card.is_root || card.id == self.current { theme.border_strong } else { border };
         // A window is glass above the canvas.
         let head = if card.is_window { theme.bar } else { head };
         let (drop, blur) = if card.is_window { (16., 20.) } else if theme.is_dark { (6., 12.) } else { (4., 9.) };
         let shadow = BoxShadow { color: theme.shadow, offset: point(px(0.), px(drop * scale)), blur_radius: px(blur * scale), spread_radius: px(0.), inset: false };
         window.paint_drop_shadows(frame, Corners::all(radius), &[shadow]);
-        let line = px(scale.max(0.5));
+        let line = px(if is_active { (1.5 * scale).max(1.5) } else { scale.max(0.5) });
         window.paint_quad(quad(frame, radius, paper, line, border, BorderStyle::Solid));
         let head_area = camera.place_rect(Rect { h: if card.is_collapsed { card.height() } else { HEAD }, ..card.frame() });
         let corners = if card.is_collapsed { Corners::all(radius) } else { Corners { top_left: radius, top_right: radius, bottom_left: px(0.), bottom_right: px(0.) } };

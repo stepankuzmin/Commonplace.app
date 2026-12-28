@@ -216,7 +216,7 @@ impl Bench {
                 if test == "pan-save" {
                     // A moved card is saved 0.4 s later, which is in the middle of the pan.
                     let head = place(CARD.0 / 2., 16.);
-                    app.point(head);
+                    app.activate(head)?;
                     app.mouse(CGEventType::LeftMouseDown, head);
                     for step in 1..=8 {
                         app.mouse(CGEventType::LeftMouseDragged, CGPoint { x: head.x, y: head.y + step as f64 });
@@ -241,7 +241,7 @@ impl Bench {
             }
             "drag" | "select" => {
                 let from = if test == "drag" { place(CARD.0 / 2., 16.) } else { place(60., 80.) };
-                app.point(from);
+                app.activate(from)?;
                 app.mouse(CGEventType::LeftMouseDown, from);
                 let mut at = from;
                 let times = self.inputs(0.9, |time, _, _| {
@@ -257,7 +257,7 @@ impl Bench {
                 times
             }
             _ => {
-                app.point(place(CARD.0 / 2., 250.));
+                app.activate(place(CARD.0 / 2., 250.))?;
                 self.inputs(1., |time, step, count| app.scroll(0, if time < 0.5 { -8 } else { 8 }, phase(step, count)))
             }
         };

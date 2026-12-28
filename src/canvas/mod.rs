@@ -79,6 +79,8 @@ const SAVE_PAUSE: Duration = Duration::from_millis(400);
 const BUTTONS: f32 = 0.3;
 /// How far down the buttons at the top of the window reach.
 const TASKBAR: f32 = 40.;
+/// A press that moves no farther than this, in points, is a click.
+const STILL: f64 = 3.;
 /// How long the canvas takes to move to a card.
 const GLIDE: Duration = Duration::from_millis(270);
 /// How long a passage or a card stands out after a jump to it.
@@ -103,7 +105,8 @@ struct Glow {
 #[derive(Clone, Debug)]
 enum Drag {
     None,
-    Pan { from: Point<Pixels>, camera: Camera },
+    /// The canvas follows the pointer. A press that is released before it moves was a click.
+    Pan { press: MouseDownEvent, camera: Camera, has_moved: bool },
     /// Cards keep their distance to the pointer on the canvas.
     Cards { grab: (f32, f32), origins: Vec<(usize, f32, f32)> },
     /// The corner of a card keeps its distance to the pointer.
@@ -138,6 +141,12 @@ pub enum Part {
     Menu,
     /// The corner that changes the size.
     Corner,
+}
+
+impl Part {
+    fn is_button(self) -> bool {
+        matches!(self, Part::Tail | Part::Fold | Part::Open | Part::Menu | Part::Locate | Part::Unpin)
+    }
 }
 
 /// A card on its way from the dot of its note to its place on the canvas.
@@ -177,6 +186,8 @@ pub struct Canvas {
     drag: Drag,
     scroll: Scroll<usize>,
     pub selection: Option<Selection>,
+    /// The id of the card that was clicked last. The pointer drags and scrolls this one, and moves the canvas over all others.
+    active: Option<String>,
     hovered: Option<usize>,
     /// The corner of this card is under the pointer.
     hovered_corner: Option<usize>,
@@ -259,6 +270,7 @@ impl Canvas {
             drag: Drag::None,
             scroll: Scroll::default(),
             selection: None,
+            active: None,
             hovered: None,
             hovered_corner: None,
             letters: Letters::default(),
@@ -323,7 +335,7 @@ impl Canvas {
         self.attached.clear();
         self.layouts.clear();
         self.drawers.clear();
-        (self.selection, self.hovered, self.drag) = (None, None, Drag::None);
+        (self.selection, self.active, self.hovered, self.drag) = (None, None, None, Drag::None);
         self.scroll.end();
     }
 
@@ -479,6 +491,16 @@ impl Canvas {
         })
     }
 
+    /// The card at a point of the window. The place that a pinned card has left is canvas.
+    fn card_at(&self, at: Point<Pixels>) -> Option<(usize, Part)> {
+        self.hit(at).filter(|(_, part)| *part != Part::Origin)
+    }
+
+    /// Whether the pointer drags and scrolls this card and not the canvas. A pinned window is above the canvas, so it needs no click.
+    fn is_active(&self, card: usize) -> bool {
+        self.cards[card].pin.is_some() || self.active.as_ref() == Some(&self.cards[card].id)
+    }
+
     /// Where a card is on the screen: a pinned one stays while the canvas moves.
     fn camera_of(&self, card: usize) -> Camera {
         self.cards[card].pin.as_ref().map_or(self.camera, |pin| pin.camera)
@@ -630,20 +652,26 @@ impl Canvas {
         window.focus(&self.focus, cx);
         (self.popup, self.glide, self.keyed) = (None, None, None);
         self.active_at = Instant::now();
-        let Some((card, part)) = self.hit(event.position) else {
+        if self.hit(event.position).is_none() {
             self.selection = None;
             self.clear_page_selection();
             if event.click_count == 2 {
                 return self.start_note(event.position, window, cx);
             }
-            self.drag = Drag::Pan { from: event.position, camera: self.camera };
-            return cx.notify();
-        };
-        let (x, y) = self.camera_of(card).to_canvas(event.position.x.into(), event.position.y.into());
-        self.raise(card);
-        if part != Part::Origin {
-            self.engage(card, cx);
         }
+        match self.card_at(event.position) {
+            Some((card, part)) if self.is_active(card) || part.is_button() => self.press_card(card, part, event, window, cx),
+            _ => self.drag = Drag::Pan { press: event.clone(), camera: self.camera, has_moved: false },
+        }
+        cx.notify();
+    }
+
+    /// Makes a card the active one and takes the press on it.
+    fn press_card(&mut self, card: usize, part: Part, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (x, y) = self.camera_of(card).to_canvas(event.position.x.into(), event.position.y.into());
+        self.active = Some(self.cards[card].id.clone());
+        self.raise(card);
+        self.engage(card, cx);
         match part {
             Part::Head if event.click_count == 2 && self.is_on_title(card, event.position) => self.rename(card, window, cx),
             Part::Head if event.click_count == 2 => {
@@ -674,7 +702,6 @@ impl Canvas {
             }
             button => self.press_button(card, button, false, window, cx),
         }
-        cx.notify();
     }
 
     /// Gives a card another size, and its text another width.
@@ -707,11 +734,11 @@ impl Canvas {
                 let (x, y) = self.camera_of(*card).to_canvas(event.position.x.into(), event.position.y.into());
                 self.below_card(*card, cx).is_some_and(|below| below.contains(x, y))
             });
-            let corner = self.hit(event.position).filter(|(_, part)| *part == Part::Corner).map(|(card, _)| card);
+            let corner = self.hit(event.position).filter(|(card, part)| *part == Part::Corner && self.is_active(*card)).map(|(card, _)| card);
             if std::mem::replace(&mut self.hovered_corner, corner) != corner {
                 cx.notify();
             }
-            let hovered = below.or_else(|| self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card));
+            let hovered = below.or_else(|| self.card_at(event.position).map(|(card, _)| card));
             let before = std::mem::replace(&mut self.hovered, hovered);
             let pointed = hovered.filter(|card| !self.cards[*card].is_collapsed);
             self.point_at(pointed, event.position, cx);
@@ -732,9 +759,13 @@ impl Canvas {
     fn drag_to(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         match &self.drag {
             Drag::None => return,
-            Drag::Pan { from, camera } => {
-                let moved = at - *from;
+            Drag::Pan { press, camera, has_moved } => {
+                let moved = at - press.position;
+                if !has_moved && moved.magnitude() <= STILL {
+                    return;
+                }
                 self.camera = Camera { x: camera.x + f32::from(moved.x), y: camera.y + f32::from(moved.y), ..*camera };
+                self.drag = Drag::Pan { press: press.clone(), camera: *camera, has_moved: true };
                 self.save_soon(true, cx);
             }
             Drag::Cards { grab, origins } => {
@@ -789,7 +820,18 @@ impl Canvas {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let drag = std::mem::replace(&mut self.drag, Drag::None);
+        let mut drag = std::mem::replace(&mut self.drag, Drag::None);
+        if let Drag::Pan { press, has_moved: false, .. } = &drag {
+            let press = press.clone();
+            match self.card_at(press.position) {
+                // The card was not active yet, so the click on it begins only now.
+                Some((card, part)) => {
+                    self.press_card(card, part, &press, window, cx);
+                    drag = std::mem::replace(&mut self.drag, Drag::None);
+                }
+                None => self.active = None,
+            }
+        }
         if let Drag::Figure(press) = drag {
             self.release_figure(press, event.position, window, cx);
             return cx.notify();
@@ -835,12 +877,16 @@ impl Canvas {
         self.active_at = Instant::now();
         self.glide = None;
         let delta = distance(event);
+        let factor = match event.delta {
+            ScrollDelta::Pixels(delta) => (f32::from(delta.y) * 0.01).exp(),
+            ScrollDelta::Lines(lines) => (lines.y * WHEEL_ZOOM).exp(),
+        };
         if event.modifiers.control {
             self.scroll.end();
-            if self.pdf_zoomed(event.position, (delta.1 * 0.01).exp(), cx) {
+            if self.pdf_zoomed(event.position, factor, cx) {
                 return;
             }
-            return self.zoom(event.position, (delta.1 * 0.01).exp(), cx);
+            return self.zoom(event.position, factor, cx);
         }
         self.card_menu = None;
         let phase = match event.touch_phase {
@@ -848,12 +894,12 @@ impl Canvas {
             TouchPhase::Moved => Phase::Moved,
             TouchPhase::Ended | TouchPhase::Cancelled => Phase::Ended,
         };
-        let under = self.hit(event.position).filter(|(_, part)| *part != Part::Origin).map(|(card, _)| card);
+        let under = self.card_at(event.position).map(|(card, _)| card).filter(|card| self.is_active(*card) && self.has_more(*card, event.position));
         let has_moved = match self.scroll.target(phase, Instant::now(), || under) {
+            Target::Canvas if matches!(event.delta, ScrollDelta::Lines(_)) => return self.zoom(event.position, factor, cx),
             Target::Canvas => {
-                let speed = if matches!(event.delta, ScrollDelta::Pixels(_)) { TRACKPAD_PAN_SPEED } else { 1. };
-                self.camera.x += delta.0 * speed;
-                self.camera.y += delta.1 * speed;
+                self.camera.x += delta.0 * TRACKPAD_PAN_SPEED;
+                self.camera.y += delta.1 * TRACKPAD_PAN_SPEED;
                 delta != (0., 0.)
             }
             Target::Card(card) => {
@@ -868,6 +914,12 @@ impl Canvas {
             self.save_soon(true, cx);
             cx.notify();
         }
+    }
+
+    /// Whether a card has more than it shows, down or to the side of the block at a point.
+    fn has_more(&self, card: usize, at: Point<Pixels>) -> bool {
+        let shown = self.cards[card].live();
+        !shown.is_collapsed && (shown.is_pdf || shown.overflow() > 0. || self.text_view(card).wide_at(at).is_some())
     }
 
     fn scroll_card(&mut self, card: usize, at: Point<Pixels>, delta: (f32, f32), cx: &mut Context<Self>) -> bool {
@@ -944,14 +996,16 @@ impl Canvas {
     fn cursor(&self, position: Point<Pixels>) -> CursorStyle {
         match (&self.drag, self.hit(position)) {
             (Drag::Pan { .. } | Drag::Cards { .. } | Drag::Window { .. }, _) => CursorStyle::ClosedHand,
-            (Drag::Corner { .. }, _) | (Drag::None, Some((_, Part::Corner))) => CursorStyle::ResizeUpLeftDownRight,
+            (Drag::Corner { .. }, _) => CursorStyle::ResizeUpLeftDownRight,
+            (Drag::None, Some((card, Part::Corner))) if self.is_active(card) => CursorStyle::ResizeUpLeftDownRight,
             (Drag::Select, _) => CursorStyle::IBeam,
             (Drag::Page { card, surface, .. }, _) => self.pdf_cursor(*card, *surface, position),
-            (Drag::None, Some((card, Part::Body))) if self.cards[card].is_pdf => self.pdf_cursor(card, self.pdf_surface(card), position),
             (Drag::None, Some((card, Part::Body))) => {
-                self.text_cursor(card, position)
+                let cursor = if self.cards[card].is_pdf { self.pdf_cursor(card, self.pdf_surface(card), position) } else { self.text_cursor(card, position) };
+                // Only what can be clicked shows itself on a card that is not active. The rest of it moves the canvas.
+                if self.is_active(card) || cursor == CursorStyle::PointingHand { cursor } else { CursorStyle::OpenHand }
             }
-            (Drag::None, Some((_, Part::Tail | Part::Fold | Part::Open | Part::Menu | Part::Locate | Part::Unpin | Part::Origin))) => CursorStyle::PointingHand,
+            (Drag::None, Some((_, part))) if part.is_button() => CursorStyle::PointingHand,
             _ => CursorStyle::OpenHand,
         }
     }
@@ -1011,6 +1065,8 @@ impl Canvas {
 
 /// How much farther than two fingers the canvas moves. The content of a card moves as far as the fingers.
 const TRACKPAD_PAN_SPEED: f32 = 2.;
+/// How much one line of a wheel zooms, as a power of e: about a tenth.
+const WHEEL_ZOOM: f32 = 0.1;
 
 /// How far two fingers or a wheel have moved.
 fn distance(event: &ScrollEvent) -> (f32, f32) {

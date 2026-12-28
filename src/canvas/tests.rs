@@ -1,5 +1,6 @@
 //! The canvas in a window that exists only in memory: what a person does and what is in the document afterwards.
 
+mod active;
 mod arrange;
 
 use super::*;

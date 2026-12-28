@@ -509,10 +509,14 @@ impl Canvas {
         self.save_soon(true, cx);
     }
 
-    /// Escape takes back one step at a time: reading alone, then the last pane, then the reader.
+    /// Escape takes back one step at a time: reading alone, then the last pane, then the reader. On the canvas it leaves the active card.
     pub(super) fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stop_area(cx) || !self.reader.is_shown {
+        if self.stop_area(cx) {
             return;
+        }
+        if !self.reader.is_shown {
+            self.active = None;
+            return cx.notify();
         }
         match self.current_pane() {
             Some(current) if self.reader.stage.is_alone => self.toggle_alone(current, window, cx),

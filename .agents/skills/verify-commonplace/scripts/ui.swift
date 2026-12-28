@@ -172,9 +172,10 @@ func drag(_ from: CGPoint, _ to: CGPoint, _ flags: CGEventFlags) {
     mouse(.leftMouseUp, to, 1, flags)
 }
 
-func scroll(_ at: CGPoint, _ dx: Int32, _ dy: Int32) {
+/// Two fingers scroll by points, and a wheel by lines.
+func scroll(_ at: CGPoint, _ dx: Int32, _ dy: Int32, _ units: CGScrollEventUnit) {
     mouse(.mouseMoved, at)
-    let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
+    let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
     aim(event, at)
     send(event)
 }
@@ -312,7 +313,8 @@ func run(_ words: [String]) {
         let (from, to) = (places(word(0))[0], places(word(1))[0])
         drag(CGPoint(x: from.minX + 1, y: from.midY), CGPoint(x: to.maxX - 1, y: to.midY), [])
     case "drag": drag(point(0), point(2), flags)
-    case "scroll": scroll(point(0), Int32(number(2)), Int32(number(3)))
+    case "scroll": scroll(point(0), Int32(number(2)), Int32(number(3)), .pixel)
+    case "wheel": scroll(point(0), 0, Int32(number(2)), .line)
     case "key": key(word(0))
     case "type": type(word(0))
     case "menu": choose(rest)

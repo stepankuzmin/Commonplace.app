@@ -14,7 +14,7 @@ Every document is a card that a person can move, resize, rename, fold, pin to th
 
 ## How to get to it (user POV)
 
-- Drag the top of a card, or its bottom right corner.
+- Click a card, then drag its top or its bottom right corner.
 - Choose `Card menu` at the top right of a card.
 - Choose `Collapse card` or `Expand card` at the top of a card, or right-click it for the branch.
 - Double-click the title to rename.
@@ -26,7 +26,7 @@ Preconditions:
 
 - The baseline launch, and the placed note from [notes.md](./notes.md).
 
-- **Move.** Run `u drag 700 110 760 150`. The heading `tour` in `u tree` has moved by 60 and 40. The note has not.
+- **Move.** Run `u click 700 110` and `u drag 700 110 760 150`. The heading `tour` in `u tree` has moved by 60 and 40. The note has not.
 - **Move the branch.** Take the new place of the heading and drag from 60 points right of it with `shift` at the end. Both headings move by the same distance.
 - **Resize.** Take the middle and the size of the card from `u tree` and `u shot`, and drag its bottom right corner. The middle of the group `tour` changes.
 - **Menu.** Run `u press "Card menu"`. A menu `Card actions` appears.

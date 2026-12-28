@@ -118,6 +118,7 @@ fn a_card_at_the_edge_of_the_window_carries_the_canvas_along(cx: &mut TestAppCon
         (canvas.camera.place(card.x + 60., card.y + 15.), canvas.area.right(), canvas.camera)
     });
     let edge = point(right - px(1.), head.y);
+    cx.simulate_click(head, Modifiers::none());
     cx.simulate_mouse_down(head, gpui::MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(edge, gpui::MouseButton::Left, Modifiers::none());
     for _ in 0..3 {
@@ -311,14 +312,9 @@ fn home_and_end_reach_the_ends_of_a_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn two_fingers_move_the_canvas_twice_as_far_and_a_wheel_moves_it_by_lines(cx: &mut TestAppContext) {
+fn two_fingers_move_the_canvas_twice_as_far(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    let empty = point(px(20.), px(720.));
-    let mut moved_by = |delta| {
-        let before = canvas.read_with(cx, |canvas, _| canvas.camera);
-        cx.simulate_event(ScrollEvent { position: empty, delta, ..Default::default() });
-        canvas.read_with(cx, |canvas, _| (canvas.camera.x - before.x, canvas.camera.y - before.y))
-    };
-    assert_eq!(moved_by(ScrollDelta::Pixels(point(px(10.), px(-30.)))), (20., -60.));
-    assert_eq!(moved_by(ScrollDelta::Lines(point(0., 1.))), (0., 40.));
+    let before = canvas.read_with(cx, |canvas, _| canvas.camera);
+    cx.simulate_event(ScrollEvent { position: point(px(20.), px(720.)), delta: ScrollDelta::Pixels(point(px(10.), px(-30.))), ..Default::default() });
+    canvas.read_with(cx, |canvas, _| assert_eq!((canvas.camera.x - before.x, canvas.camera.y - before.y), (20., -60.)));
 }

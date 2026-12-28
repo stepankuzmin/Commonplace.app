@@ -34,8 +34,6 @@ use std::{collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 
 /// The side of the pictures that a page is drawn in, in pixels of the screen.
 const TILE: f64 = 1024.;
-/// The pointer selects nothing until it has moved this far.
-const STILL: f32 = 3.;
 /// An area that is smaller than this was a slip of the hand.
 const SMALLEST: f64 = 8.;
 /// How long the pages move to a mark.
@@ -432,7 +430,7 @@ impl Canvas {
             }
             Act::Select { from, start, has_moved } => {
                 let moved = at - from;
-                if !has_moved && f32::from(moved.x).hypot(f32::from(moved.y)) <= STILL {
+                if !has_moved && moved.magnitude() <= super::STILL {
                     return;
                 }
                 // Past the edge, the pages move towards the pointer.
@@ -530,9 +528,9 @@ impl Canvas {
         true
     }
 
-    /// The same on the canvas, where the zoom belongs to the canvas everywhere else.
+    /// The same on the canvas, where the zoom belongs to the canvas everywhere but on the pages of an active card.
     pub(super) fn pdf_zoomed(&mut self, at: Point<Pixels>, factor: f32, cx: &mut Context<Self>) -> bool {
-        matches!(self.hit(at), Some((card, super::Part::Body)) if self.cards[card].is_pdf && self.pdf_pinched(card, at, factor, cx))
+        matches!(self.hit(at), Some((card, super::Part::Body)) if self.cards[card].is_pdf && self.is_active(card) && self.pdf_pinched(card, at, factor, cx))
     }
 
     /// Whether the pages in the reader can still move sideways.
@@ -719,6 +717,7 @@ impl Canvas {
         if matches!(press, Press::Area | Press::Text) {
             self.popup = None;
         }
+        self.active = Some(self.cards[card].id.clone());
         self.raise(card);
         self.press_pdf(card, surface, press, cx);
         true

@@ -91,7 +91,7 @@ impl Canvas {
     }
 
     pub(super) fn leave_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keyed = None;
+        (self.keyed, self.active) = (None, None);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -193,7 +193,7 @@ impl Canvas {
         if !reads {
             // The title may be cut, so its tip has all of it.
             let (title, left) = (self.title_of(&card.id), card.title_left());
-            let hint = div().id("head").absolute().left(px(0.)).top(px(0.)).w(area.size.width).h(head(0., 0.).size.height).tooltip(tip("Drag to move card · Shift-drag to move branch"));
+            let hint = div().id("head").absolute().left(px(0.)).top(px(0.)).w(area.size.width).h(head(0., 0.).size.height).tooltip(tip(if self.is_active(index) { "Drag to move card · Shift-drag to move branch" } else { "Click, then drag to move card" }));
             let words = Bounds { size: size(px((card.title.lines.first().map_or(0., |line| line.width)) * camera.scale), head(left, over_buttons).size.height), ..head(left, over_buttons) };
             element = element.child(hint).child(over("name", Role::Label, words).tooltip(tip(title)));
             if card.is_root {

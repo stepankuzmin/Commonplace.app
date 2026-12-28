@@ -51,11 +51,12 @@ $V ui NAME COMMAND [ARGUMENT...]
 | `fill LABEL TEXT` | Sets a field, such as `Save As:` in a panel of macOS |
 | `read` | Reads the words in the window from a picture, with their middles |
 | `click-words WORDS [COUNT]` | Clicks the first place that shows the words. A count of 2 selects a word |
-| `select WORDS WORDS` | Drags from the first words to the second |
+| `select WORDS WORDS` | Drags from the first words to the second. On a card that is not active this moves the canvas, so click the card first |
 | `click X Y [COUNT]` | Clicks a place. `shift` instead of the count holds Shift |
 | `point X Y` | Moves the pointer of the app there, for things that appear under the pointer |
 | `drag X Y X Y [shift]` | Drags |
-| `scroll X Y DX DY` | Scrolls at a place. A negative DY shows what is further down |
+| `scroll X Y DX DY` | Scrolls with two fingers at a place. A negative DY shows what is further down |
+| `wheel X Y LINES` | Turns the wheel of a mouse at a place. A negative number shows what is further down, or zooms out |
 | `key KEYS` | Presses a key, such as `cmd-enter`, `shift-/` or `escape` |
 | `type TEXT` | Types into what has the keyboard |
 | `menu MENU ITEM` | Chooses an item of the menu bar |

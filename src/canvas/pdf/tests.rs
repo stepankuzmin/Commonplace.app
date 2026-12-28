@@ -108,3 +108,26 @@ fn escape_and_a_slip_draw_no_area_and_the_place_is_saved(cx: &mut TestAppContext
     assert_eq!((&place["page"], &place["zoom"]), (&json!(1), &json!(1.25)));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[gpui::test]
+fn a_pinch_zooms_the_pages_of_a_card_only_after_a_click_on_it(cx: &mut TestAppContext) {
+    let (canvas, store, cx) = read("mixed.pdf", cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.close_reader(window, cx);
+        canvas.reader.flight = None;
+        canvas.camera = canvas.camera_for(0);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let zooms = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| (canvas.camera.scale, canvas.pdf_view(0, Surface::Card).unwrap().zoom));
+    let at = canvas.read_with(cx, |canvas, _| canvas.pdf_ground(0, Surface::Card).unwrap().area.center());
+    let before = zooms(cx);
+    cx.simulate_event(gpui::PinchEvent { position: at, delta: 0.1, ..Default::default() });
+    let after = zooms(cx);
+    assert!(after.0 > before.0 && after.1 == before.1, "{before:?} {after:?}");
+    cx.simulate_click(at, Modifiers::none());
+    cx.simulate_event(gpui::PinchEvent { position: at, delta: 0.1, ..Default::default() });
+    let last = zooms(cx);
+    assert!(last.0 == after.0 && last.1 > after.1, "{after:?} {last:?}");
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

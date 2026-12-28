@@ -220,7 +220,8 @@ impl Canvas {
             let ink = theme.dim;
             let edge = div().absolute().right(px(3. * scale)).bottom(px(3. * scale)).size(px(7. * scale)).border_r(px(2. * scale)).border_b(px(2. * scale)).border_color(ink);
             let corner = div().id("image-size").absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height).rounded(px(6. * scale)).border(px(scale)).border_color(theme.text.opacity(0.28)).bg(theme.card);
-            return view.clip.contains(&area.origin).then(|| corner.cursor_nwse_resize().tooltip(crate::controls::tip("Drag to resize · double-click to reset")).child(edge).into_any_element());
+            let can_drag = self.reader.is_shown || self.is_active(card);
+            return (can_drag && view.clip.contains(&area.origin)).then(|| corner.cursor_nwse_resize().tooltip(crate::controls::tip("Drag to resize · double-click to reset")).child(edge).into_any_element());
         }
         let area = TextPainter::enlarge(view, &placed, *kind == figure::Kind::Mermaid);
         let label = if *kind == figure::Kind::Mermaid { "Open diagram fullscreen" } else { "Open visual fullscreen" };

@@ -102,6 +102,8 @@ fn words_in_a_diagram_can_be_asked_about(cx: &mut TestAppContext) {
         })
     };
     let (from, to) = (at(44., cx), at(86., cx));
+    let head = canvas.read_with(cx, |canvas, _| canvas.place(canvas.cards[0].x + 200., canvas.cards[0].y + 15.));
+    cx.simulate_click(head, Modifiers::default());
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
