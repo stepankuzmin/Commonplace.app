@@ -1,13 +1,17 @@
 APP = build/Commonplace.app
 BENCH = build/CommonplaceBench.app
 
-.PHONY: app test bench bench-app check-edit check check-push check-ci hooks
+.PHONY: app test warm bench bench-app check-edit check check-push check-ci hooks
 app:
 	cargo build --release
 	scripts/bundle.sh target/release/commonplace $(APP) com.github.stepankuzmin.Commonplace
 
 test:
 	cargo test --workspace
+
+# Run once in a new git worktree, before the first build.
+warm:
+	scripts/warm.sh
 
 # A copy of the app that writes down its frames. It has its own identifier and data.
 bench-app:
