@@ -184,7 +184,10 @@ impl Pictures {
         // At rest every pixel of the picture is a pixel of the screen.
         let is_sharp = (picture.scale - unit * device).abs() < 0.01 * picture.scale;
         let pixels = edge::size_without(image);
-        let extent = if is_sharp { size(px(pixels.0 / device), px(pixels.1 / device)) } else { size(px(w * unit), px(h * unit)) };
+        let extent = if picture.scale == 0. {
+            // The page was drawn again and may be taller now. The old picture keeps its shape until the new one is there.
+            size(px(w * unit), px(w * unit * pixels.1 / pixels.0))
+        } else if is_sharp { size(px(pixels.0 / device), px(pixels.1 / device)) } else { size(px(w * unit), px(h * unit)) };
         let origin = at.origin - point(edge, edge);
         let origin = if is_sharp { point(snap(origin.x), snap(origin.y)) } else { origin };
         let area = bounds(origin, extent);
@@ -377,16 +380,17 @@ impl Canvas {
 
     /// Keeps new sources and lays out the texts that waited for their sizes.
     fn arrived(&mut self, sources: Vec<(Name, Option<Source>, Option<Measure>)>, cx: &mut Context<Self>) {
-        let mut has_news = false;
+        let mut changed = vec![];
         for (name, source, measure) in sources {
-            has_news |= self.content.pictures.sizes.set(name.0, measure);
+            changed.extend(self.content.pictures.sizes.set(name.0, measure).then_some(name.0));
             // A page that is drawn again replaces its pictures. The old ones stay until then.
             self.content.pictures.pictures.iter_mut().filter(|((own, _), _)| *own == name).for_each(|(_, picture)| (picture.scale, picture.next) = (0., None));
             self.content.pictures.sources.insert(name, source);
         }
-        if has_news {
-            let waiting: Vec<String> = self.cards.iter().filter(|card| self.waits_for_sizes(&card.live().layout) || self.waits_for_sizes(&card.layout)).map(|card| card.id.clone()).collect();
-            let waiting = waiting.into_iter().chain(self.reader.panes.iter().filter(|pane| self.waits_for_sizes(&pane.layout)).map(|pane| pane.id.clone()));
+        if !changed.is_empty() {
+            let shows_one = |layout: &TextLayout| layout.figures.iter().any(|placed| changed.contains(&placed.key));
+            let waiting: Vec<String> = self.cards.iter().filter(|card| shows_one(&card.live().layout) || shows_one(&card.layout)).map(|card| card.id.clone()).collect();
+            let waiting = waiting.into_iter().chain(self.reader.panes.iter().filter(|pane| shows_one(&pane.layout)).map(|pane| pane.id.clone()));
             for id in waiting.collect::<std::collections::BTreeSet<_>>() {
                 self.lay_out_soon(&id, cx);
             }

@@ -73,6 +73,8 @@ fn pages(web: &Web) -> Result<()> {
     assert!(piece.width == 500. && piece.above > 90. && piece.above < 110., "{piece:?}");
     assert_eq!(pixels(&drawing)[500 * 10 + 10], [0xcc, 0x5b, 0x3b, 255]);
     assert_eq!((drawing.links[0].1.as_str(), drawing.letters.text.as_str()), ("https://example.com/x", "linkwide"));
+    let height = |source: &str| Ok::<_, anyhow::Error>(page(source, false)?.measure.pieces[0].above);
+    assert_eq!(height("<p style='margin:20px 0;height:30px'>x</p>")?, 70., "the space above and below is part of the page");
     assert_eq!(pixels(&page("<div style='height:9px'></div>", true)?)[0], [0x1d, 0x1f, 0x20, 255]);
     Ok(())
 }
