@@ -361,7 +361,7 @@ impl Canvas {
             paint_icon("pin-active", camera.place(card.x + 21., y), 13., scale, theme.accent, window, cx);
         }
         if card.is_root {
-            paint_icon("bunny", camera.place(card.x + card.title_left() - 14., y), 14., scale, theme.dim, window, cx);
+            paint_icon("mark", camera.place(card.x + card.title_left() - 14., y), 14., scale, theme.dim, window, cx);
         }
         let color = if self.hovered == Some(*index) { theme.dim } else { theme.faint };
         for (_, icon, from_right) in card.buttons() {

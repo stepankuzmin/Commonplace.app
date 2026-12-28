@@ -14,7 +14,6 @@ macro_rules! icons {
 
 icons!(
     "area-select",
-    "bunny",
     "check",
     "chevron",
     "close",
@@ -34,6 +33,7 @@ icons!(
     "info",
     "link",
     "locate",
+    "mark",
     "more",
     "new",
     "package",

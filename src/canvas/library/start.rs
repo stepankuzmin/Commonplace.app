@@ -203,7 +203,7 @@ impl Canvas {
                 .child(words)
                 .child(div().text_color(theme.faint).text_size(px(14.)).child("→"))
         };
-        let head = div().flex().items_center().gap(px(8.)).child(controls::icon("bunny", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child("Start a book"));
+        let head = div().flex().items_center().gap(px(8.)).child(controls::icon("mark", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child("Start a book"));
         div()
             .flex()
             .flex_col()

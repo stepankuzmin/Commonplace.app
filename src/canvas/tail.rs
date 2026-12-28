@@ -60,14 +60,14 @@ impl TailPainter {
         width
     }
 
-    /// The rabbit that hops in front of the words while there is no answer yet.
-    fn rabbit(&self, time: Duration, window: &mut Window, cx: &mut App) {
+    /// The mark that hops in front of the words while there is no answer yet.
+    fn mark(&self, time: Duration, window: &mut Window, cx: &mut App) {
         const HOP: f32 = 1.45;
         let (rise, stretch) = hop(time.as_secs_f32() / HOP % 1.);
         let place = self.place(Rect { x: 1., y: 1. - rise, w: 20., h: 20. });
         let feet = point(place.center().x, place.bottom()).scale(window.scale_factor());
         let turn = TransformationMatrix::unit().translate(feet).scale(size(1., stretch)).translate(point(-feet.x, -feet.y));
-        let _ = window.paint_svg(place, "bunny".into(), None, turn, self.theme.dim, cx);
+        let _ = window.paint_svg(place, "mark".into(), None, turn, self.theme.dim, cx);
     }
 
     pub fn paint(&self, tail: &Tail, is_empty: bool, window: &mut Window, cx: &mut App) {
@@ -80,7 +80,7 @@ impl TailPainter {
                 let left = if is_empty { 31. } else { 0. };
                 if is_empty {
                     let hops = !matches!(tail, Tail::Agent { is_away: true, .. }) && !cx.reduce_motion();
-                    self.rabbit(if hops { since.elapsed() } else { Duration::ZERO }, window, cx);
+                    self.mark(if hops { since.elapsed() } else { Duration::ZERO }, window, cx);
                 }
                 if has_words {
                     let (words, color) = match tail {

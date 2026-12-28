@@ -197,8 +197,8 @@ impl Canvas {
             let words = Bounds { size: size(px((card.title.lines.first().map_or(0., |line| line.width)) * camera.scale), head(left, over_buttons).size.height), ..head(left, over_buttons) };
             element = element.child(hint).child(over("name", Role::Label, words).tooltip(tip(title)));
             if card.is_root {
-                let rabbit = inside(Rect { x: card.x + left - 21., y: card.y + (HEAD - 14.) / 2., w: 14., h: 14. });
-                element = element.child(over("rabbit", Role::Label, rabbit).tooltip(tip("Where this book begins")));
+                let mark = inside(Rect { x: card.x + left - 21., y: card.y + (HEAD - 14.) / 2., w: 14., h: 14. });
+                element = element.child(over("mark", Role::Label, mark).tooltip(tip("Where this book begins")));
             }
         }
         // Buttons read from left to right.

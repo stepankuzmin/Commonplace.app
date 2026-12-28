@@ -255,7 +255,7 @@ impl Card {
         (self.title, self.ready[0]) = (title_layout(title, width, system), ReadyLevels::default());
     }
 
-    /// Where the title starts. The first document has a rabbit before it, and a window its pin.
+    /// Where the title starts. The first document has the mark ※ before it, and a window its pin.
     pub fn title_left(&self) -> f32 {
         13. + if self.is_root { 21. } else { 0. } + if self.is_window { 23. } else { 0. }
     }
