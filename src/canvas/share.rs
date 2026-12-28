@@ -124,7 +124,7 @@ impl Canvas {
                 .w(px(272.))
                 .child(item("copy-trail", "Copy trail as Markdown", Some("trail"), |canvas, cx| canvas.copy_current(true, cx)))
                 .child(item("copy-document", "Copy document as Markdown", Some("copy"), |canvas, cx| canvas.copy_current(false, cx)))
-                .child(controls::line(&theme))
+                .child(controls::line(&theme).mx(px(8.)))
                 .child(item("save-snapshot", "Save snapshot (.html)…", Some("download"), |canvas, cx| canvas.export_file(true, cx)))
                 .child(item("save-rabbithole", "Export Rabbithole (.rabbithole)…", Some("package"), |canvas, cx| canvas.export_file(false, cx))),
             Menu::Project => {

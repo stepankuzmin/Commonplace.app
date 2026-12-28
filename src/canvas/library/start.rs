@@ -161,7 +161,7 @@ impl Canvas {
             .p(px(14.))
             .rounded(px(10.))
             .border_1()
-            .border_color(theme.focus)
+            .border_color(theme.border)
             .bg(theme.card)
             .shadow_xl()
             .font_family(".SystemUIFont")
@@ -201,7 +201,7 @@ impl Canvas {
                 .hover(move |style| style.border_color(edge).bg(hover))
                 .child(div().size(px(32.)).flex_none().flex().items_center().justify_center().rounded(px(8.)).bg(theme.accent.opacity(0.09)).child(controls::icon(name, 16., theme.accent)))
                 .child(words)
-                .child(div().text_color(theme.faint).child("›"))
+                .child(div().text_color(theme.faint).text_size(px(14.)).child("→"))
         };
         let head = div().flex().items_center().gap(px(8.)).child(controls::icon("bunny", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child("Enter a Rabbithole"));
         div()
@@ -217,7 +217,7 @@ impl Canvas {
 
     fn way(&self, way: Way, field: &Entity<TextareaState>, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let [title, detail, _, go] = way.words();
-        let back = quiet_as("all-ways", "All options", "‹ All options", theme).px(px(6.)).on_click(cx.listener(|canvas, _, window, cx| canvas.open_entry(window, cx)));
+        let back = quiet_as("all-ways", "All options", "← All options", theme).px(px(6.)).on_click(cx.listener(|canvas, _, window, cx| canvas.open_entry(window, cx)));
         let is_busy = matches!(self.library.status, Some(Status::Busy(_)));
         let keys = if way == Way::Paste { "⌘↵" } else { "↵" };
         let go = primary("go", go, !is_busy, theme).gap(px(8.)).child(div().text_size(px(11.)).opacity(0.7).child(keys)).when(!is_busy, |button| button.on_click(cx.listener(|canvas, _, window, cx| canvas.submit(window, cx))));

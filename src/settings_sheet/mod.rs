@@ -189,7 +189,7 @@ fn row(label: impl Into<SharedString>, detail: impl Into<SharedString>, control:
         .flex_col()
         .gap(px(2.))
         .child(div().text_color(theme.heading).font_weight(FontWeight::MEDIUM).child(label.into()))
-        .when(!detail.is_empty(), |words| words.child(div().max_w(px(290.)).text_size(px(12.)).text_color(theme.faint).child(detail)));
+        .when(!detail.is_empty(), |words| words.child(div().max_w(px(298.)).text_size(px(12.)).text_color(theme.faint).child(detail)));
     div().flex().items_center().justify_between().gap(px(16.)).min_h(px(56.)).child(words).child(div().flex_none().child(control))
 }
 
@@ -252,7 +252,7 @@ impl Render for Sheet {
             .overflow_hidden()
             .rounded(px(12.))
             .border_1()
-            .border_color(theme.focus)
+            .border_color(theme.border)
             .bg(theme.card)
             .shadow_xl()
             .font_family(".SystemUIFont")

@@ -173,11 +173,11 @@ pub fn popover(theme: &Theme) -> Div {
 /// One line of a menu.
 pub fn menu_item(id: &'static str, label: impl Into<SharedString>, picture: Option<&'static str>, theme: &Theme) -> Stateful<Div> {
     let (label, hover, bold) = (label.into(), theme.highlight, theme.heading);
-    press(id, label.clone(), theme).role(Role::MenuItem).gap(px(9.)).h(px(30.)).px(px(9.)).rounded(px(6.)).text_size(px(12.5)).hover(move |style| style.bg(hover).text_color(bold)).children(picture.map(|name| icon(name, 15., theme.dim))).child(label)
+    press(id, label.clone(), theme).role(Role::MenuItem).gap(px(9.)).h(px(36.)).px(px(10.)).rounded(px(8.)).text_size(px(13.)).hover(move |style| style.bg(hover).text_color(bold)).children(picture.map(|name| icon(name, 16., theme.dim))).child(label)
 }
 
 pub fn line(theme: &Theme) -> Div {
-    div().flex_none().h(px(1.)).my(px(4.)).bg(theme.border)
+    div().flex_none().h(px(1.)).my(px(5.)).bg(theme.border)
 }
 
 /// Something that comes in with a short movement from below, unless the person wants less motion.

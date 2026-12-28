@@ -147,12 +147,12 @@ impl Canvas {
             .w(px(252.))
             .p(px(6.))
             .text_size(px(13.))
-            .child(div().flex().items_center().justify_between().px(px(10.)).py(px(4.)).child("Text size").child(sizes));
+            .child(div().flex().items_center().justify_between().px(px(10.)).py(px(6.)).child("Text size").child(sizes));
         for group in self.menu_items(card) {
             panel = panel.child(line(&theme).mx(px(8.)));
             for (item, picture, label) in group {
                 let (wash, color) = if item == Item::Delete { (theme.warn.opacity(0.12), theme.warn) } else { (theme.highlight, theme.heading) };
-                let row = press(label, label, &theme).role(gpui::Role::MenuItem).gap(px(9.)).h(px(30.)).px(px(10.)).rounded(px(8.)).hover(move |row| row.bg(wash).text_color(color));
+                let row = press(label, label, &theme).role(gpui::Role::MenuItem).gap(px(9.)).h(px(36.)).px(px(10.)).rounded(px(8.)).hover(move |row| row.bg(wash).text_color(color));
                 panel = panel.child(row.child(icon(picture, 16., theme.dim)).child(label).on_click(cx.listener(move |canvas, _, window, cx| canvas.run_item(item, window, cx))));
             }
         }

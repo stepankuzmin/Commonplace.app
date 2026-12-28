@@ -179,14 +179,17 @@ impl Sheet {
             Some(pill(key, glyph.to_string(), instruction, if key == "up" { "↑" } else { "↓" }.to_string(), cx).aria_label(thumb_name(key)))
         });
         let thumbs = thumbs.collect::<Vec<_>>();
-        let actions = div().flex().flex_wrap().items_center().px(px(6.)).pb(px(6.)).children(pills).children(add).child(div().flex_1()).children(thumbs);
+        let has_actions = !pills.is_empty() || add.is_some() || !thumbs.is_empty();
+        let thumbs = (!thumbs.is_empty()).then(|| div().flex().gap(px(2.)).children(thumbs));
+        let actions = div().flex().flex_wrap().items_center().justify_between().gap(px(2.)).p(px(5.)).border_t_1().border_color(theme.border).bg(theme.text.opacity(0.025)).children(pills).children(add).children(thumbs);
         let field = div()
             .rounded(px(12.))
             .border_1()
             .border_color(if editor.is_some() { theme.accent.opacity(0.35) } else { theme.border })
             .bg(if is_selection { theme.bar } else { theme.card })
-            .child(div().px(px(13.)).pt(px(10.)).pb(px(6.)).text_color(theme.faint).child("Ask or note…"))
-            .child(actions)
+            .overflow_hidden()
+            .child(div().px(px(14.)).py(px(11.)).text_color(theme.faint).child("Ask or note…"))
+            .when(has_actions, |field| field.child(actions))
             .children(editor.map(|editor| self.editor_fields(editor, theme, window, cx)));
         let removed: Vec<_> = LENSES.into_iter().filter_map(|(key, ..)| questions.find(is_selection, key).filter(|question| question.removed).map(|question| (key, question.label.clone()))).collect();
         let restore = removed.into_iter().map(|(key, label)| {

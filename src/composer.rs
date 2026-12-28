@@ -339,11 +339,11 @@ impl Render for Composer {
                 let key = preset.key;
                 self.button(key, preset.label.clone(), ["1", "2", "3"][index], self.can_ask, &theme)
                     .max_w_full().overflow_hidden().tooltip(tip(preset.instruction.clone())).on_click(cx.listener(move |composer, _, _, cx| composer.quick(index, cx)))
-            })).when(self.selection, |buttons| buttons.children(THUMBS.map(|(key,glyph,_)| {
+            })).when(self.selection, |buttons| buttons.child(div().flex().gap(px(2. * scale)).children(THUMBS.map(|(key,glyph,_)| {
                 self.button(key, glyph, if key=="up" {"↑"} else {"↓"}, self.can_note, &theme)
                     .aria_label(if key=="up" {"Thumbs up"} else {"Thumbs down"})
                     .on_click(cx.listener(move |composer, _, _, cx| composer.react(key, cx)))
-            })))
+            }))))
         };
         // Without quick questions there is nothing to press until something is written.
         let has_buttons = has_draft || self.is_note || self.selection || cx.global::<Questions>().visible(false).next().is_some();
