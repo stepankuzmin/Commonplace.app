@@ -17,6 +17,8 @@ open build/Commonplace.app
 
 To keep it, move `build/Commonplace.app` to `/Applications`. `make test` runs the tests.
 
+In a new git worktree, run `make warm` once before the first build. It clones the compiled files of the main checkout, so the first build is shorter and the clones take almost no disk space.
+
 At the first start, choose who answers: OpenRouter with your key, Claude Code or Codex with the plan you already have, Ollama on this Mac, or any server that speaks the language of OpenAI.
 
 ## Where things are
