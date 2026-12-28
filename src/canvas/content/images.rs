@@ -13,6 +13,8 @@ use url::Url;
 const MOST: u32 = 4096;
 /// An image that moves may take this much memory. A larger one shows its first picture.
 const MOST_MOVING: usize = 192 * 1024 * 1024;
+/// The pixels of one image may take this much memory. A small file can ask for far more.
+const MOST_PIXELS: u64 = 256 * 1024 * 1024;
 /// An SVG with more groups inside each other cannot be drawn on the threads of macOS.
 const DEEPEST: usize = 100;
 /// How much work the filters of an SVG may be, where a simple step over the whole image counts 10. Real logos reach 200, and
@@ -63,9 +65,10 @@ pub fn decode(bytes: &[u8]) -> Result<Image> {
         return Ok(pixels(frames, size));
     }
     let mut limits = Limits::default();
-    limits.max_alloc = Some(1024 * 1024 * 1024);
+    limits.max_alloc = Some(MOST_PIXELS);
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;
+    ensure!(decoder.total_bytes() <= MOST_PIXELS, "The image has too many pixels.");
     let turned = decoder.orientation()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(turned);
@@ -260,6 +263,12 @@ mod tests {
         image::codecs::gif::GifEncoder::new(&mut bytes).encode_frames([frame(0), frame(255)]).unwrap();
         let Image::Pixels(image, size) = decode(&bytes).unwrap() else { panic!("a GIF has pixels") };
         assert_eq!((image.frame_count(), edge::size_without(&image).0, size), (1, MOST as f32, ((MOST + 1) as f32, 2.)));
+    }
+
+    #[test]
+    fn a_small_file_cannot_ask_for_all_the_memory() {
+        let gif = |side: u16| [b"GIF89a", &side.to_le_bytes()[..], &side.to_le_bytes(), &[0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0, 0x3b]].concat();
+        assert!(decode(&gif(100)).is_ok() && decode(&gif(16000)).is_err());
     }
 
     #[test]
