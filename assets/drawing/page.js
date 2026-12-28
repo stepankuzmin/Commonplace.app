@@ -211,7 +211,14 @@ async function diagram({ source, dark, open }) {
     flowchart: { htmlLabels: false, useMaxWidth: true },
     sequence: { useMaxWidth: true },
   });
-  const { svg } = await mermaid.render(`rh-mermaid-${++diagrams}`, source);
+  let svg;
+  try {
+    ({ svg } = await mermaid.render(`rh-mermaid-${++diagrams}`, source));
+  } catch (error) {
+    // A picture from the web that is not there must not take the whole diagram away.
+    if (!open) throw error;
+    return diagram({ source, dark, open: false });
+  }
   if (!/<svg/i.test(svg || "")) throw new Error("Mermaid produced no SVG");
   return svg;
 }

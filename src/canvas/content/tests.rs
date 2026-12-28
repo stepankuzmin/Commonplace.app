@@ -275,3 +275,15 @@ fn a_new_address_in_a_changed_answer_waits_again(cx: &mut TestAppContext) {
     assert!(has_banner(&canvas, cx));
     assert!(asked(&canvas, cx).iter().all(|(picture, _)| picture == CAT));
 }
+
+#[gpui::test]
+fn the_keyboard_reaches_the_button_that_loads_pictures(cx: &mut TestAppContext) {
+    let (canvas, cx) = show(&format!("![a cat]({CAT})"), cx);
+    canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.focus, cx));
+    cx.run_until_parked();
+    // The card, its three buttons, and then the button above the text.
+    cx.simulate_keystrokes("tab tab tab tab tab enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert!(!has_banner(&canvas, cx));
+}
