@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" alt="Commonplace app icon" width="128">
+
 # Commonplace for macOS
 
 A native macOS app that opens a document on a canvas. Select a passage and ask about it. The answer becomes a new card beside it, and you can ask about that one too. All cards that grow from one document are a book.
