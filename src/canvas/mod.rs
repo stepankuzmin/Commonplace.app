@@ -202,6 +202,8 @@ pub struct Canvas {
     reaction_tip: Option<reaction::ReactionTip>,
     /// The dot or the passage under the pointer.
     pointed: Option<dots::Pointed>,
+    /// The longer passages around the one under the pointer. They light up with it.
+    around: Vec<usize>,
     flight: Option<Flight>,
     renaming: Option<rename::Rename>,
     /// Notes that became questions and have no answer yet, as they were.
@@ -276,6 +278,7 @@ impl Canvas {
             writing: None,
             reaction_tip: None,
             pointed: None,
+            around: vec![],
             flight: None,
             renaming: None,
             conversions: HashMap::new(),
@@ -310,6 +313,7 @@ impl Canvas {
         self.closed_banner = None;
         (self.popup, self.card_menu, self.renaming, self.note) = (None, None, None, None);
         (self.pointed, self.reaction_tip, self.flight) = (None, None, None);
+        self.around.clear();
         self.conversions.clear();
         self.writing = None;
         (self.palette, self.keyed) = (None, None);
@@ -557,12 +561,12 @@ impl Canvas {
 
     /// Lights the edge of the card under the pointer and the passage it is about, or those of the passage under the pointer.
     fn light_up(&mut self, card: Option<usize>, cx: &Context<Self>) {
-        let lit = [card, self.pointed.map(|pointed| pointed.child)];
-        for card in lit.into_iter().flatten() {
+        let lit: Vec<usize> = card.into_iter().chain(self.pointed.map(|pointed| pointed.child)).chain(self.around.iter().copied()).collect();
+        for &card in &lit {
             self.glows.entry(card).or_insert_with(|| Glow { edge: Fade::new(false, Duration::from_millis(220)), mark: Fade::new(false, Duration::from_millis(120)) });
         }
         for (card, glow) in &mut self.glows {
-            let is_lit = lit.contains(&Some(*card));
+            let is_lit = lit.contains(card);
             glow.edge.set(is_lit, !cx.reduce_motion());
             glow.mark.set(is_lit, !cx.reduce_motion());
         }

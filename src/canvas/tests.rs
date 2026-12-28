@@ -327,7 +327,7 @@ fn a_picture_in_the_text_of_a_note_is_deleted_when_the_change_is_dropped(cx: &mu
         assert_eq!(saved(&canvas, cx), files);
     }
     let text = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().node("placed").unwrap().markdown.clone());
-    assert!(text.starts_with("Words of placed![Pasted image](asset:paste-"), "{text}");
+    assert!(text.starts_with("Words of placed\n\n![Pasted image](asset:paste-"), "{text}");
     std::fs::remove_file(file).unwrap();
 }
 
@@ -456,4 +456,22 @@ fn every_line_of_the_menu_bar_does_something(cx: &mut TestAppContext) {
     cx.dispatch_action(palette::Toggle);
     canvas.read_with(cx, |canvas, _| assert!(canvas.camera.scale > scale && canvas.library.width() > 0. && canvas.palette.is_some()));
     assert!(cx.read_from_clipboard().unwrap().text().unwrap().starts_with("# "));
+}
+
+#[gpui::test]
+fn selected_text_is_asked_about_without_a_question_and_a_whole_card_is_not(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.selection = Some(Selection { card: 0, anchor: 0..0, range: 0..7, clicks: 1 });
+        canvas.open_popup(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-enter");
+    let asked = canvas.read_with(cx, |canvas, _| canvas.hole.as_ref().unwrap().nodes.last().unwrap().1.clone());
+    assert_eq!((asked.title.as_str(), asked.is_pending, &asked.origin["selected_text"], &asked.origin["question"]), ("…", true, &json!("Rabbits"), &json!("")));
+    let count = ids(&canvas, cx).len();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("answer").unwrap(), window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-enter enter cmd-shift-enter");
+    assert_eq!(ids(&canvas, cx).len(), count);
 }

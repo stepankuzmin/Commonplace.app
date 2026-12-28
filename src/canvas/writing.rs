@@ -83,7 +83,7 @@ impl Canvas {
             composer::Event::Picture(picture) => {
                 if self.save_pictures(std::slice::from_ref(picture), cx) {
                     self.writing.as_mut().expect("it is open").saved.push(picture.name.clone());
-                    field.update(cx, |field, cx| field.insert(&shown_in_text(&picture.name), window, cx));
+                    field.update(cx, |field, cx| field.insert_paragraph(&shown_in_text(&picture.name), window, cx));
                 }
             }
             composer::Event::Say(message) => self.show_toast(*message, cx),

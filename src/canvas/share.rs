@@ -100,15 +100,9 @@ impl Canvas {
     pub(super) fn open_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (menu, focus) = self.menu.as_ref()?;
         let theme = *cx.global::<Theme>();
-        let (next, last) = (focus.clone(), focus.clone());
-        let body = controls::popover(&theme)
-            .id("menu")
+        let body = controls::with_menu_keys(controls::popover(&theme).id("menu"), focus)
             .role(gpui::Role::Menu)
-            .key_context("Menu")
-            .track_focus(focus)
             .p(px(6.))
-            .on_action(move |_: &controls::Next, window, cx| controls::step_focus(&next, false, window, cx))
-            .on_action(move |_: &controls::Last, window, cx| controls::step_focus(&last, true, window, cx))
             .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_menu(window, cx)))
             .flex()
             .flex_col();

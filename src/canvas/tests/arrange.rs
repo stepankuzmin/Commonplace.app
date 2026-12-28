@@ -280,3 +280,32 @@ fn the_keyboard_opens_a_note_from_its_dot(cx: &mut TestAppContext) {
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     canvas.read_with(cx, |canvas, _| assert!(canvas.note.is_some(), "the note is open"));
 }
+
+#[gpui::test]
+fn passages_inside_each_other_light_up_together(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    show_all_cards(&canvas, cx);
+    let place = canvas.update_in(cx, |canvas, window, cx| {
+        for range in [0..12, 8..12] {
+            canvas.ask(0, Some(crate::canvas::asking::Passage::Text(range)), "?", None, window, cx);
+        }
+        canvas.text_view(0).passage(&(9..11)).unwrap().center()
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(place, None, gpui::Modifiers::default());
+    canvas.read_with(cx, |canvas, _| {
+        let (outer, inner) = (canvas.cards.len() - 2, canvas.cards.len() - 1);
+        assert_eq!((canvas.pointed.unwrap().child, &canvas.around), (inner, &vec![outer]));
+        assert!(canvas.glows.contains_key(&outer) && canvas.glows.contains_key(&inner));
+    });
+}
+
+#[gpui::test]
+fn home_and_end_reach_the_ends_of_a_menu(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.toggle_card_menu(1, window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("end enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    canvas.read_with(cx, |canvas, _| assert!(canvas.index_of("answer").is_none(), "the last line deletes the branch"));
+}

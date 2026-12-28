@@ -7,11 +7,11 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputAccessibility, InputEditorStyle, InputState, Textarea, TextareaState};
 
-actions!(controls, [Next, Last, Close]);
+actions!(controls, [Next, Last, First, Final, Close]);
 
 /// The keys that move between the controls of a dialog or a menu.
 pub fn keys() -> Vec<KeyBinding> {
-    let mut keys = vec![KeyBinding::new("down", Next, Some("Menu")), KeyBinding::new("up", Last, Some("Menu"))];
+    let mut keys = vec![KeyBinding::new("down", Next, Some("Menu")), KeyBinding::new("up", Last, Some("Menu")), KeyBinding::new("home", First, Some("Menu")), KeyBinding::new("end", Final, Some("Menu"))];
     // A field has its own meaning for these keys, and here the one of the dialog wins.
     for context in ["Dialog", "Dialog > Input", "Menu"] {
         keys.extend([KeyBinding::new("tab", Next, Some(context)), KeyBinding::new("shift-tab", Last, Some(context)), KeyBinding::new("escape", Close, Some(context))]);
@@ -28,6 +28,23 @@ pub fn step_focus(dialog: &gpui::FocusHandle, is_back: bool, window: &mut Window
             return;
         }
     }
+}
+
+/// Lets the arrows, Home and End move through the lines of a menu.
+pub fn with_menu_keys<E: InteractiveElement>(menu: E, focus: &gpui::FocusHandle) -> E {
+    let [next, last, first, end] = [(); 4].map(|()| focus.clone());
+    menu.key_context("Menu")
+        .track_focus(focus)
+        .on_action(move |_: &Next, window, cx| step_focus(&next, false, window, cx))
+        .on_action(move |_: &Last, window, cx| step_focus(&last, true, window, cx))
+        .on_action(move |_: &First, window, cx| {
+            window.focus(&first, cx);
+            step_focus(&first, false, window, cx);
+        })
+        .on_action(move |_: &Final, window, cx| {
+            window.focus(&end, cx);
+            step_focus(&end, true, window, cx);
+        })
 }
 
 struct Tip(SharedString);

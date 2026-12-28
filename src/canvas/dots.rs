@@ -107,9 +107,16 @@ impl Canvas {
         if self.cards[card].is_pdf {
             return self.pdf_mark_at(card, at);
         }
+        self.passages_at(card, at).next()
+    }
+
+    /// All passages at a point of the window, from the shortest to the longest.
+    fn passages_at(&self, card: usize, at: Point<Pixels>) -> impl Iterator<Item = usize> + use<> {
         let view = self.text_view(card);
         let range = |child: &usize| self.cards[*child].anchor.as_ref().map(|anchor| anchor.range.clone());
-        self.children[card].iter().copied().filter(|child| range(child).is_some_and(|range| view.is_on(&range, at))).min_by_key(|child| range(child).map(|range| range.len()))
+        let mut found: Vec<usize> = self.children[card].iter().copied().filter(|child| range(child).is_some_and(|range| view.is_on(&range, at))).collect();
+        found.sort_by_key(|child| range(child).map(|range| range.len()));
+        found.into_iter()
     }
 
     /// Lights up the dot, the passage and the curve that belong to what is under the pointer.
@@ -118,8 +125,12 @@ impl Canvas {
             let dot = self.dot_at(card, at).map(|child| Pointed { child, is_dot: true });
             dot.or_else(|| Some(Pointed { child: self.passage_at(card, at)?, is_dot: false }))
         });
-        if self.pointed != pointed {
-            self.pointed = pointed;
+        let around = match (card, pointed) {
+            (Some(card), Some(Pointed { is_dot: false, .. })) if !self.cards[card].is_pdf => self.passages_at(card, at).skip(1).collect(),
+            _ => vec![],
+        };
+        if self.pointed != pointed || self.around != around {
+            (self.pointed, self.around) = (pointed, around);
             self.point_at_reaction(pointed.map(|pointed| pointed.child).filter(|child| self.is_reaction(*child)), cx);
             cx.notify();
         }

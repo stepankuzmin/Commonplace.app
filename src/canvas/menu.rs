@@ -2,7 +2,7 @@
 
 use super::{Canvas, card::HEAD, fold::{Scope, is_folded}};
 use crate::{
-    controls::{self, icon, line, popover, press, step_focus},
+    controls::{icon, line, popover, press, with_menu_keys},
     theme::Theme,
 };
 use gpui::{
@@ -106,7 +106,6 @@ impl Canvas {
         let card = self.index_of(&menu.card)?;
         let theme = *cx.global::<Theme>();
         let opened_at = menu.opened_at;
-        let (next, last) = (menu.focus.clone(), menu.focus.clone());
         let size = |item, id: &'static str, label: &'static str, text: SharedString, width: f32, cx: &mut Context<Self>| {
             let (wash, bold) = (theme.highlight, theme.heading);
             let button = press(id, label, &theme).role(gpui::Role::MenuItem).justify_center().h(px(24.)).min_w(px(width)).px(px(5.)).rounded(px(6.));
@@ -122,14 +121,9 @@ impl Canvas {
             .child(size(Item::Smaller, "smaller", "Decrease text size", "A−".into(), 24., cx))
             .child(size(Item::UsualSize, "usual", "Reset text size to 100%", percent.into(), 44., cx))
             .child(size(Item::Larger, "larger", "Increase text size", "A+".into(), 24., cx));
-        let mut panel = popover(&theme)
-            .id("card-menu")
+        let mut panel = with_menu_keys(popover(&theme).id("card-menu"), &menu.focus)
             .role(gpui::Role::Menu)
             .aria_label("Card actions")
-            .track_focus(&menu.focus)
-            .key_context("Menu")
-            .on_action(move |_: &controls::Next, window, cx| step_focus(&next, false, window, cx))
-            .on_action(move |_: &controls::Last, window, cx| step_focus(&last, true, window, cx))
             .on_key_down(cx.listener(|canvas, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     canvas.close_card_menu(window, cx);

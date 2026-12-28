@@ -91,6 +91,17 @@ pub struct Composer {
     _events: Subscription,
 }
 
+/// The line breaks that a new paragraph needs between the text above and below it.
+fn between(above: &str, below: &str) -> (&'static str, &'static str) {
+    let missing = |is_empty: bool, has_two: bool, has_one: bool| if is_empty || has_two { "" } else if has_one { "\n" } else { "\n\n" };
+    (missing(above.trim().is_empty(), above.ends_with("\n\n"), above.ends_with('\n')), missing(below.trim().is_empty(), below.starts_with("\n\n"), below.starts_with('\n')))
+}
+
+#[test]
+fn a_picture_in_a_text_gets_its_own_paragraph() {
+    assert_eq!([between("", ""), between("a", "b"), between("a\n", "\n\nb"), between("a\n\n", "\nb")], [("", ""), ("\n\n", "\n\n"), ("\n", ""), ("", "\n")]);
+}
+
 pub const HINT: &str = "Ask or note…";
 
 impl EventEmitter<Event> for Composer {}
@@ -134,8 +145,13 @@ impl Composer {
         self.waiting > 0
     }
 
-    pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.text.update(cx, |field, cx| field.insert(text.to_owned(), window, cx));
+    /// Puts something at the caret as a paragraph of its own.
+    pub fn insert_paragraph(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.text.update(cx, |field, cx| {
+            let (all, place) = (field.value().to_string(), field.selected_range());
+            let (above, below) = between(&all[..place.start], &all[place.end..]);
+            field.insert(format!("{above}{text}{below}"), window, cx);
+        });
     }
 
     /// Makes pictures ready on another thread.
@@ -210,7 +226,8 @@ impl Composer {
 
     fn ask(&mut self, cx: &mut Context<Self>) {
         let draft = self.draft(cx);
-        if self.can_ask && self.has_ask && self.has_content(cx) && !self.is_busy() {
+        // Selected text is a question by itself.
+        if self.can_ask && self.has_ask && (self.selection || self.has_content(cx)) && !self.is_busy() {
             cx.emit(Event::Ask(draft));
         }
     }
