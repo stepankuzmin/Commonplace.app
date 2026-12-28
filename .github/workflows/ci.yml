@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - run: brew install gitleaks osv-scanner cargo-llvm-cov cargo-mutants
       - run: rustup toolchain install && rustup component add llvm-tools
-      - run: make check-push
+      - run: make check-ci
         env:
           # What the push changed. On main, origin/main already has the new commits.
           CHECK_BASE: ${{ github.ref_name == 'main' && github.event.before || 'origin/main' }}

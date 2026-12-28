@@ -8,9 +8,10 @@ The checks compare the work with `origin/main`. `scripts/check.mjs` runs them an
 | --- | --- | --- |
 | After an agent edits a file | `make check-edit` | Basics, module links, secrets |
 | Before an agent hands work back, within 90 seconds | `make check` | Also Clippy, all tests and coverage, and packages when `Cargo.lock` changed |
-| Before each push | `make check-push` | Also packages and test strength |
+| Before each push | `make check-push` | The same as `make check`, plus secrets in the commits to push and approvals |
+| On GitHub, after each push | `make check-ci` | Also packages and test strength, always |
 
-These rules are the same for every coding agent. Hooks start the first two commands: `.codex/hooks.json` for Codex and `.claude/settings.json` for Claude Code. An agent without hooks runs them itself. Run `make hooks` once in a new clone to start the third before each push. The tools come from Homebrew: `brew install gitleaks osv-scanner cargo-llvm-cov cargo-mutants`.
+These rules are the same for every coding agent. Hooks start the first two commands: `.codex/hooks.json` for Codex and `.claude/settings.json` for Claude Code. An agent without hooks runs them itself. Run `make hooks` once in a new clone to start the third before each push. GitHub does not block a merge, so look at its result before you merge. The tools come from Homebrew: `brew install gitleaks osv-scanner cargo-llvm-cov cargo-mutants`.
 
 ## Basics
 
