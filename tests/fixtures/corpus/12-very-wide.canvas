@@ -1,0 +1,901 @@
+{
+  "commonplace": {
+    "title": "Wide tree",
+    "created_at": "2026-01-01T00:00:00.000Z",
+    "updated_at": "2026-01-01T00:00:00.000Z",
+    "view_state": null,
+    "id": "corpus-wide",
+    "root": "root",
+    "assets": {}
+  },
+  "nodes": [
+    {
+      "type": "text",
+      "id": "root",
+      "text": "Hub",
+      "x": 0,
+      "y": 0,
+      "width": 480,
+      "height": 580,
+      "commonplace": {
+        "title": "Root",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-01",
+      "text": "Branch 1",
+      "x": 0,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 1",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-02",
+      "text": "Branch 2",
+      "x": 20,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 2",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-03",
+      "text": "Branch 3",
+      "x": 40,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 3",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-04",
+      "text": "Branch 4",
+      "x": 60,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 4",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-05",
+      "text": "Branch 5",
+      "x": 80,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 5",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-06",
+      "text": "Branch 6",
+      "x": 100,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 6",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-07",
+      "text": "Branch 7",
+      "x": 120,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 7",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-08",
+      "text": "Branch 8",
+      "x": 140,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 8",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-09",
+      "text": "Branch 9",
+      "x": 160,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 9",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-10",
+      "text": "Branch 10",
+      "x": 180,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 10",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-11",
+      "text": "Branch 11",
+      "x": 200,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 11",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-12",
+      "text": "Branch 12",
+      "x": 220,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 12",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-13",
+      "text": "Branch 13",
+      "x": 240,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 13",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-14",
+      "text": "Branch 14",
+      "x": 260,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 14",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-15",
+      "text": "Branch 15",
+      "x": 280,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 15",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-16",
+      "text": "Branch 16",
+      "x": 300,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 16",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-17",
+      "text": "Branch 17",
+      "x": 320,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 17",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-18",
+      "text": "Branch 18",
+      "x": 340,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 18",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-19",
+      "text": "Branch 19",
+      "x": 360,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 19",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-20",
+      "text": "Branch 20",
+      "x": 380,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 20",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-21",
+      "text": "Branch 21",
+      "x": 400,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 21",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-22",
+      "text": "Branch 22",
+      "x": 420,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 22",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-23",
+      "text": "Branch 23",
+      "x": 440,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 23",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-24",
+      "text": "Branch 24",
+      "x": 460,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 24",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-25",
+      "text": "Branch 25",
+      "x": 480,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 25",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-26",
+      "text": "Branch 26",
+      "x": 500,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 26",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-27",
+      "text": "Branch 27",
+      "x": 520,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 27",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-28",
+      "text": "Branch 28",
+      "x": 540,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 28",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-29",
+      "text": "Branch 29",
+      "x": 560,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 29",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-30",
+      "text": "Branch 30",
+      "x": 580,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 30",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-31",
+      "text": "Branch 31",
+      "x": 600,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 31",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "sibling-32",
+      "text": "Branch 32",
+      "x": 620,
+      "y": 120,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Sibling 32",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge-sibling-01",
+      "fromNode": "root",
+      "toNode": "sibling-01"
+    },
+    {
+      "id": "edge-sibling-02",
+      "fromNode": "root",
+      "toNode": "sibling-02"
+    },
+    {
+      "id": "edge-sibling-03",
+      "fromNode": "root",
+      "toNode": "sibling-03"
+    },
+    {
+      "id": "edge-sibling-04",
+      "fromNode": "root",
+      "toNode": "sibling-04"
+    },
+    {
+      "id": "edge-sibling-05",
+      "fromNode": "root",
+      "toNode": "sibling-05"
+    },
+    {
+      "id": "edge-sibling-06",
+      "fromNode": "root",
+      "toNode": "sibling-06"
+    },
+    {
+      "id": "edge-sibling-07",
+      "fromNode": "root",
+      "toNode": "sibling-07"
+    },
+    {
+      "id": "edge-sibling-08",
+      "fromNode": "root",
+      "toNode": "sibling-08"
+    },
+    {
+      "id": "edge-sibling-09",
+      "fromNode": "root",
+      "toNode": "sibling-09"
+    },
+    {
+      "id": "edge-sibling-10",
+      "fromNode": "root",
+      "toNode": "sibling-10"
+    },
+    {
+      "id": "edge-sibling-11",
+      "fromNode": "root",
+      "toNode": "sibling-11"
+    },
+    {
+      "id": "edge-sibling-12",
+      "fromNode": "root",
+      "toNode": "sibling-12"
+    },
+    {
+      "id": "edge-sibling-13",
+      "fromNode": "root",
+      "toNode": "sibling-13"
+    },
+    {
+      "id": "edge-sibling-14",
+      "fromNode": "root",
+      "toNode": "sibling-14"
+    },
+    {
+      "id": "edge-sibling-15",
+      "fromNode": "root",
+      "toNode": "sibling-15"
+    },
+    {
+      "id": "edge-sibling-16",
+      "fromNode": "root",
+      "toNode": "sibling-16"
+    },
+    {
+      "id": "edge-sibling-17",
+      "fromNode": "root",
+      "toNode": "sibling-17"
+    },
+    {
+      "id": "edge-sibling-18",
+      "fromNode": "root",
+      "toNode": "sibling-18"
+    },
+    {
+      "id": "edge-sibling-19",
+      "fromNode": "root",
+      "toNode": "sibling-19"
+    },
+    {
+      "id": "edge-sibling-20",
+      "fromNode": "root",
+      "toNode": "sibling-20"
+    },
+    {
+      "id": "edge-sibling-21",
+      "fromNode": "root",
+      "toNode": "sibling-21"
+    },
+    {
+      "id": "edge-sibling-22",
+      "fromNode": "root",
+      "toNode": "sibling-22"
+    },
+    {
+      "id": "edge-sibling-23",
+      "fromNode": "root",
+      "toNode": "sibling-23"
+    },
+    {
+      "id": "edge-sibling-24",
+      "fromNode": "root",
+      "toNode": "sibling-24"
+    },
+    {
+      "id": "edge-sibling-25",
+      "fromNode": "root",
+      "toNode": "sibling-25"
+    },
+    {
+      "id": "edge-sibling-26",
+      "fromNode": "root",
+      "toNode": "sibling-26"
+    },
+    {
+      "id": "edge-sibling-27",
+      "fromNode": "root",
+      "toNode": "sibling-27"
+    },
+    {
+      "id": "edge-sibling-28",
+      "fromNode": "root",
+      "toNode": "sibling-28"
+    },
+    {
+      "id": "edge-sibling-29",
+      "fromNode": "root",
+      "toNode": "sibling-29"
+    },
+    {
+      "id": "edge-sibling-30",
+      "fromNode": "root",
+      "toNode": "sibling-30"
+    },
+    {
+      "id": "edge-sibling-31",
+      "fromNode": "root",
+      "toNode": "sibling-31"
+    },
+    {
+      "id": "edge-sibling-32",
+      "fromNode": "root",
+      "toNode": "sibling-32"
+    }
+  ]
+}

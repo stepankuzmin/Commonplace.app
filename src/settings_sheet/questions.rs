@@ -3,7 +3,7 @@
 use super::Sheet;
 use crate::{
     controls::{self, key_hint, press, quiet},
-    hole::LENSES,
+    book::LENSES,
     settings::questions::{Question, Questions, THUMBS},
     theme::Theme,
 };

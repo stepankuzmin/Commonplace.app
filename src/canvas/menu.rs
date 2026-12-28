@@ -59,16 +59,16 @@ impl Canvas {
 
     /// What the menu offers, in groups: the icon and the words of each line.
     fn menu_items(&self, card: usize) -> Vec<Vec<(Item, &'static str, &'static str)>> {
-        let Some(hole) = &self.hole else { return vec![] };
+        let Some(book) = &self.book else { return vec![] };
         let card = &self.cards[card];
         let mut texts = vec![(Item::Copy, "copy", "Copy as Markdown"), (Item::Rename, "rename", "Rename")];
-        if hole.can_become_question(&card.id) {
+        if book.can_become_question(&card.id) {
             texts.push((Item::Ask, "question", "Convert to Ask"));
         }
         let pin = vec![(Item::Pin, "pin", if card.pin.is_some() { "Unpin window" } else { "Pin window" })];
-        let word = |scope, folds, opens| if is_folded(hole, &card.id, scope) { opens } else { folds };
+        let word = |scope, folds, opens| if is_folded(book, &card.id, scope) { opens } else { folds };
         let mut folds = vec![(Item::Fold(Scope::Card), "fold-self", word(Scope::Card, "Collapse", "Expand"))];
-        if hole.children(&card.id).any(|child| !child.is_docked()) {
+        if book.children(&card.id).any(|child| !child.is_docked()) {
             folds.push((Item::Fold(Scope::Branch), "fold-branch", word(Scope::Branch, "Collapse branch", "Expand branch")));
             folds.push((Item::Fold(Scope::Children), "fold-children", word(Scope::Children, "Collapse children", "Expand children")));
         }

@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
-/// What the original says about itself and its tools, with and without AI images. `scripts/make-mcp-wire.mjs` makes this file.
+/// Commonplace tool definitions, with and without AI images.
 static WIRE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("wire.json")).expect("the tool definitions are valid JSON"));
 
 fn wire(has_images: bool) -> &'static Value {

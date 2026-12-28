@@ -1,6 +1,6 @@
 # Share and export
 
-A person can copy a document or its whole trail as Markdown, save a page that opens in any browser, or save a file that opens in Commonplace and Rabbithole.
+A person can copy a document or its whole trail as Markdown, save a page that opens in any browser, or export a JSON Canvas file.
 
 ## Sub-features
 
@@ -8,7 +8,7 @@ A person can copy a document or its whole trail as Markdown, save a page that op
 - `share-copy-trail` copies it with everything above it.
 - `share-copy-selection` copies selected words.
 - `share-snapshot` saves an HTML page.
-- `share-export` saves a `.rabbithole` file.
+- `share-export` saves a `.canvas` file.
 
 ## How to get to it (user POV)
 
@@ -28,7 +28,7 @@ Preconditions:
 - **Document.** Run `u copied key cmd-shift-c`. It prints the current document.
 - **Selection.** Run `u click-words water 3`, `u key escape` and `u copied key cmd-c`. It prints the paragraph.
 - **Snapshot.** Open the menu and run `u press "Save snapshot (.html)…"` and `u wait "Save As:"`. Run `u fill "Save As:" verify-NAME.html && u press Save` and `u wait Saved`. Then run `mv ~/Downloads/verify-NAME.html build/verify/NAME/evidence/`. The page contains `River tour`.
-- **Export.** Do the same with `Export Rabbithole (.rabbithole)…` and `verify-NAME.rabbithole`. Stop the copy, launch another one with that file, and find both cards.
+- **Export.** Do the same with `Export JSON Canvas (.canvas)…` and `verify-NAME.canvas`. Check that the file has two text nodes and one edge from the document to the answer. Run `$V stop NAME`, then `$V launch NAME "$PWD/build/verify/NAME/evidence/verify-NAME.canvas"`. Wait for `River tour` and `stand-in answered`.
 
 ## Gotchas
 

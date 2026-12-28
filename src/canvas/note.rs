@@ -4,7 +4,7 @@ use super::{Canvas, Flight, camera::Camera, card::EM, paint::TextPainter};
 use crate::{
     composer::{self, Composer, Pictures},
     controls::{self, popover, press},
-    hole::Update,
+    book::Update,
     text::{
         layout::{Room, TextLayout, lay_out},
         markdown,
@@ -103,7 +103,7 @@ impl Canvas {
 
     fn edit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.note else { return };
-        let Some((text, can_ask)) = self.hole.as_ref().and_then(|hole| Some((hole.node(&open.note)?.markdown.clone(), hole.can_become_question(&open.note)))) else { return };
+        let Some((text, can_ask)) = self.book.as_ref().and_then(|book| Some((book.node(&open.note)?.markdown.clone(), book.can_become_question(&open.note)))) else { return };
         let field = cx.new(|cx| Composer::for_note(&text, 10, can_ask, Pictures::Ignored, window, cx));
         let events = cx.subscribe_in(&field, window, |canvas, _, event, window, cx| canvas.note_event(event, window, cx));
         window.focus(&field.focus_handle(cx), cx);
@@ -139,14 +139,14 @@ impl Canvas {
     /// Changes the words of a note. An empty note keeps the words it had.
     pub(super) fn write_note(&mut self, note: usize, text: &str, cx: &mut Context<Self>) {
         let (id, text) = (self.cards[note].id.clone(), text.trim());
-        let Some(hole) = &mut self.hole else { return };
-        if text.is_empty() || hole.node(&id).is_none_or(|node| node.markdown == text) {
+        let Some(book) = &mut self.book else { return };
+        if text.is_empty() || book.node(&id).is_none_or(|node| node.markdown == text) {
             return;
         }
-        hole.update(&id, Update { markdown: Some(text.to_string()), ..Default::default() });
+        book.update(&id, Update { markdown: Some(text.to_string()), ..Default::default() });
         let system = self.system(cx);
         // Notes are short, so the new words can be shown in the next frame.
-        let document = Arc::new(markdown::parse_node(self.hole.as_ref().and_then(|hole| hole.node(&id)).expect("the note was just written")));
+        let document = Arc::new(markdown::parse_node(self.book.as_ref().and_then(|book| book.node(&id)).expect("the note was just written")));
         let is_rough = document.is_rough;
         self.cards[note].change(|card| card.set_document(document.clone(), &system));
         if self.note.as_ref().is_some_and(|open| open.note == id) {
@@ -181,9 +181,9 @@ impl Canvas {
         let from = self.place_of_note(note, true);
         let id = self.cards[note].id.clone();
         let place = self.place_child(parent, !self.cards[note].is_about_a_part());
-        let Some(hole) = &mut self.hole else { return };
-        hole.set_extension(&id, "note", json!({}));
-        hole.update(&id, Update { position: Some(place), ..Default::default() });
+        let Some(book) = &mut self.book else { return };
+        book.set_extension(&id, "note", json!({}));
+        book.update(&id, Update { position: Some(place), ..Default::default() });
         self.close_note(false, window, cx);
         self.show_again(&id, cx);
         self.fly(note, from, cx);
@@ -286,7 +286,7 @@ impl Canvas {
         let (wash, bold, warn) = (theme.highlight, theme.heading, theme.warn);
         let button = |id: &'static str, label: &'static str| press(id, label, theme).justify_center().gap(px(5.)).h(px(28.)).px(px(9.)).rounded(px(8.));
         let verb = |id, label| button(id, label).text_color(theme.note_ink).hover(move |style| style.bg(wash).text_color(bold)).child(label);
-        let can_ask = self.hole.as_ref().is_some_and(|hole| hole.can_become_question(&self.cards[note].id));
+        let can_ask = self.book.as_ref().is_some_and(|book| book.can_become_question(&self.cards[note].id));
         div()
             .flex()
             .items_center()

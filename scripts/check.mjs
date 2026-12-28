@@ -2,6 +2,7 @@
 //   node scripts/check.mjs edit      after each edit, about a second
 //   node scripts/check.mjs handoff   before an agent hands work back
 //   node scripts/check.mjs push      before a push
+//   node scripts/check.mjs ci        on GitHub, after a push
 // Add --hook when a hook of Codex or Claude Code starts it. Exit codes: 0 passed, 1 failed (2 with --hook, which makes the agent continue).
 // The limits, the allowed module links and the exceptions are read from CONSTRAINTS.md.
 import { spawn, execFileSync } from "node:child_process";
@@ -12,7 +13,8 @@ import { join } from "node:path";
 
 const stage = process.argv[2];
 const hook = process.argv.includes("--hook");
-if (!["edit", "handoff", "push"].includes(stage)) throw new Error("Say edit, handoff or push.");
+if (!["edit", "handoff", "push", "ci"].includes(stage)) throw new Error("Say edit, handoff, push or ci.");
+const pushes = stage === "push" || stage === "ci";
 process.chdir(join(import.meta.dirname, ".."));
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 28 });
@@ -118,7 +120,7 @@ if (before !== null && before !== contract) {
   }
   for (const line of now.filter((line) => /^\| *W\d+ *\|/.test(line) && !old.has(line))) approvals.push(`New exception: ${line}`);
 }
-for (const file of ["scripts/check.mjs", "scripts/hooks/pre-push", ".claude/settings.json", ".codex/hooks.json", "clippy.toml", ".clippy.toml"]) {
+for (const file of ["scripts/check.mjs", "scripts/hooks/pre-push", ".github/workflows/ci.yml", ".claude/settings.json", ".codex/hooks.json", "clippy.toml", ".clippy.toml"]) {
   if (changed.includes(file) && atBase(file) !== null) approvals.push(`${file} runs or configures the checks and has changed`);
 }
 for (const file of [".gitleaks.toml", ".gitleaksignore", "osv-scanner.toml", ".cargo/mutants.toml", "clippy.toml", ".clippy.toml"]) {
@@ -166,7 +168,7 @@ const run = (command, args, options = {}) => new Promise((resolve) => {
 const tail = (text) => text.trim().split("\n").slice(-25).join("\n");
 
 async function secrets() {
-  const scans = stage === "push" ? [["git", ".", `--log-opts=${base}..HEAD`]] : [];
+  const scans = pushes ? [["git", ".", `--log-opts=${base}..HEAD`]] : [];
   scans.push(...present.map((file) => ["dir", file]));
   for (let at = 0; at < scans.length; at += 8) {
     const results = await Promise.all(scans.slice(at, at + 8).map((scan) => run("gitleaks", [...scan, "--redact", "--no-banner", "--no-color"])));
@@ -294,13 +296,13 @@ if (!known) {
     await clippy();
     await testsAndCoverage();
   }
-  if (stage === "push") {
+  if (stage === "ci") {
     await packages();
     await testStrength();
-  } else if (stage === "handoff" && changed.includes("Cargo.lock")) await packages();
+  } else if (stage !== "edit" && changed.includes("Cargo.lock")) await packages();
 }
 const accepted = process.env.CONSTRAINTS_APPROVED === "1";
-if (stage === "push" && !accepted) problems.push(...approvals.map((text) => `needs a person's approval: ${text}`));
+if (pushes && !accepted) problems.push(...approvals.map((text) => `needs a person's approval: ${text}`));
 if (problems.length) {
   console.error(`The checks in CONSTRAINTS.md failed:\n\n${problems.join("\n\n")}\n\nFix the code. Do not weaken a check. If a rule should not apply, ask the user.`);
   process.exit(hook ? 2 : 1);

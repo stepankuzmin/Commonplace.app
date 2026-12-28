@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     ai::{self, Failure, Kind, Part, Stop, prompts, title::first_heading},
-    hole::{Ask, New, Run, Update, assets, ids},
+    book::{Ask, New, Run, Update, assets, ids},
     pdf::Region,
     pictures,
     settings::{self, questions::Questions},
@@ -102,10 +102,10 @@ impl Canvas {
             ..Default::default()
         };
         let id = ask.node_id.clone();
-        let Some(hole) = &mut self.hole else { return };
-        hole.ask(ask, &ids::now()).expect("the parent is in the document");
+        let Some(book) = &mut self.book else { return };
+        book.ask(ask, &ids::now()).expect("the parent is in the document");
         if let Some(preset) = quick.and_then(|key| cx.global::<Questions>().find(!is_followup, key)) {
-            hole.update(&id, Update { title: Some(preset.label.clone()), ..Default::default() });
+            book.update(&id, Update { title: Some(preset.label.clone()), ..Default::default() });
         }
         self.add_card(&id, cx);
         self.start_answer(&id, cx);
@@ -114,7 +114,7 @@ impl Canvas {
 
     pub(super) fn add_reaction(&mut self, parent: usize, anchor: Value, selected_text: String, key: &str, cx: &mut Context<Self>) {
         let Some(reaction) = cx.global::<Questions>().find(true, key).filter(|q| q.reaction()) else { return };
-        let Some(hole) = &mut self.hole else { return };
+        let Some(book) = &mut self.book else { return };
         let id = ids::uuid();
         let new = New {
             id: id.clone(),
@@ -127,8 +127,8 @@ impl Canvas {
             anchor,
             ..Default::default()
         };
-        hole.create(new, &ids::now()).expect("the parent is in the document and a reaction has a glyph");
-        hole.set_extension(&id, "note", json!({"docked":true,"reaction":true}));
+        book.create(new, &ids::now()).expect("the parent is in the document and a reaction has a glyph");
+        book.set_extension(&id, "note", json!({"docked":true,"reaction":true}));
         self.add_card(&id, cx);
     }
 
@@ -148,16 +148,16 @@ impl Canvas {
             ..Default::default()
         };
         let id = new.id.clone();
-        let Some(hole) = &mut self.hole else { return };
-        hole.create(new, &ids::now()).expect("the parent is in the document and the note has text");
+        let Some(book) = &mut self.book else { return };
+        book.create(new, &ids::now()).expect("the parent is in the document and the note has text");
         self.add_card(&id, cx);
     }
 
     /// Shows a node that has just been added to the document. A new card rises into its place.
     pub(super) fn add_card(&mut self, id: &str, cx: &mut Context<Self>) {
         let system = self.system(cx);
-        let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(id)) else { return };
-        let mut card = Card::new(node, false, &system);
+        let Some(node) = self.book.as_ref().and_then(|book| book.node(id)) else { return };
+        let mut card = Card::new(node, self.book.as_ref().is_some_and(|book| book.root_id == id), &system);
         card.share_sizes(&self.content.pictures.sizes);
         let is_rough = card.document.is_rough;
         let parent = node.parent_id.as_deref().and_then(|parent| self.index_of(parent));
@@ -195,33 +195,33 @@ impl Canvas {
         if self.ask_agent(id, cx) {
             return;
         }
-        let (Some(index), Some(hole)) = (self.index_of(id), &mut self.hole) else { return };
-        let Some(node) = hole.node(id).filter(|node| node.is_pending) else { return };
+        let (Some(index), Some(book)) = (self.index_of(id), &mut self.book) else { return };
+        let Some(node) = book.node(id).filter(|node| node.is_pending) else { return };
         let pasted = assets::attachments(&node.origin["attachment_assets"]);
         let lost_images = lost_images && !pasted.is_empty();
         // Pasted pictures go instead of the picture of the place on a page that the question is about.
-        let region = if has_images && pasted.is_empty() { Region::of(hole, node) } else { None };
+        let region = if has_images && pasted.is_empty() { Region::of(book, node) } else { None };
         let images = if has_images { pasted } else { vec![] };
         let has_images = !images.is_empty() || region.is_some();
-        let hole_id = hole.id.clone();
+        let book_id = book.id.clone();
         let store = self.store.clone();
         type Messages = Box<dyn FnOnce() -> Value + Send>;
-        let (messages, temperature, fallback): (Messages, _, _) = match node.origin["web_root_question"].as_str().filter(|_| node.id == hole.root_id) {
+        let (messages, temperature, fallback): (Messages, _, _) = match node.origin["web_root_question"].as_str().filter(|_| node.id == book.root_id) {
             Some(question) => {
                 let messages = prompts::explain(question);
                 (Box::new(|| messages), 0.35, None)
             }
             None => {
-                let mut question = prompts::Question::new(hole, node);
+                let mut question = prompts::Question::new(book, node);
                 let fallback = question.fallback_title.clone();
                 let messages = move || {
-                    question.images = pictures::for_model(&store, &hole_id, &images, region);
+                    question.images = pictures::for_model(&store, &book_id, &images, region);
                     question.messages()
                 };
                 (Box::new(messages), 0.4, Some(fallback))
             }
         };
-        hole.progress(id, "", None);
+        book.progress(id, "", None);
         let now = Instant::now();
         self.cards[index].change(|card| {
             card.set_text(Arc::default(), Arc::default());
@@ -261,7 +261,7 @@ impl Canvas {
         {
             return removal.keep(id, part);
         }
-        let (Some(running), Some(hole)) = (self.running.get_mut(id), &mut self.hole) else { return };
+        let (Some(running), Some(book)) = (self.running.get_mut(id), &mut self.book) else { return };
         match part {
             Part::Title(title) => {
                 let system = WindowTextSystem::new(cx.text_system().clone());
@@ -274,7 +274,7 @@ impl Canvas {
             Part::Text(text) => {
                 running.text += &text;
                 running.run.step += 1;
-                hole.progress(id, &running.text, Some(running.run.clone()));
+                book.progress(id, &running.text, Some(running.run.clone()));
                 self.lay_out_soon(id, cx);
                 // A pause for each part would put off saving until the end of a long answer.
                 if self.saving.is_none() {
@@ -290,7 +290,7 @@ impl Canvas {
                     Some(note) if failure.kind != Kind::Stopped => self.restore_note(id, note, cx),
                     _ => self.fail(id, &failure, cx),
                 }
-                let is_pending = self.hole.as_ref().and_then(|hole| hole.node(id)).is_some_and(|node| node.is_pending);
+                let is_pending = self.book.as_ref().and_then(|book| book.node(id)).is_some_and(|node| node.is_pending);
                 if failure.kind == Kind::NoImages && is_pending {
                     let id = id.to_string();
                     return self.show_toast_with(failure.message, "Ask text-only", move |canvas, _, cx| canvas.start_answer_with(&id, false, false, cx), cx);
@@ -301,15 +301,15 @@ impl Canvas {
                 let running = self.running.remove(id).expect("it is running");
                 self.conversions.remove(id);
                 let lost_images = running.lost_images;
-                let is_root = id == hole.root_id;
+                let is_root = id == book.root_id;
                 if is_root && running.text.trim().is_empty() {
                     return self.fail(id, &Failure::new(Kind::Provider, "The provider returned an empty document."), cx);
                 }
-                let title = if is_root { first_heading(&running.text) } else { running.title };
-                hole.answer(id, title.as_deref(), Some(&running.text), None);
-                let title = hole.node(id).map(|node| node.title.clone()).unwrap_or_default();
+                let title = if is_root { first_heading(&running.text).or(running.title) } else { running.title };
+                book.answer(id, title.as_deref(), Some(&running.text), None);
+                let title = book.node(id).map(|node| node.title.clone()).unwrap_or_default();
                 if is_root {
-                    hole.title = title.clone();
+                    book.title = title.clone();
                 }
                 let system = self.system(cx);
                 if let Some(index) = self.index_of(id) {
@@ -343,7 +343,7 @@ impl Canvas {
 
     /// Lays out the text of a card on another thread, so that a long answer never holds up a frame.
     pub(super) fn lay_out_soon(&mut self, id: &str, cx: &mut Context<Self>) {
-        let (Some(index), Some(node)) = (self.index_of(id), self.hole.as_ref().and_then(|hole| hole.nodes.get(id)).cloned()) else { return };
+        let (Some(index), Some(node)) = (self.index_of(id), self.book.as_ref().and_then(|book| book.nodes.get(id)).cloned()) else { return };
         // When a layout is done, it looks for text that has arrived since.
         if self.layouts.contains_key(id) || self.cards[index].is_pdf {
             return;
@@ -381,7 +381,7 @@ impl Canvas {
                 if canvas.note.as_ref().is_some_and(|open| open.is_about(&own_id)) {
                     canvas.fit_open_note(cx);
                 }
-                let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|now| now.markdown == node.markdown && now.loads == node.loads && now.extension("learn") == node.extension("learn"));
+                let is_current = canvas.book.as_ref().and_then(|book| book.node(&own_id)).is_none_or(|now| now.markdown == node.markdown && now.loads == node.loads && now.extension("learn") == node.extension("learn"));
                 // Sizes of figures may have arrived in the meantime too.
                 let is_waiting = canvas.waits_for_sizes(&canvas.cards[index].live().layout) || canvas.reader.panes.iter().any(|pane| pane.id == own_id && canvas.waits_for_sizes(&pane.layout));
                 if !is_current || is_waiting {
@@ -401,7 +401,7 @@ impl Canvas {
     pub(super) fn find_anchors_in(&mut self, card: usize) {
         let document = self.cards[card].document.clone();
         for child in self.children[card].clone() {
-            if let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(&self.cards[child].id)) {
+            if let Some(node) = self.book.as_ref().and_then(|book| book.node(&self.cards[child].id)) {
                 self.cards[child].find_anchor(node, Some(&document));
             }
         }

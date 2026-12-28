@@ -6,7 +6,7 @@ use super::{
     highlight,
     markdown::{BODY, Block, Document, Face, Ink, Kind, Marker, Style, Weight},
 };
-use crate::hole::blocks::Check;
+use crate::book::blocks::Check;
 use gpui::{Font, FontId, FontStyle, FontWeight, GlyphId, Hsla, TextRun, WindowTextSystem, font, px};
 use serde_json::Value;
 use std::{

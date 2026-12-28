@@ -49,8 +49,8 @@ Keep how the code works out of the map.
 ## Features
 
 - [Set up who answers](./model-setup.md): the first start, the five providers, keys and models.
-- [Start a Rabbithole](./start-rabbithole.md): a question, a file, pasted text or a link.
-- [The list of Rabbitholes](./rabbithole-list.md): opening another one, deleting and undoing.
+- [Start a book](./start-book.md): a question, a file, pasted text or a link.
+- [The list of books](./book-list.md): opening another one, deleting and undoing.
 - [Ask](./ask.md): about a passage or a document, quick questions, stopping and retrying.
 - [Notes and reactions](./notes.md): notes on a passage and on the canvas, thumbs, and turning a note into a question.
 - [Cards](./cards.md): moving, resizing, renaming, folding, pinning and deleting.
@@ -59,7 +59,7 @@ Keep how the code works out of the map.
 - [Search](./search.md): documents and commands with Command-K.
 - [What documents show](./document-content.md): formulas, code, diagrams, visuals, quizzes and pictures.
 - [PDFs](./pdf.md): pages, selections, areas and the text version.
-- [Share and export](./share-export.md): copying Markdown, snapshots and files.
+- [Share and export](./share-export.md): copying Markdown, snapshots and JSON Canvas files.
 - [Settings](./settings.md): theme, reading size, auto-tidy, quick questions and AI images.
 - [Agents](./agents.md): Claude Code and Codex through the MCP server.
 - [Window and menu bar](./window-menu.md): the menus, the project menu, and what comes back after a restart.

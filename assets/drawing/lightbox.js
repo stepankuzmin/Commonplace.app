@@ -13,15 +13,15 @@ async function lightbox(job) {
   document.getElementById("stage").remove();
 
   const overlay = document.createElement("div");
-  overlay.className = "rh-lightbox";
+  overlay.className = "cp-lightbox";
   overlay.classList.toggle("visible", !document.hidden);
   const viewport = document.createElement("div");
-  viewport.className = "rh-lightbox-viewport";
+  viewport.className = "cp-lightbox-viewport";
   const { content, root } = job.kind === "mermaid" ? await largeDiagram(job) : largePage(job);
-  content.classList.add("rh-lightbox-content");
+  content.classList.add("cp-lightbox-content");
   viewport.append(content);
   const close = document.createElement("button");
-  close.className = "rh-lightbox-close";
+  close.className = "cp-lightbox-close";
   close.setAttribute("aria-label", "Close");
   close.innerHTML = CLOSE;
   overlay.append(viewport, close);
@@ -32,9 +32,9 @@ async function lightbox(job) {
 
   const state = { scale: 1, x: 0, y: 0 };
   const show = () => {
-    content.style.setProperty("--rh-zoom", state.scale);
-    content.style.setProperty("--rh-pan-x", `${Math.round(state.x)}px`);
-    content.style.setProperty("--rh-pan-y", `${Math.round(state.y)}px`);
+    content.style.setProperty("--cp-zoom", state.scale);
+    content.style.setProperty("--cp-pan-x", `${Math.round(state.x)}px`);
+    content.style.setProperty("--cp-pan-y", `${Math.round(state.y)}px`);
     overlay.classList.toggle("zoomed", state.scale > 1);
   };
   const inside = (event) => event.composedPath().includes(content);
@@ -127,11 +127,11 @@ function selected(root) {
 
 function largePage(job) {
   const content = document.createElement("div");
-  content.className = "rh-lightbox-show";
+  content.className = "cp-lightbox-show";
   const root = content.attachShadow({ mode: "open" });
-  root.innerHTML = '<style></style><div class="rh-viz-frame"><div class="rh-viz-content"></div></div>';
+  root.innerHTML = '<style></style><div class="cp-viz-frame"><div class="cp-viz-content"></div></div>';
   root.querySelector("style").textContent = VISUAL_CSS;
-  const inner = root.querySelector(".rh-viz-content");
+  const inner = root.querySelector(".cp-viz-content");
   inner.innerHTML = clean(job.source);
   if (!job.open) holdPlaces(inner);
   return { content, root: inner };
@@ -144,7 +144,7 @@ async function largeDiagram(job) {
   for (const name of ["width", "height"]) content.removeAttribute(name);
   for (const name of ["width", "height", "max-width"]) content.style.removeProperty(name);
   content.setAttribute("preserveAspectRatio", "xMidYMid meet");
-  content.classList.add("rh-lightbox-diagram");
+  content.classList.add("cp-lightbox-diagram");
   return { content, root: content };
 }
 

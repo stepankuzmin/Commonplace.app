@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes assets/Commonplace.icns from assets/icon.svg, the favicon of the original in the shape of a Mac icon.
+# Makes assets/Commonplace.icns from assets/icon.svg, the reference mark ※ on a white Mac icon.
 set -e
 folder=$(mktemp -d)/Commonplace.iconset
 mkdir "$folder"

@@ -1,4 +1,4 @@
-//! The tools that need no open canvas: listing, reading and publishing.
+//! The tools that need no open book: listing, reading and publishing.
 
 use super::context::{self, SentNotes};
 use crate::{
@@ -7,7 +7,7 @@ use crate::{
         card::{CHILD_SIZE, ROOT_SIZE},
         place::place_child,
     },
-    hole::{Hole, New, Node, ids},
+    book::{Book, New, Node, ids},
     store::Store,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -28,7 +28,7 @@ pub fn required_id(args: &Value, name: &str) -> Result<String> {
     id(args, name).with_context(|| format!("{name} is required"))
 }
 
-/// How many Rabbitholes to list. Whatever is no number counts as JavaScript would count it.
+/// How many books to list. Whatever is no number counts as JavaScript would count it.
 fn limit(value: Option<&Value>) -> usize {
     let number = match value {
         Some(Value::Null | Value::Bool(false)) => 0.,
@@ -43,62 +43,62 @@ fn limit(value: Option<&Value>) -> usize {
 
 pub fn list(store: &Store, args: &Value) -> Value {
     let query = args["query"].as_str().unwrap_or_default().trim().to_lowercase();
-    let matching: Vec<_> = store.list().into_iter().filter(|hole| hole.title.to_lowercase().contains(&query)).collect();
+    let matching: Vec<_> = store.list().into_iter().filter(|book| book.title.to_lowercase().contains(&query)).collect();
     let shown = matching.iter().take(limit(args.get("limit")));
-    let holes: Vec<Value> = shown.map(|hole| json!({ "hole_id": hole.id, "title": hole.title, "updated_at": hole.updated_at, "node_count": hole.count })).collect();
-    json!({ "holes": holes, "total": matching.len() })
+    let books: Vec<Value> = shown.map(|book| json!({ "book_id": book.id, "title": book.title, "updated_at": book.updated_at, "node_count": book.count })).collect();
+    json!({ "books": books, "total": matching.len() })
 }
 
-pub fn load(store: &Store, id: &str) -> Result<Hole> {
-    store.load(id)?.with_context(|| format!("Hole {id} not found."))
+pub fn load(store: &Store, id: &str) -> Result<Book> {
+    store.load(id)?.with_context(|| format!("Book {id} not found."))
 }
 
-fn require<'a>(hole: &'a Hole, id: &str) -> Result<&'a Node> {
-    hole.node(id).with_context(|| format!("Node {id} not found."))
+fn require<'a>(book: &'a Book, id: &str) -> Result<&'a Node> {
+    book.node(id).with_context(|| format!("Node {id} not found."))
 }
 
-/// Reads a Rabbithole. `sent` has the notes the agent already got.
-pub fn read(hole: &Hole, args: &Value, sent: &SentNotes) -> Result<Value> {
-    let mut result = json!({ "hole_id": hole.id, "title": hole.title, "map": context::map(hole, sent) });
+/// Reads a book. `sent` has the notes the agent already got.
+pub fn read(book: &Book, args: &Value, sent: &SentNotes) -> Result<Value> {
+    let mut result = json!({ "book_id": book.id, "title": book.title, "map": context::map(book, sent) });
     if let Some(id) = args["thread_of"].as_str().map(clean_id) {
-        require(hole, &id)?;
-        result["thread"] = context::thread(hole, &id).into();
+        require(book, &id)?;
+        result["thread"] = context::thread(book, &id).into();
     }
     if let Some(wanted) = args["node_ids"].as_array() {
-        let nodes: Result<Vec<Value>> = wanted.iter().map(|id| Ok(context::node(hole, require(hole, &clean_id(id.as_str().unwrap_or_default()))?))).collect();
+        let nodes: Result<Vec<Value>> = wanted.iter().map(|id| Ok(context::node(book, require(book, &clean_id(id.as_str().unwrap_or_default()))?))).collect();
         result["nodes"] = nodes?.into();
     }
     if args["notes"] == true {
-        result["notes"] = context::notes(hole, None).into_iter().map(context::note).collect();
+        result["notes"] = context::notes(book, None).into_iter().map(context::note).collect();
     }
     Ok(result)
 }
 
 /// The id of a published card. The same operation always gives the same id, so that a retry adds nothing.
-fn published_id(hole_id: &str, operation: &str) -> String {
-    let digest = Sha256::digest(format!("{hole_id}\0{operation}"));
+fn published_id(book_id: &str, operation: &str) -> String {
+    let digest = Sha256::digest(format!("{book_id}\0{operation}"));
     format!("agent-note-{}", digest[..4].iter().map(|byte| format!("{byte:02x}")).collect::<String>())
 }
 
 /// Checks what the schema of the tool cannot say.
 pub fn check_publish(args: &Value) -> Result<()> {
-    required_id(args, "hole_id")?;
+    required_id(args, "book_id")?;
     required_id(args, "operation_id")?;
     ensure!(args["content"].as_str().is_some_and(|text| !text.trim().is_empty()), "content is required");
     Ok(())
 }
 
-/// Adds a document to a Rabbithole. Returns its id and whether it was there before.
-pub fn publish(hole: &mut Hole, args: &Value) -> Result<(String, bool)> {
-    let id_of_card = published_id(&hole.id, &required_id(args, "operation_id")?);
-    if hole.node(&id_of_card).is_some() {
+/// Adds a document to a book. Returns its id and whether it was there before.
+pub fn publish(book: &mut Book, args: &Value) -> Result<(String, bool)> {
+    let id_of_card = published_id(&book.id, &required_id(args, "operation_id")?);
+    if book.node(&id_of_card).is_some() {
         return Ok((id_of_card, true));
     }
     let parent = args["parent_node_id"].as_str().map(clean_id);
     let is_note = args["kind"] == "note";
     let position = match &parent {
-        Some(parent) => below(hole, parent)?,
-        None => beside_everything(hole),
+        Some(parent) => below(book, parent)?,
+        None => beside_everything(book),
     };
     let new = New {
         id: id_of_card.clone(),
@@ -111,22 +111,22 @@ pub fn publish(hole: &mut Hole, args: &Value) -> Result<(String, bool)> {
         parent_id: parent,
         ..Default::default()
     };
-    hole.create(new, &ids::now())?;
+    book.create(new, &ids::now())?;
     Ok((id_of_card, false))
 }
 
 /// What the tool answers after it changed the file.
-pub fn published(hole: &str, node: &str, is_duplicate: bool) -> Value {
-    json!({ "status": "stored", "hole_id": hole, "node_id": node, "duplicate": is_duplicate })
+pub fn published(book: &str, node: &str, is_duplicate: bool) -> Value {
+    json!({ "status": "stored", "book_id": book, "node_id": node, "duplicate": is_duplicate })
 }
 
 /// A note that is on no card is smaller than an answer.
 const NOTE_SIZE: (f64, f64) = (300., 180.);
 
-fn frame(hole: &Hole, node: &Node) -> Rect {
+fn frame(book: &Book, node: &Node) -> Rect {
     let (w, h) = match node.size {
         Some((w, h)) => (w as f32, h as f32),
-        None if node.id == hole.root_id => ROOT_SIZE,
+        None if node.id == book.root_id => ROOT_SIZE,
         None if node.is_note() && node.parent_id.is_none() => (NOTE_SIZE.0 as f32, NOTE_SIZE.1 as f32),
         None => CHILD_SIZE,
     };
@@ -134,21 +134,21 @@ fn frame(hole: &Hole, node: &Node) -> Rect {
 }
 
 /// A card with everything below it, as far as it takes up space.
-fn branch(hole: &Hole, node: &Node) -> Rect {
-    let below = hole.children(&node.id).filter(|child| !child.is_docked() && !node.collapsed);
-    below.fold(frame(hole, node), |all, child| all.union(&branch(hole, child)))
+fn branch(book: &Book, node: &Node) -> Rect {
+    let below = book.children(&node.id).filter(|child| !child.is_docked() && !node.collapsed);
+    below.fold(frame(book, node), |all, child| all.union(&branch(book, child)))
 }
 
-fn below(hole: &Hole, parent: &str) -> Result<(f64, f64)> {
-    let Some(node) = hole.node(parent) else { bail!("Parent node {parent} not found.") };
-    let (same, others): (Vec<&Node>, Vec<&Node>) = hole.children(parent).filter(|child| !child.is_docked()).partition(|child| child.is_followup());
-    let frames = |cards: Vec<&Node>| cards.into_iter().map(|card| branch(hole, card)).collect::<Vec<_>>();
-    let (x, y) = place_child(frame(hole, node), true, &frames(same), &frames(others), CHILD_SIZE);
+fn below(book: &Book, parent: &str) -> Result<(f64, f64)> {
+    let Some(node) = book.node(parent) else { bail!("Parent node {parent} not found.") };
+    let (same, others): (Vec<&Node>, Vec<&Node>) = book.children(parent).filter(|child| !child.is_docked()).partition(|child| child.is_followup());
+    let frames = |cards: Vec<&Node>| cards.into_iter().map(|card| branch(book, card)).collect::<Vec<_>>();
+    let (x, y) = place_child(frame(book, node), true, &frames(same), &frames(others), CHILD_SIZE);
     Ok((x.into(), y.into()))
 }
 
-fn beside_everything(hole: &Hole) -> (f64, f64) {
-    let frames: Vec<Rect> = hole.nodes.values().filter(|node| !node.is_docked()).map(|node| frame(hole, node)).collect();
+fn beside_everything(book: &Book) -> (f64, f64) {
+    let frames: Vec<Rect> = book.nodes.values().filter(|node| !node.is_docked()).map(|node| frame(book, node)).collect();
     let right = frames.iter().map(Rect::right).fold(0., f32::max);
     let top = frames.iter().map(|frame| frame.y).reduce(f32::min).unwrap_or_default();
     ((right + 70.).into(), top.into())

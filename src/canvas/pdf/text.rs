@@ -83,12 +83,12 @@ impl Canvas {
                 return self.show_toast_with(reason, "Settings", |canvas, window, cx| canvas.open_setup(Purpose::Settings, None, window, cx), cx);
             }
         }
-        let Some(hole) = &mut self.hole else { return };
-        let Some(source) = convert::begin(hole, &id) else { return };
-        let (pages, hole_id) = (source.pages.len(), hole.id.clone());
+        let Some(book) = &mut self.book else { return };
+        let Some(source) = convert::begin(book, &id) else { return };
+        let (pages, book_id) = (source.pages.len(), book.id.clone());
         let (sender, mut steps) = futures::channel::mpsc::unbounded();
         let store = self.store.clone();
-        let stop = convert::start(self.store.clone(), hole_id, source, move || settings::transcriber(&store), move |step| drop(sender.unbounded_send(step)));
+        let stop = convert::start(self.store.clone(), book_id, source, move || settings::transcriber(&store), move |step| drop(sender.unbounded_send(step)));
         let own_id = id.clone();
         let receiving = cx.spawn(async move |canvas, cx| {
             while let Some(step) = steps.next().await {
@@ -106,9 +106,9 @@ impl Canvas {
     pub(in crate::canvas) fn text_arrived(&mut self, id: &str, step: Step, cx: &mut Context<Self>) {
         match step {
             Step::Text { text, page } => {
-                let (Some(converting), Some(hole)) = (self.pdfs.converting.get_mut(id), &mut self.hole) else { return };
+                let (Some(converting), Some(book)) = (self.pdfs.converting.get_mut(id), &mut self.book) else { return };
                 converting.page = page;
-                hole.progress(id, &text, None);
+                book.progress(id, &text, None);
                 self.lay_out_soon(id, cx);
                 self.save_soon(false, cx);
             }
@@ -119,8 +119,8 @@ impl Canvas {
 
     /// Shows the finished text, or the pages again.
     fn end_text_version(&mut self, id: &str, end: Result<(), Failure>, cx: &mut Context<Self>) {
-        let (Some(_), Some(hole)) = (self.pdfs.converting.remove(id), &mut self.hole) else { return };
-        convert::finish(hole, id, end.is_ok());
+        let (Some(_), Some(book)) = (self.pdfs.converting.remove(id), &mut self.book) else { return };
+        convert::finish(book, id, end.is_ok());
         self.show_pages_again(id);
         self.lay_out_soon(id, cx);
         self.save_soon(false, cx);
@@ -133,7 +133,7 @@ impl Canvas {
 
     /// Makes a card show what its document is now: pages or text.
     pub(in crate::canvas) fn show_pages_again(&mut self, id: &str) {
-        let is_pdf = self.hole.as_ref().and_then(|hole| hole.node(id)).and_then(Source::shown).is_some();
+        let is_pdf = self.book.as_ref().and_then(|book| book.node(id)).and_then(Source::shown).is_some();
         if let Some(card) = self.index_of(id) {
             self.cards[card].change(|card| {
                 (card.is_pdf, card.is_converting, card.tail) = (is_pdf, false, Tail::None);
@@ -156,8 +156,8 @@ impl Canvas {
     pub(in crate::canvas) fn stop_text_versions(&mut self) {
         for (id, converting) in std::mem::take(&mut self.pdfs.converting) {
             converting.stop.stop();
-            if let Some(hole) = &mut self.hole {
-                convert::finish(hole, &id, false);
+            if let Some(book) = &mut self.book {
+                convert::finish(book, &id, false);
                 self.is_document_changed = true;
             }
             self.show_pages_again(&id);
@@ -166,7 +166,7 @@ impl Canvas {
 
     /// Gives PDFs their pages back when the app ended while a model was writing.
     pub(in crate::canvas) fn undo_unfinished_texts(&mut self, cx: &mut Context<Self>) {
-        let unfinished = self.hole.as_mut().map(convert::undo_unfinished).unwrap_or_default();
+        let unfinished = self.book.as_mut().map(convert::undo_unfinished).unwrap_or_default();
         for id in unfinished {
             self.show_pages_again(&id);
             self.save_soon(false, cx);

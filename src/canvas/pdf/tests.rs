@@ -7,8 +7,8 @@ use std::path::Path;
 
 /// Opens a PDF from the fixtures in the reader and waits for the text of its first page.
 fn read<'a>(name: &str, cx: &'a mut TestAppContext) -> (Entity<Canvas>, Store, &'a mut VisualTestContext) {
-    let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
-    let hole = ingest::open(&store, &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdfs").join(name), &|_| {}).unwrap();
+    let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+    let book = ingest::open(&store, &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdfs").join(name), &|_| {}).unwrap();
     cx.update(|cx| {
         cx.set_global(Theme::light());
         cx.set_global(Questions::default());
@@ -22,8 +22,8 @@ fn read<'a>(name: &str, cx: &'a mut TestAppContext) -> (Entity<Canvas>, Store, &
     let (canvas, cx) = cx.add_window_view(|_, cx| Canvas::new(own, saver, cx));
     canvas.update_in(cx, |canvas, window, cx| {
         window.activate_window();
-        let cards = card::read_cards(&hole, cx.text_system());
-        canvas.show(hole, cards, window, cx);
+        let cards = card::read_cards(&book, cx.text_system());
+        canvas.show(book, cards, window, cx);
         canvas.open_in_reader(&canvas.current.clone(), window, cx);
         canvas.reader.flight = None;
     });
@@ -53,8 +53,8 @@ fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
     cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
 }
 
-fn last(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> crate::hole::Node {
-    canvas.read_with(cx, |canvas, _| (**canvas.hole.as_ref().unwrap().nodes.values().last().unwrap()).clone())
+fn last(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> crate::book::Node {
+    canvas.read_with(cx, |canvas, _| (**canvas.book.as_ref().unwrap().nodes.values().last().unwrap()).clone())
 }
 
 #[gpui::test]

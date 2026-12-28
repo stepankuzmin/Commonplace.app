@@ -1,0 +1,36 @@
+{
+  "commonplace": {
+    "title": "Code fences",
+    "created_at": "2026-01-01T00:00:00.000Z",
+    "updated_at": "2026-01-01T00:00:00.000Z",
+    "view_state": null,
+    "id": "corpus-code",
+    "root": "root",
+    "assets": {}
+  },
+  "nodes": [
+    {
+      "type": "text",
+      "id": "root",
+      "text": "```js\nconsole.log(`template ${1 + 1}`);\n```\n\n```python\nprint('rabbit')\n```",
+      "x": 0,
+      "y": 0,
+      "width": 480,
+      "height": 580,
+      "commonplace": {
+        "title": "Code",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    }
+  ],
+  "edges": []
+}

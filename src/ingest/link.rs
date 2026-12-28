@@ -1,5 +1,5 @@
 //! Downloads public documents. The address comes from a person, but every redirect goes through the same checks again.
-use super::{Hole, Store, save};
+use super::{Book, Store, save};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use html5ever::{ParseOpts, driver, tendril::TendrilSink};
 use scraper::{ElementRef, Html, HtmlTreeSink, Selector};
@@ -125,11 +125,11 @@ pub(crate) fn fetch_image(url: &Url) -> Result<Vec<u8>> {
     Ok(download(url.clone(), 20 * 1024 * 1024, IMAGES, public)?.bytes)
 }
 
-pub fn open(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Hole> {
-    fetch(store, input, say).and_then(|hole| super::by_person(store, hole)).map_err(|error| if input.trim().is_empty() { error } else { anyhow!("{error:#} {ELSE}") })
+pub fn open(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Book> {
+    fetch(store, input, say).and_then(|book| super::by_person(store, book)).map_err(|error| if input.trim().is_empty() { error } else { anyhow!("{error:#} {ELSE}") })
 }
 
-fn fetch(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Hole> {
+fn fetch(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Book> {
     let Page { url, kind, bytes } = download(address(input)?, crate::pdf::MAX_BYTES, PAGES, public)?;
     if kind.starts_with("application/pdf") || url.path().to_ascii_lowercase().ends_with(".pdf") || bytes.starts_with(b"%PDF") {
         return crate::pdf::import_pdf(store, bytes, crate::pdf::Name { title: &name(&url), fallback: "", label: "downloaded PDF", id: None }, Some(url.as_str()), |page, pages| say(format!("Preparing page {page} of {pages}…")));
@@ -261,7 +261,7 @@ fn parse(mut html: &str) -> Result<Html> {
     Ok(parser.finish())
 }
 
-fn article(html: &str, base: &Url) -> Result<Hole> {
+fn article(html: &str, base: &Url) -> Result<Book> {
     let document = parse(html)?;
     let first = |selector| document.select(&Selector::parse(selector).unwrap()).next();
     let title = first("meta[property='og:title']")
@@ -274,7 +274,7 @@ fn article(html: &str, base: &Url) -> Result<Hole> {
     blocks(root, base, 0, &mut markdown);
     let text = markdown.trim().replace(['#', '*', '_', '`', '>', '-', '[', ']', '(', ')'], "");
     ensure!(text.trim().encode_utf16().count() >= 80 || markdown.contains("!["), UNREADABLE);
-    Ok(Hole::new(&title.unwrap_or_else(|| name(base)), &format!("{}\n", markdown.trim()), Some(base.as_str())))
+    Ok(Book::new(&title.unwrap_or_else(|| name(base)), &format!("{}\n", markdown.trim()), Some(base.as_str())))
 }
 #[cfg(test)]
 mod tests {
@@ -339,19 +339,19 @@ mod tests {
     #[test]
     fn a_paragraph_after_a_list_stands_alone() {
         let body = format!("<article><ul><li>One</li><li>Two</li></ul><p>{}</p></article>", "Word ".repeat(30));
-        let hole = article(&body, &Url::parse("https://example.org/a_b-c").unwrap()).unwrap();
-        assert!(hole.node(&hole.root_id).unwrap().markdown.starts_with("- One\n- Two\n\nWord"));
-        assert_eq!(hole.title, "a b c");
+        let book = article(&body, &Url::parse("https://example.org/a_b-c").unwrap()).unwrap();
+        assert!(book.node(&book.root_id).unwrap().markdown.starts_with("- One\n- Two\n\nWord"));
+        assert_eq!(book.title, "a b c");
     }
 
     #[test]
     fn article_preserves_links_and_images_without_page_chrome_or_scripts() {
         let url = Url::parse("https://example.org/news/story").unwrap();
         let body = r#"<title>Page title</title><article><nav><p>Skip</p></nav><h1>Title</h1><p>A <script>no</script><a href='../item'>link</a></p><img data-src='pic.png' alt='Image'></article>"#;
-        let hole = article(body, &url).unwrap();
-        assert_eq!(hole.title, "Title");
+        let book = article(body, &url).unwrap();
+        assert_eq!(book.title, "Title");
         assert_eq!(
-            hole.node(&hole.root_id).unwrap().markdown,
+            book.node(&book.root_id).unwrap().markdown,
             "# Title\n\n# Title\n\nA [link](https://example.org/item)\n\n![Image](https://example.org/news/pic.png)\n"
         );
         assert!(article("<p>Short</p>", &url).is_err());

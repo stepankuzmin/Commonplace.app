@@ -194,12 +194,12 @@ fn large() -> Result<()> {
     let page = |script: &str| wait(web.call(&format!("(async () => {{ {script}; await new Promise((done) => setTimeout(done, 50)); return '1' }})"), &json!({})));
     let source = "<p>Some words <a href='https://example.com/there'>there</a></p><details><summary>More</summary>Hidden</details>";
     wait(web.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true })))?;
-    let root = "const root = document.querySelector('.rh-lightbox-show').shadowRoot; const words = root.querySelector('p').firstChild";
+    let root = "const root = document.querySelector('.cp-lightbox-show').shadowRoot; const words = root.querySelector('p').firstChild";
     let press = "const at = { bubbles: true, composed: true, clientX: 300, clientY: 300 }; root.querySelector('p').dispatchEvent(new PointerEvent('pointerdown', at)); root.querySelector('p').dispatchEvent(new PointerEvent('pointerup', at))";
     page(&format!("{root}; getSelection().setBaseAndExtent(words, 5, words, 10); {press}"))?;
     page(&format!("{root}; getSelection().removeAllRanges(); {press}; root.querySelector('a').click(); root.querySelector('summary').click()"))?;
     page("dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")?;
-    let open = wait(web.call("(async () => JSON.stringify(document.querySelector('.rh-lightbox-show').shadowRoot.querySelector('details').open))", &json!({})))?;
+    let open = wait(web.call("(async () => JSON.stringify(document.querySelector('.cp-lightbox-show').shadowRoot.querySelector('details').open))", &json!({})))?;
     let news = news.borrow();
     let [News::Message(words), News::Link(link), News::Message(end)] = news.as_slice() else { panic!("{} pieces of news", news.len()) };
     assert_eq!((words["text"].as_str(), words["area"].as_array().map(Vec::len)), (Some("words"), Some(4)));
@@ -207,7 +207,7 @@ fn large() -> Result<()> {
     drop(news);
     let web = Web::new(MainThreadMarker::new().unwrap(), false, Box::new(|_| {}));
     wait(web.call("lightbox", &json!({ "kind": "mermaid", "source": "graph LR\nA-->B", "dark": true, "asks": true })))?;
-    let width = wait(web.call("(async () => JSON.stringify(document.querySelector('svg.rh-lightbox-diagram').getBoundingClientRect().width))", &json!({})))?;
+    let width = wait(web.call("(async () => JSON.stringify(document.querySelector('svg.cp-lightbox-diagram').getBoundingClientRect().width))", &json!({})))?;
     assert!(width.as_f64().unwrap() > 900., "{width}");
     Ok(())
 }

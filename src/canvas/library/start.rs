@@ -1,4 +1,4 @@
-//! The empty canvas, and the dialog in which a Rabbithole begins.
+//! The empty canvas, and the dialog in which a book begins.
 
 use super::{Canvas, Status};
 use crate::{
@@ -98,7 +98,7 @@ impl Canvas {
         let Some(Entry { field: Some((way, field, _)), .. }) = &self.library.entry else { return };
         let (way, text) = (*way, field.read(cx).value().to_string());
         match way {
-            Way::Ask => self.load("Starting Rabbithole…", move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
+            Way::Ask => self.load("Starting book…", move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
             Way::Link => self.load("Fetching the page…", move |store, say| ingest::link::open(store, &text, say), window, cx),
             Way::Paste => self.load("Reading the text…", move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
         }
@@ -108,7 +108,7 @@ impl Canvas {
     pub(super) fn blank(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let is_ready = self.setup.is_ready != Some(false);
         let (edge, bold, bar) = (theme.focus, theme.heading, theme.bar);
-        let new = press("start-new", "New Rabbithole", theme)
+        let new = press("start-new", "New Book", theme)
             .gap(px(8.))
             .px(px(16.))
             .py(px(10.))
@@ -119,10 +119,10 @@ impl Canvas {
             .shadow_md()
             .font_weight(FontWeight::SEMIBOLD)
             .hover(move |style| style.border_color(edge).text_color(bold).bg(bar))
-            .when(!is_ready, |button| button.tooltip(controls::tip("Set up AI before starting a Rabbithole.")))
+            .when(!is_ready, |button| button.tooltip(controls::tip("Set up AI before starting a book.")))
             .on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)))
             .child(controls::icon("plus", 14., theme.dim))
-            .child("New Rabbithole")
+            .child("New Book")
             .child(controls::key_hint("N", theme));
         let words = if is_ready { "Model settings" } else { "Set up AI" };
         let setup = press("start-setup", words, theme)
@@ -146,7 +146,7 @@ impl Canvas {
         let card = div()
             .id("entry")
             .role(gpui::Role::Dialog)
-            .aria_label("Enter a Rabbithole")
+            .aria_label("Start a book")
             .key_context("Dialog")
             .track_focus(&entry.focus)
             .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_entry(window, cx)))
@@ -203,7 +203,7 @@ impl Canvas {
                 .child(words)
                 .child(div().text_color(theme.faint).text_size(px(14.)).child("→"))
         };
-        let head = div().flex().items_center().gap(px(8.)).child(controls::icon("bunny", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child("Enter a Rabbithole"));
+        let head = div().flex().items_center().gap(px(8.)).child(controls::icon("mark", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child("Start a book"));
         div()
             .flex()
             .flex_col()

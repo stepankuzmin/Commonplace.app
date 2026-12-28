@@ -2,7 +2,7 @@
 //! nobody at the canvas waits for it. The files are gone when the question is answered or the agent leaves.
 
 use crate::{
-    hole::ids,
+    book::ids,
     pdf::{Region, convert, draw::Document, page::Page},
     store::Store,
 };
@@ -48,7 +48,7 @@ impl Pictures {
         // It may be sent again.
         self.forget(&request);
         let asset = event.as_object_mut().and_then(|event| event.shift_remove("asset")).unwrap_or_default();
-        let document = Document::open(&store.asset(event["hole_id"].as_str().unwrap_or_default(), asset.as_str().unwrap_or_default())?)?;
+        let document = Document::open(&store.asset(event["book_id"].as_str().unwrap_or_default(), asset.as_str().unwrap_or_default())?)?;
         for page in event["pages"].as_array_mut().into_iter().flatten() {
             let drawn = Page::read(page).context("The PDF has a page that cannot be drawn.")?;
             let path = self.keep(&request, &format!("page-{:03}-{}", drawn.number, ids::short()), &convert::picture(&document, &drawn)?)?;
@@ -61,10 +61,10 @@ impl Pictures {
     /// Draws the part of a page that a question is about, and puts the place of the file into the event.
     pub fn draw_region(&self, store: &Store, mut event: Value) -> Value {
         let text = |name: &str| event[name].as_str().unwrap_or_default().to_string();
-        let (hole, request) = (text("hole_id"), text("request_id"));
+        let (book, request) = (text("book_id"), text("request_id"));
         let draw = || -> Option<Value> {
             let region = Region::read(&event["region"])?;
-            let file = region.picture(store, &hole).and_then(|bytes| self.keep(&request, &format!("region-{}", ids::short()), &bytes));
+            let file = region.picture(store, &book).and_then(|bytes| self.keep(&request, &format!("region-{}", ids::short()), &bytes));
             // The question is worth more than its picture.
             let path = file.inspect_err(|error| eprintln!("[commonplace] a part of a page could not be drawn: {error}")).ok()?;
             Some(json!({ "page": region.page(), "image_path": path }))

@@ -8,7 +8,7 @@ pub mod select;
 pub mod view;
 
 use crate::{
-    hole::{Hole, Node, assets, portable},
+    book::{Book, Node, assets, portable},
     store::Store,
 };
 use anyhow::{Result, ensure};
@@ -77,7 +77,7 @@ pub struct Name<'a> {
 }
 
 /// Saves a PDF as a new document with its text. `progress` hears how many of the pages are ready.
-pub fn import_pdf(store: &Store, bytes: Vec<u8>, name: Name, base_url: Option<&str>, progress: impl Fn(usize, usize)) -> Result<Hole> {
+pub fn import_pdf(store: &Store, bytes: Vec<u8>, name: Name, base_url: Option<&str>, progress: impl Fn(usize, usize)) -> Result<Book> {
     let Name { title, fallback, label, id } = name;
     ensure!(bytes.len() <= MAX_BYTES, "PDF file exceeds the 100 MB limit: {label}");
     ensure!(bytes.starts_with(b"%PDF"), "{label} is not a PDF: expected a %PDF header.");
@@ -92,17 +92,17 @@ pub fn import_pdf(store: &Store, bytes: Vec<u8>, name: Name, base_url: Option<&s
     }
     let mut document = script.run("finishImport", &[script::text(title), script::text(fallback), script::text(&source.to_string())])?;
     let text = |name: &str| document[name].as_str().unwrap_or_default();
-    let mut hole = Hole::new(text("title"), text("markdown"), base_url);
-    let root = hole.root_id.clone();
-    hole.set_extension(&root, "pdf", document["extension"].take());
-    hole.id = id.unwrap_or(hole.id);
-    portable::avoid_id(&mut hole, |id| store.exists(id));
-    let saved = store.put_asset(&hole.id, &asset, &bytes).and_then(|_| store.save(&hole, &hole.updated_at));
+    let mut book = Book::new(text("title"), text("markdown"), base_url);
+    let root = book.root_id.clone();
+    book.set_extension(&root, "pdf", document["extension"].take());
+    book.id = id.unwrap_or(book.id);
+    portable::avoid_id(&mut book, |id| store.exists(id));
+    let saved = store.put_asset(&book.id, &asset, &bytes).and_then(|_| store.save(&book, &book.updated_at));
     if let Err(error) = saved {
-        let _ = store.delete(&hole.id);
+        let _ = store.delete(&book.id);
         return Err(error);
     }
-    Ok(hole)
+    Ok(book)
 }
 
 /// The place on a page that a question is about.
@@ -114,8 +114,8 @@ pub struct Region {
 
 impl Region {
     /// A question without a place of its own is about the place of the answer that it goes on from.
-    pub fn of(hole: &Hole, node: &Node) -> Option<Region> {
-        let mut above = hole.node(node.parent_id.as_deref()?);
+    pub fn of(book: &Book, node: &Node) -> Option<Region> {
+        let mut above = book.node(node.parent_id.as_deref()?);
         let anchor = [Some(node), above].into_iter().flatten().map(|node| &node.origin["anchor"]["pdf"]).find(|anchor| anchor.is_object())?;
         let number = anchor["fragments"][0]["page"].as_u64()?;
         let source = loop {
@@ -123,7 +123,7 @@ impl Region {
             if let Some(source) = Source::of(node) {
                 break source;
             }
-            above = node.parent_id.as_deref().and_then(|parent| hole.node(parent));
+            above = node.parent_id.as_deref().and_then(|parent| book.node(parent));
         };
         let page = source.pages.into_iter().find(|page| page.number == number)?;
         Some(Region { bounds: bounds_of(anchor, number)?, asset: source.asset, page })
@@ -144,8 +144,8 @@ impl Region {
     }
 
     /// A PNG picture of the place with a little space around it. It is slow, so it belongs on another thread.
-    pub fn picture(&self, store: &Store, hole: &str) -> Result<Vec<u8>> {
-        draw::Document::open(&store.asset(hole, &self.asset)?)?.crop(&self.page, self.bounds, draw::SPACE, draw::LONGEST)
+    pub fn picture(&self, store: &Store, book: &str) -> Result<Vec<u8>> {
+        draw::Document::open(&store.asset(book, &self.asset)?)?.crop(&self.page, self.bounds, draw::SPACE, draw::LONGEST)
     }
 }
 

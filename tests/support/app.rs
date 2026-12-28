@@ -3,7 +3,7 @@
 
 use futures::StreamExt;
 use commonplace::{
-    hole::{Ask, Hole, New, ids},
+    book::{Ask, Book, New, ids},
     mcp::{Change, Event, Host, serve},
     store::Store,
 };
@@ -25,7 +25,7 @@ pub struct App {
 struct Screen {
     store: Store,
     host: Host,
-    shown: Option<Hole>,
+    shown: Option<Book>,
 }
 
 impl App {
@@ -79,7 +79,7 @@ impl Screen {
         if event["type"] == "wait_long" {
             return self.host.check_quiet(Instant::now() + commonplace::mcp::QUIET, &mut self.shown);
         }
-        let Some(hole) = &mut self.shown else { return };
+        let Some(book) = &mut self.shown else { return };
         let position = (0., 0.);
         match event["type"].as_str().unwrap_or_default() {
             "branch_request" => {
@@ -97,30 +97,30 @@ impl Screen {
                     position,
                     ..Default::default()
                 };
-                hole.ask(ask, &ids::now()).unwrap();
-                self.host.ask(&id, hole);
-                self.store.save(hole, &ids::now().into()).unwrap();
+                book.ask(ask, &ids::now()).unwrap();
+                self.host.ask(&id, book);
+                self.store.save(book, &ids::now().into()).unwrap();
             }
             "node_create" => {
                 let is_note = event["origin"]["kind"] == "note";
                 let selected_text = event["origin"]["selected_text"].as_str().unwrap_or_default().to_string();
                 let new = New { id: text("id").unwrap(), parent_id: text("parent_id"), title: text("title"), markdown: text("markdown").unwrap(), is_note, selected_text, anchor: event["origin"]["anchor"].clone(), position, ..Default::default() };
-                hole.create(new, &ids::now()).unwrap();
+                book.create(new, &ids::now()).unwrap();
             }
             "node_update" => {
-                let update = commonplace::hole::Update { markdown: text("markdown"), title: text("title"), ..Default::default() };
-                hole.update(&text("node_id").unwrap(), update);
+                let update = commonplace::book::Update { markdown: text("markdown"), title: text("title"), ..Default::default() };
+                book.update(&text("node_id").unwrap(), update);
             }
-            "convert_pdf" => assert!(self.host.ask_for_text(&text("node_id").unwrap(), hole)),
-            "convert_cancel" => self.host.give_up_text(&text("node_id").unwrap(), hole),
+            "convert_pdf" => assert!(self.host.ask_for_text(&text("node_id").unwrap(), book)),
+            "convert_cancel" => self.host.give_up_text(&text("node_id").unwrap(), book),
             "delete_node" => {
-                let nodes = hole.subtree(&text("node_id").unwrap());
-                hole.take(&nodes).unwrap();
-                let id = hole.id.clone();
+                let nodes = book.subtree(&text("node_id").unwrap());
+                book.take(&nodes).unwrap();
+                let id = book.id.clone();
                 self.host.removed(&id, &nodes);
             }
             "done" => {
-                let id = hole.id.clone();
+                let id = book.id.clone();
                 self.host.close(&id, "done", &mut self.shown);
             }
             "look" | "view_state" => {}
@@ -136,18 +136,18 @@ impl Screen {
             for change in changes {
                 match change {
                     Change::Load(opening) => {
-                        let loaded = self.store.load(&opening.hole_id).transpose();
+                        let loaded = self.store.load(&opening.book_id).transpose();
                         self.host.open(opening, loaded, &mut self.shown);
                     }
-                    Change::Show(id) if self.shown.as_ref().is_none_or(|hole| hole.id != id) => {
-                        if let Some(hole) = self.shown.take() {
-                            self.host.park(hole);
+                    Change::Show(id) if self.shown.as_ref().is_none_or(|book| book.id != id) => {
+                        if let Some(book) = self.shown.take() {
+                            self.host.park(book);
                         }
                         self.shown = self.host.unpark(&id);
                     }
                     Change::Save(id) => {
-                        if let Some(hole) = self.shown.as_ref().filter(|hole| hole.id == id).or_else(|| self.host.parked(&id)) {
-                            self.store.save(hole, &ids::now().into()).unwrap();
+                        if let Some(book) = self.shown.as_ref().filter(|book| book.id == id).or_else(|| self.host.parked(&id)) {
+                            self.store.save(book, &ids::now().into()).unwrap();
                         }
                     }
                     _ => {}
@@ -158,20 +158,20 @@ impl Screen {
 
     /// The document on the screen, what happens with each question, and the state of the agent.
     fn state(&self) -> Value {
-        let Some(hole) = &self.shown else { return Value::Null };
-        let work = |id: &str| self.host.work(&hole.id, id).map(|work| format!("{work:?}"));
-        let nodes: serde_json::Map<String, Value> = hole
+        let Some(book) = &self.shown else { return Value::Null };
+        let work = |id: &str| self.host.work(&book.id, id).map(|work| format!("{work:?}"));
+        let nodes: serde_json::Map<String, Value> = book
             .nodes
             .values()
             .map(|node| (node.id.clone(), json!({ "title": node.title, "markdown": node.markdown, "is_pending": node.is_pending, "base_url": node.base_url, "work": work(&node.id) })))
             .collect();
         json!({
-            "hole_id": hole.id,
-            "root_id": hole.root_id,
+            "book_id": book.id,
+            "root_id": book.root_id,
             "nodes": nodes,
-            "away": self.host.away(&hole.id).map(|away| format!("{away:?}")),
-            "ended": self.host.ended(&hole.id),
-            "usage": self.host.usage(&hole.id).map(|(usage, is_old)| json!([usage["percent"], is_old])),
+            "away": self.host.away(&book.id).map(|away| format!("{away:?}")),
+            "ended": self.host.ended(&book.id),
+            "usage": self.host.usage(&book.id).map(|(usage, is_old)| json!([usage["percent"], is_old])),
         })
     }
 }

@@ -1,5 +1,5 @@
 // Bundles pdf.js and the original's reading of PDFs from a checkout with npm dependencies installed:
-//   node scripts/make-pdf-text.mjs PATH-TO-RABBITHOLE
+//   node scripts/make-pdf-text.mjs PATH-TO-ORIGINAL
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";

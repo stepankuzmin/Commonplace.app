@@ -1,4 +1,4 @@
-//! The colors of the original Rabbithole, from its src/design/tokens.css.
+//! The colors of the original, from its src/design/tokens.css.
 
 use crate::text::markdown::Ink;
 use gpui::{Global, Hsla, Rgba, WindowAppearance, rgb, rgba};

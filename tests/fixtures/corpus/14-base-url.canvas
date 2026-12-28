@@ -1,0 +1,64 @@
+{
+  "commonplace": {
+    "title": "Base URLs",
+    "created_at": "2026-01-01T00:00:00.000Z",
+    "updated_at": "2026-01-01T00:00:00.000Z",
+    "view_state": null,
+    "id": "corpus-base-url",
+    "root": "root",
+    "assets": {}
+  },
+  "nodes": [
+    {
+      "type": "text",
+      "id": "root",
+      "text": "[guide](guide.md)",
+      "x": 0,
+      "y": 0,
+      "width": 480,
+      "height": 580,
+      "commonplace": {
+        "title": "Docs",
+        "base_url": "https://example.com/docs/root.md",
+        "base_url_source": "explicit",
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "child",
+      "text": "![image](img.png)",
+      "x": 0,
+      "y": 0,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Inherited",
+        "base_url": "https://example.com/docs/root.md",
+        "base_url_source": "inherited",
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge-child",
+      "fromNode": "root",
+      "toNode": "child"
+    }
+  ]
+}

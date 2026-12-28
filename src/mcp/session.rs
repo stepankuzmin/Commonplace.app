@@ -1,7 +1,7 @@
-//! One canvas that belongs to an agent: the questions that wait for it, and the call it waits with.
+//! One book that belongs to an agent: the questions that wait for it, and the call it waits with.
 //!
-//! The agent has at most one waiting call for each canvas. A question goes to that call, or into a queue until the agent
-//! calls again. The rules are the original's, from its src/node/mcp/hole-session.
+//! The agent has at most one waiting call for each book. A question goes to that call, or into a queue until the agent
+//! calls again. The rules are the original's.
 
 use super::{
     context::{self, SentNotes},
@@ -10,7 +10,7 @@ use super::{
     stored,
 };
 use crate::{
-    hole::{Hole, Node, Run, anchor::web_address, assets, ids},
+    book::{Book, Node, Run, anchor::web_address, assets, ids},
     ai::prompts::TRANSCRIBE,
     pdf::{Region, convert, page::Page},
     store::Store,
@@ -52,7 +52,7 @@ struct Draft {
     text: String,
 }
 
-/// Everything about one question, from the moment it is asked until the canvas closes.
+/// Everything about one question, from the moment it is asked until the book closes.
 #[derive(Default)]
 struct Request {
     /// The card that waits. None after the answer, and after the person removed the card.
@@ -75,7 +75,7 @@ struct Request {
 
 pub struct Session {
     pub id: String,
-    pub hole_id: String,
+    pub book_id: String,
     pub(super) connection: Connection,
     requests: IndexMap<String, Request>,
     queue: VecDeque<Value>,
@@ -91,8 +91,8 @@ fn text<'a>(value: &'a Value, name: &str) -> &'a str {
 }
 
 /// What the agent gets for a question. The map, the texts and the notes come later, when it is sent.
-fn question(session: &str, request: &str, hole: &Hole, node: &Node, is_saved: bool) -> Value {
-    let parent = node.parent_id.as_deref().unwrap_or(&hole.root_id);
+fn question(session: &str, request: &str, book: &Book, node: &Node, is_saved: bool) -> Value {
+    let parent = node.parent_id.as_deref().unwrap_or(&book.root_id);
     let origin = &node.origin;
     let mut event = json!({
         "status": "branch_request",
@@ -100,7 +100,7 @@ fn question(session: &str, request: &str, hole: &Hole, node: &Node, is_saved: bo
         "request_id": request,
         "node_id": node.id,
         "parent_node_id": parent,
-        "parent_node_title": hole.node(parent).map_or("Untitled", context::title),
+        "parent_node_title": book.node(parent).map_or("Untitled", context::title),
         "selected_text": if node.parent_id.is_none() { "" } else { text(origin, "selected_text") },
         "question": text(origin, "question"),
         "lens": origin["lens"],
@@ -111,7 +111,7 @@ fn question(session: &str, request: &str, hole: &Hole, node: &Node, is_saved: bo
     if origin["anchor"]["block"].is_object() {
         event["anchor"] = json!({ "block": origin["anchor"]["block"] });
     }
-    event["lineage"] = context::lineage_titles(hole, parent).into();
+    event["lineage"] = context::lineage_titles(book, parent).into();
     if is_saved {
         event["saved"] = true.into();
     }
@@ -138,40 +138,40 @@ fn is_converting(node: &Node) -> bool {
 }
 
 /// Notes in a document whether a PDF waits for an agent that writes its text.
-fn set_wanted(hole: &mut Hole, node: &str, is_wanted: bool) {
-    let Some(mut pdf) = hole.node(node).map(|node| node.extension("pdf").clone()).filter(Value::is_object) else { return };
+fn set_wanted(book: &mut Book, node: &str, is_wanted: bool) {
+    let Some(mut pdf) = book.node(node).map(|node| node.extension("pdf").clone()).filter(Value::is_object) else { return };
     pdf["convert_request"] = is_wanted.into();
-    hole.set_extension(node, "pdf", pdf);
+    book.set_extension(node, "pdf", pdf);
 }
 
 /// Gives a PDF its own text back and forgets that an agent should write another one.
-pub fn show_pages(hole: &mut Hole, node: &str, changes: &mut Vec<Change>) {
-    convert::finish(hole, node, false);
-    set_wanted(hole, node, false);
-    changes.push(Change::Card { hole: hole.id.clone(), node: node.to_string() });
-    changes.push(Change::Save(hole.id.clone()));
+pub fn show_pages(book: &mut Book, node: &str, changes: &mut Vec<Change>) {
+    convert::finish(book, node, false);
+    set_wanted(book, node, false);
+    changes.push(Change::Card { book: book.id.clone(), node: node.to_string() });
+    changes.push(Change::Save(book.id.clone()));
 }
 
 /// Adds the pictures of a question: those the person attached, or else the part of a page it is about, which `pictures` draws.
-fn add_pictures(event: &mut Value, store: &Store, hole: &Hole, node: &Node) {
-    let file = |name: &str| store.asset(&hole.id, name).ok().filter(|path| path.is_file());
+fn add_pictures(event: &mut Value, store: &Store, book: &Book, node: &Node) {
+    let file = |name: &str| store.asset(&book.id, name).ok().filter(|path| path.is_file());
     let attached: Vec<Value> =
         assets::attachments(&node.origin["attachment_assets"]).iter().filter_map(|name| file(name)).map(|path| json!({ "kind": "image", "image_path": path, "source": "pasted_image" })).collect();
     if !attached.is_empty() {
         event["attachments"] = attached.into();
         return;
     }
-    if let Some(region) = Region::of(hole, node) {
+    if let Some(region) = Region::of(book, node) {
         event["region"] = region.write();
     }
 }
 
 impl Session {
-    /// Takes over a canvas with every question on it that has no answer yet, older ones first.
-    pub fn new(connection: Connection, hole: &mut Hole, store: &Store, id: String) -> Session {
+    /// Takes over a book with every question on it that has no answer yet, older ones first.
+    pub fn new(connection: Connection, book: &mut Book, store: &Store, id: String) -> Session {
         let mut session = Session {
             id,
-            hole_id: hole.id.clone(),
+            book_id: book.id.clone(),
             connection,
             requests: IndexMap::new(),
             queue: VecDeque::new(),
@@ -180,22 +180,22 @@ impl Session {
             sent: HashSet::new(),
             sent_notes: SentNotes::new(),
         };
-        let mut pending: Vec<&Node> = hole.nodes.values().map(|node| &**node).filter(|node| node.is_pending && node.origin.is_object()).collect();
+        let mut pending: Vec<&Node> = book.nodes.values().map(|node| &**node).filter(|node| node.is_pending && node.origin.is_object()).collect();
         pending.sort_by_key(|node| &node.created_at);
         for id in pending.into_iter().map(|node| node.id.clone()).collect::<Vec<_>>() {
             // An answer that broke off starts again from the beginning.
-            hole.progress(&id, "", None);
+            book.progress(&id, "", None);
             let request = session.new_request(&id);
-            let node = hole.node(&id).expect("it is in the document");
-            let mut event = question(&session.id, &request, hole, node, true);
-            add_pictures(&mut event, store, hole, node);
+            let node = book.node(&id).expect("it is in the document");
+            let mut event = question(&session.id, &request, book, node, true);
+            add_pictures(&mut event, store, book, node);
             session.queue.push_back(event);
         }
         let unfinished: Vec<(String, bool)> =
-            hole.nodes.values().filter(|node| is_converting(node)).map(|node| (node.id.clone(), node.extension("pdf")["convert_request"] == true)).collect();
+            book.nodes.values().filter(|node| is_converting(node)).map(|node| (node.id.clone(), node.extension("pdf")["convert_request"] == true)).collect();
         for (id, is_wanted) in unfinished {
-            convert::finish(hole, &id, false);
-            let event = if is_wanted { session.want_text(hole, &id, true) } else { None };
+            convert::finish(book, &id, false);
+            let event = if is_wanted { session.want_text(book, &id, true) } else { None };
             session.queue.extend(event);
         }
         session
@@ -224,7 +224,7 @@ impl Session {
     fn change_away(&mut self, away: Option<Away>, changes: &mut Vec<Change>) {
         if self.away != away {
             self.away = away;
-            changes.push(Change::Status(self.hole_id.clone()));
+            changes.push(Change::Status(self.book_id.clone()));
         }
     }
 
@@ -242,24 +242,24 @@ impl Session {
     // Questions, from the person to the agent.
 
     /// Sends a question that is already on the canvas.
-    pub fn ask(&mut self, hole: &Hole, store: &Store, node: &str, changes: &mut Vec<Change>) {
+    pub fn ask(&mut self, book: &Book, store: &Store, node: &str, changes: &mut Vec<Change>) {
         let request = self.new_request(node);
-        let Some(node) = hole.node(node) else { return };
-        let mut event = question(&self.id, &request, hole, node, false);
-        add_pictures(&mut event, store, hole, node);
-        self.push(event, hole, changes);
+        let Some(node) = book.node(node) else { return };
+        let mut event = question(&self.id, &request, book, node, false);
+        add_pictures(&mut event, store, book, node);
+        self.push(event, book, changes);
     }
 
     /// Asks for the text of a PDF. Returns whether the document has pages to read.
-    pub fn ask_for_text(&mut self, hole: &mut Hole, node: &str, changes: &mut Vec<Change>) -> bool {
-        let Some(event) = self.want_text(hole, node, false) else { return false };
-        self.push(event, hole, changes);
+    pub fn ask_for_text(&mut self, book: &mut Book, node: &str, changes: &mut Vec<Change>) -> bool {
+        let Some(event) = self.want_text(book, node, false) else { return false };
+        self.push(event, book, changes);
         true
     }
 
-    fn want_text(&mut self, hole: &mut Hole, node: &str, is_saved: bool) -> Option<Value> {
-        let source = convert::begin(hole, node)?;
-        set_wanted(hole, node, true);
+    fn want_text(&mut self, book: &mut Book, node: &str, is_saved: bool) -> Option<Value> {
+        let source = convert::begin(book, node)?;
+        set_wanted(book, node, true);
         let id = self.new_request(node);
         self.requests.get_mut(&id).expect("it is new").is_text = true;
         let pages: Vec<Value> = source.pages.iter().map(Page::write).collect();
@@ -276,46 +276,46 @@ impl Session {
 
     /// Shows the pages of a PDF again instead of a text that will not be finished. Without a card, this gives up every text
     /// that has begun. A text that has not begun still waits for an agent.
-    pub fn give_up_text(&mut self, hole: &mut Hole, card: Option<&str>, changes: &mut Vec<Change>) {
+    pub fn give_up_text(&mut self, book: &mut Book, card: Option<&str>, changes: &mut Vec<Change>) {
         for request in self.requests.values_mut().filter(|request| request.is_text) {
             let has_begun = request.draft.as_ref().is_some_and(|draft| !draft.text.is_empty());
             let Some(node) = request.node.take_if(|node| card.map_or(has_begun, |card| node == card)) else { continue };
             *request = Request { cancelled: Some(false), ..Default::default() };
             self.queue.retain(|event| event["node_id"] != *node);
-            show_pages(hole, &node, changes);
+            show_pages(book, &node, changes);
         }
     }
 
-    fn push(&mut self, event: Value, hole: &Hole, changes: &mut Vec<Change>) {
+    fn push(&mut self, event: Value, book: &Book, changes: &mut Vec<Change>) {
         match self.waiting.take() {
             Some(reply) => {
-                let event = self.deliver(event, hole);
+                let event = self.deliver(event, book);
                 reply.send(Ok(event));
             }
             None => self.queue.push_back(event),
         }
-        changes.push(Change::Status(hole.id.clone()));
+        changes.push(Change::Status(book.id.clone()));
     }
 
     /// Completes an event with what the agent does not know yet.
-    fn deliver(&mut self, bare: Value, hole: &Hole) -> Value {
+    fn deliver(&mut self, bare: Value, book: &Book) -> Value {
         let mut event = bare.clone();
         let is_question = event["status"] == "branch_request";
         if is_question || event["status"] == "convert_request" {
-            event["hole_id"] = hole.id.clone().into();
+            event["book_id"] = book.id.clone().into();
         }
         if is_question {
-            event["map"] = context::map(hole, &self.sent_notes);
+            event["map"] = context::map(book, &self.sent_notes);
             let parent = text(&bare, "parent_node_id");
             // A document that was too long to send is offered again with the next question.
-            let thread = context::unsent_thread(hole, parent, &self.sent);
+            let thread = context::unsent_thread(book, parent, &self.sent);
             let whole: Vec<Value> = thread.iter().filter(|entry| entry["omitted"] != true).cloned().collect();
             if !thread.is_empty() {
                 event["thread"] = thread.into();
             }
             self.sent.extend(whole.iter().map(|entry| text(entry, "id").to_string()));
             let in_thread: HashSet<&str> = context::notes_of(&whole).map(|note| text(note, "note_id")).collect();
-            let mut notes = context::notes_for(hole, parent, &self.sent_notes);
+            let mut notes = context::notes_for(book, parent, &self.sent_notes);
             notes.retain(|note| !in_thread.contains(text(note, "note_id")));
             context::note_sent(&mut self.sent_notes, notes.iter().chain(context::notes_of(&whole)));
             if !notes.is_empty() {
@@ -330,20 +330,20 @@ impl Session {
     }
 
     /// Answers a call when there is something to do, now or later.
-    pub fn wait(&mut self, reply: Reply, hole: &Hole, changes: &mut Vec<Change>) {
+    pub fn wait(&mut self, reply: Reply, book: &Book, changes: &mut Vec<Change>) {
         self.change_away(None, changes);
         let open = |request: &&Request| !request.is_delegated && request.node.is_some();
         let next = self.queue.pop_front().or_else(|| self.requests.values().filter(open).find_map(|request| request.sent.clone()));
         if let Some(event) = next {
-            let event = self.deliver(event, hole);
-            changes.push(Change::Status(hole.id.clone()));
+            let event = self.deliver(event, book);
+            changes.push(Change::Status(book.id.clone()));
             return reply.send(Ok(event));
         }
         if self.waiting.is_some() {
             return reply.send(Ok(json!({
                 "status": "already_listening",
                 "session_id": self.id,
-                "hole_id": self.hole_id,
+                "book_id": self.book_id,
                 "instruction": "This session already has an active background listener. Do not attach another one; \
                     the existing call will receive the next canvas event.",
             })));
@@ -352,41 +352,41 @@ impl Session {
     }
 
     /// The agent gave up a call. Returns whether it was the waiting one.
-    pub fn cancel(&mut self, call: u64, hole: &mut Hole, changes: &mut Vec<Change>) -> bool {
+    pub fn cancel(&mut self, call: u64, book: &mut Book, changes: &mut Vec<Change>) -> bool {
         let is_waiting = self.waiting.as_ref().is_some_and(|reply| reply.id == call);
         if is_waiting && let Some(reply) = self.waiting.take() {
             self.requests.values_mut().for_each(|request| request.quiet_at = None);
             self.change_away(Some(Away::Cancelled), changes);
-            self.give_up_text(hole, None, changes);
+            self.give_up_text(book, None, changes);
             reply.send(Ok(json!({ "status": "cancelled", "session_id": self.id })));
         }
         is_waiting
     }
 
     /// Notices that the agent has been quiet for too long.
-    pub fn check_quiet(&mut self, now: Instant, hole: &mut Hole, changes: &mut Vec<Change>) {
+    pub fn check_quiet(&mut self, now: Instant, book: &mut Book, changes: &mut Vec<Change>) {
         let mut is_quiet = false;
         for request in self.requests.values_mut().filter(|request| request.quiet_at.is_some_and(|at| at <= now)) {
             (request.quiet_at, is_quiet) = (None, true);
         }
         if is_quiet && self.away.is_none() {
             self.change_away(Some(Away::Quiet), changes);
-            self.give_up_text(hole, None, changes);
+            self.give_up_text(book, None, changes);
         }
     }
 
     // Answers, from the agent to the canvas.
 
-    fn pending<'a>(&self, hole: &'a Hole, request: &str) -> Result<&'a Node> {
+    fn pending<'a>(&self, book: &'a Book, request: &str) -> Result<&'a Node> {
         let node = self.requests.get(request).and_then(|request| request.node.as_deref()).with_context(|| format!("No pending branch request {request}"))?;
-        hole.node(node).filter(|node| node.is_pending).with_context(|| format!("Node {node} is not pending"))
+        book.node(node).filter(|node| node.is_pending).with_context(|| format!("Node {node} is not pending"))
     }
 
     /// What the other side needs to prepare the files of an answer: the document if the question still waits, and for the text
     /// of a PDF also what has arrived so far.
-    pub fn files_for(&self, hole: &Hole, request: &str) -> Value {
-        let Some((request, node)) = self.requests.get(request).and_then(|request| Some((request, hole.node(request.node.as_deref()?)?))) else { return json!({}) };
-        let mut answer = json!({ "hole_id": hole.id });
+    pub fn files_for(&self, book: &Book, request: &str) -> Value {
+        let Some((request, node)) = self.requests.get(request).and_then(|request| Some((request, book.node(request.node.as_deref()?)?))) else { return json!({}) };
+        let mut answer = json!({ "book_id": book.id });
         if request.is_text {
             let pdf = node.extension("pdf");
             answer["text"] = request.draft.as_ref().map(|draft| draft.text.as_str()).unwrap_or_default().into();
@@ -395,33 +395,33 @@ impl Session {
         answer
     }
 
-    fn delegate(&mut self, hole: &Hole, id: &str, is_delegated: bool, changes: &mut Vec<Change>) -> Result<Value> {
+    fn delegate(&mut self, book: &Book, id: &str, is_delegated: bool, changes: &mut Vec<Change>) -> Result<Value> {
         ensure!(self.requests.get(id).is_none_or(|request| !request.is_text), "PDF conversion requests cannot be delegated");
-        let node = self.pending(hole, id)?.id.clone();
+        let node = self.pending(book, id)?.id.clone();
         let request = self.requests.get_mut(id).expect("it is pending");
         (request.is_delegated, request.returns_at_once) = (is_delegated, is_delegated);
         if is_delegated {
             request.quiet_at = None;
         }
         let sent = request.sent.clone().filter(|_| !is_delegated && self.waiting.is_some());
-        changes.push(Change::Status(self.hole_id.clone()));
+        changes.push(Change::Status(self.book_id.clone()));
         // A waiting call gets a question back that nobody else works on any more.
         if let Some(event) = sent {
-            self.push(event, hole, changes);
+            self.push(event, book, changes);
         }
         Ok(json!({ "ok": true, "node_id": node, "request_id": id, "delegated": is_delegated }))
     }
 
-    pub fn answer(&mut self, reply: Reply, hole: &mut Hole, args: &Value, changes: &mut Vec<Change>) {
-        match self.take_answer(hole, args, changes) {
+    pub fn answer(&mut self, reply: Reply, book: &mut Book, args: &Value, changes: &mut Vec<Change>) {
+        match self.take_answer(book, args, changes) {
             Ok(Some(result)) => reply.send(Ok(result)),
-            Ok(None) => self.wait(reply, hole, changes),
+            Ok(None) => self.wait(reply, book, changes),
             Err(error) => reply.send(Err(error)),
         }
     }
 
     /// Puts an answer or a part of it on the canvas. Without a result, the call now waits for the next question.
-    fn take_answer(&mut self, hole: &mut Hole, args: &Value, changes: &mut Vec<Change>) -> Result<Option<Value>> {
+    fn take_answer(&mut self, book: &mut Book, args: &Value, changes: &mut Vec<Change>) -> Result<Option<Value>> {
         self.change_away(None, changes);
         let id = stored::required_id(args, "request_id")?;
         let is_partial = args["partial"] == true;
@@ -429,7 +429,7 @@ impl Session {
             return Ok(Some(json!({ "ok": true, "node_id": node, "request_id": id, "duplicate": true, "completed": true })));
         }
         if let Some(is_delegated) = args["delegated"].as_bool() {
-            return self.delegate(hole, &id, is_delegated, changes).map(Some);
+            return self.delegate(book, &id, is_delegated, changes).map(Some);
         }
         let Some(request) = self.requests.get_mut(&id) else { bail!("No pending branch request {id}") };
         (request.is_delegated, request.sent, request.quiet_at) = (false, None, None);
@@ -441,39 +441,39 @@ impl Session {
             return Ok(returns_at_once.then(|| json!({ "ok": true, "node_id": null, "request_id": id, "cancelled": true, "completed": true, "delegated": true })));
         }
         let Some(node) = request.node.clone() else { bail!("No pending branch request {id}") };
-        let Some(title) = hole.node(&node).map(|node| node.title.clone()) else { bail!("Node {node} not found") };
+        let Some(title) = book.node(&node).map(|node| node.title.clone()) else { bail!("Node {node} not found") };
         let draft = request.draft.get_or_insert_with(|| Draft { run: Run { id: ids::short(), step: 0 }, text: String::new() });
         let content = text(args, "content");
         let base_url = args["base_url"].as_str().and_then(web_address);
         if is_partial {
             draft.text += content;
             draft.run.step += 1;
-            hole.progress(&node, &draft.text, Some(draft.run.clone()));
+            book.progress(&node, &draft.text, Some(draft.run.clone()));
             if let Some(base_url) = base_url.as_ref().filter(|_| !request.is_text) {
-                hole.set_base(&node, base_url);
+                book.set_base(&node, base_url);
             }
             request.quiet_at = Some(Instant::now() + QUIET);
-            changes.push(Change::Text { hole: hole.id.clone(), node: node.clone() });
+            changes.push(Change::Text { book: book.id.clone(), node: node.clone() });
             return Ok(Some(json!({ "ok": true, "node_id": node, "request_id": id, "partial": true })));
         }
         if request.is_text {
             // The other side has cut out the figures and sends the whole text.
-            hole.progress(&node, if args["is_whole"] == true { content } else { &draft.text }, None);
-            convert::finish(hole, &node, true);
-            set_wanted(hole, &node, false);
+            book.progress(&node, if args["is_whole"] == true { content } else { &draft.text }, None);
+            convert::finish(book, &node, true);
+            set_wanted(book, &node, false);
             *request = Request { answered: Some(node.clone()), ..Default::default() };
-            changes.push(Change::Card { hole: hole.id.clone(), node: node.clone() });
-            changes.push(Change::Save(hole.id.clone()));
+            changes.push(Change::Card { book: book.id.clone(), node: node.clone() });
+            changes.push(Change::Save(book.id.clone()));
             self.sent.insert(node);
             return Ok(None);
         }
         // The last part is either the rest of the answer or all of it again.
         let whole = if !draft.text.is_empty() && content.starts_with(&draft.text) { content.to_string() } else { format!("{}{content}", draft.text) };
-        hole.answer(&node, Some(args["title"].as_str().unwrap_or(&title)), Some(&whole), base_url.as_deref());
+        book.answer(&node, Some(args["title"].as_str().unwrap_or(&title)), Some(&whole), base_url.as_deref());
         let returns_at_once = request.returns_at_once;
         *request = Request { answered: Some(node.clone()), ..Default::default() };
-        changes.push(Change::Card { hole: hole.id.clone(), node: node.clone() });
-        changes.push(Change::Save(hole.id.clone()));
+        changes.push(Change::Card { book: book.id.clone(), node: node.clone() });
+        changes.push(Change::Save(book.id.clone()));
         if returns_at_once {
             return Ok(Some(json!({ "ok": true, "node_id": node, "request_id": id, "completed": true, "delegated": true })));
         }
@@ -486,40 +486,40 @@ impl Session {
 
     /// Prepares a picture: the card it is for, the earlier picture it changes and the file it starts from.
     /// Something that is missing comes back as a code and a message for the agent.
-    pub fn draw(&mut self, hole: &Hole, store: &Store, args: &Value, changes: &mut Vec<Change>) -> Value {
+    pub fn draw(&mut self, book: &Book, store: &Store, args: &Value, changes: &mut Vec<Change>) -> Value {
         let id = stored::id(args, "request_id").unwrap_or_default();
-        let Ok(node) = self.pending(hole, &id).map(|node| node.id.clone()) else { return not_pending() };
-        let mut plan = json!({ "hole_id": hole.id });
+        let Ok(node) = self.pending(book, &id).map(|node| node.id.clone()) else { return not_pending() };
+        let mut plan = json!({ "book_id": book.id });
         if let Some(name) = args["edit_of"].as_str().filter(|name| !name.is_empty()) {
-            let thread = hole.nodes.values().find_map(|node| node.extension("generated_images")[name]["thread_id"].as_str()).filter(|thread| is_thread(thread));
-            let Some(thread) = thread else { return problem("bad_reference", &format!("Generated image {name} was not found in this Rabbithole.")) };
+            let thread = book.nodes.values().find_map(|node| node.extension("generated_images")[name]["thread_id"].as_str()).filter(|thread| is_thread(thread));
+            let Some(thread) = thread else { return problem("bad_reference", &format!("Generated image {name} was not found in this book.")) };
             plan["thread_id"] = thread.into();
         }
         if let Some(name) = args["reference"].as_str().filter(|name| !name.is_empty()) {
-            let file = if assets::is_image(name) { store.asset(&hole.id, name).ok() } else { None };
+            let file = if assets::is_image(name) { store.asset(&book.id, name).ok() } else { None };
             let Some(file) = file.filter(|file| file.is_file()) else { return problem("bad_reference", "The image reference is not available in this session.") };
             plan["reference"] = file.to_string_lossy().into();
         }
         self.requests.get_mut(&id).expect("it is pending").is_drawing = true;
-        changes.push(Change::Status(hole.id.clone()));
+        changes.push(Change::Status(book.id.clone()));
         plan["node_id"] = node.into();
         plan
     }
 
     /// Ends a picture. With a name and a record, the card remembers where the picture came from.
-    pub fn drawn(&mut self, hole: &mut Hole, args: &Value, changes: &mut Vec<Change>) -> Value {
+    pub fn drawn(&mut self, book: &mut Book, args: &Value, changes: &mut Vec<Change>) -> Value {
         let id = stored::id(args, "request_id").unwrap_or_default();
         if let Some(request) = self.requests.get_mut(&id) {
             request.is_drawing = false;
-            changes.push(Change::Status(hole.id.clone()));
+            changes.push(Change::Status(book.id.clone()));
         }
         let Some(name) = args["asset"].as_str() else { return json!({}) };
-        let Ok(node) = self.pending(hole, &id) else { return not_pending() };
+        let Ok(node) = self.pending(book, &id) else { return not_pending() };
         let mut images = Some(node.extension("generated_images")).filter(|images| images.is_object()).cloned().unwrap_or_else(|| json!({}));
         images[name] = args["record"].clone();
         let node = node.id.clone();
-        hole.set_extension(&node, "generated_images", images);
-        changes.push(Change::Save(hole.id.clone()));
+        book.set_extension(&node, "generated_images", images);
+        changes.push(Change::Save(book.id.clone()));
         json!({})
     }
 
@@ -531,14 +531,14 @@ impl Session {
         self.queue.retain(|event| !nodes.iter().any(|node| event["node_id"] == *node));
     }
 
-    // Reading and publishing by the agent that this canvas belongs to.
+    // Reading and publishing by the agent that this book belongs to.
 
-    pub fn read(&mut self, hole: &Hole, args: &Value) -> Result<Value> {
-        let result = stored::read(hole, args, &self.sent_notes)?;
+    pub fn read(&mut self, book: &Book, args: &Value) -> Result<Value> {
+        let result = stored::read(book, args, &self.sent_notes)?;
         for list in ["thread", "nodes"] {
             let entries = result[list].as_array().map_or(&[][..], Vec::as_slice);
             context::note_sent(&mut self.sent_notes, context::notes_of(entries));
-            for node in entries.iter().filter_map(|entry| hole.node(text(entry, "id"))) {
+            for node in entries.iter().filter_map(|entry| book.node(text(entry, "id"))) {
                 if node.is_note() {
                     context::note_sent(&mut self.sent_notes, [&context::note(node)]);
                 } else if !node.is_pending {
@@ -560,14 +560,14 @@ impl Session {
     }
 
     /// Ends the session. The waiting call learns why, and gets the notes the agent has not seen.
-    pub fn close(mut self, reason: &str, mut hole: Option<&mut Hole>, changes: &mut Vec<Change>) {
-        if let Some(hole) = &mut hole {
-            self.give_up_text(hole, None, changes);
+    pub fn close(mut self, reason: &str, mut book: Option<&mut Book>, changes: &mut Vec<Change>) {
+        if let Some(book) = &mut book {
+            self.give_up_text(book, None, changes);
         }
         self.connection.notice(json!({ "closed": self.id }));
         if let Some(reply) = self.waiting.take() {
             let mut event = json!({ "status": "session_closed", "session_id": self.id, "reason": reason });
-            let notes = hole.map(|hole| context::new_notes(hole, &self.sent_notes)).unwrap_or_default();
+            let notes = book.map(|book| context::new_notes(book, &self.sent_notes)).unwrap_or_default();
             if !notes.is_empty() {
                 event["notes"] = notes.into();
             }

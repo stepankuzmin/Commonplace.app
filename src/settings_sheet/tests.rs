@@ -1,7 +1,7 @@
 //! The settings in a window that exists only in memory.
 
 use super::*;
-use crate::{controls, hole::ids, settings::questions::Questions};
+use crate::{controls, book::ids, settings::questions::Questions};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use std::{cell::Cell, rc::Rc};
 

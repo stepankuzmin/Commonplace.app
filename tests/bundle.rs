@@ -4,7 +4,7 @@ use std::{path::Path, process::Command};
 
 #[test]
 fn the_app_has_the_hardened_runtime_and_only_the_right_that_javascript_needs() {
-    let folder = std::env::temp_dir().join(commonplace::hole::ids::uuid());
+    let folder = std::env::temp_dir().join(commonplace::book::ids::uuid());
     let app = folder.join("Commonplace.app");
     std::fs::create_dir(&folder).unwrap();
     // Any program will do. A copy of the app itself would take seconds to sign.

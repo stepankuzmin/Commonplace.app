@@ -1,7 +1,7 @@
 //! The buttons at the top of the window.
 
 use super::{Canvas, library::Menu};
-use crate::{controls, hole::Update, theme::Theme};
+use crate::{controls, book::Update, theme::Theme};
 use gpui::{AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px, svg};
 
 pub(super) fn pill(theme: &Theme) -> Div {
@@ -33,7 +33,7 @@ impl Canvas {
         let theme = *cx.global::<Theme>();
         let middle = self.area.origin + point(self.area.size.width / 2., self.area.size.height / 2.);
         let tools = pill(&theme)
-            .child(button("project", "About Commonplace and project links", &theme).child(controls::icon("bunny", 16., theme.accent)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Project, window, cx))))
+            .child(button("project", "About Commonplace and project links", &theme).child(controls::icon("mark", 16., theme.heading)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Project, window, cx))))
             .child(gap(&theme))
             .children(self.library_buttons(cx))
             .child(gap(&theme));
@@ -58,7 +58,7 @@ impl Canvas {
                 }
             })))
         });
-        let share = self.hole.is_some().then(|| button("share", "Share and export", &theme).child(icon("share", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Share, window, cx))));
+        let share = self.book.is_some().then(|| button("share", "Share and export", &theme).child(icon("share", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Share, window, cx))));
         let session = pill(&theme)
             .children(self.agent_usage(cx))
             .children(share)
@@ -94,8 +94,8 @@ impl Canvas {
             return self.set_window_text_size(card, size, cx);
         }
         let id = self.cards[card].id.clone();
-        let Some(hole) = &mut self.hole else { return };
-        hole.update(&id, Update { font_scale: Some(size), ..Default::default() });
+        let Some(book) = &mut self.book else { return };
+        book.update(&id, Update { font_scale: Some(size), ..Default::default() });
         self.cards[card].text_scale = size;
         self.lay_out_soon(&id, cx);
         self.save_soon(false, cx);

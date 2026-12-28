@@ -1,0 +1,39 @@
+{
+  "commonplace": {
+    "title": "Small assets",
+    "created_at": "2026-01-01T00:00:00.000Z",
+    "updated_at": "2026-01-01T00:00:00.000Z",
+    "view_state": null,
+    "id": "corpus-assets",
+    "root": "root",
+    "assets": {
+      "pixel.png": "iVBORw0KGgo=",
+      "mark.svg": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvU3ZnPg=="
+    }
+  },
+  "nodes": [
+    {
+      "type": "text",
+      "id": "root",
+      "text": "![pixel](asset:pixel.png)\n\n![vector](asset:mark.svg)",
+      "x": 0,
+      "y": 0,
+      "width": 480,
+      "height": 580,
+      "commonplace": {
+        "title": "Assets",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    }
+  ],
+  "edges": []
+}

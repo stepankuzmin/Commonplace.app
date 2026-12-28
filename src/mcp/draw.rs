@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     ai::agents::{self, Agent},
-    hole::ids,
+    book::ids,
     store::Store,
 };
 use anyhow::{Result, anyhow};
@@ -49,7 +49,7 @@ impl From<std::io::Error> for Failure {
 
 fn codex() -> Option<PathBuf> {
     let is_command = |path: &PathBuf| path.metadata().is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0);
-    match std::env::var_os("RABBITHOLE_CODEX_BIN") {
+    match std::env::var_os("COMMONPLACE_CODEX_BIN") {
         Some(path) => Some(PathBuf::from(path)).filter(is_command),
         None => agents::find(Agent::Codex).ok(),
     }
@@ -198,7 +198,7 @@ fn run(codex: &Path, home: &Path, args: &Value, thread: Option<&str>, reference:
     }
     command.arg("-").current_dir(&scratch).env("CODEX_HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let start = Instant::now();
-    let limit = std::env::var("RABBITHOLE_IMAGE_DEADLINE_MS").ok().and_then(|text| text.parse().ok()).filter(|time| *time > 0).map_or(DEADLINE, Duration::from_millis);
+    let limit = std::env::var("COMMONPLACE_IMAGE_DEADLINE_MS").ok().and_then(|text| text.parse().ok()).filter(|time| *time > 0).map_or(DEADLINE, Duration::from_millis);
     let drawing = || -> Result<Picture, Failure> {
         let mut child = command.spawn().map_err(|_| Failure::new("codex_missing", MISSING))?;
         let _ = child.stdin.take().expect("the input is piped").write_all(request(args).as_bytes());
@@ -269,8 +269,8 @@ pub fn draw(call: Call, args: Value) {
     }
     std::thread::spawn(move || {
         let session = id(&args, "session_id").unwrap_or_default();
-        let Some(app) = call.server.app() else { return call.send(text(problem("session_closed", "The Rabbithole session is closed.").to_string())) };
-        // A canvas gets one picture after the other.
+        let Some(app) = call.server.app() else { return call.send(text(problem("session_closed", "The agent session is closed.").to_string())) };
+        // A book gets one picture after the other.
         let turn = call.server.drawing.lock().unwrap().entry(session.clone()).or_default().clone();
         let _turn = turn.lock();
         match plan_and_draw(&call, &app, &session, &args) {
@@ -282,7 +282,7 @@ pub fn draw(call: Call, args: Value) {
 
 fn ask(app: &App, name: &str, args: &Value) -> Result<Value> {
     match app.ask(name, args) {
-        Err(error) if error.is::<Lost>() => Ok(problem("session_closed", "The Rabbithole session closed during image generation.")),
+        Err(error) if error.is::<Lost>() => Ok(problem("session_closed", "The agent session closed during image generation.")),
         result => result,
     }
 }
@@ -301,9 +301,9 @@ fn plan_and_draw(call: &Call, app: &Arc<App>, session: &str, args: &Value) -> Re
     if plan["status"] == "error" {
         return Ok(text(plan.to_string()));
     }
-    let hole = plan["hole_id"].as_str().ok_or_else(|| anyhow!("The app did not say which document this is."))?;
+    let book = plan["book_id"].as_str().ok_or_else(|| anyhow!("The app did not say which document this is."))?;
     let is_open = || app.sessions().iter().any(|(open, _)| open == session);
-    let stopped = || (call.stop.is_stopped() || !is_open()).then(|| Failure::new("session_closed", "The Rabbithole session closed during image generation."));
+    let stopped = || (call.stop.is_stopped() || !is_open()).then(|| Failure::new("session_closed", "The agent session closed during image generation."));
     let store = &call.server.store;
     let mut end = json!({ "session_id": args["session_id"], "request_id": args["request_id"] });
     let result = (|| -> Result<(String, Vec<u8>, (u32, u32), Picture), Failure> {
@@ -316,7 +316,7 @@ fn plan_and_draw(call: &Call, app: &Arc<App>, session: &str, args: &Value) -> Re
             return Err(failure);
         }
         let name = format!("gen-{}.png", ids::letters(8));
-        store.put_asset(hole, &name, &bytes).map_err(|error| Failure::new("generation_failed", error))?;
+        store.put_asset(book, &name, &bytes).map_err(|error| Failure::new("generation_failed", error))?;
         Ok((name, bytes, size, picture))
     })();
     let (name, bytes, (width, height), picture) = match result {
@@ -336,7 +336,7 @@ fn plan_and_draw(call: &Call, app: &Arc<App>, session: &str, args: &Value) -> Re
     end["record"] = json!({ "thread_id": picture.thread, "prompt": prompt, "revised_prompt": picture.revised, "aspect": args["aspect"], "edit_of": args["edit_of"], "created_at": now });
     let kept = ask(app, "drawn", &end)?;
     if kept["status"] == "error" {
-        store.delete_asset(hole, &name)?;
+        store.delete_asset(book, &name)?;
         return Ok(text(kept.to_string()));
     }
     let caption = args["caption"].as_str().map_or_else(|| default_caption(prompt), str::to_string);

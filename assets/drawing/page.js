@@ -99,11 +99,11 @@ function host(stage, html, css) {
   const host = document.createElement("div");
   const root = host.attachShadow({ mode: "open" });
   const style = document.createElement("style");
-  style.textContent = css + ":host{margin:0;contain:layout style}.rh-viz-frame{border:0;padding:0;border-radius:0;overflow:visible;background:none}.rh-viz-content{display:flow-root}";
+  style.textContent = css + ":host{margin:0;contain:layout style}.cp-viz-frame{border:0;padding:0;border-radius:0;overflow:visible;background:none}.cp-viz-content{display:flow-root}";
   const frame = document.createElement("div");
-  frame.className = "rh-viz-frame";
+  frame.className = "cp-viz-frame";
   const content = document.createElement("div");
-  content.className = "rh-viz-content";
+  content.className = "cp-viz-content";
   content.innerHTML = clean(html);
   frame.append(content);
   root.append(style, frame);
@@ -213,7 +213,7 @@ async function diagram({ source, dark, open }) {
   });
   let svg;
   try {
-    ({ svg } = await mermaid.render(`rh-mermaid-${++diagrams}`, source));
+    ({ svg } = await mermaid.render(`cp-mermaid-${++diagrams}`, source));
   } catch (error) {
     // A picture from the web that is not there must not take the whole diagram away.
     if (!open) throw error;

@@ -147,7 +147,7 @@ pub fn set_ready(store: &Store, is_ready: bool) -> anyhow::Result<()> {
 
 /// Whether the person has chosen the dark or the light theme. Without a choice the app follows the Mac.
 pub fn is_dark(store: &Store) -> Option<bool> {
-    match store.preferences().get("rh-theme")?.as_str()? {
+    match store.preferences().get("theme")?.as_str()? {
         "dark" => Some(true),
         "light" => Some(false),
         _ => None,
@@ -231,7 +231,7 @@ pub fn key_for(store: &Store, choice: Choice, address: &str) -> Option<String> {
 pub fn reading_scale(store: &Store) -> f32 {
     let value = store
         .preferences()
-        .get("rh-reading-scale")
+        .get("reading-scale")
         .and_then(|v| v.as_str()?.parse::<f32>().ok())
         .filter(|v| v.is_finite())
         .unwrap_or(1.);
@@ -246,13 +246,13 @@ pub const TIDY_DELAY: u32 = 120;
 pub fn auto_tidy(store: &Store) -> (bool, u32) {
     let preferences = store.preferences();
     let text = |name: &str| preferences.get(name).and_then(|value| value.as_str());
-    let delay = text("rh-auto-tidy-grace").and_then(|value| value.trim().parse::<f64>().ok()).filter(|value| value.is_finite());
-    (text("rh-auto-tidy") == Some("on"), delay.map_or(TIDY_DELAY, |value| value.round().clamp(5., 900.) as u32))
+    let delay = text("auto-tidy-grace").and_then(|value| value.trim().parse::<f64>().ok()).filter(|value| value.is_finite());
+    (text("auto-tidy") == Some("on"), delay.map_or(TIDY_DELAY, |value| value.round().clamp(5., 900.) as u32))
 }
 
 /// Whether an agent that uses Commonplace may draw pictures.
 pub fn draws_images(store: &Store) -> bool {
-    store.preferences().get("rh-ai-images").is_some_and(|value| value == "on")
+    store.preferences().get("ai-images").is_some_and(|value| value == "on")
 }
 
 #[cfg(test)]
@@ -261,10 +261,10 @@ mod tests {
 
     #[test]
     fn reading_scale_is_local_and_clamped() {
-        let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
+        let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
         assert_eq!(reading_scale(&store), 1.);
         for (value, expected) in [("0.5", 0.8), ("1.21", 1.21), ("2", 1.4), ("NaN", 1.)] {
-            store.set_preference("rh-reading-scale", Some(value)).unwrap();
+            store.set_preference("reading-scale", Some(value)).unwrap();
             assert_eq!(reading_scale(&store), expected);
         }
         std::fs::remove_dir_all(store.folder()).unwrap();
@@ -272,11 +272,11 @@ mod tests {
 
     #[test]
     fn auto_tidy_is_off_and_waits_two_minutes_until_someone_changes_it() {
-        let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
+        let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
         assert_eq!((auto_tidy(&store), draws_images(&store)), ((false, 120), false));
-        store.set_preference("rh-auto-tidy", Some("on")).unwrap();
+        store.set_preference("auto-tidy", Some("on")).unwrap();
         for (value, seconds) in [("300", 300), ("1", 5), ("9999", 900), ("soon", 120)] {
-            store.set_preference("rh-auto-tidy-grace", Some(value)).unwrap();
+            store.set_preference("auto-tidy-grace", Some(value)).unwrap();
             assert_eq!(auto_tidy(&store), (true, seconds));
         }
         std::fs::remove_dir_all(store.folder()).unwrap();
@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn every_provider_keeps_its_own_settings() {
-        let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
+        let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
         assert_eq!((chosen(&store), setting(&store, Choice::OpenRouter, "transcribe-model").as_str()), (Choice::OpenRouter, "google/gemini-2.5-flash-lite"));
         store.set_preference("openrouter-address", Some("http://localhost")).unwrap();
         assert_eq!(setting(&store, Choice::OpenRouter, "address"), "https://openrouter.ai/api/v1");
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn only_the_apps_own_folder_uses_its_keychain_entries() {
-        let folder = std::env::temp_dir().join(crate::hole::ids::uuid());
+        let folder = std::env::temp_dir().join(crate::book::ids::uuid());
         assert_eq!(service(&Store::at(folder.clone())), format!("Commonplace {}", folder.display()));
         assert_eq!(service(&Store::at(store::app_folder())), "Commonplace");
     }

@@ -1,6 +1,6 @@
 //! How full the memory of the agent is. Claude Code and Codex write this into the transcript of each conversation.
 //!
-//! The agent is a process above this one. Its transcript is the one it has open, or the one that mentions a canvas of this
+//! The agent is a process above this one. Its transcript is the one it has open, or the one that mentions a book of this
 //! server. Only the counts leave this file, never a word of the conversation.
 
 use super::socket::App;
@@ -22,7 +22,7 @@ const SEARCH: Duration = Duration::from_secs(5);
 const TOLERANCE: Duration = Duration::from_secs(120);
 /// The last part of a transcript is enough to find the latest counts.
 const TAIL: u64 = 8 * 1024 * 1024;
-/// The part in which a transcript must mention a canvas.
+/// The part in which a transcript must mention a book.
 const MENTION: u64 = 256 * 1024;
 const MOST_ANCESTORS: usize = 12;
 
@@ -126,23 +126,22 @@ fn tail(path: &Path, limit: u64) -> String {
     String::from_utf8_lossy(&read().unwrap_or_default()).into_owned()
 }
 
-/// Whether a line of a transcript is about a canvas of this server.
+/// Whether a line of a transcript is about a book of this server.
 fn mentions(kind: Kind, line: &str, sessions: &[String]) -> bool {
     if !sessions.iter().any(|session| line.contains(session)) {
         return false;
     }
     let Ok(record) = serde_json::from_str::<Value>(line) else { return false };
-    let is_tool = |name: &str| matches!(name, "open_rabbithole" | "answer_branch");
+    let is_tool = |name: &str| matches!(name, "open_book" | "answer_branch");
     match kind {
         Kind::Claude => record["message"]["content"].as_array().into_iter().flatten().any(|block| {
             let name = block["name"].as_str().unwrap_or_default().to_lowercase();
-            // The server may have another name in the settings of the agent, but not a very different one.
             let tool = name.strip_prefix("mcp__").and_then(|name| name.split_once("__"));
-            block["type"] == "tool_result" || block["type"] == "tool_use" && tool.is_some_and(|(server, tool)| server.starts_with("rab") && server.ends_with("hole") && is_tool(tool))
+            block["type"] == "tool_result" || block["type"] == "tool_use" && tool.is_some_and(|(server, tool)| server == "commonplace" && is_tool(tool))
         }),
         Kind::Codex => {
             let payload = &record["payload"];
-            payload["type"] == "function_call_output" || payload["type"] == "function_call" && payload["namespace"] == "mcp__rabbithole" && payload["name"].as_str().is_some_and(is_tool)
+            payload["type"] == "function_call_output" || payload["type"] == "function_call" && payload["namespace"] == "mcp__commonplace" && payload["name"].as_str().is_some_and(is_tool)
         }
     }
 }
@@ -305,7 +304,7 @@ impl Transcript {
     }
 }
 
-/// Tells the app how full the memory of the agent is, for as long as the agent has a canvas there.
+/// Tells the app how full the memory of the agent is, for as long as the agent has a book there.
 pub fn watch(app: Arc<App>) {
     std::thread::spawn(move || {
         let Some((kind, agent)) = find_agent() else { return };
@@ -365,10 +364,10 @@ mod tests {
     }
 
     #[test]
-    fn a_transcript_must_use_a_canvas_and_not_only_name_it() {
+    fn a_transcript_must_use_a_book_and_not_only_name_it() {
         let sessions = ["ab12cd34".to_string()];
         let line = |block: Value| json!({ "message": { "content": [block] } }).to_string();
-        assert!(mentions(Kind::Claude, &line(json!({ "type": "tool_use", "name": "mcp__rabbithole__answer_branch", "input": "ab12cd34" })), &sessions));
+        assert!(mentions(Kind::Claude, &line(json!({ "type": "tool_use", "name": "mcp__commonplace__answer_branch", "input": "ab12cd34" })), &sessions));
         assert!(!mentions(Kind::Claude, &line(json!({ "type": "text", "text": "ab12cd34" })), &sessions));
         assert!(!mentions(Kind::Claude, &line(json!({ "type": "tool_result", "content": "other" })), &sessions));
     }

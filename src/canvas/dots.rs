@@ -94,7 +94,7 @@ impl Canvas {
     }
 
     pub(super) fn is_reaction(&self, card: usize) -> bool {
-        self.hole.as_ref().and_then(|hole| hole.node(&self.cards[card].id)).is_some_and(|node| node.is_reaction())
+        self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(|node| node.is_reaction())
     }
 
     pub(super) fn dot_at(&self, card: usize, at: Point<Pixels>) -> Option<usize> {
@@ -169,7 +169,7 @@ impl Canvas {
     pub(super) fn dot_tip(&self, card: usize, area: Bounds<Pixels>, cx: &Context<Self>) -> Option<AnyElement> {
         let child = self.pointed.filter(|pointed| pointed.is_dot && !self.cards[pointed.child].is_docked)?.child;
         let dot = self.dots_of(card).into_iter().find(|dot| dot.child == child)?;
-        let node = self.hole.as_ref()?.node(&self.cards[child].id)?;
+        let node = self.book.as_ref()?.node(&self.cards[child].id)?;
         let theme = *cx.global::<Theme>();
         let words = node.origin["question"].as_str().filter(|question| !question.is_empty()).unwrap_or(if node.title.is_empty() { "Untitled" } else { &node.title });
         let tip = crate::controls::popover(&theme).max_w(px(240.)).px(px(10.)).py(px(6.)).rounded(px(8.)).text_size(px(12.)).line_height(px(17.)).text_color(theme.heading).child(words.to_string());

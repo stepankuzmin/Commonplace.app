@@ -8,9 +8,10 @@ The checks compare the work with `origin/main`. `scripts/check.mjs` runs them an
 | --- | --- | --- |
 | After an agent edits a file | `make check-edit` | Basics, module links, secrets |
 | Before an agent hands work back, within 90 seconds | `make check` | Also Clippy, all tests and coverage, and packages when `Cargo.lock` changed |
-| Before each push | `make check-push` | Also packages and test strength |
+| Before each push | `make check-push` | The same as `make check`, plus secrets in the commits to push and approvals |
+| On GitHub, after each push | `make check-ci` | Also packages and test strength, always |
 
-These rules are the same for every coding agent. Hooks start the first two commands: `.codex/hooks.json` for Codex and `.claude/settings.json` for Claude Code. An agent without hooks runs them itself. Run `make hooks` once in a new clone to start the third before each push. The tools come from Homebrew: `brew install gitleaks osv-scanner cargo-llvm-cov cargo-mutants`.
+These rules are the same for every coding agent. Hooks start the first two commands: `.codex/hooks.json` for Codex and `.claude/settings.json` for Claude Code. An agent without hooks runs them itself. Run `make hooks` once in a new clone to start the third before each push. GitHub does not block a merge, so look at its result before you merge. The tools come from Homebrew: `brew install gitleaks osv-scanner cargo-llvm-cov cargo-mutants`.
 
 ## Basics
 
@@ -39,29 +40,29 @@ What each module in `src` may use. Test code may use anything.
 
 | Module | May use |
 | --- | --- |
-| ai | hole |
+| ai | book |
 | bench | canvas |
-| canvas | ai, bench, composer, controls, drawing, hole, ingest, mcp, menu_bar, motion, pdf, pictures, search, settings, settings_sheet, sideways, store, text, theme, trail, window |
-| composer | controls, hole, pictures, settings, text, theme |
+| book | nothing |
+| canvas | ai, bench, book, composer, controls, drawing, ingest, mcp, menu_bar, motion, pdf, pictures, search, settings, settings_sheet, sideways, store, text, theme, trail, window |
+| composer | book, controls, pictures, settings, text, theme |
 | controls | motion, theme |
 | drawing | text |
-| hole | nothing |
 | icons | nothing |
-| ingest | ai, hole, pdf, store |
-| mcp | ai, canvas, hole, pdf, settings, store |
+| ingest | ai, book, pdf, store |
+| mcp | ai, book, canvas, pdf, settings, store |
 | menu_bar | canvas, window |
 | motion | nothing |
-| pdf | ai, hole, settings, store |
-| pictures | ai, hole, pdf, store |
-| search | hole |
-| settings | ai, hole, store |
-| settings_sheet | ai, canvas, controls, hole, settings, store, theme |
+| pdf | ai, book, settings, store |
+| pictures | ai, book, pdf, store |
+| search | book |
+| settings | ai, book, store |
+| settings_sheet | ai, book, canvas, controls, settings, store, theme |
 | sideways | nothing |
-| store | hole |
-| text | hole |
+| store | book |
+| text | book |
 | theme | text |
 | trail | nothing |
-| window | bench, canvas, hole, ingest, settings, store, text, theme |
+| window | bench, book, canvas, ingest, settings, store, text, theme |
 
 ## Exceptions
 
@@ -69,6 +70,10 @@ A person approves each exception. It names one rule, one file, an owner and an e
 
 | ID | Rule | File | Reason | Owner | Ends |
 | --- | --- | --- | --- | --- | --- |
+| W1 | removed-test | src/hole/anchor.rs | Moved to src/book/anchor.rs | Stepan Kuzmin | 2027-01-31 |
+| W2 | removed-test | src/hole/blocks.rs | Moved to src/book/blocks.rs | Stepan Kuzmin | 2027-01-31 |
+| W3 | removed-test | src/hole/loads.rs | Moved to src/book/loads.rs | Stepan Kuzmin | 2027-01-31 |
+| W4 | removed-test | src/hole/tests.rs | Moved to src/book/tests.rs, without the test for removed API key code | Stepan Kuzmin | 2027-01-31 |
 
 ## Performance
 
@@ -78,12 +83,12 @@ A person approves each exception. It names one rule, one file, an owner and an e
 - Zero dropped frames at 120 Hz is the optimization goal. The budget is 8.33 ms per refresh.
 - Every input is visible within two refreshes.
 
-Run each test five times on two canvases, 9 cards and 525 cards, with about 2.4 KB of Markdown per card. Use a release build.
+Run each test five times on two books, 9 cards and 525 cards, with about 2.4 KB of Markdown per card. Use a release build.
 
 | Measurement | Limit |
 | --- | --- |
-| Launch with the small canvas until it is visible and responds, median | 250 ms |
-| Open the large canvas in the running app, median | 320 ms |
+| Launch with the small book until it is visible and responds, median | 250 ms |
+| Open the large book in the running app, median | 320 ms |
 | Missed refreshes in each pan, zoom, drag and card-scroll run | 0 |
 | Late time during pan, zoom and drag, median | 5 ms per second of movement |
 | Worst gap between visible motion updates | 1.5 refresh intervals |

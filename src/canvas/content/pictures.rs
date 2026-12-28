@@ -358,7 +358,7 @@ impl Canvas {
 
     /// Starts to load an image, or puts a drawing into the queue of the web view.
     fn fetch(&mut self, shown: &Shown, cx: &mut Context<Self>) {
-        let Some(hole) = &self.hole else { return };
+        let Some(book) = &self.book else { return };
         let pictures = &mut self.content.pictures;
         // The layout has no place for an image that waits for a click. This makes sure that none is ever asked for.
         if shown.figure.web == figure::Web::Blocked && matches!(shown.figure.kind, Kind::Image { .. }) {
@@ -381,13 +381,13 @@ impl Canvas {
         }
         pictures.loading += 1;
         pictures.sources.insert(name, None);
-        let (store, id, address) = (self.store.clone(), hole.id.clone(), address.clone());
+        let (store, id, address) = (self.store.clone(), book.id.clone(), address.clone());
         let own_id = id.clone();
         let work = cx.background_spawn(async move { images::load(&store, &id, &address).ok() });
         cx.spawn(async move |canvas, cx| {
             let image = work.await;
             let _ = canvas.update(cx, |canvas, cx| {
-                if canvas.hole.as_ref().is_some_and(|hole| hole.id == own_id) {
+                if canvas.book.as_ref().is_some_and(|book| book.id == own_id) {
                     canvas.content.pictures.loading = canvas.content.pictures.loading.saturating_sub(1);
                     let measure = image.as_ref().map(|image| Measure { pieces: vec![Piece { width: image.size().0, above: image.size().1, below: 0. }], has_tag: false });
                     canvas.arrived(vec![(name, image.map(Source::Image), measure)], cx);
@@ -436,7 +436,7 @@ impl Canvas {
         if std::mem::replace(&mut self.content.pictures.is_drawing, true) {
             return;
         }
-        let Some(hole) = self.hole.as_ref().map(|hole| hole.id.clone()) else { return };
+        let Some(book) = self.book.as_ref().map(|book| book.id.clone()) else { return };
         cx.spawn(async move |canvas, cx| {
             // The first web view takes a moment of the main thread, so it waits until the person rests.
             for _ in 0..10 {
@@ -448,7 +448,7 @@ impl Canvas {
             }
             loop {
                 let next = canvas.update(cx, |canvas, _| {
-                    if canvas.hole.as_ref().is_none_or(|now| now.id != hole) {
+                    if canvas.book.as_ref().is_none_or(|now| now.id != book) {
                         return None;
                     }
                     let pictures = &mut canvas.content.pictures;
@@ -463,7 +463,7 @@ impl Canvas {
                     Either::Right(_) => Err(anyhow::anyhow!("The drawing took too long.")),
                 };
                 let is_alive = canvas.update(cx, |canvas, cx| {
-                    if canvas.hole.as_ref().is_some_and(|now| now.id == hole) {
+                    if canvas.book.as_ref().is_some_and(|now| now.id == book) {
                         canvas.drawn(wants, drawings, job.is_open(), cx);
                     }
                 });
@@ -485,11 +485,11 @@ impl Canvas {
 
     /// Draws a page again when its pictures from the web are there.
     fn draw_again(&mut self, want: Want, cx: &mut Context<Self>) {
-        let (Some(web), Some(hole)) = (self.content.pictures.open_web.clone(), self.hole.as_ref().map(|hole| hole.id.clone())) else { return };
+        let (Some(web), Some(book)) = (self.content.pictures.open_web.clone(), self.book.as_ref().map(|book| book.id.clone())) else { return };
         cx.spawn(async move |canvas, cx| {
             let is_loaded = drawing::loaded(&web).await.is_ok();
             let _ = canvas.update(cx, |canvas, cx| {
-                if is_loaded && canvas.hole.as_ref().is_some_and(|now| now.id == hole) {
+                if is_loaded && canvas.book.as_ref().is_some_and(|now| now.id == book) {
                     canvas.content.pictures.wanted.push(want);
                     canvas.draw_wanted(cx);
                 }

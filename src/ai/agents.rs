@@ -2,7 +2,7 @@
 //! no memory, so they can only write text.
 
 use super::{Failure, Kind, openai::Model};
-use crate::hole::ids;
+use crate::book::ids;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},

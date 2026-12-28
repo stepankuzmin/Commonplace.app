@@ -1,11 +1,11 @@
 pub mod ai;
 #[cfg(feature = "bench")]
 pub mod bench;
+pub mod book;
 pub mod canvas;
 pub mod composer;
 pub mod controls;
 pub mod drawing;
-pub mod hole;
 pub mod icons;
 pub mod menu_bar;
 pub mod motion;

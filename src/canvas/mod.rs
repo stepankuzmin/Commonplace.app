@@ -43,7 +43,7 @@ mod writing;
 
 use crate::{
     composer::Composer,
-    hole::{Hole, Update},
+    book::{Book, Update},
     motion::Fade,
     store::{Saver, Store},
     text::{layout::TextLayout, markdown::{Document, whole}},
@@ -152,7 +152,7 @@ pub struct Canvas {
     /// The open menu of the taskbar, with the keyboard.
     menu: Option<(library::Menu, FocusHandle)>,
     toasts: Vec<toast::Toast>,
-    hole: Option<Hole>,
+    book: Option<Book>,
     setup: setup::Setup,
     store: Store,
     saver: Saver,
@@ -207,7 +207,7 @@ pub struct Canvas {
     flight: Option<Flight>,
     renaming: Option<rename::Rename>,
     /// Notes that became questions and have no answer yet, as they were.
-    conversions: HashMap<String, crate::hole::Node>,
+    conversions: HashMap<String, crate::book::Node>,
     /// The branch that can be brought back.
     removal: Option<remove::Removal>,
     palette: Option<palette::Palette>,
@@ -238,7 +238,7 @@ pub struct Canvas {
 impl Canvas {
     pub fn new(store: Store, saver: Saver, cx: &mut Context<Self>) -> Self {
         Self {
-            hole: None,
+            book: None,
             library: Default::default(),
             menu: None,
             toasts: vec![],
@@ -301,7 +301,7 @@ impl Canvas {
         }
     }
 
-    /// Saves the open Rabbithole and ends everything that belongs to it.
+    /// Saves the open book and ends everything that belongs to it.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_entry(window, cx);
         window.focus(&self.focus, cx);
@@ -327,24 +327,24 @@ impl Canvas {
     }
 
     /// Replaces everything on the canvas and returns to where the person was.
-    pub fn show(&mut self, hole: Hole, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn show(&mut self, book: Book, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
-        let (hole, changed) = self.latest(hole, cx);
+        let (book, changed) = self.latest(book, cx);
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
         self.pins = self.order.iter().copied().filter(|i| cards[*i].pin.is_some()).collect();
         self.cards = cards;
         self.cards.iter_mut().for_each(|card| card.share_sizes(&self.content.pictures.sizes));
         self.link_cards();
-        let view = &hole.view_state["view"];
+        let view = &book.view_state["view"];
         let part = |name: &str| view[name].as_f64().map(|part| part as f32);
         let camera = (|| Some(Camera { x: part("x")?, y: part("y")?, scale: part("scale")? }))();
         self.has_moved_view = camera.is_some();
         self.frames_all = camera.is_none();
         self.camera = camera.unwrap_or(self.camera);
-        let known = hole.view_state["node_id"].as_str().filter(|id| hole.node(id).is_some());
-        self.current = known.unwrap_or(&hole.root_id).to_string();
-        let (state, opened) = (hole.view_state.clone(), hole.id.clone());
-        self.hole = Some(hole);
+        let known = book.view_state["node_id"].as_str().filter(|id| book.node(id).is_some());
+        self.current = known.unwrap_or(&book.root_id).to_string();
+        let (state, opened) = (book.view_state.clone(), book.id.clone());
+        self.book = Some(book);
         self.show_latest(changed, cx);
         self.undo_unfinished_texts(cx);
         self.restore_reader(&state, window, cx);
@@ -390,9 +390,9 @@ impl Canvas {
             return;
         }
         let state = self.view_state();
-        let Some(hole) = &mut self.hole else { return };
-        hole.set_view_state(&state);
-        self.saver.save(hole.clone(), !std::mem::take(&mut self.is_document_changed));
+        let Some(book) = &mut self.book else { return };
+        book.set_view_state(&state);
+        self.saver.save(book.clone(), !std::mem::take(&mut self.is_document_changed));
     }
 
     /// Stops all answers and returns when everything is on disk.
@@ -401,7 +401,7 @@ impl Canvas {
         self.finish_removal(cx);
         self.stop_all_answers();
         self.save();
-        self.hole.iter().for_each(|hole| library::note_opened(&self.store, &hole.id));
+        self.book.iter().for_each(|book| library::note_opened(&self.store, &book.id));
         // An agent goes on with it, and it comes back with the next window.
         self.put_away(cx);
         self.saver.flush();
@@ -679,7 +679,7 @@ impl Canvas {
     /// Gives a card another size, and its text another width.
     fn resize(&mut self, card: usize, w: f32, h: f32, window: &Window) {
         let system = window.text_system().clone();
-        if let Some(node) = self.hole.as_ref().and_then(|hole| hole.node(&self.cards[card].id)) {
+        if let Some(node) = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)) {
             self.cards[card].live_mut().resize(node, w.max(240.), h.max(160.), &system);
         }
     }
@@ -758,13 +758,13 @@ impl Canvas {
 
     /// Writes where cards were dragged into the document.
     fn keep_positions(&mut self, origins: &[(usize, f32, f32)], cx: &mut Context<Self>) {
-        let Some(hole) = &mut self.hole else { return };
+        let Some(book) = &mut self.book else { return };
         let mut has_moved = false;
         for (card, from_x, from_y) in origins {
             let card = &self.cards[*card];
             if (card.x, card.y) != (*from_x, *from_y) {
-                hole.update(&card.id, Update { position: Some((card.x.into(), card.y.into())), ..Default::default() });
-                fold::translate(hole, &card.id, ((card.x - from_x).into(), (card.y - from_y).into()));
+                book.update(&card.id, Update { position: Some((card.x.into(), card.y.into())), ..Default::default() });
+                fold::translate(book, &card.id, ((card.x - from_x).into(), (card.y - from_y).into()));
                 has_moved = true;
             }
         }
@@ -798,8 +798,8 @@ impl Canvas {
             Drag::Window { card, .. } | Drag::Corner { card, .. } if self.cards[*card].pin.is_some() => self.keep_window(*card, cx),
             Drag::Corner { card, .. } => {
                 let card = &self.cards[*card];
-                if let Some(hole) = &mut self.hole {
-                    hole.update(&card.id, Update { size: Some((card.w.into(), card.max_h.into())), ..Default::default() });
+                if let Some(book) = &mut self.book {
+                    book.update(&card.id, Update { size: Some((card.w.into(), card.max_h.into())), ..Default::default() });
                 }
                 self.save_soon(false, cx);
             }
@@ -1082,7 +1082,7 @@ impl Render for Canvas {
         let pins = (shows_canvas && !self.pins.is_empty()).then(|| div().absolute().size_full().child(pins::Windows(cx.entity())));
         // The keys belong to an element beside the fields, not around them, so that a letter typed in a field is only a letter.
         // Every document in the reader has a place of its own, so that VoiceOver says which one the keys work on.
-        let read = self.hole.as_ref().filter(|_| self.reader.is_shown).and_then(|hole| hole.node(&self.current));
+        let read = self.book.as_ref().filter(|_| self.reader.is_shown).and_then(|book| book.node(&self.current));
         let (id, place) = read.map_or(("keys".to_string(), "Canvas".to_string()), |node| (format!("keys-{}", node.id), node.title.clone()));
         let keys = div().id(gpui::SharedString::from(id)).role(gpui::Role::Group).aria_label(place).track_focus(&self.focus);
         let keys = self.with_keys(keys, "", cx);

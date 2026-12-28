@@ -1,6 +1,6 @@
 //! Finds documents by words: which match, in which order, and the part of the text to show. The original's rules, from its src/ui/palette.js.
 
-use crate::hole::{Node, shorten};
+use crate::book::{Node, shorten};
 
 const MOST_FOUND: usize = 12;
 
@@ -89,22 +89,22 @@ pub fn snippet(words: &[String], node: &Node, text: &str) -> Vec<(String, bool)>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hole::{Ask, Hole, New};
+    use crate::book::{Ask, Book, New};
 
-    fn hole() -> Hole {
-        let mut hole = Hole::new("Waves on water", "", None);
-        let root = hole.root_id.clone();
+    fn book() -> Book {
+        let mut book = Book::new("Waves on water", "", None);
+        let root = book.root_id.clone();
         let ask = |id: &str, quote: &str, question: &str| Ask { node_id: id.into(), parent_id: Some(root.clone()), selected_text: quote.into(), question: question.into(), ..Default::default() };
-        hole.ask(ask("a", "the crest of water waves", "Why?"), "now").unwrap();
-        hole.create(New { id: "b".into(), parent_id: Some(root.clone()), title: Some("Shallow Water".into()), markdown: "x".into(), ..Default::default() }, "now").unwrap();
-        hole.create(New { id: "c".into(), parent_id: Some(root), title: Some("Wind".into()), markdown: "x".into(), ..Default::default() }, "now").unwrap();
-        hole
+        book.ask(ask("a", "the crest of water waves", "Why?"), "now").unwrap();
+        book.create(New { id: "b".into(), parent_id: Some(root.clone()), title: Some("Shallow Water".into()), markdown: "x".into(), ..Default::default() }, "now").unwrap();
+        book.create(New { id: "c".into(), parent_id: Some(root), title: Some("Wind".into()), markdown: "x".into(), ..Default::default() }, "now").unwrap();
+        book
     }
 
     fn titles(query: &str) -> Vec<String> {
-        let hole = hole();
-        let documents: Vec<(&Node, &str)> = hole.nodes.values().map(|node| (&**node, if node.title == "Wind" { "Wind makes water move" } else { "" })).collect();
-        find(&words(query), documents.into_iter()).into_iter().map(|id| hole.nodes[id].title.clone()).collect()
+        let book = book();
+        let documents: Vec<(&Node, &str)> = book.nodes.values().map(|node| (&**node, if node.title == "Wind" { "Wind makes water move" } else { "" })).collect();
+        find(&words(query), documents.into_iter()).into_iter().map(|id| book.nodes[id].title.clone()).collect()
     }
 
     #[test]
@@ -117,12 +117,12 @@ mod tests {
 
     #[test]
     fn a_match_deep_in_a_text_is_shown_with_what_stands_around_it() {
-        let hole = hole();
+        let book = book();
         let text = format!("{} İstanbul has WATER and water.", "long ".repeat(20).trim_end());
-        let parts = snippet(&words("water"), &hole.nodes["b"], &text);
+        let parts = snippet(&words("water"), &book.nodes["b"], &text);
         assert_eq!(parts[0], ("… long long long long İstanbul has ".to_string(), false));
         assert_eq!(parts[1..], [("WATER".to_string(), true), (" and ".into(), false), ("water".into(), true), (".".into(), false)]);
-        let quoted: String = snippet(&words("crest"), &hole.nodes["a"], "").into_iter().map(|(part, _)| part).collect();
+        let quoted: String = snippet(&words("crest"), &book.nodes["a"], "").into_iter().map(|(part, _)| part).collect();
         assert_eq!(quoted, "“the crest of water waves”");
     }
 }

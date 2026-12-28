@@ -1,8 +1,10 @@
+<img src="assets/icon.svg" alt="Commonplace app icon" width="128">
+
 # Commonplace for macOS
 
-A native macOS app that opens a document on a canvas. Select a passage and ask about it. The answer becomes a new card beside it, and you can ask about that one too.
+A native macOS app that opens a document on a canvas. Select a passage and ask about it. The answer becomes a new card beside it, and you can ask about that one too. All cards that grow from one document are a book.
 
-It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It reads and writes the same `.rabbithole` files and HTML snapshots.
+It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It saves and exports [JSON Canvas](https://jsoncanvas.org/spec/1.0/) files (`.canvas`). Opening a file adds a copy to the library. Questions, reading positions and embedded attachments use the `commonplace` field.
 
 ## Build and start
 
@@ -21,22 +23,22 @@ At the first start, choose who answers: OpenRouter with your key, Claude Code or
 
 | What | Where |
 | --- | --- |
-| Rabbitholes, their pictures and your settings | `~/Library/Application Support/Commonplace` |
+| Books, their pictures and your settings | `~/Library/Application Support/Commonplace` |
 | API keys | the macOS Keychain, under the name `Commonplace` |
 
-Nothing leaves your Mac except what you ask: the question and the documents above it go to the provider you chose, and pages you open come straight from their site. Web images in answers load only after you click Load above the answer, because an image address can carry words of your conversation to a stranger. A build you make yourself has no developer signature, so macOS may ask once after each build whether the app may read its key again. To be asked only once, create a self-signed code signing certificate named `Commonplace Local Signing` in Keychain Access.
+Nothing leaves your Mac except what you ask: the question and the documents above it go to the provider you chose, and pages you open come straight from their site. Web images in answers load only after you click Load above the answer, because an image address can carry words of your conversation to a stranger. macOS asks after each build whether the app may read its key again, unless the build is signed with a certificate from Apple. To be asked only once, add your Apple account in the settings of Xcode and create an `Apple Development` certificate there. The build finds it by itself.
 
 ## Let an agent use it
 
-Claude Code and Codex can open canvases in the app and answer the questions you ask there.
+Claude Code and Codex can open books in the app and answer the questions you ask there.
 
 ```sh
-claude mcp add rabbithole -- /Applications/Commonplace.app/Contents/MacOS/Commonplace mcp
-codex mcp add rabbithole -- /Applications/Commonplace.app/Contents/MacOS/Commonplace mcp
+claude mcp add commonplace -- /Applications/Commonplace.app/Contents/MacOS/Commonplace mcp
+codex mcp add commonplace -- /Applications/Commonplace.app/Contents/MacOS/Commonplace mcp
 ```
 
-Then ask the agent to open something in Rabbithole. Its call stays open while it waits for your questions, so if your agent ends long calls, raise its tool timeout. Questions are saved, and the agent answers them when it opens the Rabbithole again.
+Then ask the agent to open something in Commonplace. Its call stays open while it waits for your questions, so if your agent ends long calls, raise its tool timeout. Questions are saved, and the agent answers them when it opens the book again.
 
 ## License
 
-MIT. The colors, texts, icons and file formats come from the original, whose license is in `LICENSE-ORIGINAL`. `THIRD-PARTY-NOTICES.md` lists the other software in the app.
+MIT. The colors, texts, and icons come from the original, whose license is in `LICENSE-ORIGINAL`. `THIRD-PARTY-NOTICES.md` lists the other software in the app.

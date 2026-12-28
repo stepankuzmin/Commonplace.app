@@ -6,7 +6,7 @@ use crate::{
         card::{Card, read_cards},
         library,
     },
-    hole::Hole,
+    book::Book,
     settings::questions::Questions,
     store::{Saver, Store},
     text::layout::set_dark,
@@ -20,8 +20,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
-/// A Rabbithole and its cards.
-type Contents = (Hole, Vec<Card>);
+/// A book and its cards.
+type Contents = (Book, Vec<Card>);
 type Reading = Task<anyhow::Result<Contents>>;
 
 /// How long the window may wait for its first document before it opens empty.
@@ -31,7 +31,7 @@ const PLACE: &str = "window";
 
 /// What the window shows.
 pub enum Source {
-    /// The Rabbithole that was open last.
+    /// The book that was open last.
     Last,
     /// A file from elsewhere. The app works on its own copy.
     File(PathBuf),
@@ -65,7 +65,7 @@ pub fn prepare(store: Store, cx: &mut App) {
             if result != last
                 && let Some(error) = &result
             {
-                eprintln!("The Rabbithole could not be saved. {error}");
+                eprintln!("The book could not be saved. {error}");
                 cx.update(|cx| front(cx).map(|window| window.update(cx, |canvas, _, cx| canvas.say_unsaved(error, cx))));
             }
             last = result;
@@ -84,8 +84,8 @@ pub fn prepare(store: Store, cx: &mut App) {
 }
 
 /// Saves a document that no window shows.
-pub fn save(hole: Hole, cx: &App) {
-    cx.global::<Desk>().saver.save(hole, false);
+pub fn save(book: Book, cx: &App) {
+    cx.global::<Desk>().saver.save(book, false);
 }
 
 /// The window, if there is one.
@@ -222,21 +222,21 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
         return Some(Task::ready(Err(anyhow::anyhow!("Commonplace ended while it opened the last document, so it started without it. You can open it again from the list."))));
     }
     Some(cx.background_executor().spawn(async move {
-        let hole = match (source, last) {
+        let book = match (source, last) {
             (Source::File(file), _) => crate::ingest::open(&store, &file, &|_| {})?,
             (_, last) => library::open_saved(&store, &last.unwrap_or_default())?,
         };
-        library::note_opening(&store, &hole.id)?;
+        library::note_opening(&store, &book.id)?;
         // The cards show what the quick questions are called now.
         Questions::load(&store);
-        let cards = read_cards(&hole, &text_system);
-        Ok((hole, cards))
+        let cards = read_cards(&book, &text_system);
+        Ok((book, cards))
     }))
 }
 
 fn show_contents(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>) {
     match result {
-        Ok((hole, cards)) => canvas.show(hole, cards, window, cx),
+        Ok((book, cards)) => canvas.show(book, cards, window, cx),
         Err(error) => canvas.file_error(error, cx),
     }
 }
@@ -277,15 +277,15 @@ mod tests {
     #[gpui::test]
     async fn the_app_starts_without_a_document_that_ended_it(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::light()));
-        let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
-        let hole = Hole::new("Title", "Text", None);
-        store.save(&hole, &hole.updated_at).unwrap();
+        let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+        let book = Book::new("Title", "Text", None);
+        store.save(&book, &book.updated_at).unwrap();
         let start = |cx: &mut gpui::TestAppContext| cx.update(|cx| start_reading(Source::Last, &store, cx)).unwrap();
         assert!(start(cx).await.is_ok(), "the first start opens it");
         assert!(start(cx).await.err().unwrap().to_string().contains("started without it"), "nothing said that it was shown");
         library::note_opened(&store, "another");
         assert!(start(cx).await.is_err());
-        library::note_opened(&store, &hole.id);
+        library::note_opened(&store, &book.id);
         assert!(start(cx).await.is_ok());
         std::fs::remove_dir_all(store.folder()).unwrap();
     }

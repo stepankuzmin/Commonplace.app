@@ -1,5 +1,5 @@
 use commonplace::{
-    hole::{Hole, ids},
+    book::{Book, ids},
     store::Store,
 };
 use serde_json::{Value, json};
@@ -9,10 +9,10 @@ use std::{
 };
 
 #[test]
-fn saved_holes_are_listed_read_and_published_over_stdio() {
+fn saved_books_are_listed_read_and_published_over_stdio() {
     let store = Store::at(std::env::temp_dir().join(ids::uuid()));
-    let hole = Hole::new("Solar system", "# Planets\n\nThere are eight.", None);
-    store.save(&hole, &hole.updated_at).unwrap();
+    let book = Book::new("Solar system", "# Planets\n\nThere are eight.", None);
+    store.save(&book, &book.updated_at).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_commonplace"))
         .arg("mcp")
         .env("COMMONPLACE_APP_DIR", store.folder())
@@ -22,15 +22,15 @@ fn saved_holes_are_listed_read_and_published_over_stdio() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let calls = [
-        ("list_rabbitholes", json!({"query":"SOLAR"})),
-        ("read_rabbithole", json!({"hole_id":format!(" '{} '",hole.id),"thread_of":hole.root_id})),
+        ("list_books", json!({"query":"SOLAR"})),
+        ("read_book", json!({"book_id":format!(" '{} '",book.id),"thread_of":book.root_id})),
         (
-            "send_to_rabbithole",
-            json!({"hole_id":hole.id,"operation_id":"learn","title":"Mars","content":"A rocky planet."}),
+            "send_to_book",
+            json!({"book_id":book.id,"operation_id":"learn","title":"Mars","content":"A rocky planet."}),
         ),
         (
-            "send_to_rabbithole",
-            json!({"hole_id":hole.id,"operation_id":"learn","content":"This is a retry."}),
+            "send_to_book",
+            json!({"book_id":book.id,"operation_id":"learn","content":"This is a retry."}),
         ),
     ];
     for (index, (name, args)) in calls.into_iter().enumerate() {
@@ -53,14 +53,14 @@ fn saved_holes_are_listed_read_and_published_over_stdio() {
         })
         .collect();
     assert_eq!(replies.len(), 4);
-    assert_eq!(replies[0]["holes"][0]["hole_id"], hole.id);
+    assert_eq!(replies[0]["books"][0]["book_id"], book.id);
     assert_eq!(replies[1]["thread"][0]["markdown"], "# Planets\n\nThere are eight.");
     assert_eq!(replies[2]["duplicate"], false);
     assert_eq!(replies[3]["duplicate"], true);
     assert_eq!(replies[2]["node_id"], replies[3]["node_id"]);
     assert_eq!(
         store
-            .load(&hole.id)
+            .load(&book.id)
             .unwrap()
             .unwrap()
             .node(replies[2]["node_id"].as_str().unwrap())

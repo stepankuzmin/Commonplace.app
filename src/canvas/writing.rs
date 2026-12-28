@@ -3,7 +3,7 @@
 use super::{BUTTONS, Canvas, camera::Rect, card::HEAD};
 use crate::{
     composer::{self, Composer, Pictures},
-    hole::{Ask, New, assets, ids},
+    book::{Ask, New, assets, ids},
     pictures::Picture,
     theme::Theme,
 };
@@ -28,7 +28,7 @@ pub(super) struct Writing {
 impl Canvas {
     /// Starts a note on the empty canvas.
     pub(super) fn start_note(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.hole.is_some() {
+        if self.book.is_some() {
             let place = self.to_canvas(at);
             self.write(Err(place), "", 15, true, Pictures::Below, window, cx);
         }
@@ -42,7 +42,7 @@ impl Canvas {
     /// Changes a note on its card.
     pub(super) fn write_on_card(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.cards[card].id.clone();
-        let Some((text, can_ask)) = self.hole.as_ref().and_then(|hole| Some((hole.node(&id)?.markdown.clone(), hole.can_become_question(&id)))) else { return };
+        let Some((text, can_ask)) = self.book.as_ref().and_then(|book| Some((book.node(&id)?.markdown.clone(), book.can_become_question(&id)))) else { return };
         self.selection = None;
         self.write(Ok(id), &text, 40, can_ask, Pictures::InText, window, cx);
     }
@@ -93,8 +93,8 @@ impl Canvas {
 
     /// Saves pictures with the document. Returns whether all of them are saved.
     fn save_pictures(&mut self, pictures: &[Picture], cx: &mut Context<Self>) -> bool {
-        let Some(hole) = &self.hole else { return false };
-        let saved: Vec<bool> = pictures.iter().map(|picture| self.store.put_asset(&hole.id, &picture.name, &picture.bytes).is_ok()).collect();
+        let Some(book) = &self.book else { return false };
+        let saved: Vec<bool> = pictures.iter().map(|picture| self.store.put_asset(&book.id, &picture.name, &picture.bytes).is_ok()).collect();
         if saved.contains(&false) {
             let names: Vec<String> = pictures.iter().zip(saved).filter(|(_, is_saved)| *is_saved).map(|(picture, _)| picture.name.clone()).collect();
             self.delete_assets(&names);
@@ -127,17 +127,21 @@ impl Canvas {
         let names: Vec<String> = pictures.into_iter().map(|picture| picture.name).collect();
         self.end_writing(window, cx);
         let (id, position, size) = (ids::uuid(), (x.into(), y.into()), Some((NEW.0.into(), height.clamp(NEW.1, TALLEST).round().into())));
-        let Some(hole) = &mut self.hole else { return };
+        let Some(book) = &mut self.book else { return };
         let made = if asks {
-            hole.ask(Ask { node_id: id.clone(), question: text.to_string(), attachments: names, position, size, ..Default::default() }, &ids::now())
+            book.ask(Ask { node_id: id.clone(), question: text.to_string(), attachments: names, position, size, ..Default::default() }, &ids::now())
         } else {
             let parts: Vec<String> = Some(text.to_string()).filter(|text| !text.is_empty()).into_iter().chain(names.iter().map(|name| shown_in_text(name))).collect();
-            hole.create(New { id: id.clone(), markdown: parts.join("\n\n"), is_note: true, position, size, ..Default::default() }, &ids::now())
+            book.create(New { id: id.clone(), markdown: parts.join("\n\n"), is_note: true, position, size, ..Default::default() }, &ids::now())
         };
         if let Err(error) = made {
             return self.show_toast(error.to_string(), cx);
         }
         self.add_card(&id, cx);
+        // The first card of an empty book.
+        if self.current.is_empty() {
+            self.set_current(&id, window, cx);
+        }
         if asks {
             self.start_answer(&id, cx);
         }
@@ -175,14 +179,14 @@ impl Canvas {
             Err((x, y)) => (self.camera, Rect { x: *x, y: *y, w: NEW.0, h: 0. }, 1.),
         };
         let scale = camera.scale;
-        let root_is_complete = self.hole.as_ref().is_some_and(|hole| hole.node(&hole.root_id).is_some_and(|root| !root.is_pending));
+        let can_ask = self.book.as_ref().is_some_and(|book| book.nodes.is_empty() || book.node(&book.root_id).is_some_and(|root| !root.is_pending));
         let is_new = writing.card.is_err();
         writing.field.update(cx, |field, cx| {
             field.scale = scale;
             field.letters = letters;
             field.least = if is_new { 80. } else { area.h - HEAD };
-            // A question on the canvas is about the whole canvas, so the first document has to be there.
-            field.set_can_ask(!is_new || root_is_complete, window, cx);
+            // A question on the canvas is about the whole book, so the first document has to be there. In an empty book the question starts it.
+            field.set_can_ask(!is_new || can_ask, window, cx);
         });
         let at = camera.place(area.x, area.y);
         let head = div()

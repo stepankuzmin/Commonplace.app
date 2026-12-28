@@ -119,11 +119,11 @@ impl Canvas {
     pub(super) fn engage(&mut self, card: usize, cx: &mut Context<Self>) {
         self.cards[card].slide = None;
         let id = self.cards[card].id.clone();
-        if let Some(hole) = &mut self.hole
-            && hole.node(&id).is_some_and(|node| node.needs_reading())
+        if let Some(book) = &mut self.book
+            && book.node(&id).is_some_and(|node| node.needs_reading())
         {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |time| time.as_millis() as u64);
-            hole.set_extension(&id, "attention", json!({ "seen_at": now }));
+            book.set_extension(&id, "attention", json!({ "seen_at": now }));
             self.save_soon(false, cx);
         }
         self.warm(id);
@@ -151,7 +151,7 @@ impl Canvas {
         let is_docked = |card: usize| self.cards[card].is_docked;
         let is_needed = |card: usize| {
             let shown = &self.cards[card];
-            let node = self.hole.as_ref().and_then(|hole| hole.node(&shown.id));
+            let node = self.book.as_ref().and_then(|book| book.node(&shown.id));
             node.is_none_or(|node| node.needs_reading() || node.is_pending) || shown.pin.is_some() || self.hovered == Some(card) || self.has_draft(&shown.id, cx)
         };
         let is_due = |card: &usize| {
@@ -167,8 +167,8 @@ impl Canvas {
 
     fn fold_with_a_slide(&mut self, card: usize, cx: &mut Context<Self>) {
         let before: Vec<(usize, f32, f32)> = self.branch(card).into_iter().map(|card| (card, self.cards[card].x, self.cards[card].y)).collect();
-        let Some(hole) = &mut self.hole else { return };
-        fold::set_folded(hole, &self.cards[card].id, fold::Scope::Branch, true);
+        let Some(book) = &mut self.book else { return };
+        fold::set_folded(book, &self.cards[card].id, fold::Scope::Branch, true);
         self.show_folds();
         if !cx.reduce_motion() {
             for (card, x, y) in before {

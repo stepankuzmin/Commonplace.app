@@ -1,21 +1,21 @@
 # Agents
 
-Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens a document in the running app, waits, and answers the questions that a person asks there. It can also list, read and add to saved Rabbitholes.
+Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens a document in the running app, waits, and answers the questions that a person asks there. It can also list, read and add to saved books.
 
 ## Sub-features
 
-- `agent-open` shows a document that an agent wrote.
+- `agent-open` shows a document that an agent wrote or opened from a `.canvas` file.
 - `agent-answer` sends a question to the agent and shows its answer.
 - `agent-end` ends the session, and the document stays saved.
 - `agent-away` saves questions while the agent is gone.
-- `agent-stored` lists, reads and publishes without an open canvas.
+- `agent-stored` lists, reads and publishes without an open book.
 
 ## How to get to it (user POV)
 
 - Connect the agent once with `claude mcp add` or `codex mcp add`, as the README says.
-- Ask the agent to open something in Rabbithole.
+- Ask the agent to open a document in Commonplace.
 - Ask on the canvas as in [ask.md](./ask.md).
-- Choose `End the session (the hole stays saved)` at the top right.
+- Choose `End the session (the book stays saved)` at the top right.
 
 ## Driving it with verify
 
@@ -23,9 +23,9 @@ Preconditions:
 
 - The baseline launch.
 
-- **Open.** Run `$V agent NAME > build/verify/NAME/evidence/agent.txt &` and `u wait glaciers`. The card is `From the agent`, and `End the session (the hole stays saved)` is at the top right.
+- **Open.** Run `$V agent NAME > build/verify/NAME/evidence/agent.txt &` and `u wait glaciers`. The card is `From the agent`, and `End the session (the book stays saved)` is at the top right.
 - **Ask.** Run `u press "Ask or note about this document"`, `u type "How cold?"` and `u key cmd-enter`. Then `u wait "agent answered"`. A card `Agent answer` shows `“How cold?”`. `agent.txt` has `question: How cold?`, and `provider.jsonl` has no new question.
-- **End.** Run `u press "End the session (the hole stays saved)"`. `agent.txt` ends with `"status":"session_closed"` and `"reason":"done"`, and the script ends by itself.
+- **End.** Run `u press "End the session (the book stays saved)"`. `agent.txt` ends with `"status":"session_closed"` and `"reason":"done"`, and the script ends by itself.
 
 ## Gotchas
 
