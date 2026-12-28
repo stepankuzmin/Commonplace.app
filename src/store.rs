@@ -62,11 +62,15 @@ fn remove(path: &Path) -> Result<()> {
     }
 }
 
+/// Where the app keeps its data without COMMONPLACE_APP_DIR.
+pub fn app_folder() -> PathBuf {
+    std::env::home_dir().unwrap_or_default().join("Library/Application Support/Commonplace")
+}
+
 impl Store {
     /// The app's folder, or the one in COMMONPLACE_APP_DIR, which tests use.
     pub fn standard() -> Store {
-        let folder = std::env::var_os("COMMONPLACE_APP_DIR").map(PathBuf::from);
-        Store::at(folder.unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join("Library/Application Support/Commonplace")))
+        Store::at(std::env::var_os("COMMONPLACE_APP_DIR").map_or_else(app_folder, PathBuf::from))
     }
 
     pub fn at(folder: PathBuf) -> Store {

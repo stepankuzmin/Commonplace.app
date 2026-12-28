@@ -4,7 +4,7 @@ pub mod questions;
 
 use crate::{
     ai::{Failure, Kind, Provider, agents::Agent, openai::Server},
-    store::Store,
+    store::{self, Store},
 };
 use security_framework::passwords;
 
@@ -191,7 +191,7 @@ fn provider_with(store: &Store, model: &str) -> Result<Provider, Failure> {
 
 /// The app's own entries in the Keychain. A copy with another data folder has entries of its own.
 fn service(store: &Store) -> String {
-    if std::env::var_os("COMMONPLACE_APP_DIR").is_none() {
+    if store.folder() == store::app_folder() {
         "Commonplace".to_string()
     } else {
         format!("Commonplace {}", store.folder().display())
@@ -305,6 +305,13 @@ mod tests {
         assert!(!is_ready(&store));
         assert_eq!(provider(&store).unwrap_err().kind, Kind::Settings);
         std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn only_the_apps_own_folder_uses_its_keychain_entries() {
+        let folder = std::env::temp_dir().join(crate::hole::ids::uuid());
+        assert_eq!(service(&Store::at(folder.clone())), format!("Commonplace {}", folder.display()));
+        assert_eq!(service(&Store::at(store::app_folder())), "Commonplace");
     }
 
     #[test]
