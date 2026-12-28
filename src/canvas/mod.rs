@@ -1081,8 +1081,10 @@ impl Render for Canvas {
         let [canvas_content, pinned_content, reader_content] = content;
         let pins = (shows_canvas && !self.pins.is_empty()).then(|| div().absolute().size_full().child(pins::Windows(cx.entity())));
         // The keys belong to an element beside the fields, not around them, so that a letter typed in a field is only a letter.
-        let place = if self.reader.is_shown { "Reader" } else { "Canvas" };
-        let keys = div().id("keys").role(gpui::Role::Group).aria_label(place).track_focus(&self.focus);
+        // Every document in the reader has a place of its own, so that VoiceOver says which one the keys work on.
+        let read = self.hole.as_ref().filter(|_| self.reader.is_shown).and_then(|hole| hole.node(&self.current));
+        let (id, place) = read.map_or(("keys".to_string(), "Canvas".to_string()), |node| (format!("keys-{}", node.id), node.title.clone()));
+        let keys = div().id(gpui::SharedString::from(id)).role(gpui::Role::Group).aria_label(place).track_focus(&self.focus);
         let keys = self.with_keys(keys, "", cx);
         div()
             .size_full()

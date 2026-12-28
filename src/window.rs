@@ -122,6 +122,8 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
     let opening = cx.open_window(options, move |window, cx| {
         let canvas = cx.new(|cx| Canvas::new(store, saver, cx));
         window.focus(&canvas.focus_handle(cx), cx);
+        // GPUI tells VoiceOver where the focus is only if the window gets the keyboard after it was made.
+        window.activate_window();
         if let Some(reading) = reading {
             // A long document may take longer. Then it appears when it is ready.
             match cx.foreground_executor().block_with_timeout(FIRST_FRAME, reading) {
@@ -203,6 +205,8 @@ fn options(place: Value, cx: &App) -> WindowOptions {
         display_id: saved.map(|(_, id)| id),
         titlebar: Some(TitlebarOptions { title: Some("Rabbithole".into()), ..Default::default() }),
         window_min_size: Some(size(px(640.), px(420.))),
+        // `open` gives it the keyboard.
+        focus: false,
         ..Default::default()
     }
 }
