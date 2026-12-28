@@ -49,28 +49,6 @@ fn deleting_the_open_rabbithole_shows_the_next_one_and_undo_brings_it_back(cx: &
 }
 
 #[gpui::test]
-fn a_new_name_is_kept_for_the_open_and_for_other_rabbitholes(cx: &mut TestAppContext) {
-    let (canvas, cx) = library(cx);
-    for (id, old) in [("newer", "Newer"), ("older", "Older")] {
-        canvas.update_in(cx, |canvas, window, cx| canvas.start_rename(id, old, window, cx));
-        cx.run_until_parked();
-        cx.simulate_input(&format!("Best {id}"));
-        cx.simulate_keystrokes("enter");
-        cx.executor().advance_clock(std::time::Duration::from_secs(1));
-        cx.run_until_parked();
-    }
-    canvas.update(cx, |canvas, _| canvas.saver.flush());
-    assert_eq!(titles(&canvas, cx), ["Best newer", "Best older"]);
-    // A name that is only spaces changes nothing.
-    canvas.update_in(cx, |canvas, window, cx| canvas.start_rename("older", "Best older", window, cx));
-    cx.run_until_parked();
-    cx.simulate_input(" ");
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(titles(&canvas, cx), ["Best newer", "Best older"]);
-}
-
-#[gpui::test]
 fn pasted_text_and_files_open_as_new_rabbitholes_and_problems_stay_in_the_dialog(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, window, cx| {

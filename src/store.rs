@@ -192,15 +192,6 @@ impl Store {
         Ok([(self.document(id)?, folder.join("document.json")), (self.view(id)?, folder.join("view.json")), (self.assets(id)?, folder.join("assets"))])
     }
 
-    /// Gives a Rabbithole another name. It keeps its place in the list.
-    pub fn rename(&self, id: &str, title: &str) -> Result<()> {
-        let mut hole = self.load(id)?.context("That Rabbithole no longer exists.")?;
-        hole.title = title.to_string();
-        let view = hole.view_state.clone();
-        self.save(&hole, &hole.updated_at)?;
-        self.save_view(id, &view)
-    }
-
     /// Where a file of a Rabbithole is. It may not exist.
     pub fn asset(&self, id: &str, name: &str) -> Result<PathBuf> {
         Ok(self.assets(id)?.join(assets::check_name(name, "asset name")?))
@@ -374,12 +365,11 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_rabbithole_comes_back_whole_with_its_name_and_files() {
+    fn a_removed_rabbithole_comes_back_whole_with_its_files() {
         let store = temporary();
         let hole = store.import(include_str!("../tests/fixtures/corpus/04-assets-png-svg.rabbithole")).unwrap();
-        store.rename(&hole.id, "Another name").unwrap();
         let (before, files, list) = (store.load(&hole.id).unwrap(), store.files(&hole.id).unwrap(), store.list());
-        assert_eq!((list[0].title.as_str(), list[0].updated_at.as_str()), ("Another name", hole.updated_at.as_str().unwrap()));
+        assert_eq!((list[0].title.as_str(), list[0].updated_at.as_str()), (hole.title.as_str(), hole.updated_at.as_str().unwrap()));
         store.set_aside(&hole.id).unwrap();
         assert!(store.list().is_empty() && store.load(&hole.id).unwrap().is_none() && store.files(&hole.id).unwrap().is_empty());
         store.bring_back(&hole.id).unwrap();

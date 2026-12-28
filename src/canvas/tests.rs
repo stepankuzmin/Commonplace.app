@@ -371,7 +371,6 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     });
     send(call("answer", answer("and rest.", false)), cx);
     assert_eq!(title(cx).as_deref(), Some("Other"));
-    canvas.update_in(cx, |canvas, _, cx| assert!(canvas.rename_for_agent(&hole.id, "New name", cx) && !canvas.rename_for_agent(&other.id, "No", cx)));
     // What is read from the disk is old. The canvas shows what the agent has.
     canvas.update_in(cx, |canvas, window, cx| {
         let cards = card::read_cards(&hole, cx.text_system());
@@ -383,9 +382,9 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
         assert_eq!((card.document.text.as_str(), card.is_pending), ("Part and rest.", false));
         canvas.saver.flush();
     });
-    assert_eq!(title(cx).as_deref(), Some("New name"));
+    assert_eq!(title(cx).as_deref(), Some("Root"));
     hole = store.load(&hole.id).unwrap().unwrap();
-    assert_eq!((hole.title.as_str(), hole.node(id).unwrap().title.as_str()), ("New name", "Because"));
+    assert_eq!((hole.title.as_str(), hole.node(id).unwrap().title.as_str()), ("Root", "Because"));
 
     // The agent stops to listen, then it leaves, and the question can go to the provider.
     send(Message::Cancel(3), cx);

@@ -327,13 +327,6 @@ impl Canvas {
         }
     }
 
-    /// Gives a Rabbithole of an agent another name. Returns whether an agent has it open behind the screen.
-    pub(super) fn rename_for_agent(&mut self, id: &str, title: &str, cx: &mut Context<Self>) -> bool {
-        let is_open = cx.global_mut::<Agents>().0.rename(id, title);
-        self.agent_changes(cx);
-        is_open
-    }
-
     /// Ends the work of an agent on a Rabbithole that the person deletes.
     pub(super) fn end_for_deleted(&mut self, id: &str, cx: &mut Context<Self>) {
         cx.global_mut::<Agents>().0.deleted(id, &mut self.hole);
