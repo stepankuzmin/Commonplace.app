@@ -270,6 +270,16 @@ pub struct Context<'a> {
     pub learn: Option<&'a Value>,
     /// The address that relative links and images start from.
     pub base: Option<&'a str>,
+    /// The saved picture of the place in a PDF that it is about.
+    pub region: Option<&'a str>,
+}
+
+impl<'a> Context<'a> {
+    pub fn of(node: &'a crate::hole::Node) -> Context<'a> {
+        // Only older versions of the original saved such a picture.
+        let region = node.origin["crop_asset"].as_str().filter(|name| !node.is_note() && crate::hole::assets::is_image(name));
+        Context { learn: Some(node.extension("learn")), base: node.base_url.as_deref(), region }
+    }
 }
 
 pub fn parse(source: &str) -> Document {
@@ -277,7 +287,7 @@ pub fn parse(source: &str) -> Document {
 }
 
 pub fn parse_node(node: &crate::hole::Node) -> Document {
-    parse_in(&node.markdown, Context { learn: Some(node.extension("learn")), base: node.base_url.as_deref() })
+    parse_in(&node.markdown, Context::of(node))
 }
 
 pub fn parse_in(source: &str, context: Context) -> Document {
@@ -306,11 +316,18 @@ pub fn parse_in(source: &str, context: Context) -> Document {
         tables: 0,
         strikes: vec![],
     };
+    if let Some(region) = context.region {
+        builder.region(region);
+    }
     for (event, range) in Parser::new_ext(&source, options).into_offset_iter() {
         builder.event(event, range);
     }
     builder.close();
     let (mut document, line_breaks) = (builder.document, builder.line_breaks);
+    if let Some(first) = document.blocks.get_mut(1).filter(|_| context.region.is_some()) {
+        // The text begins as if nothing stood above it.
+        first.above = 0.3;
+    }
     add_bare_links(&mut document);
     document.find_uncounted(&line_breaks);
     let has_code = document.blocks.iter().any(|block| matches!(&block.kind, Kind::Code { language } if !language.is_empty()));
@@ -359,6 +376,15 @@ impl Builder<'_> {
         let style = self.style();
         let range = start..self.document.text.len();
         self.document.figures.push(Figure { range, kind, source: source.into(), id, size: style.size, ink: if style.link.is_some() { Ink::Link } else { style.ink } });
+    }
+
+    /// The picture of the place that the text is about, in a block of its own.
+    fn region(&mut self, name: &str) {
+        self.open(Kind::Text, BODY_LINE);
+        let kind = figure::Kind::Image { address: format!("asset:{name}"), alt: "Selected PDF region".into(), origin: figure::Origin::Region };
+        self.figure(kind, "", None, 0);
+        self.document.titles.push((Titled::Image(0), "Open selected PDF region".into()));
+        self.close();
     }
 
     /// Adds text in which marks stand for formulas.
@@ -624,8 +650,8 @@ impl Builder<'_> {
                 match image_address(&dest_url, self.context.base) {
                     Some(address) => {
                         self.ensure_open();
-                        let is_pasted = dest_url.starts_with("asset:paste-");
-                        self.figure(figure::Kind::Image { address, alt, is_pasted }, "", None, self.document.text.len());
+                        let origin = if dest_url.starts_with("asset:paste-") { figure::Origin::Pasted } else { figure::Origin::Text };
+                        self.figure(figure::Kind::Image { address, alt, origin }, "", None, self.document.text.len());
                         let image = self.document.figures.len() - 1;
                         self.document.titles.extend((!title.is_empty()).then(|| (Titled::Image(image), title.to_string())));
                     }
@@ -902,7 +928,7 @@ mod tests {
         let mut wrong = vec![];
         for sample in &samples {
             let (markdown, expected) = (sample["markdown"].as_str().unwrap(), sample["text"].as_str().unwrap());
-            let document = parse_in(markdown, Context { learn: None, base: sample["base"].as_str() });
+            let document = parse_in(markdown, Context { base: sample["base"].as_str(), ..Default::default() });
             let text: String = document.text.char_indices().filter(|(at, _)| !document.uncounted.contains(at)).map(|(_, c)| c).collect();
             if text.trim_end_matches('\n') != expected.trim_end_matches('\n') {
                 let at = text.bytes().zip(expected.bytes()).take_while(|(a, b)| a == b).count();

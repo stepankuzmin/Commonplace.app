@@ -9,9 +9,18 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+/// Where an image comes from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Origin {
+    Text,
+    Pasted,
+    /// The saved picture of the place in a PDF that the document is about. It stands above the text.
+    Region,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Kind {
-    Image { address: String, alt: String, is_pasted: bool },
+    Image { address: String, alt: String, origin: Origin },
     Math { is_display: bool },
     /// HTML, CSS and SVG.
     Show,

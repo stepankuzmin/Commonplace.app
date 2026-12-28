@@ -210,6 +210,9 @@ impl Canvas {
         if placed.is_unknown {
             return None;
         }
+        if matches!(kind, figure::Kind::Image { origin: figure::Origin::Region, .. }) {
+            return None;
+        }
         if matches!(kind, figure::Kind::Image { .. }) {
             // The press itself goes to the text, which changes the size.
             let (area, scale) = (TextPainter::corner(view, &placed), view.scale);

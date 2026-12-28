@@ -184,3 +184,17 @@ fn a_link_with_a_title_shows_it_under_the_pointer(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, gpui::Modifiers::default());
     canvas.read_with(cx, |canvas, _| assert!(canvas.content.titled.is_none()));
 }
+
+#[test]
+fn a_saved_picture_of_a_region_stands_above_the_text_and_changes_no_places() {
+    use crate::hole::{Ask, Hole};
+    let mut hole = Hole::new("Root", "text", None);
+    let root = hole.root_id.clone();
+    hole.ask(Ask { node_id: "a".into(), parent_id: Some(root), question: "What?".into(), crop: Some("crop.png".into()), ..Default::default() }, "now").unwrap();
+    hole.answer("a", None, Some("# Title\n\nWords"), None);
+    let node = hole.node("a").unwrap();
+    let (document, plain) = (markdown::parse_node(node), markdown::parse(&node.markdown));
+    assert_eq!((&document.text, &document.runs), (&plain.text, &plain.runs));
+    assert!(matches!(&document.figures[0].kind, figure::Kind::Image { address, origin: figure::Origin::Region, .. } if address == "asset:crop.png"));
+    assert_eq!(document.titles[0].1, "Open selected PDF region");
+}

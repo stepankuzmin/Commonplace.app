@@ -169,16 +169,12 @@ pub fn attached(node: &Node) -> Vec<String> {
     if node.is_note() {
         return vec![];
     }
-    let mut names = assets::attachments(&node.origin["attachment_assets"]);
-    // Older versions of the original saved a picture of the place in a PDF that a question was about.
-    names.extend(node.origin["crop_asset"].as_str().filter(|name| assets::is_image(name)).map(str::to_string));
-    names
+    assets::attachments(&node.origin["attachment_assets"])
 }
 
 /// What stands for the question when there are only pictures.
 pub fn words_for_pictures(node: &Node) -> Option<&'static str> {
-    let has_pasted = !assets::attachments(&node.origin["attachment_assets"]).is_empty();
-    (!attached(node).is_empty()).then_some(if has_pasted { "Pasted image" } else { "Selected PDF region" })
+    (!attached(node).is_empty()).then_some("Pasted image")
 }
 
 fn question_layout(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {

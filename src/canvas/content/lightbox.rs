@@ -4,7 +4,7 @@ use super::super::{Canvas, asking::Passage};
 use super::images::Image;
 use crate::{
     drawing::{edge, raster, web::{News, Web}},
-    text::figure::{Figure, Key, Kind},
+    text::figure::{Figure, Key, Kind, Origin},
     theme::Theme,
 };
 use anyhow::Result;
@@ -187,7 +187,7 @@ impl Canvas {
         };
         let image = self.content.pictures.image(figure, key)?.clone();
         let place = self.image_place(&image, caption.len());
-        let has_paper = theme.is_dark && !matches!(figure.kind, Kind::Image { is_pasted: true, .. });
+        let has_paper = theme.is_dark && !matches!(figure.kind, Kind::Image { origin: Origin::Pasted, .. });
         let extent = size(place.size.width * zoom.scale, place.size.height * zoom.scale);
         let middle = place.center() + point(px(zoom.x), px(zoom.y));
         let shown = bounds(middle - point(extent.width / 2., extent.height / 2.), extent);

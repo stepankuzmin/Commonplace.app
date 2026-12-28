@@ -2,7 +2,7 @@
 //! so a line never breaks differently while the canvas zooms.
 
 use super::{
-    figure::{self, Key, Measure, Piece, Size, Sizes},
+    figure::{self, Key, Measure, Origin, Piece, Size, Sizes},
     highlight,
     markdown::{BODY, Block, Document, Face, Ink, Kind, Marker, Style, Weight},
 };
@@ -235,6 +235,8 @@ struct Cut {
     glyph: usize,
 }
 
+/// The picture of a region of a PDF takes at most this share of the width, and is this many letters high.
+const REGION: (f32, f32) = (0.58, 13.);
 /// In the dark theme images stand on light paper, which reaches this far past them.
 pub const PAPER: f32 = 9.;
 /// Whether they do. Every thread that lays out text needs it.
@@ -803,7 +805,7 @@ impl Builder<'_> {
         let figure = &document.figures[stand.figure];
         let key = figure.key(0., 0.);
         let Piece { width: w, above, below } = stand.size;
-        let figure::Kind::Image { alt, is_pasted, .. } = &figure.kind else {
+        let figure::Kind::Image { alt, origin, .. } = &figure.kind else {
             if matches!(self.size(&key), Size::Failed) {
                 self.source_of(&figure.source, x, y + baseline - above, f32::MAX);
                 return;
@@ -813,6 +815,9 @@ impl Builder<'_> {
         };
         let top = y + 0.15 * self.em;
         if matches!(self.size(&key), Size::Failed) {
+            if *origin == Origin::Region {
+                return;
+            }
             self.shape_behind(x, top, w, above - self.em, Paint::Frame);
             let words = self.words(alt, Style { face: Face::Ui, size: 0.82, ink: Ink::Dim, ..BODY }, 1.4, w - 1.2 * self.em);
             self.inset(words, x + 0.6 * self.em, top + 0.4 * self.em);
@@ -823,7 +828,10 @@ impl Builder<'_> {
             Some(chosen) if w > *chosen => (x + (w - chosen) / 2., *chosen),
             _ => (x, w),
         };
-        if !is_pasted && !stand.is_unknown {
+        if *origin == Origin::Region && !stand.is_unknown {
+            self.shape_behind(x - 1., top - 1., w + 2., above - self.em + 2., Paint::Frame);
+        }
+        if *origin == Origin::Text && !stand.is_unknown {
             self.layout.shapes.push(Shape { x, y: top, w, h: above - self.em, paint: Paint::Matte, wide });
         }
         self.layout.figures.push(Placed { figure: stand.figure, piece: 0, key, x, y: top, w, h: above - self.em, wide, is_unknown: stand.is_unknown });
@@ -835,10 +843,16 @@ impl Builder<'_> {
         let size = self.size(&figure.key(0., 0.));
         let is_unknown = matches!(size, Size::Unknown);
         let pieces = match (&figure.kind, size) {
-            (figure::Kind::Image { is_pasted, .. }, Size::Known(measure)) => {
+            (figure::Kind::Image { origin: Origin::Region, .. }, Size::Known(measure)) => {
+                let Piece { width, above, .. } = measure.pieces[0];
+                let share = (REGION.0 * room / width).min(REGION.1 * self.em / above).min(1.);
+                vec![Piece { width: width * share, above: above * share + self.em, below: 0. }]
+            }
+            (figure::Kind::Image { origin: Origin::Region, .. }, Size::Failed) => vec![Piece { width: 0., above: 0., below: 0. }],
+            (figure::Kind::Image { origin, .. }, Size::Known(measure)) => {
                 let Piece { width, above, .. } = measure.pieces[0];
                 let chosen = self.room.resized.and_then(|widths| widths.get(&index)).copied();
-                let paper = if !is_pasted && HAS_PAPER.load(Ordering::Relaxed) { PAPER } else { 0. };
+                let paper = if *origin == Origin::Text && HAS_PAPER.load(Ordering::Relaxed) { PAPER } else { 0. };
                 let (w, h) = image_size((width, above), chosen, room, paper);
                 // The space above and below it is part of its line. An image whose width a person chose has the line for itself.
                 vec![Piece { width: if chosen.is_some() && room < f32::MAX { room } else { w }, above: h + self.em, below: 0. }]

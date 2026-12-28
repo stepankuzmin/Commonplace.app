@@ -343,13 +343,11 @@ impl Canvas {
 
     /// Lays out the text of a card on another thread, so that a long answer never holds up a frame.
     pub(super) fn lay_out_soon(&mut self, id: &str, cx: &mut Context<Self>) {
-        let (Some(index), Some(node)) = (self.index_of(id), self.hole.as_ref().and_then(|hole| hole.node(id))) else { return };
+        let (Some(index), Some(node)) = (self.index_of(id), self.hole.as_ref().and_then(|hole| hole.nodes.get(id)).cloned()) else { return };
         // When a layout is done, it looks for text that has arrived since.
         if self.layouts.contains_key(id) || self.cards[index].is_pdf {
             return;
         }
-        let markdown = node.markdown.clone();
-        let (learn, base) = (node.extension("learn").clone(), node.base_url.clone());
         // Where the text is shown: in the card, in a pane of the reader and in a pinned window.
         let room = |card: &Card| (text_width(card.w), em_for(EM, card.text_scale), card.resized.clone());
         let own = room(&self.cards[index]);
@@ -359,16 +357,16 @@ impl Canvas {
         let id = id.to_string();
         let own_id = id.clone();
         let work = cx.background_spawn(async move {
-            let document = Arc::new(markdown::parse_in(&markdown, markdown::Context { learn: Some(&learn), base: base.as_deref() }));
+            let document = Arc::new(markdown::parse_node(&node));
             let system = WindowTextSystem::new(text_system);
             let lay_out = |(width, em, resized): (f32, f32, HashMap<usize, f32>)| Arc::new(lay_out(document.clone(), Room { width, em, sizes: Some(&sizes), resized: Some(&resized) }, &system));
             let layout = lay_out(own);
             let pane = pane.map(|room| (room.0, room.1, lay_out(room)));
             let window = window.map(lay_out);
-            (markdown, learn, document, layout, pane, window)
+            (node, document, layout, pane, window)
         });
         let task = cx.spawn(async move |canvas, cx| {
-            let (markdown, learn, document, layout, pane, window) = work.await;
+            let (node, document, layout, pane, window) = work.await;
             let _ = canvas.update(cx, |canvas, cx| {
                 canvas.layouts.remove(&own_id);
                 let Some(index) = canvas.index_of(&own_id) else { return };
@@ -380,7 +378,7 @@ impl Canvas {
                     canvas.reader.panes[index].set_layout(layout, width, em);
                 }
                 canvas.find_anchors_in(index);
-                let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|node| node.markdown == markdown && node.extension("learn") == &learn);
+                let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|now| now.markdown == node.markdown && now.extension("learn") == node.extension("learn"));
                 // Sizes of figures may have arrived in the meantime too.
                 let is_waiting = canvas.waits_for_sizes(&canvas.cards[index].live().layout) || canvas.reader.panes.iter().any(|pane| pane.id == own_id && canvas.waits_for_sizes(&pane.layout));
                 if !is_current || is_waiting {

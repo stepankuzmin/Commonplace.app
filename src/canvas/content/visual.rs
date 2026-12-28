@@ -4,7 +4,7 @@ use super::super::{Canvas, Drag, asking::Passage, paint::TextPainter, view::Text
 use crate::{
     drawing::{Drawing, raster::Area},
     text::{
-        figure::{Figure, Kind},
+        figure::{Figure, Kind, Origin},
         layout::{Placed, Room, TextLayout, lay_out},
     },
     theme::Theme,
@@ -130,7 +130,8 @@ impl Canvas {
         let area = view.figure(placed);
         let corner = area.bottom_right() - event.position;
         let is_image = matches!(figure.kind, Kind::Image { .. });
-        let is_on_corner = is_image && corner.x < px(CORNER * view.scale) && corner.y < px(CORNER * view.scale);
+        let is_region = matches!(figure.kind, Kind::Image { origin: Origin::Region, .. });
+        let is_on_corner = is_image && !is_region && corner.x < px(CORNER * view.scale) && corner.y < px(CORNER * view.scale);
         if is_on_corner && event.click_count == 2 {
             let figure = placed.figure;
             self.resize_image(card, index, figure, None, window);
