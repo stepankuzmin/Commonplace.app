@@ -235,7 +235,8 @@ pub fn print_costs(window: gpui::WindowHandle<crate::canvas::Canvas>, cx: &mut g
 }
 
 /// Plays the clicks and keys in the file RABBITHOLE_BENCH_SCRIPT without taking over the pointer. One step per line:
-/// `wait MS`, `move X Y`, `drag X Y X Y`, `click X Y [COUNT]`, `scroll X Y DX DY`, `type TEXT` or `key KEYSTROKE`.
+/// `wait MS`, `move X Y`, `drag X Y X Y`, `click X Y [COUNT]`, `scroll X Y DX DY`, `type TEXT`, `key KEYSTROKE`,
+/// `appearance dark|light|system` for what a window does when the theme of the Mac changes, or `motion` for changes of Reduce Motion.
 pub fn play_script(window: gpui::WindowHandle<crate::canvas::Canvas>, draw_now: fn(&mut gpui::Window), cx: &mut gpui::App) {
     use gpui::{Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, TouchPhase, point, px};
     let Some(file) = std::env::var_os("RABBITHOLE_BENCH_SCRIPT") else { return };
@@ -268,6 +269,15 @@ pub fn play_script(window: gpui::WindowHandle<crate::canvas::Canvas>, draw_now: 
                     let count = numbers.get(2).map_or(1, |count| *count as usize);
                     std::iter::once(moved(0, None)).chain((1..=count).flat_map(|count| [down(0, count), up(0, count)])).collect()
                 }
+                // Outside of any update of the app, as macOS does it.
+                "appearance" => {
+                    set_appearance(rest);
+                    vec![]
+                }
+                "motion" => {
+                    check_motion(cx).await;
+                    vec![]
+                }
                 "scroll" => vec![PlatformInput::Scroll(ScrollEvent { position: at(0), delta: ScrollDelta::Pixels(at(2)), touch_phase: TouchPhase::Moved, ..Default::default() })],
                 "type" | "key" => {
                     let keys: Vec<Keystroke> = if step == "key" {
@@ -289,4 +299,48 @@ pub fn play_script(window: gpui::WindowHandle<crate::canvas::Canvas>, draw_now: 
         }
     })
     .detach();
+}
+
+/// Gives the windows another appearance, which reaches the app in the same way as a change of the whole Mac.
+fn set_appearance(name: &str) {
+    use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
+    let main = objc2::MainThreadMarker::new().expect("scripts run on the main thread");
+    // SAFETY: These names are constants of AppKit.
+    let name = unsafe {
+        match name {
+            "dark" => Some(NSAppearanceNameDarkAqua),
+            "light" => Some(NSAppearanceNameAqua),
+            _ => None,
+        }
+    };
+    let appearance = name.and_then(NSAppearance::appearanceNamed);
+    NSApplication::sharedApplication(main).windows().iter().for_each(|window| window.setAppearance(appearance.as_deref()));
+}
+
+/// Lets the Mac answer the opposite of its setting for a moment, only inside this process, and notes what the app makes of the message about it.
+async fn check_motion(cx: &mut gpui::AsyncApp) {
+    use objc2::{class, runtime::{AnyObject, Bool, Imp, Sel}, sel};
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification};
+    extern "C-unwind" fn yes(_: &AnyObject, _: Sel) -> Bool {
+        Bool::YES
+    }
+    extern "C-unwind" fn no(_: &AnyObject, _: Sel) -> Bool {
+        Bool::NO
+    }
+    let method = class!(NSWorkspace).instance_method(sel!(accessibilityDisplayShouldReduceMotion)).expect("every Mac has it");
+    let answer = || NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    type Answer = extern "C-unwind" fn(&AnyObject, Sel) -> Bool;
+    let opposite: Answer = if answer() { no } else { yes };
+    // SAFETY: Both functions have the signature of the method: an object, a selector and a boolean.
+    let own = unsafe { method.set_implementation(std::mem::transmute::<Answer, Imp>(opposite)) };
+    for is_restored in [false, true] {
+        if is_restored {
+            // SAFETY: This is what the method was before.
+            unsafe { method.set_implementation(own) };
+        }
+        // SAFETY: The name is a constant of AppKit.
+        unsafe { NSWorkspace::sharedWorkspace().notificationCenter().postNotificationName_object(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, None) };
+        cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+        note(format!("motion: the Mac says {}, the app has {}", answer(), cx.update(|cx| cx.reduce_motion())));
+    }
 }
