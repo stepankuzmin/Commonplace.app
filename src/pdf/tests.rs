@@ -209,3 +209,14 @@ fn a_pdf_gets_its_own_text_back_when_the_model_fails() {
     assert_eq!((after.markdown.as_str(), Source::shown(after)), (before.markdown.as_str(), Source::shown(&before)));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn a_page_that_never_ends_stops_the_import() {
+    // Two kilobytes that are a gigabyte of text without any words.
+    let bytes = include_bytes!("../../tests/fixtures/endless.pdf").to_vec();
+    let start = std::time::Instant::now();
+    let (script, _) = Script::open_within(std::time::Duration::from_secs(1), bytes, "").unwrap();
+    script.run("startImport", &[]).unwrap();
+    assert_eq!(script.run("importPage", &[script::number(0)]).unwrap_err().to_string(), "One page takes too long to read.");
+    assert!(start.elapsed().as_secs() < 5);
+}

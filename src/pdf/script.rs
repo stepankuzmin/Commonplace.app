@@ -6,11 +6,12 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use objc2::{Encoding, RefEncode, class, ffi::NSUInteger, msg_send, rc::{Retained, autoreleasepool}, runtime::AnyObject};
 use objc2_foundation::{NSArray, NSNumber, NSString};
 use serde_json::{Map, Value};
-use std::{ffi::c_void, path::PathBuf, ptr::null_mut, sync::mpsc::{Sender, channel}};
+use std::{ffi::c_void, path::PathBuf, ptr::null_mut, sync::mpsc::{Sender, channel}, time::{Duration, Instant}};
 use url::Url;
 
 #[link(name = "JavaScriptCore", kind = "framework")]
 unsafe extern "C" {
+    fn JSContextGetGroup(context: *mut RawContext) -> *mut c_void;
     fn JSObjectMakeArrayBufferWithBytesNoCopy(context: *mut RawContext, bytes: *mut c_void, length: usize, free: extern "C" fn(*mut c_void, *mut c_void), owner: *mut c_void, exception: *mut c_void) -> *mut RawValue;
 }
 
@@ -33,7 +34,11 @@ const MAPS: &str = include_str!("../../assets/pdf/maps.json");
 /// One open PDF. It stays on the thread that made it.
 pub struct Script {
     context: Retained<AnyObject>,
+    patience: Duration,
 }
+
+/// The longest wait for one page. Large pages of real documents take a few seconds.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 extern "C" fn free(_: *mut c_void, bytes: *mut c_void) {
     // SAFETY: `bytes` came from `Box::into_raw` in `buffer`, and JavaScriptCore calls this once.
@@ -43,16 +48,34 @@ extern "C" fn free(_: *mut c_void, bytes: *mut c_void) {
 impl Script {
     /// Opens a PDF. The label names it in messages.
     pub fn open(bytes: Vec<u8>, label: &str) -> Result<(Script, u64)> {
+        Script::open_within(PATIENCE, bytes, label)
+    }
+
+    pub(super) fn open_within(patience: Duration, bytes: Vec<u8>, label: &str) -> Result<(Script, u64)> {
         // SAFETY: each message goes to the class that has it, with the types that it takes.
         let script = unsafe {
             let context: Retained<AnyObject> = msg_send![class!(JSContext), new];
             let source = NSString::from_str(include_str!("../../assets/pdf/text.js"));
             let _: Option<Retained<AnyObject>> = msg_send![&*context, evaluateScript: &*source];
-            Script { context }
+            Script { context, patience }
         };
+        script.limit_time();
         let arguments = [script.buffer(bytes)?, text(label)];
         let pages = script.run("open", &arguments)?.as_u64().context("The PDF has no pages.")?;
         Ok((script, pages))
+    }
+
+    /// Makes JavaScriptCore stop a script that never comes back. Its public headers do not have this function, so it may be missing.
+    fn limit_time(&self) {
+        type Limit = unsafe extern "C" fn(group: *mut c_void, seconds: f64, asked: *const c_void, owner: *mut c_void);
+        // SAFETY: the function has had this form since it exists, and without the third argument it always stops the script.
+        unsafe {
+            let limit = std::mem::transmute::<*mut c_void, Option<Limit>>(libc::dlsym(libc::RTLD_DEFAULT, c"JSContextGroupSetExecutionTimeLimit".as_ptr()));
+            if let Some(limit) = limit {
+                let context: *mut RawContext = msg_send![&*self.context, JSGlobalContextRef];
+                limit(JSContextGetGroup(context), self.patience.as_secs_f64(), std::ptr::null(), null_mut());
+            }
+        }
     }
 
     /// Hands the bytes over without a copy.
@@ -86,11 +109,19 @@ impl Script {
         Ok(text.to_string())
     }
 
-    /// Calls a function of the script and works until its answer is there.
+    /// Calls a function of the script and works until its answer is there, but not for ever.
     pub fn run(&self, name: &str, arguments: &[Retained<AnyObject>]) -> Result<Value> {
+        let start = Instant::now();
+        let answer = self.work(name, arguments, start);
+        ensure!(answer.is_ok() || start.elapsed() < self.patience, "One page takes too long to read.");
+        answer
+    }
+
+    fn work(&self, name: &str, arguments: &[Retained<AnyObject>], start: Instant) -> Result<Value> {
         autoreleasepool(|_| {
             self.call(name, arguments)?;
             loop {
+                ensure!(start.elapsed() < self.patience, "It takes too long.");
                 let state = self.call_for_text("state")?;
                 if state == "done" {
                     break;
