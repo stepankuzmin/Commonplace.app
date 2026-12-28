@@ -298,6 +298,9 @@ impl Canvas {
             };
             add(("figure", index), label, view.place(placed.x, placed.y, placed.w, placed.h), |canvas, card, (index, _), window, cx| canvas.open_placed(card, index, window, cx), (index, 0));
         }
+        for (index, (child, place, words)) in (0..view.layout.figures.len()).filter_map(|index| Some((index, self.chip(card, index)?))) {
+            add(("chip", index), words, place, |canvas, _, (child, _), window, cx| canvas.lead_to(child, true, window, cx), (child, 0));
+        }
         for (index, wide) in view.layout.wides.iter().enumerate().filter(|(_, wide)| wide.code.is_some()) {
             add(("code", index), "Copy code".to_string(), view.place(wide.x, wide.y, wide.width, wide.height), |canvas, card, (index, _), _, cx| canvas.copy_code(card, index, cx), (index, 0));
         }

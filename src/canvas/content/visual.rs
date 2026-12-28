@@ -108,6 +108,18 @@ impl Canvas {
         self.children[card].iter().copied().filter(is_about).collect()
     }
 
+    /// The number on a diagram or a page that leads to its latest answer: the answer, where it is and what it says.
+    pub(in crate::canvas) fn chip(&self, card: usize, index: usize) -> Option<(usize, Bounds<Pixels>, String)> {
+        let view = self.text_view(card);
+        let (placed, figure) = self.figure(&view, index);
+        let branches = self.branches_of_block(card, figure.id.as_ref()?);
+        let words = match branches.len() {
+            1 => "Open answer from this visual".to_string(),
+            count => format!("Open latest of {count} answers from this visual"),
+        };
+        Some((*branches.last()?, chip_of(&view, placed), words))
+    }
+
     /// Takes a press on a figure. Returns whether there was one.
     pub(in crate::canvas) fn press_figure(&mut self, card: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.content.picked = None;
@@ -126,9 +138,7 @@ impl Canvas {
             return true;
         }
         if let Some(id) = figure.id.clone().filter(|_| !is_image) {
-            let frame = frame_of(&view, placed);
-            let chip = bounds(frame.origin, size(px((CHIP + CHIP_EDGE * 2.) * view.scale), px((CHIP + CHIP_EDGE * 2.) * view.scale)));
-            if chip.contains(&event.position)
+            if chip_of(&view, placed).contains(&event.position)
                 && let Some(last) = self.branches_of_block(card, &id).last().copied()
             {
                 let id = self.cards[last].id.clone();
@@ -302,4 +312,10 @@ impl TextPainter<'_> {
         let origin = if is_diagram { point(frame.right() - at(15.), frame.top() - at(10.)) } else { point(frame.right() - at(36.), frame.top() + at(6.)) };
         bounds(origin, size(at(30.), at(30.)))
     }
+}
+
+/// Where the number on a diagram or a page can be pressed.
+fn chip_of(view: &TextView, placed: &Placed) -> Bounds<Pixels> {
+    let side = px((CHIP + CHIP_EDGE * 2.) * view.scale);
+    bounds(frame_of(view, placed).origin, size(side, side))
 }

@@ -108,7 +108,13 @@ impl Canvas {
     fn titled_at(&self, card: usize, at: Point<Pixels>) -> Option<(usize, Bounds<Pixels>, SharedString)> {
         let view = self.text_view(card);
         let document = &view.layout.document;
-        if document.titles.is_empty() || !view.clip.contains(&at) {
+        if !view.clip.contains(&at) {
+            return None;
+        }
+        if let Some((_, place, words)) = self.figure_at(card, at).and_then(|index| self.chip(card, index)).filter(|(_, place, _)| place.contains(&at)) {
+            return Some((card, place, words.into()));
+        }
+        if document.titles.is_empty() {
             return None;
         }
         let (titled, place) = match self.figure_at(card, at) {
@@ -175,7 +181,7 @@ impl Canvas {
         let button = button(("copy-code", index), if is_copied { "Copied" } else { "Copy code" }, area, if is_copied { ("check", 14.) } else { ("copy", 14.) }, if is_copied { (theme.success, theme.success) } else { (theme.dim, theme.heading) }, scale);
         let border = if is_copied { between(theme.border, theme.success, 0.45) } else { theme.border };
         let button = button.bg(theme.code).border_color(border).hover(move |style| style.bg(theme.card).border_color(if is_copied { border } else { theme.border_strong }));
-        Some(button.on_click(cx.listener(move |canvas, _, _, cx| canvas.copy_code(card, index, cx))).into_any_element())
+        Some(button.tooltip(crate::controls::tip(if is_copied { "Copied" } else { "Copy" })).on_click(cx.listener(move |canvas, _, _, cx| canvas.copy_code(card, index, cx))).into_any_element())
     }
 
     pub(super) fn copy_code(&mut self, card: usize, index: usize, cx: &mut Context<Self>) {
@@ -210,12 +216,12 @@ impl Canvas {
             let ink = theme.dim;
             let edge = div().absolute().right(px(3. * scale)).bottom(px(3. * scale)).size(px(7. * scale)).border_r(px(2. * scale)).border_b(px(2. * scale)).border_color(ink);
             let corner = div().id("image-size").absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height).rounded(px(6. * scale)).border(px(scale)).border_color(theme.text.opacity(0.28)).bg(theme.card);
-            return view.clip.contains(&area.origin).then(|| corner.cursor_nwse_resize().child(edge).into_any_element());
+            return view.clip.contains(&area.origin).then(|| corner.cursor_nwse_resize().tooltip(crate::controls::tip("Drag to resize · double-click to reset")).child(edge).into_any_element());
         }
         let area = TextPainter::enlarge(view, &placed, *kind == figure::Kind::Mermaid);
         let label = if *kind == figure::Kind::Mermaid { "Open diagram fullscreen" } else { "Open visual fullscreen" };
         let (theme, key) = (*theme, placed.key);
-        let button = button(("enlarge", index), label, area, ("expand", 16.), (theme.dim, theme.heading), view.scale).bg(theme.card).border_color(theme.text.opacity(0.22)).shadow_sm().hover(move |style| style.bg(theme.bar));
+        let button = button(("enlarge", index), label, area, ("expand", 16.), (theme.dim, theme.heading), view.scale).tooltip(crate::controls::tip("Open fullscreen")).bg(theme.card).border_color(theme.text.opacity(0.22)).shadow_sm().hover(move |style| style.bg(theme.bar));
         (view.clip.contains(&area.origin) && view.clip.contains(&area.bottom_right())).then(|| button.on_click(cx.listener(move |canvas, _, window, cx| canvas.open_figure(card, placed.figure, key, window, cx))).into_any_element())
     }
 
