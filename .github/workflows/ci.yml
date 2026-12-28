@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: brew install gitleaks osv-scanner cargo-llvm-cov cargo-mutants
+      - run: rustup toolchain install && rustup component add llvm-tools
+      - run: make check-push
+        env:
+          # What the push changed. On main, origin/main already has the new commits.
+          CHECK_BASE: ${{ github.ref_name == 'main' && github.event.before || 'origin/main' }}
+          # The person who pushed has approved looser limits and exceptions. The log still lists them.
+          CONSTRAINTS_APPROVED: 1
