@@ -262,10 +262,10 @@ fn the_question_above_an_answer_names_its_quick_question(cx: &mut TestAppContext
         canvas.ask(root, None, "Really?", Some("eli5"), window, cx);
         let strips: Vec<String> = canvas.cards[canvas.cards.len() - 2..].iter().map(|card| card.id.clone()).collect::<Vec<_>>().iter().map(|id| {
             canvas.open_in_reader(id, window, cx);
-            canvas.reader.panes.last().unwrap().strip.as_ref().unwrap().document.text.clone()
+            canvas.reader.panes.last().unwrap().strip.as_ref().unwrap().document.text.split_whitespace().collect::<Vec<_>>().join(" ")
         }).collect();
         let name = cx.global::<Questions>().find(true, "eli5").unwrap().label.to_uppercase();
-        assert_eq!(strips, [format!("FROM  “Rabbits” — {name}  →"), format!("FOLLOW-UP  {name}  Really?")]);
+        assert_eq!(strips, [format!("FROM “Rabbits” — {name} →"), format!("FOLLOW-UP {name} Really?")]);
     });
 }
 

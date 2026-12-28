@@ -14,7 +14,7 @@ use crate::{
     settings::questions,
     motion::Fade,
     text::{
-        layout::{Room, TextLayout, lay_out},
+        layout::{Paint, Room, Shape, TextLayout, lay_out},
         markdown::{BODY, Document, Face, Ink, Style, Weight},
     },
     trail::{Frame, Stage},
@@ -789,7 +789,8 @@ fn strip(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextL
     let words = Style { face: Face::Ui, ink: Ink::Dim, ..BODY };
     let label = Style { size: 0.8, ink: Ink::Faint, tracking: 0.08, ..words };
     let badge = Style { size: 0.76, weight: Weight::Semibold, ink: Ink::Link, tracking: 0.07, ..words };
-    let quick = questions::quick(node).map(|name| (name.to_uppercase(), badge));
+    // The name of a quick question stands in a pill, with room at both ends.
+    let quick = questions::quick(node).map(|name| (format!("\u{2002}\u{2009}{}\u{2002}\u{2009}", name.to_uppercase()), badge));
     let typed = questions::typed(node).or_else(|| card::words_for_pictures(node).filter(|_| quick.is_none())).map(|question| (question.to_string(), words));
     let mut parts: Vec<(String, Style)> = vec![];
     if !selected.is_empty() {
@@ -800,17 +801,23 @@ fn strip(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextL
         parts.push(("  →".into(), label));
     } else if quick.is_some() || typed.is_some() {
         parts.push(("FOLLOW-UP  ".into(), label));
-        let between = (quick.is_some() && typed.is_some()).then(|| ("  ".to_string(), words));
+        let between = (quick.is_some() && typed.is_some()).then(|| (" ".to_string(), words));
         parts.extend(quick.into_iter().chain(between).chain(typed));
     } else {
         return None;
     }
-    let mut document = Document::default();
+    let (mut document, mut pill) = (Document::default(), None);
     for (text, style) in parts {
         let start = document.text.len();
         // A question may have several lines, and here it is one paragraph.
         document.text += &text.replace(['\n', '\r'], " ");
         document.runs.push((start..document.text.len(), style));
+        pill = pill.or((style == badge).then_some(start..document.text.len()));
     }
-    Some(Arc::new(plain(document, 12.5, width - 14., system)))
+    let mut layout = plain(document, 12.5, width - 14., system);
+    if let Some((x, y, w, h)) = pill.and_then(|pill| layout.area(&pill)) {
+        const PILL: f32 = 17.;
+        layout.shapes.push(Shape { x, y: y + (h - PILL) / 2., w, h: PILL, paint: Paint::Pill, wide: None });
+    }
+    Some(Arc::new(layout))
 }

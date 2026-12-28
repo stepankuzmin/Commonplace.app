@@ -222,7 +222,8 @@ impl Canvas {
         let node = self.hole.as_ref()?.node(id)?;
         let key = node.origin["lens"].as_str().filter(|key| !key.is_empty())?;
         let label = cx.global::<Questions>().find(!node.is_followup(), key).map_or(key.to_string(), |question| question.label.clone());
-        Some(div().flex_shrink_0().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme.accent).child(label.to_uppercase()))
+        let pill = div().flex_shrink_0().px(px(8.)).py(px(1.5)).rounded_full().border_1().border_color(theme.accent.opacity(0.3)).bg(theme.accent.opacity(0.07));
+        Some(pill.text_size(px(9.5)).line_height(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.accent).child(label.to_uppercase()))
     }
 
     fn snippet(&self, card: &Card, words: &[String], theme: &Theme) -> gpui::Div {

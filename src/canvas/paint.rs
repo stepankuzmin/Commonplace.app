@@ -286,6 +286,11 @@ impl Canvas {
         let head_area = camera.place_rect(Rect { h: if card.is_collapsed { card.height() } else { HEAD }, ..card.frame() });
         let corners = if card.is_collapsed { Corners::all(radius) } else { Corners { top_left: radius, top_right: radius, bottom_left: px(0.), bottom_right: px(0.) } };
         window.paint_quad(quad(head_area, corners, head, line, border, BorderStyle::Solid));
+        if !card.is_collapsed {
+            // The first and the current card have a strong edge, but the line below their head is like that of others.
+            let below = if card.is_note { theme.note_border } else { theme.border };
+            window.paint_quad(fill(Bounds::from_corners(point(head_area.left() + line, head_area.bottom() - line), point(head_area.right() - line, head_area.bottom())), below));
+        }
 
         let title = TextPainter { layout: &card.title, origin: camera.place(card.x + card.title_left(), card.y + 9.), scale, letters: levels[0].map(scale_of), shifts: &[], pictures: None, theme };
         title.paint(frame, window);
@@ -434,10 +439,12 @@ pub(super) fn paint_icon(icon: &'static str, middle: Point<Pixels>, side: f32, s
 /// The corner that changes the size of a card.
 fn paint_corner(card: &Card, Look { camera, theme, .. }: &Look, is_pointed: bool, window: &mut Window) {
     let (right, bottom) = (card.x + card.w, card.y + card.height());
+    // It fills the round corner of the card inside its edge.
     let mut corner = PathBuilder::fill();
-    corner.move_to(camera.place(right - 3., bottom - 13.));
-    corner.line_to(camera.place(right - 3., bottom - 3.));
-    corner.line_to(camera.place(right - 13., bottom - 3.));
+    corner.move_to(camera.place(right - 1., bottom - 17.));
+    corner.line_to(camera.place(right - 1., bottom - 10.));
+    corner.cubic_bezier_to(camera.place(right - 10., bottom - 1.), camera.place(right - 1., bottom - 5.), camera.place(right - 5., bottom - 1.));
+    corner.line_to(camera.place(right - 17., bottom - 1.));
     if let Ok(corner) = corner.build() {
         window.paint_path(corner, theme.border_strong.opacity(if is_pointed { 1. } else { 0.5 }));
     }
@@ -464,8 +471,8 @@ fn dots(color: Hsla, side: u32, tiles: u32) -> Arc<RenderImage> {
     let image = image::RgbaImage::from_fn(side, side, |x, y| {
         let from_dot = |at: u32| (at as f32 + 0.5) % step - step / 2.;
         let coverage = (radius + 0.5 - from_dot(x).hypot(from_dot(y))).clamp(0., 1.);
-        // GPUI takes blue first.
-        image::Rgba([color.b * coverage, color.g * coverage, color.r * coverage, coverage].map(|part| (part * 255.).round() as u8))
+        // GPUI takes blue first, and mixes the color with the paper itself.
+        image::Rgba([color.b, color.g, color.r, coverage].map(|part| (part * 255.).round() as u8))
     });
     Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
 }
@@ -557,6 +564,7 @@ impl TextPainter<'_> {
                         fill(Bounds { size: size(px(3. * self.scale), area.size.height), ..area }, theme.accent)
                     }
                     Paint::Wash(light, dark) => fill(area, rgb(if theme.is_dark { dark } else { light })),
+                    Paint::Pill => quad(area, area.size.height / 2., theme.accent.opacity(0.07), hairline, theme.accent.opacity(0.3), BorderStyle::Solid),
                     Paint::InlineCode => quad(area, px(4. * self.scale), theme.code, px(0.), theme.code, BorderStyle::Solid),
                     Paint::QuoteBar => fill(area, theme.border_strong),
                     Paint::Rule => fill(Bounds { size: size(area.size.width, hairline), ..area }, theme.border),
@@ -665,9 +673,14 @@ impl TextPainter<'_> {
         }
         for mark in self.layout.marks.iter().filter(|mark| self.is_shown(mark.y, 30., clip)) {
             match &mark.kind {
-                MarkKind::Dot { radius } => {
+                MarkKind::Dot { radius, depth } => {
                     let area = self.area(mark.x - radius, mark.y - radius, radius * 2., radius * 2.);
-                    window.paint_quad(quad(area, area.size.width / 2., self.theme.faint, px(0.), self.theme.faint, BorderStyle::Solid));
+                    let (corner, ink, line) = match depth {
+                        1 => (area.size.width / 2., self.theme.faint, 0.),
+                        2 => (area.size.width / 2., self.theme.faint.opacity(0.), self.scale),
+                        _ => (px(0.), self.theme.faint, 0.),
+                    };
+                    window.paint_quad(quad(area, corner, ink, px(line), self.theme.faint, BorderStyle::Solid));
                 }
                 MarkKind::Box { is_checked, size } => {
                     let area = self.area(mark.x, mark.y, *size, *size);

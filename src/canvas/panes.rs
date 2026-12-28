@@ -245,7 +245,9 @@ impl Canvas {
             words.dim = if is_lit { theme.text } else { theme.dim };
             window.paint_quad(fill(Bounds { size: size(px(2.), area.size.height + if pane.is_cut() { px(18.) } else { px(0.) }), ..area }, bar));
             window.with_content_mask(Some(ContentMask { bounds: area.intersect(&view.clip) }), |window| {
-                TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], pictures: None, theme: &words }.paint(area, window);
+                let text = TextPainter { layout: strip, origin: area.origin + point(px(14. * scale), px(0.)), scale, letters: Some(1.), shifts: &[], pictures: None, theme: &words };
+                text.paint_shapes(area, window);
+                text.paint(area, window);
             });
             self.paint_attached(&pane.attached, view.origin + point(px(14.), px(-26. - SIZE.1)), 1., window);
             if pane.is_cut() {

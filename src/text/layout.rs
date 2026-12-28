@@ -94,6 +94,8 @@ pub enum Paint {
     /// The button that starts a quiz again, by the index of its block.
     Again(usize),
     InlineCode,
+    /// Behind the name of a quick question.
+    Pill,
     /// Behind added and removed code, in the light and the dark theme.
     Wash(u32, u32),
     QuoteBar,
@@ -148,7 +150,7 @@ pub struct Mark {
 
 #[derive(Clone, Debug)]
 pub enum MarkKind {
-    Dot { radius: f32 },
+    Dot { radius: f32, depth: usize },
     /// Glyphs of the number in `TextLayout::glyphs`, and where they stand.
     Number { spans: Range<usize>, glyphs: Range<usize> },
     Box { is_checked: bool, size: f32 },
@@ -226,6 +228,9 @@ struct Cut {
     glyph: usize,
 }
 
+/// The space before and after inline code, in the size of its letters.
+const CODE_SPACE: f32 = 0.38;
+
 struct Builder<'a> {
     layout: TextLayout,
     system: &'a WindowTextSystem,
@@ -256,13 +261,15 @@ pub fn lay_out(document: Arc<Document>, room: Room, system: &WindowTextSystem) -
         index += 1;
     }
     tops.push(y);
+    let mut end = y;
     for quote in &document.quotes {
         let (Some(&top), Some(last)) = (tops.get(quote.blocks.start), quote.blocks.end.checked_sub(1)) else { continue };
-        // The bar ends where the text of the last block ends.
+        // The bar ends below the space after its last block.
         let bottom = tops.get(last + 1).map_or(y, |next| next - document.blocks.get(last + 1).map_or(0., |b| b.above * em));
-        builder.layout.shapes.push(Shape { x: quote.left * em, y: top, w: 2., h: bottom - top, paint: Paint::QuoteBar, wide: None });
+        builder.layout.shapes.push(Shape { x: quote.left * em, y: top, w: 2., h: bottom - top + quote.below * em, paint: Paint::QuoteBar, wide: None });
+        end = end.max(bottom + quote.below * em);
     }
-    builder.layout.height = y;
+    builder.layout.height = end;
     builder.collect_letters();
     builder.layout
 }
@@ -695,7 +702,9 @@ impl Builder<'_> {
                 let (from, to) = (shaped.x(run.start.max(range.start)), if run.end >= range.end { shaped.width } else { shaped.x(run.end) });
                 let size = style.size * self.em;
                 let h = size * 1.4;
-                self.layout.shapes.push(Shape { x: x + from - 2., y: y + baseline - size * 1.02, w: to - from + 4., h, paint: Paint::InlineCode, wide });
+                // At the start of a line that was broken there is no space before it.
+                let from = if run.start >= range.start { (from - CODE_SPACE * size).max(0.) } else { from };
+                self.layout.shapes.push(Shape { x: x + from, y: y + baseline - size * 1.02, w: to - from, h, paint: Paint::InlineCode, wide });
             } else if let Some((light, dark)) = highlight::wash(style.ink) {
                 let (from, to) = (shaped.x(run.start.max(range.start)), if run.end >= range.end { shaped.width } else { shaped.x(run.end) });
                 let size = style.size * self.em;
@@ -729,7 +738,8 @@ impl Builder<'_> {
         let baseline = self.baseline(&BODY, block.line * self.em);
         let em = self.em;
         let kind = match marker {
-            Marker::Bullet => MarkKind::Dot { radius: em * 0.17 },
+            // As large as in Chrome: a dot, a ring in the second list and a square further in.
+            Marker::Bullet(depth) => MarkKind::Dot { radius: em * if *depth == 2 { 0.22 } else { 0.18 }, depth: *depth },
             Marker::Task(is_checked) => MarkKind::Box { is_checked: *is_checked, size: em * 0.85 },
             Marker::Number(number) => {
                 let font = font_for(Face::Doc, Weight::Regular, false);
@@ -749,7 +759,7 @@ impl Builder<'_> {
             }
         };
         let (x, y) = match kind {
-            MarkKind::Dot { .. } => (left - em * 0.62, line.y + baseline - em * 0.27),
+            MarkKind::Dot { .. } => (left - em * 0.96, line.y + baseline - em * 0.27),
             _ => (left - em * 0.2 - em * 0.85, line.y + baseline - em * 0.76),
         };
         self.layout.marks.push(Mark { x, y, kind });
@@ -895,7 +905,10 @@ impl Builder<'_> {
         let line = self.system.layout_line(text, px(size), &[look], None);
         let tracking = style.tracking * size;
         let tab = style.face == Face::Mono && !style.code && document.text[part.clone()].contains('\t');
-        let (mut added, mut before) = (0., shaped.width);
+        // Inline code has space at both ends.
+        let ends = &document.runs[at].0;
+        let space = |is_end: bool| if style.code && is_end { CODE_SPACE * size } else { 0. };
+        let (mut added, mut before) = (0., shaped.width + space(ends.start == part.start));
         for run in &line.runs {
             for glyph in run.glyphs.iter().filter(|glyph| glyph.index >= added_bytes) {
                 let index = part.start + glyph.index - added_bytes;
@@ -911,7 +924,7 @@ impl Builder<'_> {
                 }
             }
         }
-        before += f32::from(line.width) + added;
+        before += f32::from(line.width) + added + space(ends.end == part.end);
         shaped.width = before;
     }
 

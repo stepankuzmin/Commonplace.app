@@ -64,7 +64,8 @@ pub struct Style {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Marker {
-    Bullet,
+    /// The bullet of a list in as many lists as this, with itself.
+    Bullet(usize),
     Number(String),
     Task(bool),
 }
@@ -109,6 +110,8 @@ pub struct Block {
 pub struct Quote {
     pub blocks: Range<usize>,
     pub left: f32,
+    /// How far its bar goes on below its text.
+    pub below: f32,
 }
 
 /// A link or an image, as an index into `Document::links` or `Document::figures`.
@@ -539,7 +542,7 @@ impl Builder<'_> {
                 self.padding += self.margin + 0.05;
                 self.margin = 0.;
                 let first = self.document.blocks.len();
-                self.document.quotes.push(Quote { blocks: first..first, left: self.left });
+                self.document.quotes.push(Quote { blocks: first..first, left: self.left, below: 0. });
                 self.quotes.push(self.document.quotes.len() - 1);
                 self.left += QUOTE_INDENT;
                 self.with(|style| (style.italic, style.ink) = (true, Ink::Dim));
@@ -570,13 +573,14 @@ impl Builder<'_> {
             }
             Tag::Item => {
                 self.close();
+                let depth = self.lists.len();
                 let list = self.lists.last_mut().expect("an item is in a list");
                 self.marker = Some(match &mut list.number {
                     Some(number) => {
                         *number += 1;
                         Marker::Number(format!("{}.", *number - 1))
                     }
-                    None => Marker::Bullet,
+                    None => Marker::Bullet(depth),
                 });
             }
             Tag::Table(columns) => {
@@ -684,8 +688,9 @@ impl Builder<'_> {
                 self.styles.pop();
                 self.left -= QUOTE_INDENT;
                 let quote = self.quotes.pop().expect("a quote was started");
+                self.padding += self.margin + 0.05;
                 self.document.quotes[quote].blocks.end = self.document.blocks.len();
-                self.padding = self.margin + 0.05;
+                self.document.quotes[quote].below = self.padding;
                 self.margin = 1.;
             }
             TagEnd::CodeBlock if self.document.blocks.last().is_some_and(|block| matches!(block.kind, Kind::Pending)) => self.is_hidden = false,
@@ -950,6 +955,16 @@ mod tests {
     fn unsafe_addresses_are_only_text() {
         assert!(parse("[x](java\tscript:alert)").links.is_empty());
         assert!(!is_safe_link("java\tscript:alert(1)") && !is_safe_link("data:text/html,x") && is_safe_link("notes/a:b.md"));
+    }
+
+    #[test]
+    fn bullets_know_how_deep_they_are_and_quotes_reach_below_their_text() {
+        let markers: Vec<_> = parse("- a\n  - b\n    - c").blocks.into_iter().map(|block| block.marker).collect();
+        assert_eq!(markers, [1, 2, 3].map(|depth| Some(Marker::Bullet(depth))));
+        let document = parse("> a\n>\n> > b\n\nc");
+        let below: Vec<f32> = document.quotes.iter().map(|quote| (quote.below * 100.).round() / 100.).collect();
+        assert_eq!(below, [1.95, 0.9], "the outer bar goes on below the inner one");
+        assert!((document.blocks[2].above - 2.95).abs() < 0.001);
     }
 
     #[test]
