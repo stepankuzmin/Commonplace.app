@@ -13,6 +13,8 @@ use url::Url;
 const MOST: u32 = 4096;
 /// An image that moves may take this much memory. A larger one shows its first picture.
 const MOST_MOVING: usize = 192 * 1024 * 1024;
+/// An SVG with more groups inside each other cannot be drawn on the threads of macOS.
+const DEEPEST: usize = 100;
 
 #[derive(Clone)]
 pub enum Image {
@@ -105,7 +107,27 @@ fn svg(source: &str) -> Result<usvg::Tree> {
     let mut options = usvg::Options::default();
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
     options.fontdb_mut().load_system_fonts();
-    Ok(usvg::Tree::from_str(source, &options)?)
+    // Reading goes as deep as the file, up to a limit of the library, and the threads of macOS have too little room for that.
+    std::thread::scope(|scope| {
+        let reading = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn_scoped(scope, || {
+            let tree = usvg::Tree::from_str(source, &options)?;
+            ensure!(depth(tree.root()) <= DEEPEST, "The image has too many groups inside each other.");
+            Ok(tree)
+        })?;
+        reading.join().unwrap_or_else(|_| bail!("The image cannot be read."))
+    })
+}
+
+/// How many groups are inside each other, with those of masks, clips and patterns.
+fn depth(group: &usvg::Group) -> usize {
+    let mut deepest = 0;
+    for node in group.children() {
+        if let usvg::Node::Group(group) = node {
+            deepest = deepest.max(depth(group));
+        }
+        node.subroots(|root| deepest = deepest.max(depth(root)));
+    }
+    deepest + 1
 }
 
 /// Draws an SVG at a size.
@@ -166,6 +188,23 @@ mod tests {
             assert!(read(source).is_err());
         }
         std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    /// Reads and draws an SVG with as little room as the threads of macOS have.
+    fn draws(source: String) -> bool {
+        let work = move || decode(source.as_bytes()).is_ok_and(|image| matches!(image, Image::Vector(tree) if draw(&tree, 1.).is_ok()));
+        std::thread::Builder::new().stack_size(512 * 1024).spawn(work).unwrap().join().unwrap()
+    }
+
+    #[test]
+    fn an_svg_with_groups_inside_groups_does_not_end_the_app() {
+        let nested = |count: usize| format!("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>{}<rect width='9' height='9'/>{}</svg>", "<g opacity='0.9'>".repeat(count), "</g>".repeat(count));
+        let patterns = |count: usize| {
+            let pattern = |index: usize| format!("<pattern id='p{index}' width='9' height='9' patternUnits='userSpaceOnUse'><rect width='9' height='9' fill='url(#p{})'/></pattern>", index + 1);
+            format!("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>{}<pattern id='p{count}' width='9' height='9' patternUnits='userSpaceOnUse'><rect width='9' height='9'/></pattern><rect width='9' height='9' fill='url(#p0)'/></svg>", (0..count).map(pattern).collect::<String>())
+        };
+        assert!(draws(nested(95)) && draws(patterns(95)));
+        assert!(!draws(nested(1000)) && !draws(nested(5000)) && !draws(patterns(400)));
     }
 
     #[test]
