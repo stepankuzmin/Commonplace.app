@@ -188,3 +188,25 @@ fn a_question_on_an_empty_canvas_starts_the_book(cx: &mut TestAppContext) {
     });
     assert_eq!(title(&canvas, cx).as_deref(), Some("Because"));
 }
+
+#[gpui::test]
+fn a_first_answer_without_a_heading_keeps_the_title_from_the_model(cx: &mut TestAppContext) {
+    use crate::ai::Part;
+    let (canvas, cx) = open(cx);
+    let path = store_of(&canvas, cx).folder().join("empty.canvas");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{}").unwrap();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, _, cx| {
+        let ask = crate::book::Ask { node_id: "q".into(), question: "What is this?".into(), attachments: vec!["paste-1.png".into()], ..Default::default() };
+        canvas.book.as_mut().unwrap().ask(ask, "now").unwrap();
+        canvas.add_card("q", cx);
+        canvas.start_answer("q", cx);
+        for part in [Part::Title("A red fox".into()), Part::Text("It is a fox.".into()), Part::End(Ok(()))] {
+            canvas.receive("q", part, cx);
+        }
+        let book = canvas.book.as_ref().unwrap();
+        assert_eq!((book.title.as_str(), book.nodes["q"].title.as_str()), ("A red fox", "A red fox"));
+    });
+}
