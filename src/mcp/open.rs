@@ -128,7 +128,11 @@ fn new_document(store: &Store, args: &Value) -> Result<Book> {
     if content.is_none() && is_json_canvas(path) {
         let path = Path::new(path);
         ensure!(path.metadata()?.len() <= 160 * MB as u64, "Import failed: file exceeds 160 MB.");
-        let book = store.import(&std::fs::read_to_string(path)?)?;
+        let mut book = store.import(&std::fs::read_to_string(path)?)?;
+        if !title.is_empty() {
+            book.title = title.into();
+            store.save(&book, &ids::now().into())?;
+        }
         add_files(store, &book.id, &files)?;
         return Ok(book);
     }
@@ -297,6 +301,8 @@ mod tests {
         let book = new_document(&store, &args).unwrap();
         assert_eq!(book.nodes.len(), 7);
         assert_eq!(store.load(&book.id).unwrap().unwrap().nodes, book.nodes);
+        let named = new_document(&store, &json!({"file_path":path, "title":"My title"})).unwrap();
+        assert_eq!(store.load(&named.id).unwrap().unwrap().title, "My title");
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }

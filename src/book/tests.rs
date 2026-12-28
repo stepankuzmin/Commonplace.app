@@ -308,6 +308,29 @@ fn a_question_with_a_picture_can_start_a_book() {
 }
 
 #[test]
+fn notes_on_a_card_lie_beside_all_cards_in_the_file() {
+    let mut book = Book::new("Root", "text", None);
+    let root = book.root_id.clone();
+    let new = |id: &str, parent: &str, is_docked, position| New { id: id.into(), parent_id: Some(parent.into()), markdown: "words".into(), is_note: true, is_docked, position, ..Default::default() };
+    book.create(new("card", &root, false, (550., 700.)), "now").unwrap();
+    for (id, parent) in [("one", root.as_str()), ("two", &root), ("three", "card")] {
+        book.create(new(id, parent, true, (0., 0.)), "now").unwrap();
+    }
+    let saved = json_canvas::write(&book, &Value::Null);
+    let places: Vec<_> = saved["nodes"].as_array().unwrap().iter().map(|node| (node["x"].as_i64().unwrap(), node["y"].as_i64().unwrap())).collect();
+    assert_eq!(places, [(0, 0), (550, 700), (1040, 0), (1040, 490), (1040, 980)]);
+    assert_eq!(json_canvas::write(&json_canvas::read(saved.clone()).unwrap(), &Value::Null), saved);
+}
+
+#[test]
+fn cards_from_other_apps_are_named_after_their_first_line() {
+    let node = |id: &str, text: &str| json!({"id":id,"type":"text","text":text,"x":0,"y":0,"width":200,"height":80});
+    let book = json_canvas::read(json!({"nodes":[node("a", "\n## Main topic\nMore"), node("b", "Detail"), node("c", "")]})).unwrap();
+    assert_eq!(book.title, "Main topic");
+    assert_eq!(book.nodes.values().map(|node| node.title.as_str()).collect::<Vec<_>>(), ["Main topic", "Detail", ""]);
+}
+
+#[test]
 fn arrays_are_optional_and_broken_graphs_are_refused() {
     for text in ["{}", r#"{"nodes":[]}"#, r#"{"edges":[]}"#] {
         assert!(portable::import(text).unwrap().0.nodes.is_empty());

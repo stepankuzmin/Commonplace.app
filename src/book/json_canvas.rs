@@ -81,10 +81,16 @@ pub fn read(file: Value) -> Result<Book> {
     let starts = || nodes.values().filter(|node| node.parent_id.is_none()).map(|node| node.id.as_str());
     let first = || starts().find(|id| extras[*id]["type"] != "group").or_else(|| starts().next());
     let root_id = meta["root"].as_str().filter(|id| nodes.contains_key(*id)).or_else(first).unwrap_or_default().to_owned();
-    let title = meta["title"].as_str().map(str::to_owned).unwrap_or_else(|| super::shorten(nodes.get(&root_id).and_then(|node| node.markdown.lines().next()).unwrap_or("Untitled"), 80));
+    let title = meta["title"].as_str().map(str::to_owned).unwrap_or_else(|| nodes.get(&root_id).map(|node| node.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Untitled").to_owned());
     let id = meta["id"].as_str().map(str::to_owned).unwrap_or_else(ids::whimsical);
     let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });
     Ok(Book { id, title, root_id, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, runs: HashMap::new() })
+}
+
+/// Names a card from another app, which has no title of its own.
+fn first_line(markdown: &str) -> String {
+    let line = markdown.lines().map(|line| line.trim_start_matches('#').trim()).find(|line| !line.is_empty());
+    super::shorten(line.unwrap_or_default(), 80)
 }
 
 fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Node> {
@@ -125,7 +131,7 @@ fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Node> {
     };
     let mut node = Node {
         parent_id: None,
-        title: optional("title").unwrap_or_default(),
+        title: optional("title").unwrap_or_else(|| first_line(&markdown)),
         markdown,
         base_url: optional("base_url"),
         base_url_source,
@@ -214,6 +220,10 @@ pub fn write(book: &Book, updated_at: &Value) -> Value {
         }
     }
     let mut nodes = Vec::new();
+    let size_of = |node: &Node| node.size.unwrap_or_else(|| default_size(node.id == book.root_id));
+    // Other apps show a docked note as a card, so it gets a place to the right of all cards, level with its parent or below the note before it.
+    let right = book.nodes.values().filter(|node| !node.is_docked()).map(|node| node.position.0 + size_of(node).0).reduce(f64::max).unwrap_or_default();
+    let mut free = f64::MIN;
     for node in book.nodes.values() {
         if let Some(from) = node.parent_id.as_deref().filter(|from| book.nodes.contains_key(*from) && !links.contains(&(*from, node.id.as_str()))) {
             let mut id = format!("edge-{}", node.id);
@@ -227,9 +237,17 @@ pub fn write(book: &Book, updated_at: &Value) -> Value {
             raw["text"] = node.markdown.clone().into();
         }
         raw["id"] = node.id.clone().into();
-        let size = node.size.unwrap_or_else(|| default_size(node.id == book.root_id));
-        raw["x"] = (node.position.0.round() as i64).into();
-        raw["y"] = (node.position.1.round() as i64).into();
+        let size = size_of(node);
+        let (x, y) = if node.is_docked() {
+            let parent = node.parent_id.as_deref().and_then(|parent| book.node(parent));
+            let y = parent.map_or(0., |parent| parent.position.1).max(free);
+            free = y + size.1 + 30.;
+            (right + 70., y)
+        } else {
+            node.position
+        };
+        raw["x"] = (x.round() as i64).into();
+        raw["y"] = (y.round() as i64).into();
         raw["width"] = (size.0.round().max(1.) as i64).into();
         raw["height"] = (size.1.round().max(1.) as i64).into();
         raw["commonplace"] = metadata(node);

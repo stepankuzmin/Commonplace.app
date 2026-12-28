@@ -2,7 +2,7 @@
 
 A native macOS app that opens a document on a canvas. Select a passage and ask about it. The answer becomes a new card beside it, and you can ask about that one too. All cards that grow from one document are a book.
 
-It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It saves and exports [JSON Canvas](https://jsoncanvas.org/spec/1.0/) files (`.canvas`). Opening a file adds a copy to the library. Questions, reading positions and embedded attachments use the `commonplace` field. Only .canvas files can reopen a saved canvas.
+It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It saves and exports [JSON Canvas](https://jsoncanvas.org/spec/1.0/) files (`.canvas`). Opening a file adds a copy to the library. Questions, reading positions and embedded attachments use the `commonplace` field.
 
 ## Build and start
 
