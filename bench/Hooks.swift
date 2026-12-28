@@ -8,6 +8,7 @@ import AppKit
     static var longestStep = 0.0
 
     static func install() {
+        History.folder = .temporaryDirectory.appending(path:"MindMap history \(ProcessInfo.processInfo.processIdentifier)")
         if CommandLine.arguments.contains("--test-cards") { CardTests.run() }
         let environment = ProcessInfo.processInfo.environment
         guard let path = environment["MINDMAP_BENCH_LOG"], let log = FileHandle(forWritingAtPath:path),

@@ -1,6 +1,6 @@
 # MindMap performance handoff
 
-Updated 27 December 2026. Project folder is `~/Developer/16.31`. The app is native Swift and AppKit.
+Updated 27 December 2026. Project folder is `~/Developer/16.61/MindMap.app`. The app is native Swift and AppKit.
 
 ## Goal and status
 
@@ -140,7 +140,7 @@ The run-loop busy log in `bench/Hooks.swift` reported 8.45–8.6 ms steps during
 ## Checkout and build
 
 ```sh
-cd ~/Developer/16.31
+cd ~/Developer/16.61/MindMap.app
 git status --short
 git log -3 --oneline
 ```

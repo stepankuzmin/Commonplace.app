@@ -104,6 +104,9 @@ private struct Preferences: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor:canvasColor))
+        .tint(Color(nsColor:blue))
         .toggleStyle(.switch)
         .frame(width: 520, height: 660)
     }

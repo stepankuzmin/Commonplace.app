@@ -2,12 +2,24 @@ import AppKit
 
 // Cards are drawn on background threads, so nothing in this file may depend on the main thread.
 
-let blue = adaptive(NSColor(srgbRed:0.24,green:0.33,blue:0.73,alpha:1),NSColor(srgbRed:0.55,green:0.67,blue:1,alpha:1))
-let canvasColor = adaptive(NSColor(srgbRed:0.965,green:0.958,blue:0.936,alpha:1),NSColor(white:0.10,alpha:1))
-let ink = adaptive(NSColor(white:0.15,alpha:1),NSColor(white:0.93,alpha:1))
-let stone = adaptive(NSColor(srgbRed:0.49,green:0.47,blue:0.43,alpha:1),NSColor(white:0.73,alpha:1))
-let paper = adaptive(NSColor(srgbRed:0.995,green:0.991,blue:0.982,alpha:1),NSColor(white:0.15,alpha:1))
-let rule = adaptive(NSColor(srgbRed:0.88,green:0.86,blue:0.82,alpha:1),NSColor(white:0.27,alpha:1))
+private func palette(_ light:Int,_ dark:Int) -> NSColor {
+    func color(_ rgb:Int) -> NSColor {
+        NSColor(srgbRed:CGFloat(rgb >> 16)/255,green:CGFloat((rgb >> 8) & 255)/255,blue:CGFloat(rgb & 255)/255,alpha:1)
+    }
+    return adaptive(color(light),color(dark))
+}
+
+let blue = palette(0x3b5bcc,0x8faaf0)
+let canvasColor = palette(0xf5f3ee,0x1a1918)
+let ink = palette(0x191713,0xefece5)
+let bodyInk = palette(0x3b3833,0xcfccc4)
+let stone = palette(0x7c776d,0x94908a)
+let paper = palette(0xfdfcfa,0x201f1d)
+let rule = palette(0xe4e1d8,0x2e2c29)
+let headerColor = palette(0xf7f5f0,0x262523)
+let barColor = palette(0xfaf9f5,0x1e1d1b)
+let edgeColor = palette(0xcdc9be,0x3d3b37)
+let focusColor = palette(0xb9b4a8,0x4c4945)
 
 func adaptive(_ light:NSColor, _ dark:NSColor) -> NSColor {
     NSColor(name:nil) { appearance in
@@ -30,7 +42,7 @@ enum Markdown {
             paragraph.lineSpacing = 5
             paragraph.paragraphSpacing = 13
             var font = NSFont(name:"Charter",size:16) ?? .systemFont(ofSize:16)
-            var color = ink
+            var color = bodyInk
             var prefix = ""
             var ordered = false
             var code = false
@@ -39,6 +51,7 @@ enum Markdown {
             for part in parts.reversed() {
                 switch part.kind {
                 case .header(let level):
+                    color = ink
                     font = .systemFont(ofSize:level == 1 ? 23 : level == 2 ? 19 : 16,weight:.semibold)
                     paragraph.paragraphSpacingBefore = 9
                     paragraph.lineSpacing = 2

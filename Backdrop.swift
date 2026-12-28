@@ -5,6 +5,13 @@ final class Backdrop: NSView {
     private let dots = CALayer()
     private let world = CALayer()
     private var curves: [Curve] = []
+    /// The position in `board.links` of the link that was clicked last.
+    var selected: Int? {
+        didSet {
+            guard selected != oldValue else { return }
+            withoutAnimation { [oldValue,selected].compactMap { $0 }.filter(curves.indices.contains).forEach(color) }
+        }
+    }
     private var dotGrid: Grid?
     private var isDrawingDots = false
     private var needsSharpDots = false
@@ -63,22 +70,31 @@ final class Backdrop: NSView {
     }
 
     func recolor() {
-        withoutAnimation { curves.forEach(color) }
+        withoutAnimation { curves.indices.forEach(color) }
         sharpen(force:true)
     }
 
-    private func color(_ curve:Curve) {
+    private func color(_ i:Int) {
+        let curve = curves[i], isSelected = i == selected
+        curve.line.lineWidth = isSelected ? 3 : 1.5
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            curve.line.strokeColor = stone.withAlphaComponent(0.43).cgColor
+            curve.line.strokeColor = (isSelected ? blue : edgeColor).cgColor
             curve.mark.fillColor = blue.cgColor
         }
     }
 
-    /// Draws every link again, for a new canvas.
+    /// The link under a point on the canvas. The clickable area is wider than the line.
+    func link(at point:CGPoint) -> Int? {
+        curves.lastIndex {
+            $0.line.superlayer != nil && $0.line.path!.copy(strokingWithWidth:12/board.scale,lineCap:.round,lineJoin:.round,miterLimit:1).contains(point)
+        }
+    }
+
+    /// Matches the links after some were removed or replaced.
     func reset() {
+        selected = nil
         withoutAnimation {
-            curves.forEach { $0.line.removeFromSuperlayer() }
-            curves = []
+            while curves.count > board.links.count { curves.removeLast().line.removeFromSuperlayer() }
         }
         updateLinks()
     }
@@ -89,10 +105,9 @@ final class Backdrop: NSView {
             while curves.count < board.links.count {
                 let curve = Curve()
                 curve.line.fillColor = nil
-                curve.line.lineWidth = 1.5
                 curve.line.addSublayer(curve.mark)
-                color(curve)
                 curves.append(curve)
+                color(curves.count-1)
             }
             for (i,link) in board.links.enumerated() where card == nil || link.0 === card || link.1 === card { shape(i) }
         }

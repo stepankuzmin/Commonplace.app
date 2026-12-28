@@ -16,14 +16,27 @@ final class Reader: NSTextView {
             board.cycle(event.modifierFlags.contains(.shift) ? -1 : 1)
         } else if !isEditable && selectedRange().length == 0 &&
                   event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty &&
-                  [123,124,125,126,36].contains(event.keyCode) {
+                  [123,124,125,126,36,51,117].contains(event.keyCode) {
             board.keyDown(with:event)
         } else { super.keyDown(with:event) }
     }
+    // A card that is only being read has no text to delete, so Edit > Delete means the card.
+    override func delete(_ sender:Any?) {
+        if isEditable { super.delete(sender) } else if selectedRange().length == 0 { board.delete(sender) }
+    }
+    override func validateUserInterfaceItem(_ item:any NSValidatedUserInterfaceItem) -> Bool {
+        if !isEditable && item.action == #selector(delete(_:)) { return selectedRange().length == 0 }
+        return super.validateUserInterfaceItem(item)
+    }
     override func scrollToVisible(_ rect:NSRect) -> Bool {
         // AppKit scrolls a new text view to its insertion point, which moves text that nobody is editing.
-        guard isEditable || selectedRange().length > 0 else { return false }
+        guard isEditable && window?.firstResponder === self || selectedRange().length > 0 else { return false }
         return super.scrollToVisible(rect)
+    }
+    override func setFrameSize(_ size:NSSize) {
+        // AppKit flashes the scroll bar when the height of the text changes. Only scrolling may show it.
+        if size != frame.size { enclosingScrollView?.verticalScroller?.alphaValue = 0 }
+        super.setFrameSize(size)
     }
     override func mouseDown(with event:NSEvent) {
         owner?.showLiveText()
@@ -108,6 +121,11 @@ final class CardButton: NSView {
         }
     }
 
+    override func rightMouseDown(with event:NSEvent) {
+        if action == #selector(Card.toggleCollapse), let card = target as? Card { card.toggleBranch() }
+        else { super.rightMouseDown(with:event) }
+    }
+
     private func press() { NSApp.sendAction(action!,to:target,from:self) }
 
     override func isAccessibilityElement() -> Bool { true }
@@ -120,38 +138,34 @@ final class CardButton: NSView {
 /// The real text and buttons of a card. A card has them only while someone uses it.
 final class CardControls: NSView {
     let editor = Reader(usingTextLayoutManager:false)
-    let port = CardButton()
-    let edit = CardButton()
-    let ask = CardButton()
+    let more = CardButton()
+    let collapse = CardButton()
     let expand = CardButton()
-    let retry = CardButton()
     let title = TitleLabel()
     let scroll = CardScroll()
-    let undo = UndoManager()
+    let undo = TypingHistory()
 
     init(_ card:Card) {
         super.init(frame:card.bounds)
         wantsLayer = true
         addSubview(title)
-        port.show("circle.fill","Connect two cards",tint:blue,shape:.init(pointSize:8,weight:.medium))
-        expand.show("arrow.up.left.and.arrow.down.right","Expand or restore card")
-        retry.show("arrow.clockwise","Try again",tint:blue)
-        for (button,action) in [(port,#selector(Card.connect)),(edit,#selector(Card.toggle)),(ask,#selector(Card.ask)),(expand,#selector(Card.enlarge)),(retry,#selector(Card.retry))] {
+        more.show("more","Card menu")
+        expand.show("arrow.up.left.and.down.right.and.arrow.up.right.and.down.left","Open document with branches")
+        for (button,action) in [(more,#selector(Card.showMenu)),(collapse,#selector(Card.toggleCollapse)),(expand,#selector(Card.openDocument))] {
             button.target = card
             button.action = action
             addSubview(button)
         }
-        edit.isHidden = !card.isText
-        ask.isHidden = !card.isText
         scroll.card = card
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.verticalScroller?.alphaValue = 0
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
         editor.owner = card
         editor.isVerticallyResizable = true
         editor.autoresizingMask = .width
-        editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.widthTracksTextView = false
         editor.textContainerInset = CardLayout.inset
         editor.drawsBackground = false
         editor.delegate = card
@@ -166,21 +180,30 @@ final class CardControls: NSView {
 
     func arrange(_ layout:CardLayout) {
         frame = CGRect(origin:.zero,size:layout.size)
-        port.frame = layout.port
+        more.frame = layout.button("more")
+        needsDisplay = true
         title.frame = layout.title
+        collapse.frame = layout.button("collapse")
+        collapse.show(layout.collapsed ? "plus" : "minus",
+                      (layout.collapsed ? "Expand card" : "Collapse card") + " · Right-click toggles branch")
+        scroll.isHidden = layout.collapsed
         expand.frame = layout.button("expand")
-        edit.frame = layout.button("edit")
-        ask.frame = layout.button("ask")
-        retry.frame = layout.button("retry")
-        retry.isHidden = !layout.retry
-        scroll.frame = layout.text
+        // Between pixels, AppKit would move the text to the nearest one, away from its place in the picture.
+        scroll.frame = scroll.card!.backingAlignedRect(layout.text,options:.alignAllEdgesOutward)
+        editor.textContainer?.size = layout.textContainer
         editor.minSize = NSSize(width:0,height:scroll.contentSize.height)
         editor.frame.size = scroll.contentSize
     }
 
+    /// Puts the text where the picture has it. AppKit moves a new text view by a fraction of a pixel, so that is undone too.
+    func scrollText(to offset:CGFloat) {
+        let clip = scroll.contentView
+        editor.setFrameOrigin(.zero)
+        clip.scroll(to:clip.constrainBoundsRect(CGRect(x:0,y:offset,width:clip.bounds.width,height:clip.bounds.height)).origin)
+    }
+
     override func draw(_ dirtyRect:NSRect) {
-        rule.setFill()
-        CardLayout(size:bounds.size,group:false).line.fill()
+        if let card = scroll.card { CardDrawing.headerBackground(card.shape) }
     }
 }
 
@@ -192,6 +215,8 @@ final class Card: NSView, NSTextViewDelegate {
     var lastViewed = Date()
     var draft = ""
     var generation: Task<Void,Never>?
+    /// Counts answers, so one that was stopped cannot change the card later.
+    private var attempt = 0
     /// Why the last answer stopped. The file keeps only the mark that the answer is unfinished.
     private var failure: String?
     var canRetry: Bool { data["mindMapUnfinished"] != nil && generation == nil && !editing }
@@ -212,7 +237,7 @@ final class Card: NSView, NSTextViewDelegate {
         return raw + "\n\n> " + (failure ?? "The answer was interrupted.").replacingOccurrences(of:"\n",with:" ")
     }
     var textSize: CGFloat { readingSize * CGFloat(data["mindMapReadingSize"] as? Int ?? 100)/100 }
-    var shape: CardLayout { CardLayout(size:bounds.size,group:group,retry:canRetry) }
+    var shape: CardLayout { CardLayout(size:bounds.size,group:group,collapsed:collapsed) }
     /// The text as the card shows it. The background drawing has usually formatted it already.
     var formatted: NSAttributedString {
         preparedText ?? CardDrawing.text(shown,isMarkdown:isText && !editing,size:textSize)
@@ -253,9 +278,7 @@ final class Card: NSView, NSTextViewDelegate {
     init(_ node:Record) {
         data = node
         field = fields[node["type"] as! String]!
-        let height = node["height"] as! Int
-        super.init(frame:NSRect(x:Double(node["x"] as! Int),y:-Double(node["y"] as! Int)-Double(height),
-                                width:Double(node["width"] as! Int),height:Double(height)))
+        super.init(frame:Self.frame(node))
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         layer?.cornerRadius = 11
@@ -267,16 +290,30 @@ final class Card: NSView, NSTextViewDelegate {
         layer?.masksToBounds = false
         picture.anchorPoint = .zero
         layer?.addSublayer(picture)
+        let corner = CGMutablePath()
+        corner.move(to:.zero)
+        corner.addLine(to:CGPoint(x:17,y:17))
+        corner.addArc(tangent1End:CGPoint(x:17,y:0),tangent2End:.zero,radius:10)
+        corner.closeSubpath()
+        grip.path = corner
+        grip.zPosition = 1
+        layer?.addSublayer(grip)
         editing = !isText
         updateSurface()
         arrange()
     }
     required init?(coder: NSCoder) { fatalError() }
+    private static func frame(_ node:Record) -> CGRect {
+        let height = node["mindMapCollapsed"] as? Bool == true ? 38 : (node["height"] as! Int)
+        return CGRect(x:node["x"] as! Int,y:-(node["y"] as! Int)-height,width:node["width"] as! Int,height:height)
+    }
 
     func updateSurface() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
+            grip.fillColor = stone.withAlphaComponent(0.5).cgColor
             layer?.backgroundColor = (group ? blue.withAlphaComponent(0.06) : paper).cgColor
             if layer?.borderWidth == 1 { layer?.borderColor = rule.cgColor }
+            else if layer?.borderWidth == 1.25 { layer?.borderColor = focusColor.cgColor }
         }
     }
     override func viewDidChangeEffectiveAppearance() {
@@ -285,12 +322,33 @@ final class Card: NSView, NSTextViewDelegate {
         redraw()
     }
 
+    private let grip = CAShapeLayer()
+    private var resizeStart: (point:CGPoint,size:CGSize)?
+    private var cornerRect:CGRect { CGRect(x:bounds.width-20,y:0,width:20,height:20) }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if !collapsed { addCursorRect(cornerRect,cursor:.frameResize(position:.bottomRight,directions:.all)) }
+    }
+
     func arrange() {
+        withoutAnimation {
+            grip.isHidden = collapsed
+            grip.frame = CGRect(x:bounds.width-18,y:1,width:17,height:17)
+        }
         // A group is translucent, so a full shadow would show through it.
         if !group { layer?.shadowPath = CGPath(roundedRect:bounds,cornerWidth:11,cornerHeight:11,transform:nil) }
         showLiveText()
-        controls?.arrange(shape)
-        controls?.editor.sizeToFit()
+        if let controls {
+            // A new layout scrolls to the top, so go back to the text that was visible.
+            let offset = textOffset
+            isUpdating = true
+            controls.arrange(shape)
+            controls.editor.sizeToFit()
+            controls.scrollText(to:offset)
+            isUpdating = false
+            textOffset = max(0,controls.scroll.contentView.bounds.minY)
+        }
         redraw()
     }
 
@@ -342,7 +400,7 @@ final class Card: NSView, NSTextViewDelegate {
         // Zoom and scrolling change the pixels, but keep the same formatted document.
         let prepared = preparedText.map { CardDrawing.Formatted(text:$0) }
         let drawing = CardDrawing(layout:shape,raw:shown,prepared:prepared,isMarkdown:isText && !editing,kind:data["type"] as! String,textSize:textSize,
-                                  passages:passages,generating:generation != nil,offset:textOffset,area:area,pixelsPerPoint:scale,
+                                  passages:passages,offset:textOffset,area:area,pixelsPerPoint:scale,
                                   appearance:effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) ?? .aqua)
         Task.detached(priority:board.visibleRect.intersects(frame) ? .userInitiated : .utility) {
             let result = drawing.draw()
@@ -361,7 +419,7 @@ final class Card: NSView, NSTextViewDelegate {
             passageHeights = result.passages
             if !passages.isEmpty { backdrop.updateLinks(of:self) }
         }
-        if superview != nil, let image = result.image {
+        if superview != nil, let image = result.image, !isOutdated || !collapsed {
             withoutAnimation {
                 picture.frame = area
                 picture.contents = image.surface
@@ -388,7 +446,7 @@ final class Card: NSView, NSTextViewDelegate {
 
     /// Where a linked passage is on the canvas.
     func height(of passage:String) -> CGFloat? {
-        guard !editing, let y = passageHeights?[passage] else { return nil }
+        guard !collapsed, !editing, let y = passageHeights?[passage] else { return nil }
         return frame.minY + shape.text.maxY - CardLayout.inset.height - y + textOffset
     }
 
@@ -405,7 +463,7 @@ final class Card: NSView, NSTextViewDelegate {
         defer { isUpdating = false }
         addSubview(new)
         new.editor.setSelectedRange(selected)
-        new.scroll.contentView.scroll(to:CGPoint(x:0,y:offset))
+        new.scrollText(to:offset)
         selection = selected
         textOffset = offset
         // Keep the exact same pixels while hovering. The controls still receive input.
@@ -449,7 +507,7 @@ final class Card: NSView, NSTextViewDelegate {
         isUpdating = true
         defer { isUpdating = false }
         if controls.superview != nil { showLiveText() }
-        let editor = controls.editor, position = controls.scroll.contentView.bounds.origin
+        let editor = controls.editor, offset = textOffset
         editor.isEditable = editing
         editor.isRichText = !editing
         if editing {
@@ -463,12 +521,8 @@ final class Card: NSView, NSTextViewDelegate {
             for passage in passages { mark(passage) }
         }
         editor.sizeToFit()
-        controls.scroll.contentView.scroll(to:position)
-        controls.edit.show(editing ? "checkmark.circle.fill" : "pencil",editing ? "Read formatted Markdown" : "Edit Markdown",tint:editing ? blue : stone)
-        controls.edit.isEnabled = generation == nil
+        controls.scrollText(to:offset)
         controls.title.frame = shape.title
-        controls.retry.isHidden = !canRetry
-        controls.ask.show(generation == nil ? "bubble.left" : "stop.circle.fill",generation == nil ? "Ask about this card" : "Stop generating")
         updateTitle()
     }
 
@@ -493,6 +547,16 @@ final class Card: NSView, NSTextViewDelegate {
         guard !passage.isEmpty, !passages.contains(passage) else { return }
         passages.append(passage)
         mark(passage)
+        redraw()
+    }
+
+    func show(passages new:[String]) {
+        guard passages != new else { return }
+        passages = new
+        if !editing, let editor = controls?.editor {
+            editor.layoutManager?.removeTemporaryAttribute(.backgroundColor,forCharacterRange:NSRange(location:0,length:(editor.string as NSString).length))
+            passages.forEach(mark)
+        }
         redraw()
     }
 
@@ -529,6 +593,7 @@ final class Card: NSView, NSTextViewDelegate {
     }
     /// Whether some text is outside the visible part.
     var hasMoreText: Bool {
+        if collapsed { return false }
         guard let controls, generation == nil else { return textHeight > shape.text.height + 1 }
         return controls.editor.frame.height > controls.scroll.contentSize.height + 1
     }
@@ -539,34 +604,49 @@ final class Card: NSView, NSTextViewDelegate {
         if isNew { board.hovered = self }
         use().scroll.scrollText(with:event)
     }
-    func pageDown() { scrollText(by:shape.text.height-30) }
+    func pageDown() { if !collapsed { scrollText(by:shape.text.height-30) } }
 
-    @objc func enlarge() {
-        let size: CGSize
-        if let saved = data["mindMapCompactSize"] as? [Int], saved.count == 2, saved.allSatisfy({ $0 > 0 }) {
-            size = CGSize(width:saved[0],height:saved[1])
-            data.removeValue(forKey:"mindMapCompactSize")
-        } else if frame.size == CGSize(width:560,height:600) {
-            // Older canvases saved expanded cards without the original dimensions.
-            if group { size = CGSize(width:500,height:320) }
-            else if !isText { size = CGSize(width:248,height:100) }
-            else if data["mindMapQuestion"] != nil { size = CGSize(width:410,height:440) }
-            else { size = CGSize(width:420,height:460) }
-        } else {
-            data["mindMapCompactSize"] = [Int(frame.width),Int(frame.height)]
-            size = frame.width >= 560 && frame.height >= 600
-                ? CGSize(width:frame.width+140,height:frame.height+140)
-                : CGSize(width:max(560,frame.width),height:max(600,frame.height))
+    var collapsed:Bool { data["mindMapCollapsed"] as? Bool == true }
+
+    @objc func openDocument() {
+        composer.hide()
+        board.focus(self,revealCard:false)
+        library.toggleReading()
+    }
+
+    @objc func toggleCollapse() { setCollapsed(!collapsed, cards:[self]) }
+
+    @objc func toggleBranch() {
+        let children = Dictionary(grouping:board.links,by:{ $0.0.id })
+        var branch = [Card](), pending = [self], seen = Set<String>()
+        while let card = pending.popLast() {
+            guard seen.insert(card.id).inserted else { continue }
+            branch.append(card)
+            for link in children[card.id] ?? [] { pending.append(link.1) }
         }
-        frame = CGRect(x:frame.minX,y:frame.maxY-size.height,width:size.width,height:size.height)
-        data["width"] = Int(size.width)
-        data["height"] = Int(size.height)
-        arrange()
-        backdrop.updateLinks(of:self)
-        board.reveal(frame)
+        setCollapsed(branch.contains { !$0.collapsed }, cards:branch)
+    }
+
+    private func setCollapsed(_ value:Bool, cards:[Card]) {
+        history.record()
+        for card in cards where card.collapsed != value {
+            if value {
+                if composer.owner === card { composer.hide() }
+                if card.isText && card.editing { card.toggle() }
+                if card.window?.firstResponder === card.controls?.editor { card.window?.makeFirstResponder(board) }
+            }
+            card.data["mindMapCollapsed"] = value ? true : nil
+            let height = Self.frame(card.data).height
+            card.frame = CGRect(x:card.frame.minX,y:card.frame.maxY-height,width:card.frame.width,height:height)
+            if value { card.dropPicture() }
+            card.arrange()
+        }
+        backdrop.updateLinks(of:cards.count == 1 ? self : nil)
         board.changed()
     }
+
     @objc func toggle() {
+        if collapsed && !editing { toggleCollapse() }
         if composer.owner === self { composer.hide() }
         editing.toggle()
         selection = NSRange(location:0,length:0)
@@ -580,6 +660,7 @@ final class Card: NSView, NSTextViewDelegate {
             render()
             formattedDraft = nil
             board.navigate(self)
+            endTyping()
         }
     }
     func offerQuestion() {
@@ -593,7 +674,7 @@ final class Card: NSView, NSTextViewDelegate {
         composer.show(self,focus:focus)
     }
     func submit(preset:String? = nil) {
-        guard composer.owner === self else { return }
+        guard generation == nil, composer.owner === self else { return }
         var question = preset ?? composer.input.string.trimmingCharacters(in:.whitespacesAndNewlines)
         if question.isEmpty && !quote.isEmpty { question = "Explain this passage" }
         guard !question.isEmpty else { return }
@@ -618,38 +699,57 @@ final class Card: NSView, NSTextViewDelegate {
         failure = nil
         data["mindMapUnfinished"] = true
         board.changed()
+        attempt += 1
+        let this = attempt
         generation = Task {
-            defer {
-                generation = nil
-                render()
-                board.updateHover()
-            }
             var body = ""
             var last = Date.distantPast
+            var problem: String?
             do {
                 try await Router.answer(question:question,source:source,selection:quote) { chunk in
                     body += chunk
-                    if Date().timeIntervalSince(last) > 0.08 {
+                    if this == attempt, Date().timeIntervalSince(last) > 0.08 {
                         self.displayAnswer(question,body)
                         last = Date()
                     }
                 }
-                data.removeValue(forKey:"mindMapUnfinished")
-                displayAnswer(question,body)
-            } catch {
-                failure = Task.isCancelled ? "Stopped." : error.localizedDescription
-                if !body.isEmpty { displayAnswer(question,body) }
-            }
+            } catch { problem = Task.isCancelled ? "Stopped." : error.localizedDescription }
+            guard this == attempt else { return }
+            failure = problem
+            if problem == nil { data.removeValue(forKey:"mindMapUnfinished") }
+            if problem == nil || !body.isEmpty { displayAnswer(question,body) }
+            generation = nil
+            render()
+            board.updateHover()
+            history.recordSoon()
         }
         render()
     }
-    func displayAnswer(_ question:String,_ body:String) {
-        guard board.cards.contains(self) else { return }
+    /// Stops the answer at once. What still arrives is ignored.
+    func stop() {
+        attempt += 1
+        generation?.cancel()
+        generation = nil
+    }
+    private func displayAnswer(_ question:String,_ body:String) {
         data["text"] = "# " + question + "\n\n" + body
         // The picture shows the answer as it grows, so the text is never laid out on the main thread.
         if controls != nil, isUsed { updateControls() }
         redraw()
-        board.changed()
+        board.saveChanges()
+        library.refresh()
+    }
+    /// Shows the card as it was, or will be again, at another point in the history.
+    func show(_ node:Record) {
+        stop()
+        failure = nil
+        data = node
+        if isText { editing = false }
+        selection = NSRange(location:0,length:0)
+        controls?.undo.removeAllActions()
+        frame = Self.frame(node)
+        arrange()
+        updateControls()
     }
 
     func textDidChange(_ notification: Notification) {
@@ -662,31 +762,94 @@ final class Card: NSView, NSTextViewDelegate {
         board.saveChanges()
         library.textChanged(self)
     }
+    func textDidEndEditing(_ notification: Notification) { endTyping() }
+    /// From here on the whole edit is one step in the history.
+    private func endTyping() {
+        controls?.undo.removeAllActions()
+        history.recordSoon()
+    }
     func textViewDidChangeSelection(_ notification: Notification) {
         guard !isUpdating, let editor = controls?.editor else { return }
         selection = editor.selectedRange()
         if selection.length > 0 { showLiveText() }
         if selection.length == 0 { removeControlsIfUnused() }
     }
-    func undoManager(for view:NSTextView) -> UndoManager? { controls?.undo }
+    func undoManager(for view:NSTextView) -> UndoManager? { editing ? controls?.undo : history }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, frame.contains(point) else { return nil }
+        if !collapsed && cornerRect.contains(convert(point,from:superview)) { return self }
         if group && point.y < frame.maxY-62 { return nil }
-        return super.hitTest(point)
+        let target = super.hitTest(point)
+        if point.y >= frame.maxY-38 && !(target is CardButton) { return self }
+        return target
     }
     @objc func connect() { board.choose(self) }
+
+    func cardMenu() -> NSMenu {
+        let menu = NSMenu(title:"Card menu")
+        func add(_ title:String,_ icon:String,_ action:Selector,_ target:AnyObject) {
+            let item = menu.addItem(withTitle:title,action:action,keyEquivalent:"")
+            item.target = target
+            item.image = NSImage(systemSymbolName:icon,accessibilityDescription:nil)
+        }
+        if isText {
+            add(generation == nil ? "Ask…" : "Stop generating",generation == nil ? "bubble.left" : "stop.circle",#selector(ask),self)
+            if canRetry { add("Try again","arrow.clockwise",#selector(retry),self) }
+            if generation == nil { add(editing ? "Done editing" : "Edit Markdown",editing ? "checkmark" : "pencil",#selector(toggle),self) }
+            add("Copy as Markdown","doc.on.doc",#selector(Transfer.copyDocument),transfer)
+            if !editing {
+                let sizes = NSMenu(title:"Text size")
+                for (title,tag) in [("Larger",10),("Smaller",-10),("Reset to 100%",0)] {
+                    let item = sizes.addItem(withTitle:title,action:#selector(Board.resizeReading(_:)),keyEquivalent:"")
+                    item.target = board
+                    item.tag = tag
+                }
+                menu.addItem(withTitle:"Text size",action:nil,keyEquivalent:"").submenu = sizes
+            }
+            menu.addItem(.separator())
+        }
+        add(board.pending === self ? "Cancel connection" : board.pending == nil ? "Connect to…" : "Connect here","link",#selector(connect),self)
+        add("Toggle branch","arrow.triangle.branch",#selector(toggleBranch),self)
+        menu.addItem(.separator())
+        add("Delete card","trash",#selector(Board.delete(_:)),board)
+        return menu
+    }
+
+    @objc func showMenu() {
+        board.focus(self,revealCard:false)
+        let button = shape.button("more")
+        cardMenu().popUp(positioning:nil,at:CGPoint(x:button.minX,y:button.minY),in:self)
+    }
 
     /// The cards that move with this one during a drag: for a group, those fully inside it when the drag starts.
     private var carried: [Card] = []
 
+    override func rightMouseDown(with event:NSEvent) {
+        if shape.button("collapse").contains(convert(event.locationInWindow,from:nil)) { toggleBranch() }
+        else { super.rightMouseDown(with:event) }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow,from:nil)
+        if !collapsed && cornerRect.contains(point) {
+            history.record()
+            resizeStart = (event.locationInWindow,frame.size)
+            board.focus(self,revealCard:false)
+            return
+        }
+        if event.clickCount == 2 && point.y >= bounds.height-38
+            && !CardLayout.buttons.contains(where:{ shape.button($0).contains(point) }) {
+            openDocument()
+            return
+        }
         carried = group ? board.cards.filter { $0 !== self && frame.contains($0.frame) } : []
         guard controls == nil else { board.navigate(self); return }
-        let point = convert(event.locationInWindow,from:nil)
         if generation != nil {
             // While an answer arrives the card stays a picture, but its buttons work.
-            if shape.button("ask").contains(point) { ask() }
-            else if shape.button("expand").contains(point) { enlarge() }
+            if shape.button("more").contains(point) { showMenu() }
+            else if shape.button("expand").contains(point) { openDocument() }
+            else if shape.button("collapse").contains(point) { toggleCollapse() }
             else { board.navigate(self) }
             return
         }
@@ -697,6 +860,18 @@ final class Card: NSView, NSTextViewDelegate {
         } else { board.navigate(self) }
     }
     override func mouseDragged(with event: NSEvent) {
+        if let start = resizeStart {
+            let point = event.locationInWindow
+            let width = max(240,(start.size.width+(point.x-start.point.x)/board.scale).rounded())
+            let height = max(160,(start.size.height+(start.point.y-point.y)/board.scale).rounded())
+            guard frame.size != CGSize(width:width,height:height) else { return }
+            frame = CGRect(x:frame.minX,y:frame.maxY-height,width:width,height:height)
+            data["width"] = Int(width)
+            data["height"] = Int(height)
+            arrange()
+            backdrop.updateLinks(of:self)
+            return
+        }
         for card in [self] + carried {
             card.frame.origin.x += event.deltaX / board.scale
             card.frame.origin.y -= event.deltaY / board.scale
@@ -706,6 +881,12 @@ final class Card: NSView, NSTextViewDelegate {
         }
         if !carried.isEmpty { board.showNearbyCards() }
         board.saveChanges()
+    }
+    override func mouseUp(with event: NSEvent) {
+        if resizeStart != nil {
+            resizeStart = nil
+            board.changed()
+        } else { history.recordSoon() }
     }
     override func scrollWheel(with event: NSEvent) {
         let overText = shape.text.contains(convert(event.locationInWindow,from:nil))

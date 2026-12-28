@@ -9,7 +9,7 @@ Recorded 2026-12-27. These requirements govern future changes. A benchmark resul
 - Preserve native text selection, editing, undo, keyboard navigation and shortcuts. Support creating, connecting, moving and editing cards, navigating branches, reading and fitting the canvas from the keyboard where supported.
 - Render Markdown in reading mode. Keep headings, lists, emphasis, links, code and tables readable. Preserve the editable source.
 - Hovering or pressing a card button must leave icon geometry and text size, position and wrapping unchanged. Show press feedback without moving nearby content. Keep controls usable at fractional zoom.
-- Expand and restore must work on the first click, including after saving and reopening. Preserve custom compact dimensions. For older expanded cards without saved dimensions, restore the standard size for that card type.
+- Minus collapses a card to its header. Plus restores its original dimensions. Right-click either to toggle the branch. Preserve collapse across save and reopen. Expand opens a document with follow-up questions and a Branches sidebar. Returning restores the canvas viewport. Neither action changes stored card dimensions.
 
 ## Gestures
 
@@ -37,7 +37,7 @@ Run from the repository root on macOS. The visual tests and benchmarks need a gr
 | Check | When | Required evidence |
 | --- | --- | --- |
 | `CI=1 make` | After code changes | Swift 6 release build succeeds. |
-| `make test` | Before handing back interaction changes | All 20 existing card checks and any additions pass. Exercise save and reopen, legacy restore, hover and press at 82%, 83.6% and 100% zoom. |
+| `make test` | Before handing back interaction changes | All card checks pass. Exercise collapse, reopen, branch toggling, reader navigation, unchanged legacy dimensions, hover and press at 82%, 83.6% and 100% zoom. |
 | `make bench` | Before and after performance changes | Compare five runs on 9 and 525 cards. Inspect every MISS even when the command exits successfully. |
 
 The benchmark reports the following diagnostic thresholds. They do not prove the display goal or automatically block a release.

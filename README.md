@@ -73,6 +73,8 @@ type them in the question box and click **Note**.
 | New card | Command+N |
 | New canvas | Shift+Command+N |
 | Edit the selected card | Return |
+| Delete the selected card, or a link you clicked | Delete |
+| Undo or redo any change to the canvas, even after reopening it | Command+Z or Shift+Command+Z |
 | Move between cards | Arrow keys or Tab |
 | Go to the parent or first child card | Command+[ or Command+] |
 | Reading mode | Control+Command+R |
@@ -84,7 +86,9 @@ type them in the question box and click **Note**.
 > When you ask a question, MindMap sends it to the provider you chose, together with the card’s full text and the selected passage.
 
 Webpage import downloads the page straight from its site. Canvases stay on your
-Mac, and MindMap saves changes as you work.
+Mac, and MindMap saves changes as you work. It keeps the undo history of each
+canvas, including text you deleted, in
+`~/Library/Application Support/MindMap/History`.
 
 ## Ask from the terminal
 

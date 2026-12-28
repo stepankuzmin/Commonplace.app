@@ -146,7 +146,7 @@ import UniformTypeIdentifiers
         } catch { files.report(error) }
     }
 
-    @objc private func copyDocument() { copy(board.focused.map { [$0] } ?? []) }
+    @objc func copyDocument() { copy(board.focused.map { [$0] } ?? []) }
     @objc private func copyTrail() { copy(board.focused.map { board.trail($0) } ?? []) }
 
     @objc private func html() {

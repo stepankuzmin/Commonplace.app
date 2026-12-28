@@ -4,17 +4,17 @@ import AppKit
 struct CardLayout: Sendable {
     let size: CGSize
     let group: Bool
-    /// Whether the header has a fourth button that asks for the answer again.
-    var retry = false
+    var collapsed = false
     static let inset = NSSize(width:12,height:14)
-    static let buttons = ["expand","edit","ask","retry"]
+    static let buttons = ["more","expand","collapse"]
 
-    var port: CGRect { CGRect(x:2,y:size.height-34,width:28,height:30) }
-    var title: CGRect { CGRect(x:30,y:size.height-28,width:max(0,size.width-(retry ? 163 : 133)),height:18) }
+    var title: CGRect { CGRect(x:12,y:size.height-28,width:max(0,size.width-116),height:18) }
     var line: CGRect { CGRect(x:0,y:size.height-38,width:size.width,height:1) }
     var text: CGRect {
         CGRect(x:2,y:group ? max(2,size.height-95) : 6,width:max(1,size.width-4),height:max(1,group ? 55 : size.height-45))
     }
+    /// The picture and the live text wrap in the same container. AppKit rounds the width of a real text view to whole pixels.
+    var textContainer: CGSize { CGSize(width:text.width-2*Self.inset.width,height:.greatestFiniteMagnitude) }
     func button(_ name:String) -> CGRect {
         CGRect(x:size.width-34-CGFloat(Self.buttons.firstIndex(of:name)!)*30,y:size.height-34,width:28,height:30)
     }
@@ -48,7 +48,6 @@ struct CardDrawing: Sendable {
     let kind: String
     let textSize: CGFloat
     let passages: [String]
-    let generating: Bool
     let offset: CGFloat
     /// The part of the card to cover, lined up with the pixels of the display.
     let area: CGRect
@@ -87,7 +86,7 @@ struct CardDrawing: Sendable {
         let text = prepared?.text ?? Self.text(raw,isMarkdown:isMarkdown,size:textSize)
         let storage = NSTextStorage(attributedString:text)
         let manager = NSLayoutManager()
-        let container = NSTextContainer(size:CGSize(width:layout.text.width-2*CardLayout.inset.width,height:.greatestFiniteMagnitude))
+        let container = NSTextContainer(size:layout.textContainer)
         manager.addTextContainer(container)
         storage.addLayoutManager(manager)
         storage.enumerateAttribute(.link,in:NSRange(location:0,length:storage.length)) { link,range,_ in
@@ -109,11 +108,13 @@ struct CardDrawing: Sendable {
             NSGraphicsContext.current = NSGraphicsContext(cgContext:context,flipped:false)
             defer { NSGraphicsContext.current = nil }
             drawHeader(isMarkdown ? Self.title(text.string) : kind.capitalized)
+            guard !layout.collapsed else { return }
             let frame = layout.text
-            context.clip(to:frame)
-            // AppKit moves a text view up and left to whole pixels, so do the same.
-            context.translateBy(x:area.minX+((frame.minX-area.minX)*pixelsPerPoint).rounded(.down)/pixelsPerPoint,
-                                y:area.minY+((frame.maxY-area.minY)*pixelsPerPoint).rounded(.up)/pixelsPerPoint)
+            // The live text covers whole pixels, so do the same.
+            let toPixels = CGAffineTransform(scaleX:pixelsPerPoint,y:pixelsPerPoint).translatedBy(x:-area.minX,y:-area.minY)
+            let place = frame.applying(toPixels).integral.applying(toPixels.inverted())
+            context.clip(to:place)
+            context.translateBy(x:place.minX,y:place.maxY)
             context.scaleBy(x:1,y:-1)
             NSGraphicsContext.current = NSGraphicsContext(cgContext:context,flipped:true)
             let origin = CGPoint(x:CardLayout.inset.width,y:CardLayout.inset.height-offset)
@@ -128,20 +129,29 @@ struct CardDrawing: Sendable {
     static func drawTitle(_ title:String,in frame:CGRect) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        title.draw(in:frame.insetBy(dx:2,dy:0),withAttributes:[.font:NSFont.systemFont(ofSize:13,weight:.semibold),
+        title.draw(in:frame.insetBy(dx:2,dy:0),withAttributes:[.font:NSFont.systemFont(ofSize:12,weight:.semibold),
                                                                 .foregroundColor:ink,.paragraphStyle:paragraph])
     }
 
-    private func drawHeader(_ title:String) {
+    static func headerBackground(_ layout:CardLayout) {
+        let area = CGRect(x:0,y:layout.size.height-38,width:layout.size.width,height:38)
+        headerColor.setFill()
+        NSBezierPath(roundedRect:area,xRadius:10,yRadius:10).fill()
+        if !layout.collapsed {
+            CGRect(x:0,y:area.minY,width:area.width,height:12).fill()
+            rule.setFill()
+            layout.line.fill()
+        }
         rule.setFill()
-        layout.line.fill()
+        CGRect(x:layout.button("more").minX-1,y:area.minY+12,width:1,height:14).fill()
+    }
+
+    private func drawHeader(_ title:String) {
+        Self.headerBackground(layout)
         Self.drawTitle(title,in:layout.title)
-        symbol("circle.fill",layout.port,blue,.init(pointSize:8,weight:.medium))
-        symbol("arrow.up.left.and.arrow.down.right",layout.button("expand"),stone)
-        guard isMarkdown else { return }
-        symbol("pencil",layout.button("edit"),stone)
-        symbol(generating ? "stop.circle.fill" : "bubble.left",layout.button("ask"),stone)
-        if layout.retry { symbol("arrow.clockwise",layout.button("retry"),blue) }
+        symbol("more",layout.button("more"),stone)
+        symbol("arrow.up.left.and.down.right.and.arrow.up.right.and.down.left",layout.button("expand"),stone)
+        symbol(layout.collapsed ? "plus" : "minus",layout.button("collapse"),stone)
     }
 
     private func symbol(_ name:String,_ frame:CGRect,_ color:NSColor,_ shape:NSImage.SymbolConfiguration = .init(scale:.medium)) {
@@ -150,6 +160,13 @@ struct CardDrawing: Sendable {
 
     /// Draws a symbol in the middle of a header button. The picture and the live buttons both draw it this way.
     static func drawSymbol(_ name:String,in frame:CGRect,_ color:NSColor,_ shape:NSImage.SymbolConfiguration = .init(scale:.medium)) {
+        if name == "more" {
+            color.setFill()
+            for dy:CGFloat in [-5,0,5] {
+                NSBezierPath(ovalIn:CGRect(x:frame.midX-1.45,y:frame.midY+dy-1.45,width:2.9,height:2.9)).fill()
+            }
+            return
+        }
         guard let image = NSImage(systemSymbolName:name,accessibilityDescription:nil)?.withSymbolConfiguration(shape),
               let context = NSGraphicsContext.current?.cgContext else { return }
         let place = CGRect(x:frame.midX-image.size.width/2,y:frame.midY-image.size.height/2,width:image.size.width,height:image.size.height)
