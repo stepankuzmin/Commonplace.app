@@ -85,11 +85,12 @@ impl Canvas {
     }
 
     fn live(&mut self, card: usize, figure: &Figure, window: &mut Window, cx: &mut Context<Self>) -> Option<What> {
+        let is_open = figure.web == crate::text::figure::Web::Open;
         let (sender, mut news) = mpsc::unbounded();
-        let web = Rc::new(Web::new(MainThreadMarker::new()?, Box::new(move |part| drop(sender.unbounded_send(part)))));
+        let web = Rc::new(Web::new(MainThreadMarker::new()?, is_open, Box::new(move |part| drop(sender.unbounded_send(part)))));
         let block = figure.id.clone().filter(|id| self.is_single_block(card, id) && !self.cards[card].is_pending);
         let kind = if figure.kind == Kind::Mermaid { "mermaid" } else { "show" };
-        let job = json!({ "kind": kind, "source": &*figure.source, "dark": cx.global::<Theme>().is_dark, "asks": block.is_some() });
+        let job = json!({ "kind": kind, "source": &*figure.source, "dark": cx.global::<Theme>().is_dark, "asks": block.is_some(), "open": is_open });
         let own = web.clone();
         let task = cx.spawn_in(window, async move |canvas: WeakEntity<Canvas>, cx| {
             let opened: Result<Value> = own.call("lightbox", &job).await;

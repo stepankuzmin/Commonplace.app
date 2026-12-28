@@ -133,12 +133,13 @@ function largePage(job) {
   root.querySelector("style").textContent = VISUAL_CSS;
   const inner = root.querySelector(".rh-viz-content");
   inner.innerHTML = clean(job.source);
+  if (!job.open) holdPlaces(inner);
   return { content, root: inner };
 }
 
 async function largeDiagram(job) {
   const holder = document.createElement("div");
-  holder.innerHTML = clean(await diagram(job.source, job.dark));
+  holder.innerHTML = clean(await diagram(job));
   const content = holder.querySelector("svg");
   for (const name of ["width", "height"]) content.removeAttribute(name);
   for (const name of ["width", "height", "max-width"]) content.style.removeProperty(name);

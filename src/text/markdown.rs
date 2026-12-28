@@ -4,10 +4,13 @@
 //! because saved highlights are positions in that text.
 
 use super::{
-    figure::{self, Figure},
+    figure::{self, Figure, Web},
     math::{self, Formula},
 };
-use crate::hole::{assets, blocks};
+use crate::hole::{
+    assets, blocks,
+    loads::{Loads, waits_for_click},
+};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
 use std::ops::Range;
@@ -140,6 +143,11 @@ pub struct Document {
 }
 
 impl Document {
+    /// The pictures from the web that wait for a click.
+    pub fn blocked(&self) -> impl Iterator<Item = String> {
+        self.figures.iter().filter(|figure| figure.web == Web::Blocked).filter_map(Figure::remote)
+    }
+
     pub fn title_of(&self, titled: Titled) -> Option<&str> {
         self.titles.iter().find(|(own, _)| *own == titled).map(|(_, title)| title.as_str())
     }
@@ -272,13 +280,25 @@ pub struct Context<'a> {
     pub base: Option<&'a str>,
     /// The saved picture of the place in a PDF that it is about.
     pub region: Option<&'a str>,
+    pub web: Allowed<'a>,
+}
+
+/// The pictures from the web that a text may load.
+#[derive(Clone, Copy, Default)]
+pub enum Allowed<'a> {
+    #[default]
+    Nothing,
+    /// Those the person clicked "Load" for.
+    Chosen(&'a Loads),
+    All,
 }
 
 impl<'a> Context<'a> {
     pub fn of(node: &'a crate::hole::Node) -> Context<'a> {
         // Only older versions of the original saved such a picture.
         let region = node.origin["crop_asset"].as_str().filter(|name| !node.is_note() && crate::hole::assets::is_image(name));
-        Context { learn: Some(node.extension("learn")), base: node.base_url.as_deref(), region }
+        let web = if waits_for_click(node) { Allowed::Chosen(&node.loads) } else { Allowed::All };
+        Context { learn: Some(node.extension("learn")), base: node.base_url.as_deref(), region, web }
     }
 }
 
@@ -330,6 +350,14 @@ pub fn parse_in(source: &str, context: Context) -> Document {
     }
     add_bare_links(&mut document);
     document.find_uncounted(&line_breaks);
+    for figure in &mut document.figures {
+        let is_allowed = |picture: &str| match context.web {
+            Allowed::Nothing => false,
+            Allowed::Chosen(loads) => loads.allows(picture),
+            Allowed::All => true,
+        };
+        figure.web = figure.remote().map_or(Web::None, |picture| if is_allowed(&picture) { Web::Open } else { Web::Blocked });
+    }
     let has_code = document.blocks.iter().any(|block| matches!(&block.kind, Kind::Code { language } if !language.is_empty()));
     document.is_rough = !super::script::is_allowed() && (has_formulas || has_code);
     document
@@ -375,7 +403,7 @@ impl Builder<'_> {
     fn figure(&mut self, kind: figure::Kind, source: &str, id: Option<String>, start: usize) {
         let style = self.style();
         let range = start..self.document.text.len();
-        self.document.figures.push(Figure { range, kind, source: source.into(), id, size: style.size, ink: if style.link.is_some() { Ink::Link } else { style.ink } });
+        self.document.figures.push(Figure { range, kind, source: source.into(), id, size: style.size, ink: if style.link.is_some() { Ink::Link } else { style.ink }, web: Web::None });
     }
 
     /// The picture of the place that the text is about, in a block of its own.

@@ -378,7 +378,10 @@ impl Canvas {
                     canvas.reader.panes[index].set_layout(layout, width, em);
                 }
                 canvas.find_anchors_in(index);
-                let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|now| now.markdown == node.markdown && now.extension("learn") == node.extension("learn"));
+                if canvas.note.as_ref().is_some_and(|open| open.is_about(&own_id)) {
+                    canvas.fit_open_note(cx);
+                }
+                let is_current = canvas.hole.as_ref().and_then(|hole| hole.node(&own_id)).is_none_or(|now| now.markdown == node.markdown && now.loads == node.loads && now.extension("learn") == node.extension("learn"));
                 // Sizes of figures may have arrived in the meantime too.
                 let is_waiting = canvas.waits_for_sizes(&canvas.cards[index].live().layout) || canvas.reader.panes.iter().any(|pane| pane.id == own_id && canvas.waits_for_sizes(&pane.layout));
                 if !is_current || is_waiting {

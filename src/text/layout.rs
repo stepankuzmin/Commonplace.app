@@ -2,7 +2,7 @@
 //! so a line never breaks differently while the canvas zooms.
 
 use super::{
-    figure::{self, Key, Measure, Origin, Piece, Size, Sizes},
+    figure::{self, Figure, Key, Measure, Origin, Piece, Size, Sizes, Web},
     highlight,
     markdown::{BODY, Block, Document, Face, Ink, Kind, Marker, Style, Weight},
 };
@@ -100,6 +100,9 @@ pub enum Paint {
     Explanation,
     /// The button that starts a quiz again, by the index of its block.
     Again(usize),
+    /// The bar that says that pictures from the web wait for a click, and its button.
+    Banner,
+    Load,
     InlineCode,
     /// Behind the name of a quick question.
     Pill,
@@ -276,7 +279,7 @@ struct Builder<'a> {
 pub fn lay_out(document: Arc<Document>, room: Room, system: &WindowTextSystem) -> TextLayout {
     let em = room.em;
     let mut builder = Builder { layout: TextLayout { document: document.clone(), ..Default::default() }, system, room, em, width: room.width };
-    let mut y = 0.;
+    let mut y = builder.banner();
     let mut tops = Vec::with_capacity(document.blocks.len() + 1);
     let mut index = 0;
     while index < document.blocks.len() {
@@ -452,6 +455,34 @@ impl Builder<'_> {
     fn source_of(&mut self, tex: &str, x: f32, y: f32, room: f32) -> (f32, f32) {
         let words = self.words(tex, Style { face: Face::Mono, size: 0.82, code: true, ..BODY }, 1.72, room);
         (x + words.lines[0].width, self.inset(words, x, y))
+    }
+
+    /// The bar above a text whose pictures from the web wait for a click. Returns where the text starts.
+    fn banner(&mut self) -> f32 {
+        if self.layout.document.figures.iter().all(|figure| figure.web != Web::Blocked) {
+            return 0.;
+        }
+        let em = self.em;
+        let (pad_x, pad_y) = (0.8 * em, 0.5 * em);
+        let style = Style { face: Face::Ui, size: 0.86, ..BODY };
+        let load = self.words("Load", Style { weight: Weight::Semibold, ink: Ink::Heading, ..style }, 1.3, 1e4);
+        let (button_w, button_h) = (load.lines[0].width + 1.4 * em, load.height + 0.5 * em);
+        let button_x = self.width - pad_x - button_w;
+        let words = self.words("This answer contains web images.", style, 1.3, (button_x - pad_x - 0.8 * em).max(em));
+        let inner = words.height.max(button_h);
+        let height = inner + 2. * pad_y;
+        self.shape_behind(0., 0., self.width, height, Paint::Banner);
+        self.inset(words.clone(), pad_x, pad_y + (inner - words.height) / 2.);
+        let button_y = pad_y + (inner - button_h) / 2.;
+        self.shape_behind(button_x, button_y, button_w, button_h, Paint::Load);
+        self.inset(load, button_x + 0.7 * em, button_y + 0.25 * em);
+        height + 0.9 * em
+    }
+
+    /// The size of an image in a line. One that waits for a click has none, and shows its words like one that cannot be shown.
+    fn size_in_line(&self, figure: &Figure) -> Size {
+        let is_waiting = matches!(figure.kind, figure::Kind::Image { .. }) && figure.web == Web::Blocked;
+        if is_waiting { Size::Failed } else { self.size(&figure.key(0., 0.)) }
     }
 
     /// Lays out words that are not in the text.
@@ -814,12 +845,12 @@ impl Builder<'_> {
             return self.layout.figures.push(placed);
         };
         let top = y + 0.15 * self.em;
-        if matches!(self.size(&key), Size::Failed) {
+        if matches!(self.size_in_line(figure), Size::Failed) {
             if *origin == Origin::Region {
                 return;
             }
             self.shape_behind(x, top, w, above - self.em, Paint::Frame);
-            let words = self.words(alt, Style { face: Face::Ui, size: 0.82, ink: Ink::Dim, ..BODY }, 1.4, w - 1.2 * self.em);
+            let words = self.words(name_of(alt), Style { face: Face::Ui, size: 0.82, ink: Ink::Dim, ..BODY }, 1.4, w - 1.2 * self.em);
             self.inset(words, x + 0.6 * self.em, top + 0.4 * self.em);
             return;
         }
@@ -840,7 +871,7 @@ impl Builder<'_> {
     /// The pieces of a figure in a line of text, in points.
     fn pieces(&self, index: usize, room: f32) -> (Vec<Piece>, bool) {
         let figure = &self.layout.document.figures[index];
-        let size = self.size(&figure.key(0., 0.));
+        let size = self.size_in_line(figure);
         let is_unknown = matches!(size, Size::Unknown);
         let pieces = match (&figure.kind, size) {
             (figure::Kind::Image { origin: Origin::Region, .. }, Size::Known(measure)) => {
@@ -858,7 +889,7 @@ impl Builder<'_> {
                 vec![Piece { width: if chosen.is_some() && room < f32::MAX { room } else { w }, above: h + self.em, below: 0. }]
             }
             (figure::Kind::Image { alt, .. }, Size::Failed) => {
-                let words = self.words(if alt.is_empty() { " " } else { alt }, Style { face: Face::Ui, size: 0.82, ..BODY }, 1.4, room - 1.2 * self.em);
+                let words = self.words(name_of(alt), Style { face: Face::Ui, size: 0.82, ..BODY }, 1.4, room - 1.2 * self.em);
                 let width = words.lines.iter().map(|line| line.width).fold(0., f32::max);
                 vec![Piece { width: width + 1.2 * self.em + 1., above: words.height + 1.8 * self.em, below: 0. }]
             }
@@ -986,6 +1017,11 @@ impl Builder<'_> {
         letters.dedup();
         layout.letters = letters;
     }
+}
+
+/// The words in place of an image that is not shown.
+fn name_of(alt: &str) -> &str {
+    if alt.trim().is_empty() { "Web image" } else { alt }
 }
 
 /// The first run that reaches past `index`.
@@ -1116,6 +1152,11 @@ fn line_ends(text: &str, range: Range<usize>, shaped: &Shaped, width: f32) -> Ve
 
 /// Reading positions.
 impl TextLayout {
+    /// Whether a point is on the button that loads pictures from the web.
+    pub fn is_load(&self, x: f32, y: f32) -> bool {
+        self.shapes.iter().any(|shape| shape.paint == Paint::Load && x >= shape.x && x < shape.x + shape.w && y >= shape.y && y < shape.y + shape.h)
+    }
+
     /// The line that holds a character.
     pub fn line_of(&self, index: usize) -> Option<&Line> {
         let after = self.lines.partition_point(|line| line.range.start <= index);

@@ -4,6 +4,7 @@ use anyhow::Result;
 use futures::{FutureExt, executor::block_on, future::poll_fn};
 use objc2::MainThreadMarker;
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop};
+use rabbithole::text::remote;
 use rabbithole::drawing::{Drawing, Job, draw, raster, web::{News, Web}};
 use serde_json::json;
 use std::{cell::RefCell, net::TcpListener, rc::Rc, sync::Arc, task::Poll};
@@ -31,14 +32,16 @@ fn pixels(drawing: &Drawing) -> Vec<[u8; 4]> {
 }
 
 fn main() -> Result<()> {
-    let web = Web::new(MainThreadMarker::new().unwrap(), Box::new(|_| {}));
+    let web = Web::new(MainThreadMarker::new().unwrap(), false, Box::new(|_| {}));
     formulas(&web)?;
     diagrams(&web)?;
     pages(&web)?;
-    hostile(&web)?;
-    pictures(&web)?;
+    waiting(&web)?;
+    let open = Web::new(MainThreadMarker::new().unwrap(), true, Box::new(|_| {}));
+    hostile(&open)?;
+    pictures(&open)?;
     large()?;
-    println!("test result: ok. 6 passed; 0 failed");
+    println!("test result: ok. 7 passed; 0 failed");
     Ok(())
 }
 
@@ -55,7 +58,7 @@ fn formulas(web: &Web) -> Result<()> {
 }
 
 fn diagrams(web: &Web) -> Result<()> {
-    let draw_diagram = |source: &str, is_dark| wait(draw(web, &Job::Mermaid { source: source.into(), is_dark })).map(|mut drawings| drawings.remove(0));
+    let draw_diagram = |source: &str, is_dark| wait(draw(web, &Job::Mermaid { source: source.into(), is_dark, is_open: false })).map(|mut drawings| drawings.remove(0));
     let drawing = draw_diagram("flowchart LR\n  Question[\"`A **good** question`\"] --> Explore", false)?.unwrap();
     assert!(drawing.measure.pieces[0].width > drawing.measure.pieces[0].above, "{:?}", drawing.measure);
     assert!(drawing.letters.text.contains("Explore"), "{:?}", drawing.letters.text);
@@ -67,7 +70,7 @@ fn diagrams(web: &Web) -> Result<()> {
 }
 
 fn pages(web: &Web) -> Result<()> {
-    let page = |source: &str, is_dark| wait(draw(web, &Job::Show { source: source.into(), width: 300., em: 14., is_dark })).map(|mut drawings| drawings.remove(0).unwrap());
+    let page = |source: &str, is_dark| wait(draw(web, &Job::Show { source: source.into(), width: 300., em: 14., is_dark, is_open: false })).map(|mut drawings| drawings.remove(0).unwrap());
     let drawing = page("<style>.a{background:var(--accent);height:50px;animation:in 1s both}@keyframes in{from{opacity:0}}</style><div class=a></div><a href='https://example.com/x'>link</a><div style='width:500px'>wide</div>", false)?;
     let piece = drawing.measure.pieces[0];
     assert!(piece.width == 500. && piece.above > 90. && piece.above < 110., "{piece:?}");
@@ -84,12 +87,12 @@ fn hostile(web: &Web) -> Result<()> {
     let state = "(async () => (await new Promise((done) => setTimeout(done, 300)), JSON.stringify([document.title, document.querySelectorAll('script, iframe, form').length])))";
     for scheme in ["http", "https"] {
         let (server, source) = refused(scheme)?;
-        assert!(wait(draw(web, &Job::Show { source: source.as_str().into(), width: 300., em: 14., is_dark: false }))?.remove(0).is_some());
+        assert!(wait(draw(web, &Job::Show { source: source.as_str().into(), width: 300., em: 14., is_dark: false, is_open: true }))?.remove(0).is_some());
         assert_eq!(wait(web.call(state, &json!({})))?, json!(["", 0]));
         assert!(server.accept().is_err(), "the page reached the network over {scheme}");
         // The large view shows the same page in a view of its own.
-        let large = Web::new(MainThreadMarker::new().unwrap(), Box::new(|_| {}));
-        wait(large.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true })))?;
+        let large = Web::new(MainThreadMarker::new().unwrap(), true, Box::new(|_| {}));
+        wait(large.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true, "open": true })))?;
         assert_eq!(wait(large.call(state, &json!({})))?, json!(["", 0]));
         assert!(server.accept().is_err(), "the large view reached the network over {scheme}");
     }
@@ -112,25 +115,69 @@ fn refused(scheme: &str) -> Result<(TcpListener, String)> {
     Ok((server, if scheme == "http" { pictures + &source } else { source }))
 }
 
+/// Everywhere a page can have a picture. TO is an address and HOST the site in it.
+const PICTURES: [&str; 6] = [
+    r#"<img alt="a cat" src="TO/a.png">"#,
+    r#"<img alt="a cat" srcset="TO/a.png 1x">"#,
+    r#"<svg><image href="TO/a.png"/></svg>"#,
+    "<style>p{background:url('TO/a.png')}</style><p>x</p>",
+    r#"<p style="background:url(TO/a.png)">x</p>"#,
+    r#"<img alt="a cat" src="//HOST/a.png">"#,
+];
+const PICTURE_IN_DIAGRAM: &str = "flowchart TD\nA@{ img: \"TO/a.png\", label: \"cat\", w: 60, h: 60 }";
+
+/// Before the click no picture is asked for, whatever the page or the diagram tries. The names of the pictures stand in their places.
+fn waiting(web: &Web) -> Result<()> {
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    server.set_nonblocking(true)?;
+    let host = server.local_addr()?.to_string();
+    let fill = |source: &str| source.replace("TO", &format!("https://{host}")).replace("HOST", &host);
+    for source in PICTURES.map(fill) {
+        assert!(remote::in_page(&source), "{source}");
+        // A mistake in the app must not matter either, so this view gets the job for the other one too.
+        for is_open in [false, true] {
+            let drawing = wait(draw(web, &Job::Show { source: source.as_str().into(), width: 300., em: 14., is_dark: false, is_open }))?.remove(0).unwrap();
+            assert!(is_open || !source.contains("cat") || drawing.letters.text.contains("a cat"), "{source}");
+        }
+        let large = Web::new(MainThreadMarker::new().unwrap(), false, Box::new(|_| {}));
+        wait(large.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true, "open": false })))?;
+    }
+    let source = fill(PICTURE_IN_DIAGRAM);
+    assert!(remote::in_diagram(&source));
+    let drawing = wait(draw(web, &Job::Mermaid { source: source.as_str().into(), is_dark: false, is_open: false }))?.remove(0);
+    assert!(drawing.is_some_and(|drawing| drawing.letters.text.contains("cat")));
+    wait(web.call("(async () => (await new Promise((done) => setTimeout(done, 500)), 'null'))", &json!({})))?;
+    assert!(server.accept().is_err(), "a picture was asked for before the click");
+    Ok(())
+}
+
 /// Pictures over https load wherever a page can have one, and a slow one does not hold up the page.
 fn pictures(web: &Web) -> Result<()> {
     let begun = std::time::Instant::now();
-    let sources = [r#"<img src="TO/a.png">"#, r#"<svg><image href="TO/a.png"/></svg>"#, "<style>p{background:url('TO/a.png')}</style><p>x</p>", r#"<p style="background:url(TO/a.png)">x</p>"#, r#"<img src="//HOST/a.png">"#];
-    for source in sources {
+    for source in PICTURES {
         // This server takes the call and never says a word, so the picture stays on its way.
         let server = TcpListener::bind("127.0.0.1:0")?;
         server.set_nonblocking(true)?;
         let host = server.local_addr()?.to_string();
         let source = source.replace("TO", &format!("https://{host}")).replace("HOST", &host);
-        let drawing = wait(draw(web, &Job::Show { source: source.as_str().into(), width: 300., em: 14., is_dark: false }))?.remove(0);
+        let drawing = wait(draw(web, &Job::Show { source: source.as_str().into(), width: 300., em: 14., is_dark: false, is_open: true }))?.remove(0);
         assert!(drawing.is_some_and(|drawing| drawing.is_loading), "{source}");
         assert!(server.accept().is_ok(), "{source}");
     }
     let server = TcpListener::bind("127.0.0.1:0")?;
     server.set_nonblocking(true)?;
-    let large = Web::new(MainThreadMarker::new().unwrap(), Box::new(|_| {}));
+    let source = PICTURE_IN_DIAGRAM.replace("TO", &format!("https://{}", server.local_addr()?));
+    // The server never answers, so this diagram cannot be drawn. It asks for its picture all the same.
+    let _ = wait(futures::future::select(Box::pin(draw(web, &Job::Mermaid { source: source.into(), is_dark: false, is_open: true })), Box::pin(async {
+        while server.accept().is_err() {
+            futures::pending!();
+        }
+    })));
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    server.set_nonblocking(true)?;
+    let large = Web::new(MainThreadMarker::new().unwrap(), true, Box::new(|_| {}));
     let source = format!(r#"<img src="https://{}/a.png">"#, server.local_addr()?);
-    wait(large.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true })))?;
+    wait(large.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true, "open": true })))?;
     wait(large.call("(async () => (await new Promise((done) => setTimeout(done, 300)), 'null'))", &json!({})))?;
     assert!(server.accept().is_ok(), "the large view shows pictures too");
     assert!(begun.elapsed().as_secs() < 10, "the pictures held up the pages");
@@ -143,7 +190,7 @@ fn pictures(web: &Web) -> Result<()> {
 fn large() -> Result<()> {
     let news = Rc::new(RefCell::new(vec![]));
     let heard = news.clone();
-    let web = Web::new(MainThreadMarker::new().unwrap(), Box::new(move |part| heard.borrow_mut().push(part)));
+    let web = Web::new(MainThreadMarker::new().unwrap(), false, Box::new(move |part| heard.borrow_mut().push(part)));
     let page = |script: &str| wait(web.call(&format!("(async () => {{ {script}; await new Promise((done) => setTimeout(done, 50)); return '1' }})"), &json!({})));
     let source = "<p>Some words <a href='https://example.com/there'>there</a></p><details><summary>More</summary>Hidden</details>";
     wait(web.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true })))?;
@@ -158,7 +205,7 @@ fn large() -> Result<()> {
     assert_eq!((words["text"].as_str(), words["area"].as_array().map(Vec::len)), (Some("words"), Some(4)));
     assert_eq!((link.as_str(), end, open), ("https://example.com/there", &json!({ "close": true }), json!(true)));
     drop(news);
-    let web = Web::new(MainThreadMarker::new().unwrap(), Box::new(|_| {}));
+    let web = Web::new(MainThreadMarker::new().unwrap(), false, Box::new(|_| {}));
     wait(web.call("lightbox", &json!({ "kind": "mermaid", "source": "graph LR\nA-->B", "dark": true, "asks": true })))?;
     let width = wait(web.call("(async () => JSON.stringify(document.querySelector('svg.rh-lightbox-diagram').getBoundingClientRect().width))", &json!({})))?;
     assert!(width.as_f64().unwrap() > 900., "{width}");

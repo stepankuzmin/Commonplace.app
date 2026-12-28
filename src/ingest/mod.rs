@@ -27,10 +27,11 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Hole> {
             let words = title.replace(['-', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
             let name = crate::pdf::Name { title: "", fallback: &words, label: &label, id: None };
             crate::pdf::import_pdf(store, read(crate::pdf::MAX_BYTES as u64)?, name, None, |page, pages| say(format!("Preparing page {page} of {pages}…"))).map_err(|error| anyhow::anyhow!("PDF import failed. {error} Try a different PDF."))
+                .and_then(|hole| by_person(store, hole))
         }
         "md" | "markdown" | "txt" | "json" => {
             let text = String::from_utf8_lossy(&read(TEXT)?).trim_start_matches('\u{feff}').to_string();
-            save(store, Hole::new(&title, &text, None))
+            by_person(store, save(store, Hole::new(&title, &text, None))?)
         }
         "rabbithole" | "html" | "htm" => store.import(&String::from_utf8_lossy(&read(WHOLE)?)),
         _ => bail!("Choose a Markdown, PDF, .rabbithole, or snapshot HTML file."),
@@ -67,6 +68,13 @@ pub fn save(store: &Store, mut hole: Hole) -> Result<Hole> {
     Ok(hole)
 }
 
+/// Remembers that the person opened or pasted this text, so that its pictures load by themselves.
+pub fn by_person(store: &Store, mut hole: Hole) -> Result<Hole> {
+    hole.opened_by_person();
+    store.save_loads(&hole)?;
+    Ok(hole)
+}
+
 pub fn paste(markdown: &str) -> Result<Hole> {
     ensure!(!markdown.trim().is_empty(), "Paste a document first.");
     let title = first_heading(markdown).unwrap_or_else(|| "Untitled".into());
@@ -85,6 +93,34 @@ mod tests {
         assert!(node.is_pending);
         assert_eq!((node.origin["web_root_question"].as_str(), hole.title.as_str()), (Some("How does this work?"), "How does this work?"));
         assert!(ask("  ").is_err());
+    }
+
+    #[test]
+    fn only_texts_that_the_person_opened_load_pictures_by_themselves() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        std::fs::create_dir(store.folder()).unwrap();
+        let waits = |hole: &Hole| {
+            let saved = store.load(&hole.id).unwrap().unwrap();
+            crate::hole::loads::waits_for_click(saved.node(&saved.root_id).unwrap())
+        };
+        let write = |name: &str, text: &str| {
+            let file = store.folder().join(name);
+            std::fs::write(&file, text).unwrap();
+            open(&store, &file, &|_| {}).unwrap()
+        };
+        let page = write("page.md", "![x](https://e.org/a.png)");
+        assert!(!waits(&page));
+        assert!(!waits(&by_person(&store, save(&store, paste("text").unwrap()).unwrap()).unwrap()));
+        // A file may hold what an AI wrote, whoever sent it.
+        assert!(waits(&write("copy.rabbithole", &store.export(&page.id).unwrap())));
+        assert!(waits(&write("copy.html", &portable::snapshot(&page, &Default::default()))));
+        // The answer to a first question is an answer.
+        let mut asked = save(&store, ask("Why?").unwrap()).unwrap();
+        let root = asked.root_id.clone();
+        asked.answer(&root, None, Some("![x](https://e.org/a.png)"), None);
+        store.save(&asked, &asked.updated_at).unwrap();
+        assert!(waits(&asked));
+        std::fs::remove_dir_all(store.folder()).unwrap();
     }
 
     #[test]

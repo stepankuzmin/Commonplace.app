@@ -84,6 +84,7 @@ fn read_node(mut raw: Value) -> Result<Node> {
         read: flag("read")?,
         created_at: optional("created_at")?,
         extensions: Map::new(),
+        loads: Default::default(),
         id,
     };
     let Value::Object(extensions) = raw["extensions"].take() else { bail!("Persisted node {} extensions must be a JSON object", node.id) };

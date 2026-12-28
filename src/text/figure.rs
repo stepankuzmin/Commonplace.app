@@ -1,7 +1,8 @@
 //! What a text shows that is not written: images, formulas, diagrams and small pages of HTML.
 //! It says how large they are. `drawing` draws them.
 
-use super::markdown::Ink;
+use super::{markdown::Ink, remote};
+use crate::hole::loads::digest;
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -39,6 +40,16 @@ pub struct Figure {
     /// The size of the letters around it, relative to the size of the document's text.
     pub size: f32,
     pub ink: Ink,
+    pub web: Web,
+}
+
+/// Whether a figure shows pictures from the web.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Web {
+    None,
+    /// They wait for a click.
+    Blocked,
+    Open,
 }
 
 /// Names a drawing: the same source at the same width and text size looks the same.
@@ -48,6 +59,8 @@ pub struct Key {
     /// The bits of the width and the text size, for pages that lines wrap in.
     width: u32,
     em: u32,
+    /// Whether it shows its pictures from the web.
+    is_open: bool,
 }
 
 impl Figure {
@@ -60,7 +73,17 @@ impl Figure {
             Kind::Mermaid => (3, &self.source).hash(&mut hasher),
         }
         let (width, em) = if self.kind == Kind::Show { (width.to_bits(), em.to_bits()) } else { (0, 0) };
-        Key { source: hasher.finish(), width, em }
+        Key { source: hasher.finish(), width, em, is_open: self.web == Web::Open }
+    }
+
+    /// What it shows from the web, by the name under which the person allows it: the address of an image, or the digest of a block.
+    pub fn remote(&self) -> Option<String> {
+        match &self.kind {
+            Kind::Image { address, .. } => remote::is_web(address).then(|| address.clone()),
+            Kind::Show => remote::in_page(&self.source).then(|| digest(&self.source)),
+            Kind::Mermaid => remote::in_diagram(&self.source).then(|| digest(&self.source)),
+            Kind::Math { .. } => None,
+        }
     }
 
     /// Whether it takes a line of its own, in a box.

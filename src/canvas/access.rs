@@ -288,6 +288,9 @@ impl Canvas {
                 });
             }
         };
+        if let Some(place) = self.load_button(card) {
+            add(("load", 0), "Load web images in this answer".to_string(), place, |canvas, card, _, _, cx| canvas.load_pictures(card, cx), (0, 0));
+        }
         // Images, diagrams, code and quizzes, in the order of the text.
         for (index, placed) in view.layout.figures.iter().enumerate().filter(|(_, placed)| !placed.is_unknown) {
             let label = match &view.layout.document.figures[placed.figure].kind {

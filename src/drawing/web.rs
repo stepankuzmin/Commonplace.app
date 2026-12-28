@@ -95,8 +95,9 @@ fn text(of: &str) -> Retained<NSString> {
 }
 
 /// The page with its styles, and the scripts for it.
-fn page() -> String {
+fn page(loads_pictures: bool) -> String {
     include_str!("../../assets/drawing/page.html")
+        .replace("img-src data:", if loads_pictures { "img-src data: https:" } else { "img-src data:" })
         .replace("<!--tokens-->", include_str!("../../assets/drawing/tokens.css"))
         .replace("<!--katex-->", include_str!("../../assets/drawing/katex.css"))
 }
@@ -109,7 +110,8 @@ fn mermaid() -> &'static str {
 }
 
 impl Web {
-    pub fn new(main: MainThreadMarker, listener: Listener) -> Web {
+    /// Only a web view with `loads_pictures` may load pictures from the web. Everything else has no way out at all.
+    pub fn new(main: MainThreadMarker, loads_pictures: bool, listener: Listener) -> Web {
         let (sender, loaded) = oneshot::channel();
         let delegate = Delegate::alloc(main).set_ivars(Guard { loaded: RefCell::new(Some(sender)), is_loaded: Cell::new(false), listener });
         // SAFETY: Everything here belongs to the main thread, and the objects live as long as the view.
@@ -123,7 +125,7 @@ impl Web {
             let frame = CGRect { origin: CGPoint { x: 0., y: 0. }, size: CGSize { width: 1200., height: 900. } };
             let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(main), frame, &settings);
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            view.loadHTMLString_baseURL(&text(&page()), None);
+            view.loadHTMLString_baseURL(&text(&page(loads_pictures)), None);
             Web { view, world, delegate, loaded: RefCell::new(Some(loaded)), has_mermaid: Cell::new(false) }
         }
     }

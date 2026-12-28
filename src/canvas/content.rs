@@ -151,6 +151,7 @@ impl Canvas {
         };
         let Some(card) = active else { return vec![] };
         let mut controls = self.quiz_controls(card, &theme, cx);
+        controls.extend(self.load_control(card, &theme, cx));
         if let Some((_, place, title)) = self.content.titled.clone().filter(|(titled, ..)| *titled == card) {
             controls.push(div().id("title").absolute().left(place.left()).top(place.top()).w(place.size.width).h(place.size.height).tooltip(crate::controls::tip(title)).into_any_element());
         }
@@ -226,6 +227,30 @@ impl Canvas {
         let (theme, key) = (*theme, placed.key);
         let button = button(("enlarge", index), label, area, ("expand", 16.), (theme.dim, theme.heading), view.scale).tooltip(crate::controls::tip("Open fullscreen")).bg(theme.card).border_color(theme.text.opacity(0.22)).shadow_sm().hover(move |style| style.bg(theme.bar));
         (view.clip.contains(&area.origin) && view.clip.contains(&area.bottom_right())).then(|| button.on_click(cx.listener(move |canvas, _, window, cx| canvas.open_figure(card, placed.figure, key, window, cx))).into_any_element())
+    }
+
+    /// Where the button is that loads the pictures from the web, if some wait.
+    pub(super) fn load_button(&self, card: usize) -> Option<Bounds<Pixels>> {
+        let view = self.text_view(card);
+        let shape = view.layout.shapes.iter().find(|shape| shape.paint == Paint::Load)?;
+        Some(view.place(shape.x, shape.y, shape.w, shape.h).intersect(&view.clip)).filter(|area| area.size.height > px(0.))
+    }
+
+    fn load_control(&self, card: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (area, scale, theme) = (self.load_button(card)?, self.text_view(card).scale, *theme);
+        let button = div().id("load-pictures").absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height).block_mouse_except_scroll().cursor_pointer().rounded(px(6. * scale));
+        Some(button.hover(move |style| style.bg(theme.highlight)).on_click(cx.listener(move |canvas, _, _, cx| canvas.load_pictures(card, cx))).into_any_element())
+    }
+
+    /// Loads the pictures from the web that a text shows now. Any other picture in it waits for another click.
+    pub(super) fn load_pictures(&mut self, card: usize, cx: &mut Context<Self>) {
+        let id = self.cards[card].id.clone();
+        let pictures: Vec<String> = self.cards[card].document.blocked().collect();
+        let Some(hole) = self.hole.as_mut().filter(|_| !pictures.is_empty()) else { return };
+        hole.allow_pictures(&id, pictures);
+        self.saver.save_loads(hole.clone());
+        self.lay_out_soon(&id, cx);
+        cx.notify();
     }
 
     /// The options of the quizzes in a text that can be chosen now, and the buttons that start one again: block, option, words and place.

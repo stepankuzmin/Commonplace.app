@@ -154,12 +154,35 @@ async function loaded() {
   return "null";
 }
 
+/** Shows where pictures from the web will be. They load only after a click in the app, and in a web view of their own. */
+function holdPlaces(root) {
+  const isRemote = (address) => /(?:^|[\s,])(?:https:|\/\/)/i.test(address || "");
+  for (const image of root.querySelectorAll("img")) {
+    if (!isRemote(image.getAttribute("src")) && !isRemote(image.getAttribute("srcset"))) continue;
+    const place = document.createElement("span");
+    place.className = image.className;
+    place.textContent = image.alt || "Web image";
+    const look = "display:inline-flex;align-items:center;justify-content:center;max-width:100%;padding:.4em .6em;overflow:hidden;border:1px dashed var(--border-focus);border-radius:6px;background:var(--code-bg);color:var(--fg-dim);font:.82em/1.4 var(--font-ui)";
+    const size = ["width", "height"].map((side) => [side, image.getAttribute(side)]).filter(([, value]) => /^\d/.test(value || ""));
+    place.style.cssText = `${look};${size.map(([side, value]) => `${side}:${/^[\d.]+$/.test(value) ? `${value}px` : value}`).join(";")};${image.style.cssText}`;
+    image.replaceWith(place);
+  }
+  for (const image of root.querySelectorAll("image")) {
+    if (!isRemote(image.getAttribute("href") || image.getAttribute("xlink:href"))) continue;
+    const place = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    for (const name of ["x", "y", "width", "height", "transform"]) if (image.hasAttribute(name)) place.setAttribute(name, image.getAttribute(name));
+    place.style.cssText = "fill:var(--code-bg);stroke:var(--border-focus);stroke-dasharray:3 3";
+    image.replaceWith(place);
+  }
+}
+
 async function drawPage(stage, job) {
   stage.style.cssText = `width:${job.width}px;font-size:${job.em}px;background:var(--card-bg)`;
   const { host: around, frame, content } = host(stage, job.source, VISUAL_CSS);
   await settle();
   // A slow picture does not hold up the page. The app asks for the page again when it is there.
-  const shown = picturesOf(content);
+  if (!job.open) holdPlaces(content);
+  const shown = job.open ? picturesOf(content) : [];
   await Promise.race([Promise.all(shown.map((picture) => picture.done)), wait(300)]);
   await Promise.race([Promise.all([...content.querySelectorAll("img")].map((image) => image.decode().catch(() => {}))), wait(300)]);
   const loading = shown.some((picture) => !picture.isDone);
@@ -172,7 +195,11 @@ async function drawPage(stage, job) {
   return { page: [0, 0, width, height], figures: [{ pieces: [{ size: [width, height, 0], area: [0, 0, width, height] }] }], letters: letters(content), links: links(content), loading };
 }
 
-async function diagram(source, dark) {
+/** An empty picture in place of one from the web. */
+const EMPTY = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4MCIgaGVpZ2h0PSI2MCIvPg==";
+
+async function diagram({ source, dark, open }) {
+  if (!open) source = source.replace(/(\bimg"?\s*:\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,}]+)/g, (whole, name) => (/https:|\/\//i.test(whole) ? `${name}"${EMPTY}"` : whole));
   // The bundle of the original leaves the module under this name.
   const mermaid = globalThis.mermaid?.render ? globalThis.mermaid : __esbuild_esm_mermaid_nm.mermaid.default;
   mermaid.initialize({
@@ -193,7 +220,7 @@ async function drawDiagram(stage, job) {
   let svg;
   stage.style.cssText = "width:1000px;font-size:16px;background:var(--card-bg)";
   try {
-    svg = await diagram(job.source, job.dark);
+    svg = await diagram(job);
   } catch {
     return { failed: true };
   } finally {

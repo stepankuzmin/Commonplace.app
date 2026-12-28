@@ -558,6 +558,8 @@ impl TextPainter<'_> {
                         let paper = color.map_or(theme.card, |color| between(theme.card, color, if result == Some(true) { 0.13 } else { 0.12 }));
                         quad(area, px(7. * self.scale), paper, hairline, color.map_or(theme.border, |color| between(theme.border, color, 0.7)), BorderStyle::Solid)
                     }
+                    Paint::Banner => quad(area, px(8. * self.scale), theme.bar, hairline, theme.border, BorderStyle::Solid),
+                    Paint::Load => quad(area, px(6. * self.scale), theme.card, hairline, theme.border_strong, BorderStyle::Solid),
                     Paint::Again(_) => quad(area, px(7. * self.scale), theme.card, hairline, theme.border, BorderStyle::Solid),
                     Paint::Explanation => {
                         window.paint_quad(fill(area, theme.accent.opacity(0.07)));

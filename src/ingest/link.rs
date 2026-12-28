@@ -126,7 +126,7 @@ pub(crate) fn fetch_image(url: &Url) -> Result<Vec<u8>> {
 }
 
 pub fn open(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Hole> {
-    fetch(store, input, say).map_err(|error| if input.trim().is_empty() { error } else { anyhow!("{error:#} {ELSE}") })
+    fetch(store, input, say).and_then(|hole| super::by_person(store, hole)).map_err(|error| if input.trim().is_empty() { error } else { anyhow!("{error:#} {ELSE}") })
 }
 
 fn fetch(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Hole> {

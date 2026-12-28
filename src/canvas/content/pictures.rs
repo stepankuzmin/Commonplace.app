@@ -4,7 +4,7 @@ use super::{super::{Canvas, ZOOM_REST}, images::{self, Image}};
 use crate::{
     drawing::{self, Drawing, Job, edge, raster, web::Web},
     text::{
-        figure::{Figure, Key, Kind, Measure, Piece, Size, Sizes},
+        figure::{self, Figure, Key, Kind, Measure, Piece, Size, Sizes},
         layout::{Placed, TextLayout},
     },
     theme::Theme,
@@ -57,6 +57,11 @@ pub struct Pictures {
     is_drawing: bool,
     loading: usize,
     web: Option<Rc<Web>>,
+    /// The web view for blocks that may load pictures from the web. It exists only after the person allowed some.
+    open_web: Option<Rc<Web>>,
+    /// What was asked from the loader and the web view, for tests.
+    #[cfg(test)]
+    pub asked: Vec<(String, bool)>,
     /// Pictures that the graphics processor no longer needs.
     old: Vec<Arc<RenderImage>>,
     started: Instant,
@@ -84,6 +89,9 @@ impl Default for Pictures {
             is_drawing: false,
             loading: 0,
             web: None,
+            open_web: None,
+            #[cfg(test)]
+            asked: vec![],
             old: vec![],
             started: Instant::now(),
             tick: None,
@@ -141,6 +149,7 @@ impl Pictures {
             old: std::mem::take(&mut self.old),
             // A web view in the middle of a drawing is of no use to the next document.
             web: self.web.take().filter(|_| !self.is_drawing),
+            open_web: self.open_web.take().filter(|_| !self.is_drawing),
             ..Default::default()
         };
     }
@@ -244,18 +253,22 @@ impl Pictures {
         };
         let source = figure.source.clone();
         let job = match figure.kind {
-            Kind::Show => Job::Show { source, width: key.width(), em: key.em(), is_dark: color == 1 },
-            Kind::Mermaid => Job::Mermaid { source, is_dark: color == 1 },
+            Kind::Show => Job::Show { source, width: key.width(), em: key.em(), is_dark: color == 1, is_open: figure.web == figure::Web::Open },
+            Kind::Mermaid => Job::Mermaid { source, is_dark: color == 1, is_open: figure.web == figure::Web::Open },
             _ => Job::Math { formulas: wants.iter().map(|want| (want.figure.source.clone(), matches!(want.figure.kind, Kind::Math { is_display: true }))).collect(), ink: color },
         };
         Some((wants, job))
     }
 
-    fn web(&mut self) -> Option<Rc<Web>> {
-        if self.web.is_none() {
-            self.web = Some(Rc::new(Web::new(MainThreadMarker::new()?, Box::new(|_| {}))));
+    fn slot(&mut self, is_open: bool) -> &mut Option<Rc<Web>> {
+        if is_open { &mut self.open_web } else { &mut self.web }
+    }
+
+    fn web(&mut self, is_open: bool) -> Option<Rc<Web>> {
+        if self.slot(is_open).is_none() {
+            *self.slot(is_open) = Some(Rc::new(Web::new(MainThreadMarker::new()?, is_open, Box::new(|_| {}))));
         }
-        self.web.clone()
+        self.slot(is_open).clone()
     }
 
     /// Lets go of pictures that nobody has seen for a while when there are too many.
@@ -347,10 +360,16 @@ impl Canvas {
     fn fetch(&mut self, shown: &Shown, cx: &mut Context<Self>) {
         let Some(hole) = &self.hole else { return };
         let pictures = &mut self.content.pictures;
+        // The layout has no place for an image that waits for a click. This makes sure that none is ever asked for.
+        if shown.figure.web == figure::Web::Blocked && matches!(shown.figure.kind, Kind::Image { .. }) {
+            return;
+        }
         // The size of a card that is being changed is not worth drawing for.
         if matches!(self.drag, super::super::Drag::Corner { .. }) && shown.figure.kind == Kind::Show {
             return;
         }
+        #[cfg(test)]
+        pictures.asked.push((shown.figure.remote().unwrap_or_default(), shown.figure.web == figure::Web::Open));
         let name = shown.name;
         let Kind::Image { address, .. } = &shown.figure.kind else {
             pictures.sources.insert(name, None);
@@ -435,9 +454,9 @@ impl Canvas {
                     let pictures = &mut canvas.content.pictures;
                     let job = pictures.next_job();
                     pictures.is_drawing = job.is_some();
-                    job.zip(pictures.web())
+                    job.and_then(|(wants, job)| Some((pictures.web(job.is_open())?, wants, job)))
                 });
-                let Ok(Some(((wants, job), web))) = next else { break };
+                let Ok(Some((web, wants, job))) = next else { break };
                 let timer = cx.background_executor().timer(PATIENCE).fuse();
                 let drawings = match futures::future::select(Box::pin(drawing::draw(&web, &job)), timer).await {
                     Either::Left((drawings, _)) => drawings,
@@ -445,7 +464,7 @@ impl Canvas {
                 };
                 let is_alive = canvas.update(cx, |canvas, cx| {
                     if canvas.hole.as_ref().is_some_and(|now| now.id == hole) {
-                        canvas.drawn(wants, drawings, cx);
+                        canvas.drawn(wants, drawings, job.is_open(), cx);
                     }
                 });
                 if is_alive.is_err() {
@@ -457,7 +476,7 @@ impl Canvas {
             let _ = canvas.update(cx, |canvas, _| {
                 let pictures = &mut canvas.content.pictures;
                 if !pictures.is_drawing && mark.is_ok_and(|mark| pictures.web.as_ref().map(Rc::as_ptr) == mark) {
-                    pictures.web = None;
+                    (pictures.web, pictures.open_web) = (None, None);
                 }
             });
         })
@@ -466,7 +485,7 @@ impl Canvas {
 
     /// Draws a page again when its pictures from the web are there.
     fn draw_again(&mut self, want: Want, cx: &mut Context<Self>) {
-        let (Some(web), Some(hole)) = (self.content.pictures.web.clone(), self.hole.as_ref().map(|hole| hole.id.clone())) else { return };
+        let (Some(web), Some(hole)) = (self.content.pictures.open_web.clone(), self.hole.as_ref().map(|hole| hole.id.clone())) else { return };
         cx.spawn(async move |canvas, cx| {
             let is_loaded = drawing::loaded(&web).await.is_ok();
             let _ = canvas.update(cx, |canvas, cx| {
@@ -479,10 +498,10 @@ impl Canvas {
         .detach();
     }
 
-    fn drawn(&mut self, wants: Vec<Want>, drawings: Result<Vec<Option<Drawing>>>, cx: &mut Context<Self>) {
+    fn drawn(&mut self, wants: Vec<Want>, drawings: Result<Vec<Option<Drawing>>>, is_open: bool, cx: &mut Context<Self>) {
         let mut drawings = drawings.unwrap_or_else(|_| {
             // A web view that hangs or has died makes room for a new one.
-            self.content.pictures.web = None;
+            *self.content.pictures.slot(is_open) = None;
             vec![]
         });
         drawings.resize_with(wants.len(), || None);

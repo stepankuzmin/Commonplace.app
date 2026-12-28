@@ -24,7 +24,7 @@ At the first start, choose who answers: OpenRouter with your key, Claude Code or
 | Rabbitholes, their pictures and your settings | `~/Library/Application Support/Rabbithole` |
 | API keys | the macOS Keychain, under the name `Rabbithole` |
 
-Nothing leaves your Mac except what you ask: the question and the documents above it go to the provider you chose, and pages you open come straight from their site. A build you make yourself has no developer signature, so macOS may ask once after each build whether the app may read its key again.
+Nothing leaves your Mac except what you ask: the question and the documents above it go to the provider you chose, and pages you open come straight from their site. Web images in answers load only after you click Load above the answer, because an image address can carry words of your conversation to a stranger. A build you make yourself has no developer signature, so macOS may ask once after each build whether the app may read its key again.
 
 ## Let an agent use it
 

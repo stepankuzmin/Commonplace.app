@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     canvas::{card::read_cards, tests::open},
     drawing::{Drawing, Letters},
-    hole::format,
+    hole::{format, loads::digest},
     text::{
         figure::{Measure, Piece},
         markdown,
@@ -197,4 +197,81 @@ fn a_saved_picture_of_a_region_stands_above_the_text_and_changes_no_places() {
     assert_eq!((&document.text, &document.runs), (&plain.text, &plain.runs));
     assert!(matches!(&document.figures[0].kind, figure::Kind::Image { address, origin: figure::Origin::Region, .. } if address == "asset:crop.png"));
     assert_eq!(document.titles[0].1, "Open selected PDF region");
+}
+
+const CAT: &str = "https://127.0.0.1:9/cat.png";
+
+/// What the loader and the web view were asked for, and what of it may load pictures from the web.
+fn asked(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Vec<(String, bool)> {
+    canvas.read_with(cx, |canvas, _| canvas.content.pictures.asked.clone())
+}
+
+fn has_banner(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> bool {
+    canvas.read_with(cx, |canvas, _| canvas.load_button(0).is_some())
+}
+
+#[gpui::test]
+fn pictures_from_the_web_load_after_the_click_and_the_click_is_remembered(cx: &mut TestAppContext) {
+    let page = format!("<img src=\"{CAT}\">");
+    let (canvas, cx) = show(&format!("Words ![a cat]({CAT}) and more.\n\n```show id=page\n{page}\n```"), cx);
+    let id = canvas.read_with(cx, |canvas, _| canvas.current.clone());
+    // On its card, at another zoom, in a window of its own and in the reader.
+    canvas.update(cx, |canvas, cx| {
+        canvas.camera.scale = 1.7;
+        canvas.zoomed_at = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.camera.scale = 1.;
+        canvas.set_pinned(0, true, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(has_banner(&canvas, cx), "the pinned window has a banner");
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.set_pinned(0, false, window, cx);
+        canvas.open_in_reader(&id, window, cx);
+    });
+    cx.run_until_parked();
+    let before = asked(&canvas, cx);
+    assert!(has_banner(&canvas, cx) && !before.is_empty() && before.iter().all(|(picture, is_open)| *picture == digest(&page) && !is_open), "{before:?}");
+    // The banner is no part of the text, so passages keep their places.
+    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.cards[0].document.text.clone()), "Words  and more.");
+
+    let place = canvas.read_with(cx, |canvas, _| canvas.load_button(0).unwrap().center());
+    cx.simulate_mouse_move(place, None, Modifiers::default());
+    cx.simulate_click(place, Modifiers::default());
+    cx.run_until_parked();
+    let after = asked(&canvas, cx).split_off(before.len());
+    assert!(!has_banner(&canvas, cx) && after.contains(&(CAT.to_string(), true)) && after.contains(&(before[0].0.clone(), true)), "{after:?}");
+
+    // The app starts again.
+    let again = canvas.update(cx, |canvas, _| {
+        let hole = canvas.hole.clone().unwrap();
+        canvas.store.save(&hole, &hole.updated_at).unwrap();
+        canvas.saver.flush();
+        canvas.store.load(&hole.id).unwrap().unwrap()
+    });
+    assert_eq!(markdown::parse_node(again.node(&id).unwrap()).blocked().count(), 0);
+}
+
+#[gpui::test]
+fn a_new_address_in_a_changed_answer_waits_again(cx: &mut TestAppContext) {
+    let (canvas, cx) = show(&format!("![a cat]({CAT})"), cx);
+    let id = canvas.read_with(cx, |canvas, _| canvas.current.clone());
+    let change = |text: &str, cx: &mut VisualTestContext| {
+        canvas.update(cx, |canvas, cx| {
+            // As a part of an answer that arrives.
+            canvas.hole.as_mut().unwrap().progress(&id, text, None);
+            canvas.lay_out_soon(&id, cx);
+        });
+        cx.run_until_parked();
+    };
+    canvas.update(cx, |canvas, cx| canvas.load_pictures(0, cx));
+    cx.run_until_parked();
+    change(&format!("Another text. ![a cat]({CAT})"), cx);
+    assert!(!has_banner(&canvas, cx));
+    change(&format!("![a cat]({CAT}) ![a dog](https://127.0.0.1:9/dog.png?said=secret)"), cx);
+    assert!(has_banner(&canvas, cx));
+    assert!(asked(&canvas, cx).iter().all(|(picture, _)| picture == CAT));
 }

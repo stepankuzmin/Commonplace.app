@@ -15,8 +15,9 @@ use web::Web;
 pub enum Job {
     /// The TeX of each formula and whether it stands on its own line, all in one color.
     Math { formulas: Vec<(Arc<str>, bool)>, ink: u32 },
-    Show { source: Arc<str>, width: f32, em: f32, is_dark: bool },
-    Mermaid { source: Arc<str>, is_dark: bool },
+    /// `is_open` says that pictures from the web may load. It needs a web view that can.
+    Show { source: Arc<str>, width: f32, em: f32, is_dark: bool, is_open: bool },
+    Mermaid { source: Arc<str>, is_dark: bool, is_open: bool },
 }
 
 pub struct Drawing {
@@ -44,14 +45,18 @@ pub struct Letters {
 const MARGIN: f32 = 0.5;
 
 impl Job {
+    pub fn is_open(&self) -> bool {
+        matches!(self, Job::Show { is_open: true, .. } | Job::Mermaid { is_open: true, .. })
+    }
+
     fn to_json(&self) -> Value {
         match self {
             Job::Math { formulas, ink } => {
                 let formulas: Vec<Value> = formulas.iter().map(|(tex, is_display)| json!({ "tex": &**tex, "display": is_display })).collect();
                 json!({ "kind": "math", "formulas": formulas, "ink": format!("#{ink:06x}") })
             }
-            Job::Show { source, width, em, is_dark } => json!({ "kind": "show", "source": &**source, "width": width, "em": em, "dark": is_dark }),
-            Job::Mermaid { source, is_dark } => json!({ "kind": "mermaid", "source": &**source, "dark": is_dark }),
+            Job::Show { source, width, em, is_dark, is_open } => json!({ "kind": "show", "source": &**source, "width": width, "em": em, "dark": is_dark, "open": is_open }),
+            Job::Mermaid { source, is_dark, is_open } => json!({ "kind": "mermaid", "source": &**source, "dark": is_dark, "open": is_open }),
         }
     }
 }

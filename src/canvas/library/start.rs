@@ -100,7 +100,7 @@ impl Canvas {
         match way {
             Way::Ask => self.load("Starting Rabbithole…", move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
             Way::Link => self.load("Fetching the page…", move |store, say| ingest::link::open(store, &text, say), window, cx),
-            Way::Paste => self.load("Reading the text…", move |store, _| ingest::save(store, ingest::paste(&text)?), window, cx),
+            Way::Paste => self.load("Reading the text…", move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
         }
     }
 

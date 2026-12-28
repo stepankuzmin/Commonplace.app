@@ -90,6 +90,11 @@ impl Store {
         Ok(self.folder.join("views").join(format!("{}.json", check_id(id)?)))
     }
 
+    /// Which texts may load pictures from the web.
+    fn loads(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.folder.join("loads").join(format!("{}.json", check_id(id)?)))
+    }
+
     fn assets(&self, id: &str) -> Result<PathBuf> {
         Ok(self.folder.join("assets").join(check_id(id)?))
     }
@@ -133,6 +138,9 @@ impl Store {
         if let Some(view) = view.filter(|view| view["hole_id"] == id) {
             hole.set_view_state(&view["view_state"]);
         }
+        if let Some(loads) = fs::read(self.loads(id)?).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+            hole.read_loads(&loads);
+        }
         Ok(Some(hole))
     }
 
@@ -149,8 +157,12 @@ impl Store {
         write(&self.view(id)?, json!({ "hole_id": id, "view_state": view_state }).to_string().as_bytes())
     }
 
+    pub fn save_loads(&self, hole: &Hole) -> Result<()> {
+        write(&self.loads(&hole.id)?, hole.write_loads().to_string().as_bytes())
+    }
+
     pub fn delete(&self, id: &str) -> Result<()> {
-        for path in [self.document(id)?, self.summary(id)?, self.view(id)?] {
+        for path in [self.document(id)?, self.summary(id)?, self.view(id)?, self.loads(id)?] {
             remove(&path)?;
         }
         match fs::remove_dir_all(self.assets(id)?) {
@@ -187,9 +199,9 @@ impl Store {
     }
 
     /// Where the files of a Rabbithole are, and where they wait after it was removed.
-    fn aside(&self, id: &str) -> Result<[(PathBuf, PathBuf); 3]> {
+    fn aside(&self, id: &str) -> Result<[(PathBuf, PathBuf); 4]> {
         let folder = self.folder.join("removed").join(check_id(id)?);
-        Ok([(self.document(id)?, folder.join("document.json")), (self.view(id)?, folder.join("view.json")), (self.assets(id)?, folder.join("assets"))])
+        Ok([(self.document(id)?, folder.join("document.json")), (self.view(id)?, folder.join("view.json")), (self.loads(id)?, folder.join("loads.json")), (self.assets(id)?, folder.join("assets"))])
     }
 
     /// Where a file of a Rabbithole is. It may not exist.
@@ -247,6 +259,8 @@ const RETRY: Duration = Duration::from_secs(2);
 enum Job {
     /// The hole as it is now, and whether only the place where the person was changed.
     Save(Box<Hole>, bool),
+    /// Which texts of the hole may load pictures from the web.
+    SaveLoads(Box<Hole>),
     Flush(mpsc::Sender<()>),
 }
 
@@ -290,6 +304,10 @@ impl Saver {
         let _ = self.jobs.send(Job::Save(Box::new(hole), is_only_view));
     }
 
+    pub fn save_loads(&self, hole: Hole) {
+        let _ = self.jobs.send(Job::SaveLoads(Box::new(hole)));
+    }
+
     /// Returns when everything is on disk.
     pub fn flush(&self) {
         let (done, wait) = mpsc::channel();
@@ -329,6 +347,8 @@ fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow:
                 let (was_only_view, not_before) = waiting.as_ref().map_or((true, Instant::now()), |(_, only, not_before)| (*only, *not_before));
                 waiting = Some((hole, is_only_view && was_only_view, not_before));
             }
+            // Without this file the person is only asked again.
+            Ok(Job::SaveLoads(hole)) => drop(store.save_loads(&hole)),
             Ok(Job::Flush(done)) => {
                 save(&mut waiting);
                 let _ = done.send(());
@@ -367,7 +387,12 @@ mod tests {
     #[test]
     fn a_removed_rabbithole_comes_back_whole_with_its_files() {
         let store = temporary();
-        let hole = store.import(include_str!("../tests/fixtures/corpus/04-assets-png-svg.rabbithole")).unwrap();
+        let mut hole = store.import(include_str!("../tests/fixtures/corpus/04-assets-png-svg.rabbithole")).unwrap();
+        // The click on "Load" goes away and comes back with the document.
+        let root = hole.root_id.clone();
+        hole.allow_pictures(&root, ["https://e.org/a.png".to_string()]);
+        store.save_loads(&hole).unwrap();
+        assert!(!store.export(&hole.id).unwrap().contains("https://e.org/a.png"));
         let (before, files, list) = (store.load(&hole.id).unwrap(), store.files(&hole.id).unwrap(), store.list());
         assert_eq!((list[0].title.as_str(), list[0].updated_at.as_str()), (hole.title.as_str(), hole.updated_at.as_str().unwrap()));
         store.set_aside(&hole.id).unwrap();
@@ -377,7 +402,10 @@ mod tests {
         store.set_aside(&hole.id).unwrap();
         store.forget_removed();
         store.bring_back(&hole.id).unwrap();
-        assert!(store.list().is_empty());
+        assert!(store.list().is_empty() && !store.loads(&hole.id).unwrap().exists());
+        store.save_loads(&hole).unwrap();
+        store.delete(&hole.id).unwrap();
+        assert!(!store.loads(&hole.id).unwrap().exists());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 

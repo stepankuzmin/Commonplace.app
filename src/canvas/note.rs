@@ -50,6 +50,12 @@ pub(super) struct NotePanel {
     is_in_reader: bool,
 }
 
+impl NotePanel {
+    pub(super) fn is_about(&self, note: &str) -> bool {
+        self.note == note
+    }
+}
+
 impl Canvas {
     /// Opens a note that stays with its text.
     pub(super) fn open_note(&mut self, note: usize, is_at_dot: bool, edits: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -264,6 +270,11 @@ impl Canvas {
                     return canvas.edit_note(window, cx);
                 }
                 let at = event.position() - scroll.bounds().origin - scroll.offset() - point(px(16.), px(14.));
+                if pressed.is_load(at.x.into(), at.y.into())
+                    && let Some(card) = canvas.note.as_ref().and_then(|open| canvas.index_of(&open.note))
+                {
+                    return canvas.load_pictures(card, cx);
+                }
                 if let Some(link) = pressed.link_at(at.x.into(), at.y.into(), &[]).filter(|link| link.contains(':')) {
                     cx.open_url(link);
                 }

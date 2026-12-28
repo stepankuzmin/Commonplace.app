@@ -5,6 +5,7 @@ pub mod assets;
 pub mod blocks;
 pub mod format;
 pub mod ids;
+pub mod loads;
 pub mod portable;
 
 use anchor::number;
@@ -36,6 +37,8 @@ pub struct Node {
     pub created_at: Option<String>,
     /// Everything else, by name: `pdf`, `canvas`, `note`, `learn`, `attention` and names this app does not know.
     pub extensions: Map<String, Value>,
+    /// The pictures from the web that this text may load. No part of the document.
+    pub loads: loads::Loads,
 }
 
 impl Node {
@@ -185,6 +188,7 @@ impl Hole {
             read: true,
             created_at: Some(now.clone()),
             extensions: Map::new(),
+            loads: Default::default(),
         };
         apply_frontmatter(&mut root);
         Hole {
@@ -291,6 +295,7 @@ impl Hole {
             read: false,
             created_at: Some(now.to_string()),
             extensions: Map::new(),
+            loads: Default::default(),
         });
         Ok(())
     }
@@ -368,6 +373,7 @@ impl Hole {
             read: new.is_note,
             created_at: Some(now.to_string()),
             extensions,
+            loads: Default::default(),
         });
         Ok(())
     }
