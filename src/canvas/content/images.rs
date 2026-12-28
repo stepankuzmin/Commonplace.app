@@ -15,6 +15,9 @@ const MOST: u32 = 4096;
 const MOST_MOVING: usize = 192 * 1024 * 1024;
 /// An SVG with more groups inside each other cannot be drawn on the threads of macOS.
 const DEEPEST: usize = 100;
+/// How much work the filters of an SVG may be, where a simple step over the whole image counts 10. Real logos reach 200, and
+/// this much takes about 10 seconds for an image 2000 pixels wide.
+const MOST_WORK: f32 = 1000.;
 
 #[derive(Clone)]
 pub enum Image {
@@ -111,23 +114,47 @@ fn svg(source: &str) -> Result<usvg::Tree> {
     std::thread::scope(|scope| {
         let reading = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn_scoped(scope, || {
             let tree = usvg::Tree::from_str(source, &options)?;
-            ensure!(depth(tree.root()) <= DEEPEST, "The image has too many groups inside each other.");
+            let (depth, work) = measure(tree.root(), tree.size().width() * tree.size().height());
+            ensure!(depth <= DEEPEST, "The image has too many groups inside each other.");
+            ensure!(work <= MOST_WORK, "The image has too many filters.");
             Ok(tree)
         })?;
         reading.join().unwrap_or_else(|_| bail!("The image cannot be read."))
     })
 }
 
-/// How many groups are inside each other, with those of masks, clips and patterns.
-fn depth(group: &usvg::Group) -> usize {
-    let mut deepest = 0;
+/// How many groups are inside each other, and how much work their filters are. Both count masks, clips and patterns too.
+fn measure(group: &usvg::Group, whole: f32) -> (usize, f32) {
+    let place = group.abs_layer_bounding_box();
+    let share = (place.width() * place.height() / whole).min(1.);
+    let steps = group.filters().iter().flat_map(|filter| filter.primitives()).map(|step| cost(step.kind(), group.abs_transform()));
+    let (mut deepest, mut work) = (0, steps.sum::<f32>() * share);
+    let mut add = |group: &usvg::Group| {
+        let (depth, more) = measure(group, whole);
+        (deepest, work) = (deepest.max(depth), work + more);
+    };
     for node in group.children() {
         if let usvg::Node::Group(group) = node {
-            deepest = deepest.max(depth(group));
+            add(group);
         }
-        node.subroots(|root| deepest = deepest.max(depth(root)));
+        node.subroots(&mut add);
     }
-    deepest + 1
+    (deepest + 1, work)
+}
+
+/// Some steps look at many points for each point of the image.
+fn cost(step: &usvg::filter::Kind, transform: usvg::Transform) -> f32 {
+    use usvg::filter::Kind;
+    match step {
+        Kind::Turbulence(noise) => 10. * noise.num_octaves() as f32,
+        Kind::ConvolveMatrix(matrix) => matrix.matrix().data().len() as f32,
+        Kind::Morphology(edge) => {
+            // A point of the image has two pixels on a side.
+            let (x, y) = transform.get_scale();
+            (4. * edge.radius_x().get() * x + 1.) * (4. * edge.radius_y().get() * y + 1.)
+        }
+        _ => 10.,
+    }
 }
 
 /// Draws an SVG at a size.
@@ -205,6 +232,16 @@ mod tests {
         };
         assert!(draws(nested(95)) && draws(patterns(95)));
         assert!(!draws(nested(1000)) && !draws(nested(5000)) && !draws(patterns(400)));
+    }
+
+    #[test]
+    fn an_svg_whose_filters_would_take_minutes_is_refused() {
+        let filtered = |steps: &str| decode(format!("<svg xmlns='http://www.w3.org/2000/svg' width='99' height='99'><filter id='f'>{steps}</filter><rect width='99' height='99' filter='url(#f)'/></svg>").as_bytes()).is_ok();
+        let grain = "<feTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3'/><feColorMatrix type='saturate' values='0'/><feDropShadow dx='1' dy='1' stdDeviation='2'/>";
+        assert!(filtered(grain));
+        for steps in [grain.repeat(50), "<feTurbulence numOctaves='1000000000' baseFrequency='0.9'/>".into(), "<feMorphology operator='dilate' radius='40'/>".into()] {
+            assert!(!filtered(&steps));
+        }
     }
 
     #[test]
