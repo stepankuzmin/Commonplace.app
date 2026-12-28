@@ -15,7 +15,7 @@ fn titles(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Vec<String> {
     store_of(canvas, cx).list().into_iter().map(|row| row.title).collect()
 }
 
-/// Two saved Rabbitholes, of which the newer one is open.
+/// Two saved canvases, of which the newer one is open.
 fn library(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
     let (canvas, cx) = open(cx);
     let store = store_of(&canvas, cx);
@@ -99,7 +99,7 @@ fn an_exported_file_and_a_snapshot_open_again_as_copies(cx: &mut TestAppContext)
     let store = store_of(&canvas, cx);
     store.save(&canvas.read_with(cx, |canvas, _| canvas.hole.clone().unwrap()), &ids::now().into()).unwrap();
     let before = canvas.read_with(cx, |canvas, _| canvas.hole.clone().unwrap());
-    for (is_snapshot, name) in [(false, "root.rabbithole"), (true, "root.html")] {
+    for (is_snapshot, name) in [(false, "root.canvas"), (true, "root.html")] {
         let path = store.folder().join(name);
         let expected = path.clone();
         canvas.update(cx, |canvas, cx| canvas.export_file(is_snapshot, cx));
@@ -120,7 +120,7 @@ fn a_file_that_nobody_can_read_says_what_can_be_opened(cx: &mut TestAppContext) 
     let (canvas, cx) = open(cx);
     let store = store_of(&canvas, cx);
     std::fs::create_dir_all(store.folder()).unwrap();
-    for (name, words) in [("a.docx", "Choose a Markdown, PDF, .rabbithole, or snapshot HTML file."), ("a.html", "Snapshot import failed: portable payload is missing."), ("a.rabbithole", "Import failed: .rabbithole must be valid JSON.")] {
+    for (name, words) in [("a.docx", "Choose a Markdown, PDF, .canvas, or snapshot HTML file."), ("a.html", "Snapshot import failed: portable payload is missing."), ("a.canvas", "Import failed: .canvas must be valid JSON.")] {
         let path = store.folder().join(name);
         std::fs::write(&path, "hello").unwrap();
         if name == "a.html" {
@@ -149,4 +149,19 @@ fn a_document_that_is_shown_for_a_while_or_closed_opens_again_at_the_next_start(
     canvas.update(cx, |canvas, cx| canvas.close(cx));
     assert!(!has_ended_app(&store, &id));
     std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[gpui::test]
+fn an_empty_canvas_opens_without_a_starting_card(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    let path = store.folder().join("empty.canvas");
+    std::fs::create_dir_all(store.folder()).unwrap();
+    std::fs::write(&path, "{}").unwrap();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        assert!(canvas.hole.as_ref().unwrap().nodes.is_empty());
+        assert!(canvas.cards.is_empty());
+    });
 }

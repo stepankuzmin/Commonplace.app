@@ -2,7 +2,7 @@
 
 A native macOS app that opens a document on a canvas. Select a passage and ask about it. The answer becomes a new card beside it, and you can ask about that one too.
 
-It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It reads and writes the same `.rabbithole` files and HTML snapshots.
+It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It saves and exports [JSON Canvas](https://jsoncanvas.org/spec/1.0/) files (`.canvas`). Opening a canvas adds a copy to the library. Questions, reading positions and embedded attachments use the `commonplace` field. Older Rabbithole documents and snapshots cannot be opened.
 
 ## Build and start
 
@@ -39,4 +39,4 @@ Then ask the agent to open something in Rabbithole. Its call stays open while it
 
 ## License
 
-MIT. The colors, texts, icons and file formats come from the original, whose license is in `LICENSE-ORIGINAL`. `THIRD-PARTY-NOTICES.md` lists the other software in the app.
+MIT. The colors, texts, and icons come from the original, whose license is in `LICENSE-ORIGINAL`. `THIRD-PARTY-NOTICES.md` lists the other software in the app.

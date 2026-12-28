@@ -14,6 +14,9 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, sync::Arc};
 
+pub const ROOT_SIZE: (f32, f32) = (480., 580.);
+pub const CHILD_SIZE: (f32, f32) = (420., 460.);
+
 /// The quick questions the original comes with, and what they ask for.
 pub const LENSES: [(&str, &str, &str); 3] = [("explain", "Explain", "Explain this further."), ("eli5", "ELI5", "Explain like I'm five."), ("deeper", "Go deeper", "Go one level deeper.")];
 
@@ -144,6 +147,7 @@ pub struct Hole {
     pub view_state: Value,
     /// Nodes are shared with copies of the hole, so that saving a copy costs little.
     pub nodes: IndexMap<String, Arc<Node>>,
+    canvas: Arc<format::Canvas>,
     /// The latest attempt for each answer that is arriving, and the attempts it replaced.
     runs: HashMap<String, (Run, Vec<String>)>,
 }
@@ -199,6 +203,7 @@ impl Hole {
             updated_at: now.into(),
             view_state: Value::Null,
             nodes: IndexMap::from([(root.id.clone(), Arc::new(root))]),
+            canvas: Default::default(),
             runs: HashMap::new(),
         }
     }
@@ -212,6 +217,9 @@ impl Hole {
     }
 
     fn insert(&mut self, node: Node) {
+        if self.nodes.is_empty() {
+            self.root_id = node.id.clone();
+        }
         self.nodes.insert(node.id.clone(), Arc::new(node));
     }
 

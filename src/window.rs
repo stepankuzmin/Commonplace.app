@@ -31,7 +31,7 @@ const PLACE: &str = "window";
 
 /// What the window shows.
 pub enum Source {
-    /// The Rabbithole that was open last.
+    /// The canvas that was open last.
     Last,
     /// A file from elsewhere. The app works on its own copy.
     File(PathBuf),
@@ -65,7 +65,7 @@ pub fn prepare(store: Store, cx: &mut App) {
             if result != last
                 && let Some(error) = &result
             {
-                eprintln!("The Rabbithole could not be saved. {error}");
+                eprintln!("The canvas could not be saved. {error}");
                 cx.update(|cx| front(cx).map(|window| window.update(cx, |canvas, _, cx| canvas.say_unsaved(error, cx))));
             }
             last = result;

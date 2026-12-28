@@ -1,6 +1,6 @@
 //! Which pictures from the web a text may load. A manipulated answer could send parts of a conversation to a stranger in the
 //! address of a picture, so what AI wrote loads none before the person clicks "Load". This is no part of the document: it stays
-//! on this Mac in a file beside it, and never goes into a `.rabbithole` file or a snapshot.
+//! on this Mac in a file beside it, and never goes into a `.canvas` file or a snapshot.
 
 use super::{Hole, Node};
 use serde_json::{Map, Value, json};

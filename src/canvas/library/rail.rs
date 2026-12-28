@@ -1,4 +1,4 @@
-//! The list of all Rabbitholes at the left of the canvas.
+//! The list of all Canvases at the left of the canvas.
 
 use super::{Canvas, LAST};
 use crate::{
@@ -95,7 +95,7 @@ impl Canvas {
         .detach();
     }
 
-    /// Deletes a Rabbithole at once and keeps its files until nobody can want it back.
+    /// Deletes a canvas at once and keeps its files until nobody can want it back.
     pub(super) fn delete_rabbithole(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.end_for_deleted(id, cx);
         let is_current = self.hole.as_ref().is_some_and(|hole| hole.id == id);
@@ -189,7 +189,7 @@ impl Canvas {
         let body = controls::popover(theme)
             .id("rail-list")
             .role(gpui::Role::Navigation)
-            .aria_label("Rabbitholes")
+            .aria_label("Canvases")
             .key_context("Rail")
             .track_focus(focus)
             .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_rail(window, cx)))
@@ -202,7 +202,7 @@ impl Canvas {
             .overflow_hidden()
             .border_color(if focus.is_focused(window) { theme.focus } else { theme.border })
             .pt(px(12.))
-            .when(is_empty, |body| body.child(div().px(px(16.)).py(px(7.)).text_size(px(12.)).text_color(theme.faint).child("No Rabbitholes yet.")))
+            .when(is_empty, |body| body.child(div().px(px(16.)).py(px(7.)).text_size(px(12.)).text_color(theme.faint).child("No canvases yet.")))
             .child(list.track_scroll(&rail.list).flex_1().min_h_0().px(px(8.)).pb(px(12.)));
         let place = div().w(px(WIDTH)).h_full().child(body);
         Some(div().absolute().top(px(68.)).bottom(px(14.)).left(px(14.)).child(controls::enter("rail-in", place, px(8.), cx)).into_any_element())

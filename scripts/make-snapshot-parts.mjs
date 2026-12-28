@@ -21,7 +21,11 @@ const once = (page, text, place) => {
 const script = /<script type="application\/vnd\.rabbithole\+json" id="rabbithole-portable">[\s\S]*?<\/script>/;
 const page = build(empty), full = build(all);
 const payload = script.exec(page)[0];
-writeFileSync("assets/snapshot/page.html", once(once(page, payload, "payload"), "RABBITHOLE-TITLE", "title").replace("<!--rabbithole:payload-->", "<!--rabbithole:mermaid--><!--rabbithole:pdf--><!--rabbithole:payload-->"));
+// Keep the JSON Canvas entry point when refreshing the bundled viewer.
+const start = '  const canvas = JSON.parse(';
+const viewer = readFileSync("assets/snapshot/page.html", "utf8");
+const entry = viewer.slice(viewer.indexOf(start), viewer.lastIndexOf("})();"));
+writeFileSync("assets/snapshot/page.html", once(once(page, payload, "payload"), "RABBITHOLE-TITLE", "title").replace("<!--rabbithole:payload-->", "<!--rabbithole:mermaid--><!--rabbithole:pdf--><!--rabbithole:payload-->").replace(/  var payload = document.getElementById[^]*?(?=\}\)\(\);)/, entry));
 const carrier = (id) => new RegExp(`<script type="application/vnd\\.rabbithole\\+[a-z-]+" id="${id}">[\\s\\S]*?</script>`).exec(full)[0] + "\n";
 writeFileSync("assets/snapshot/mermaid.html", carrier("rabbithole-mermaid-runtime"));
 writeFileSync("assets/snapshot/pdf.html", carrier("rabbithole-pdfjs-runtime") + carrier("rabbithole-pdf-worker-runtime"));

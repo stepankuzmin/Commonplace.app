@@ -69,6 +69,10 @@ fn has_pdf_name(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".pdf")
 }
 
+fn is_canvas(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".canvas")
+}
+
 fn is_pdf(path: &str) -> bool {
     let mut start = [0; 4];
     has_pdf_name(path) || File::open(path).and_then(|mut file| file.read_exact(&mut start)).is_ok_and(|()| &start == b"%PDF")
@@ -82,7 +86,7 @@ fn check_open(args: &Value) -> Result<()> {
         return Ok(());
     }
     let has = |name: &str| args[name].as_str().is_some_and(|text| !text.is_empty());
-    ensure!(has("title") || args["file_path"].as_str().is_some_and(is_pdf), "title is required when starting a new non-PDF Rabbithole");
+    ensure!(has("title") || args["file_path"].as_str().is_some_and(|path| is_canvas(path) || is_pdf(path)), "title is required when starting a new non-PDF Rabbithole");
     ensure!(has("content") || has("file_path"), "Provide content or file_path when starting a new Rabbithole");
     Ok(())
 }
@@ -121,11 +125,19 @@ fn new_document(store: &Store, args: &Value) -> Result<Hole> {
     let content = args["content"].as_str().filter(|text| !text.is_empty());
     let path = args["file_path"].as_str().unwrap_or_default();
     let files = check_files(args)?;
+    if content.is_none() && is_canvas(path) {
+        let path = Path::new(path);
+        ensure!(path.metadata()?.len() <= 160 * MB as u64, "Import failed: file exceeds 160 MB.");
+        let hole = store.import(&std::fs::read_to_string(path)?)?;
+        add_files(store, &hole.id, &files)?;
+        return Ok(hole);
+    }
     if content.is_none() && is_pdf(path) {
         let hole = new_pdf(store, path, title)?;
         add_files(store, &hole.id, &files)?;
         return Ok(hole);
     }
+    ensure!(content.is_some() || !path.to_ascii_lowercase().ends_with(".rabbithole"), "Expected JSON Canvas");
     let markdown = content.map_or_else(|| read_text(path), |text| Ok(text.to_string()))?;
     let mut hole = Hole::new(if title.is_empty() { "Document" } else { title }, &markdown, args["base_url"].as_str());
     hole.id = new_id(store);
@@ -271,4 +283,22 @@ pub fn answer(call: Call, args: &Value) {
             Err(error) => call.end(Err(error)),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_a_canvas_imports_its_cards() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/corpus/05-deep-lineage.canvas");
+        let args = json!({"file_path":path});
+        check_open(&args).unwrap();
+        let hole = new_document(&store, &args).unwrap();
+        assert_eq!(hole.nodes.len(), 7);
+        assert_eq!(store.load(&hole.id).unwrap().unwrap().nodes, hole.nodes);
+        assert!(new_document(&store, &json!({"file_path":"old.rabbithole"})).is_err());
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
 }

@@ -1,38 +1,39 @@
-//! Files to share: `.rabbithole` files and snapshots, which are pages that open in any browser.
+//! Files to share: `.canvas` files and snapshots, which are pages that open in any browser.
 
 use super::{Hole, assets, blocks, format, ids};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 const MB: usize = 1024 * 1024;
-const PAYLOAD_OPEN: &str = r#"<script type="application/vnd.rabbithole+json" id="rabbithole-portable">"#;
+const PAYLOAD_OPEN: &str = r#"<script type="application/json" id="commonplace-canvas">"#;
 const PAYLOAD_CLOSE: &str = "</script>";
 
 pub type Files = BTreeMap<String, Vec<u8>>;
 
-/// The text of a `.rabbithole` file.
+/// The text of a `.canvas` file.
 pub fn export(hole: &Hole, files: &Files) -> String {
-    serde_json::to_string_pretty(&envelope(format::write(hole, &hole.updated_at), files)).expect("JSON values can always be written") + "\n"
+    serde_json::to_string_pretty(&with_assets(format::write(hole, &hole.updated_at), files)).expect("JSON values can always be written") + "\n"
 }
 
-fn envelope(hole: Value, files: &Files) -> Value {
+fn with_assets(mut hole: Value, files: &Files) -> Value {
     let files: Map<String, Value> = files.iter().filter(|(_, bytes)| !bytes.is_empty()).map(|(name, bytes)| (name.clone(), BASE64.encode(bytes).into())).collect();
-    json!({ "format": "rabbithole", "format_version": 1, "hole": hole, "assets": files })
+    hole["commonplace"]["assets"] = files.into();
+    hole
 }
 
-/// Reads a `.rabbithole` file or a snapshot page.
+/// Reads a `.canvas` file or a snapshot page.
 pub fn import(text: &str) -> Result<(Hole, Files)> {
     if text.len() > 160 * MB {
         bail!("Import failed: file exceeds 160 MB.");
     }
-    if text.trim_start().starts_with('<') { read(payload(text)?, "snapshot payload") } else { read(text, ".rabbithole") }
+    if text.trim_start().starts_with('<') { read(payload(text)?, "snapshot payload") } else { read(text, ".canvas") }
 }
 
 fn payload(page: &str) -> Result<&str> {
     let Some((_, rest)) = page.split_once(PAYLOAD_OPEN) else {
-        if page.contains("rabbithole-portable") || page.contains("application/vnd.rabbithole+json") {
+        if page.contains("commonplace-canvas") || page.contains("application/json") {
             bail!("Snapshot import failed: the portable payload element is malformed.");
         }
         bail!("Snapshot import failed: portable payload is missing.");
@@ -49,18 +50,16 @@ fn read(text: &str, what: &str) -> Result<(Hole, Files)> {
     }
     let Ok(mut file) = serde_json::from_str::<Value>(text) else { bail!("Import failed: {what} must be valid JSON.") };
     if !file.is_object() {
-        bail!("Import failed: .rabbithole must be a JSON object.");
+        bail!("Import failed: .canvas must be a JSON object.");
     }
-    if file["hole"]["nodes"].as_array().is_some_and(|nodes| nodes.len() > 5000) {
+    if file["nodes"].as_array().is_some_and(|nodes| nodes.len() > 5000) {
         bail!("Import failed: portable payload exceeds 5,000 nodes.");
     }
-    if file["format"] != "rabbithole" || file["format_version"].as_f64() != Some(1.) {
-        bail!("Import failed: unsupported Rabbithole file format.");
-    }
-    if !file["hole"].is_object() {
-        bail!("Import failed: file is missing a hole object.");
-    }
-    let Value::Object(encoded) = file["assets"].take() else { bail!("Import failed: file assets must be an object.") };
+    let encoded = match file.get_mut("commonplace").and_then(Value::as_object_mut).and_then(|meta| meta.shift_remove("assets")) {
+        None => Map::new(),
+        Some(Value::Object(files)) => files,
+        _ => bail!("Import failed: file assets must be an object."),
+    };
     if encoded.len() > 200 {
         bail!("Import failed: portable payload exceeds 200 assets.");
     }
@@ -79,15 +78,14 @@ fn read(text: &str, what: &str) -> Result<(Hole, Files)> {
         }
         files.insert(name, bytes);
     }
-    let mut hole = file["hole"].take();
-    for node in hole["nodes"].as_array_mut().into_iter().flatten() {
-        clean_attachments(node);
-        if let Some(markdown) = node["markdown"].as_str() {
-            node["markdown"] = blocks::with_ids(markdown).into();
+    for node in file.get_mut("nodes").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(meta) = node.get_mut("commonplace") { clean_attachments(meta); }
+        if let Some(markdown) = node["text"].as_str() {
+            node["text"] = blocks::with_ids(markdown).into();
         }
     }
-    remove_keys(&mut hole);
-    Ok((format::read(hole)?, files))
+    remove_keys(&mut file);
+    Ok((format::read(file)?, files))
 }
 
 /// Removes attachments that are not images, instead of refusing the whole file.
@@ -120,14 +118,14 @@ pub fn snapshot(hole: &Hole, files: &Files) -> String {
     let mut saved = format::write(hole, &hole.updated_at);
     for node in saved["nodes"].as_array_mut().into_iter().flatten() {
         // Only what shapes the page is shared. What the person read or answered is not.
-        if let Some(extensions) = node["extensions"].as_object_mut() {
+        if let Some(extensions) = node["commonplace"]["extensions"].as_object_mut() {
             *extensions = ["pdf", "note", "canvas"].iter().filter_map(|name| Some((name.to_string(), extensions.get(*name)?.clone()))).collect();
         }
     }
     let uses_mermaid = hole.nodes.values().any(|node| blocks::contains(&node.markdown, "mermaid"));
     let uses_pdf = hole.nodes.values().any(|node| node.extension("pdf")["version"] == 2 && !is_true(&node.extension("pdf")["converted"]));
     let part = |is_used: bool, text: &str| if is_used { text.to_string() } else { String::new() };
-    let json = serde_json::to_string(&envelope(saved, &files)).expect("JSON values can always be written");
+    let json = serde_json::to_string(&with_assets(saved, &files)).expect("JSON values can always be written");
     // The page is JavaScript and HTML at once, so these letters are written as codes.
     let json = json.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
     let values = [

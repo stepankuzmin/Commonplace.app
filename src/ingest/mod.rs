@@ -33,8 +33,8 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Hole> {
             let text = String::from_utf8_lossy(&read(TEXT)?).trim_start_matches('\u{feff}').to_string();
             by_person(store, save(store, Hole::new(&title, &text, None))?)
         }
-        "rabbithole" | "html" | "htm" => store.import(&String::from_utf8_lossy(&read(WHOLE)?)),
-        _ => bail!("Choose a Markdown, PDF, .rabbithole, or snapshot HTML file."),
+        "canvas" | "html" | "htm" => store.import(&String::from_utf8_lossy(&read(WHOLE)?)),
+        _ => bail!("Choose a Markdown, PDF, .canvas, or snapshot HTML file."),
     }
 }
 
@@ -112,7 +112,7 @@ mod tests {
         assert!(!waits(&page));
         assert!(!waits(&by_person(&store, save(&store, paste("text").unwrap()).unwrap()).unwrap()));
         // A file may hold what an AI wrote, whoever sent it.
-        assert!(waits(&write("copy.rabbithole", &store.export(&page.id).unwrap())));
+        assert!(waits(&write("copy.canvas", &store.export(&page.id).unwrap())));
         assert!(waits(&write("copy.html", &portable::snapshot(&page, &Default::default()))));
         // The answer to a first question is an answer.
         let mut asked = save(&store, ask("Why?").unwrap()).unwrap();

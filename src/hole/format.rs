@@ -1,95 +1,149 @@
-//! The saved form of a Rabbithole: `schema_version` 2 of the original.
+//! JSON Canvas 1.0. Only the reading trail needs a tree. Keep the complete graph for saving.
 
 use super::{
     Hole, Node,
     anchor::{self, number},
-    assets, point,
+    assets, ids,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-pub const VERSION: i64 = 2;
-pub const NEWER: &str = "This Rabbithole was saved by a newer version of Commonplace — update to open it.";
-
-/// Reads a saved Rabbithole. It refuses anything that does not follow the format, rather than losing a part of it.
-pub fn read(mut hole: Value) -> Result<Hole> {
-    if !hole.is_object() {
-        bail!("Persisted Rabbithole must be an object");
-    }
-    if hole["schema_version"].as_f64().is_some_and(|version| version > VERSION as f64) {
-        bail!(NEWER);
-    }
-    if hole["schema_version"].as_f64() != Some(VERSION as f64) {
-        bail!("Persisted Rabbithole must have schema_version {VERSION}");
-    }
-    let text = |name: &str| hole[name].as_str().map(str::to_string);
-    let Some(id) = text("hole_id").filter(|id| !id.is_empty()) else { bail!("Persisted Rabbithole hole_id must be a non-empty string") };
-    let Some(title) = text("title") else { bail!("Persisted Rabbithole title must be a string") };
-    let Some(root_id) = text("root_id").filter(|id| !id.is_empty()) else { bail!("Persisted Rabbithole root_id must be a non-empty string") };
-    let Value::Array(raw) = hole["nodes"].take() else { bail!("Persisted Rabbithole nodes must be an array") };
-    let mut nodes = IndexMap::with_capacity(raw.len());
-    for node in raw {
-        let node = read_node(node)?;
-        nodes.insert(node.id.clone(), Arc::new(node));
-    }
-    Ok(Hole { id, title, root_id, created_at: hole["created_at"].take(), updated_at: hole["updated_at"].take(), view_state: view_state(&hole["view_state"]), nodes, runs: HashMap::new() })
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Canvas {
+    fields: Map<String, Value>,
+    nodes: HashMap<String, Value>,
+    edges: Vec<Value>,
 }
 
-fn read_node(mut raw: Value) -> Result<Node> {
-    if !raw.is_object() {
-        bail!("Persisted node must be an object");
+fn default_size(root: bool) -> (f64, f64) {
+    let (width, height) = if root { super::ROOT_SIZE } else { super::CHILD_SIZE };
+    (width.into(), height.into())
+}
+
+fn array(fields: &mut Map<String, Value>, key: &str) -> Result<Vec<Value>> {
+    match fields.shift_remove(key) {
+        None => Ok(vec![]),
+        Some(Value::Array(items)) => Ok(items),
+        _ => bail!("Canvas {key} must be an array"),
     }
-    let Some(id) = raw["id"].as_str().filter(|id| !id.is_empty()).map(str::to_string) else { bail!("Persisted node id must be a non-empty string") };
-    let text = |name: &str| match raw.get(name) {
-        Some(Value::String(text)) => Ok(text.clone()),
-        _ => bail!("Persisted node {id} {name} must be a string"),
+}
+
+fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+    value[key].as_str().with_context(|| format!("Canvas {key} must be a string"))
+}
+
+pub fn read(file: Value) -> Result<Hole> {
+    let Value::Object(mut fields) = file else { bail!("Expected a JSON Canvas object") };
+    ensure!(!fields.contains_key("schema_version") && !fields.contains_key("hole") && !fields.contains_key("format_version"), "Expected JSON Canvas");
+    let mut meta = fields.shift_remove("commonplace").unwrap_or_default();
+    ensure!(meta.is_null() || meta.is_object(), "Invalid Commonplace metadata");
+    let mut nodes = IndexMap::new();
+    let mut extras = HashMap::new();
+    for mut raw in array(&mut fields, "nodes")? {
+        let id = string(&raw, "id")?.to_owned();
+        ensure!(!nodes.contains_key(&id), "Duplicate node {id}");
+        let node = read_node(&mut raw, id.clone(), meta["root"] == id)?;
+        nodes.insert(id.clone(), Arc::new(node));
+        extras.insert(id, raw);
+    }
+    let edges = array(&mut fields, "edges")?;
+    let mut seen = HashSet::new();
+    for edge in &edges {
+        ensure!(seen.insert(string(edge, "id")?), "Duplicate edge");
+        let (from, to) = (string(edge, "fromNode")?, string(edge, "toNode")?);
+        ensure!(nodes.contains_key(from) && nodes.contains_key(to), "Missing edge endpoint");
+        for key in ["fromSide", "toSide"] {
+            ensure!(edge.get(key).is_none() || matches!(string(edge, key)?, "left" | "right" | "top" | "bottom"), "Invalid edge side");
+        }
+        for key in ["fromEnd", "toEnd"] {
+            ensure!(edge.get(key).is_none() || matches!(string(edge, key)?, "arrow" | "none"), "Invalid edge end");
+        }
+        for key in ["label", "color"] {
+            ensure!(edge.get(key).is_none_or(Value::is_string), "Invalid edge {key}");
+        }
+        if nodes[to].parent_id.is_some() {
+            continue;
+        }
+        let mut ancestor = Some(from);
+        while let Some(id) = ancestor.filter(|id| *id != to) {
+            ancestor = nodes[id].parent_id.as_deref();
+        }
+        if ancestor.is_none() {
+            Arc::make_mut(&mut nodes[to]).parent_id = Some(from.to_owned());
+        }
+    }
+    let root_id =
+        meta["root"].as_str().filter(|id| nodes.contains_key(*id)).or_else(|| nodes.values().find(|node| node.parent_id.is_none()).map(|node| node.id.as_str())).unwrap_or_default().to_owned();
+    let title = meta["title"].as_str().map(str::to_owned).unwrap_or_else(|| super::shorten(nodes.get(&root_id).and_then(|node| node.markdown.lines().next()).unwrap_or("Untitled"), 80));
+    let id = meta["id"].as_str().map(str::to_owned).unwrap_or_else(ids::whimsical);
+    let canvas = Arc::new(Canvas { fields, nodes: extras, edges });
+    Ok(Hole { id, title, root_id, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, canvas, runs: HashMap::new() })
+}
+
+fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Node> {
+    let pixel = |key: &str| raw[key].as_i64().map(|n| n as f64).with_context(|| format!("Canvas {key} must be an integer"));
+    let position = (pixel("x")?, pixel("y")?);
+    let size = (pixel("width")?, pixel("height")?);
+    ensure!(size.0 > 0. && size.1 > 0., "Invalid node dimensions");
+    ensure!(raw.get("color").is_none_or(Value::is_string), "Invalid node color");
+    let markdown = match string(raw, "type")? {
+        "text" => string(raw, "text")?.to_owned(),
+        "link" => string(raw, "url")?.to_owned(),
+        "file" => {
+            ensure!(raw.get("subpath").is_none() || string(raw, "subpath")?.starts_with('#'), "Invalid file subpath");
+            format!("{}{}", string(raw, "file")?, raw["subpath"].as_str().unwrap_or_default())
+        }
+        "group" => {
+            ensure!(raw.get("background").is_none_or(Value::is_string), "Invalid background");
+            ensure!(raw.get("backgroundStyle").is_none() || matches!(string(raw, "backgroundStyle")?, "cover" | "ratio" | "repeat"), "Invalid background style");
+            raw.get("label").map(|_| string(raw, "label")).transpose()?.unwrap_or_default().to_owned()
+        }
+        _ => bail!("Unknown canvas node type"),
     };
-    let optional = |name: &str| match raw.get(name) {
-        Some(Value::String(text)) => Ok(Some(text.clone())),
-        Some(Value::Null) => Ok(None),
-        _ => bail!("Persisted node {id} {name} must be string or null"),
-    };
-    let flag = |name: &str| raw[name].as_bool().ok_or_else(|| anyhow::anyhow!("Persisted node {id} {name} must be a boolean"));
-    let pair = |value: &Value, names: (&str, &str)| Some((value[names.0].as_f64()?, value[names.1].as_f64()?));
-    let base_url_source = raw["base_url_source"].as_str().map(str::to_string);
-    if !raw["base_url_source"].is_null() && !base_url_source.as_deref().is_some_and(|source| ["explicit", "frontmatter", "inherited"].contains(&source)) {
-        bail!("Persisted node {id} base_url_source is invalid");
+    let fields = raw.as_object_mut().unwrap();
+    for name in ["id", "x", "y", "width", "height", "text"] {
+        fields.shift_remove(name);
     }
-    check_origin(&raw["origin"], &id)?;
-    let Some(position) = pair(&raw["position"], ("x", "y")) else { bail!("Persisted node {id} position must contain finite x and y numbers") };
-    let size = pair(&raw["size"], ("w", "h")).filter(|(w, h)| *w > 0. && *h > 0.);
-    if size.is_none() && !raw["size"].is_null() {
-        bail!("Persisted node {id} size must contain positive finite w and h numbers or be null");
-    }
-    let Some(font_scale) = raw["font_scale"].as_f64().filter(|scale| *scale > 0.) else { bail!("Persisted node {id} font_scale must be a positive number") };
-    let is_pending = match raw["status"].as_str() {
+    let mut meta = fields.shift_remove("commonplace").unwrap_or_default();
+    ensure!(meta.is_null() || meta.is_object(), "Invalid Commonplace metadata");
+    let optional = |name: &str| meta[name].as_str().map(str::to_owned);
+    let base_url_source = optional("base_url_source");
+    check_origin(&meta["origin"], &id)?;
+    let font_scale = meta["font_scale"].as_f64().unwrap_or(1.);
+    ensure!(font_scale > 0., "Invalid font scale");
+    let is_pending = match meta.get("status").and_then(Value::as_str) {
         Some("pending") => true,
-        Some("answered") => false,
+        Some("answered") | None => false,
         _ => bail!("Persisted node {id} status is invalid"),
     };
     let mut node = Node {
-        parent_id: optional("parent_id")?,
-        title: text("title")?,
-        markdown: text("markdown")?,
-        base_url: optional("base_url")?,
+        parent_id: None,
+        title: optional("title").unwrap_or_default(),
+        markdown,
+        base_url: optional("base_url"),
         base_url_source,
         origin: Value::Null,
         position,
-        size,
+        size: (meta["autoSize"] != true || size != default_size(root)).then_some(size),
         font_scale,
-        collapsed: flag("collapsed")?,
+        collapsed: meta["collapsed"] == true,
         is_pending,
-        read: flag("read")?,
-        created_at: optional("created_at")?,
+        read: meta["read"] != false,
+        created_at: optional("created_at"),
         extensions: Map::new(),
         loads: Default::default(),
         id,
     };
-    let Value::Object(extensions) = raw["extensions"].take() else { bail!("Persisted node {} extensions must be a JSON object", node.id) };
-    node.extensions = extensions;
-    node.origin = raw["origin"].take();
+    normalize_base(&mut node);
+    if let Value::Object(extensions) = meta["extensions"].take() {
+        node.extensions = extensions;
+    }
+    node.origin = meta["origin"].take();
     // A place in a PDF comes from another app, so it is cleaned before anything uses it.
     if let Some(anchor) = node.origin.get_mut("anchor").and_then(Value::as_object_mut)
         && let Some(pdf) = anchor.get("pdf").filter(|pdf| pdf.is_object() || pdf.is_array())
@@ -142,32 +196,54 @@ fn check_origin(origin: &Value, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The form that is saved, with the same fields in the same order as the original.
 pub fn write(hole: &Hole, updated_at: &Value) -> Value {
-    json!({
-        "schema_version": VERSION,
-        "hole_id": hole.id,
-        "title": hole.title,
-        "root_id": hole.root_id,
-        "created_at": hole.created_at,
-        "updated_at": updated_at,
-        "view_state": hole.view_state,
-        "nodes": hole.nodes.values().map(|node| write_node(node)).collect::<Vec<_>>(),
-    })
+    let mut file = Value::Object(hole.canvas.fields.clone());
+    file["commonplace"] = json!({"id":hole.id,"title":hole.title,"root":hole.root_id,
+        "created_at":hole.created_at,"updated_at":updated_at,"view_state":hole.view_state});
+    let mut edges = Vec::new();
+    let mut ids = HashSet::new();
+    let mut links = HashSet::new();
+    for edge in &hole.canvas.edges {
+        let (from, to) = (edge["fromNode"].as_str().unwrap(), edge["toNode"].as_str().unwrap());
+        if hole.nodes.contains_key(from) && hole.nodes.contains_key(to) {
+            ids.insert(edge["id"].as_str().unwrap().to_owned());
+            links.insert((from, to));
+            edges.push(edge.clone());
+        }
+    }
+    let mut nodes = Vec::new();
+    for node in hole.nodes.values() {
+        if let Some(from) = node.parent_id.as_deref().filter(|from| hole.nodes.contains_key(*from) && !links.contains(&(*from, node.id.as_str()))) {
+            let mut id = format!("edge-{}", node.id);
+            while !ids.insert(id.clone()) {
+                id.push('_');
+            }
+            edges.push(json!({"id":id,"fromNode":from,"toNode":node.id}));
+        }
+        let mut raw = hole.canvas.nodes.get(&node.id).cloned().unwrap_or_else(|| json!({"type":"text"}));
+        if raw["type"] == "text" {
+            raw["text"] = node.markdown.clone().into();
+        }
+        raw["id"] = node.id.clone().into();
+        let size = node.size.unwrap_or_else(|| default_size(node.id == hole.root_id));
+        raw["x"] = (node.position.0.round() as i64).into();
+        raw["y"] = (node.position.1.round() as i64).into();
+        raw["width"] = (size.0.round().max(1.) as i64).into();
+        raw["height"] = (size.1.round().max(1.) as i64).into();
+        raw["commonplace"] = metadata(node);
+        nodes.push(raw);
+    }
+    file["nodes"] = nodes.into();
+    file["edges"] = edges.into();
+    file
 }
 
-pub fn write_node(node: &Node) -> Value {
+fn metadata(node: &Node) -> Value {
     let (base_url, base_url_source) = base(node);
     json!({
-        "id": node.id,
-        "parent_id": node.parent_id,
-        "title": node.title,
-        "markdown": node.markdown,
-        "base_url": base_url,
-        "base_url_source": base_url_source,
+        "title": node.title, "autoSize": node.size.is_none(),
+        "base_url": base_url, "base_url_source": base_url_source,
         "origin": node.origin,
-        "position": point(node.position, ("x", "y")),
-        "size": node.size.map(|size| point(size, ("w", "h"))),
         "font_scale": number(node.font_scale),
         "collapsed": node.collapsed,
         "status": if node.is_pending { "pending" } else { "answered" },
@@ -203,7 +279,8 @@ fn extensions(raw: &Map<String, Value>) -> Map<String, Value> {
             out.insert("canvas".into(), canvas.into());
         }
     }
-    let note: Map<String, Value> = ["docked", "reaction"].iter().filter(|name| object("note").is_some_and(|note| note.get(**name) == Some(&true.into()))).map(|name| (name.to_string(), true.into())).collect();
+    let note: Map<String, Value> =
+        ["docked", "reaction"].iter().filter(|name| object("note").is_some_and(|note| note.get(**name) == Some(&true.into()))).map(|name| (name.to_string(), true.into())).collect();
     if !note.is_empty() {
         out.insert("note".into(), note.into());
     }

@@ -1,4 +1,4 @@
-//! The empty canvas, and the dialog in which a Rabbithole begins.
+//! The empty canvas, and the dialog in which a canvas begins.
 
 use super::{Canvas, Status};
 use crate::{
@@ -108,7 +108,7 @@ impl Canvas {
     pub(super) fn blank(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let is_ready = self.setup.is_ready != Some(false);
         let (edge, bold, bar) = (theme.focus, theme.heading, theme.bar);
-        let new = press("start-new", "New Rabbithole", theme)
+        let new = press("start-new", "New Canvas", theme)
             .gap(px(8.))
             .px(px(16.))
             .py(px(10.))
@@ -119,10 +119,10 @@ impl Canvas {
             .shadow_md()
             .font_weight(FontWeight::SEMIBOLD)
             .hover(move |style| style.border_color(edge).text_color(bold).bg(bar))
-            .when(!is_ready, |button| button.tooltip(controls::tip("Set up AI before starting a Rabbithole.")))
+            .when(!is_ready, |button| button.tooltip(controls::tip("Set up AI before starting a canvas.")))
             .on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)))
             .child(controls::icon("plus", 14., theme.dim))
-            .child("New Rabbithole")
+            .child("New Canvas")
             .child(controls::key_hint("N", theme));
         let words = if is_ready { "Model settings" } else { "Set up AI" };
         let setup = press("start-setup", words, theme)
@@ -146,7 +146,7 @@ impl Canvas {
         let card = div()
             .id("entry")
             .role(gpui::Role::Dialog)
-            .aria_label("Enter a Rabbithole")
+            .aria_label("Enter a canvas")
             .key_context("Dialog")
             .track_focus(&entry.focus)
             .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_entry(window, cx)))
@@ -203,7 +203,7 @@ impl Canvas {
                 .child(words)
                 .child(div().text_color(theme.faint).text_size(px(14.)).child("→"))
         };
-        let head = div().flex().items_center().gap(px(8.)).child(controls::icon("bunny", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child("Enter a Rabbithole"));
+        let head = div().flex().items_center().gap(px(8.)).child(controls::icon("bunny", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child("Enter a canvas"));
         div()
             .flex()
             .flex_col()

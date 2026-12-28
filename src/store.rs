@@ -1,5 +1,4 @@
-//! Rabbitholes on disk, one JSON file for each, in the app's own folder. The files have the names and the form of the
-//! original's store, but never its folder.
+//! One JSON Canvas file per document in the library.
 
 use crate::hole::{Hole, assets, format, ids, portable, portable::Files};
 use anyhow::{Context, Result, bail};
@@ -16,7 +15,7 @@ pub struct Store {
     folder: PathBuf,
 }
 
-/// What the list of Rabbitholes shows, without reading the documents.
+/// What the list of Canvases shows, without reading the documents.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     pub id: String,
@@ -82,7 +81,7 @@ impl Store {
     }
 
     fn document(&self, id: &str) -> Result<PathBuf> {
-        Ok(self.folder.join(format!("{}.json", check_id(id)?)))
+        Ok(self.folder.join(format!("{}.canvas", check_id(id)?)))
     }
 
     fn summary(&self, id: &str) -> Result<PathBuf> {
@@ -115,7 +114,7 @@ impl Store {
     /// Every Rabbithole, the one that changed last first.
     pub fn list(&self) -> Vec<Summary> {
         let names = fs::read_dir(&self.folder).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
-        let ids = names.filter(|name| name != "preferences.json" && !name.ends_with(".summary.json")).filter_map(|name| Some(name.strip_suffix(".json")?.to_string()));
+        let ids = names.filter_map(|name| Some(name.strip_suffix(".canvas")?.to_string()));
         let mut found: Vec<Summary> = ids.filter_map(|id| self.summarize(&id)).collect();
         found.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         found
@@ -138,6 +137,7 @@ impl Store {
             bytes => bytes?,
         };
         let mut hole = format::read(serde_json::from_slice(&bytes)?)?;
+        hole.id = id.to_owned();
         let view = fs::read(self.view(id)?).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         if let Some(view) = view.filter(|view| view["hole_id"] == id) {
             hole.set_view_state(&view["view_state"]);
@@ -175,7 +175,7 @@ impl Store {
         }
     }
 
-    /// Takes a Rabbithole out of the list. Its files stay on the disk until `forget_removed`, so that it can come back.
+    /// Takes a canvas out of the list. Its files stay on the disk until `forget_removed`, so that it can come back.
     pub fn set_aside(&self, id: &str) -> Result<()> {
         let places = self.aside(id)?;
         fs::create_dir_all(places[0].1.parent().expect("a file is in a folder"))?;
@@ -202,13 +202,13 @@ impl Store {
         let _ = fs::remove_dir_all(self.folder.join("removed"));
     }
 
-    /// Where the files of a Rabbithole are, and where they wait after it was removed.
+    /// Where the files of a canvas are, and where they wait after it was removed.
     fn aside(&self, id: &str) -> Result<[(PathBuf, PathBuf); 4]> {
         let folder = self.folder.join("removed").join(check_id(id)?);
-        Ok([(self.document(id)?, folder.join("document.json")), (self.view(id)?, folder.join("view.json")), (self.loads(id)?, folder.join("loads.json")), (self.assets(id)?, folder.join("assets"))])
+        Ok([(self.document(id)?, folder.join("document.canvas")), (self.view(id)?, folder.join("view.json")), (self.loads(id)?, folder.join("loads.json")), (self.assets(id)?, folder.join("assets"))])
     }
 
-    /// Where a file of a Rabbithole is. It may not exist.
+    /// Where a file of a canvas is. It may not exist.
     pub fn asset(&self, id: &str, name: &str) -> Result<PathBuf> {
         Ok(self.assets(id)?.join(assets::check_name(name, "asset name")?))
     }
@@ -224,7 +224,7 @@ impl Store {
         write(&path, bytes)
     }
 
-    /// Writes a file of a Rabbithole over the one that has its name.
+    /// Writes a file of a canvas over the one that has its name.
     pub fn replace_asset(&self, id: &str, name: &str, bytes: &[u8]) -> Result<()> {
         write(&self.asset(id, name)?, bytes)
     }
@@ -238,7 +238,7 @@ impl Store {
         names.filter(|name| assets::check_name(name, "").is_ok()).map(|name| Ok((name.clone(), fs::read(self.asset(id, &name)?)?))).collect()
     }
 
-    /// Adds a copy of a `.rabbithole` file or a snapshot.
+    /// Adds a copy of a `.canvas` file or a snapshot.
     pub fn import(&self, text: &str) -> Result<Hole> {
         let (mut hole, files) = portable::import(text)?;
         portable::avoid_id(&mut hole, |id| self.exists(id));
@@ -252,7 +252,7 @@ impl Store {
     }
 
     pub fn export(&self, id: &str) -> Result<String> {
-        let hole = self.load(id)?.context("That Rabbithole no longer exists.")?;
+        let hole = self.load(id)?.context("That canvas no longer exists.")?;
         Ok(portable::export(&hole, &self.files(id)?))
     }
 }
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn a_removed_rabbithole_comes_back_whole_with_its_files() {
         let store = temporary();
-        let mut hole = store.import(include_str!("../tests/fixtures/corpus/04-assets-png-svg.rabbithole")).unwrap();
+        let mut hole = store.import(include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas")).unwrap();
         // The click on "Load" goes away and comes back with the document.
         let root = hole.root_id.clone();
         hole.allow_pictures(&root, ["https://e.org/a.png".to_string()]);
@@ -416,7 +416,7 @@ mod tests {
     #[test]
     fn importing_the_same_file_twice_makes_two_rabbitholes() {
         let store = temporary();
-        let text = include_str!("../tests/fixtures/corpus/04-assets-png-svg.rabbithole");
+        let text = include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas");
         let (first, second) = (store.import(text).unwrap(), store.import(text).unwrap());
         assert_eq!(first.id, "corpus-assets");
         assert_ne!(first.id, second.id);

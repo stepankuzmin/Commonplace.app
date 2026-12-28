@@ -1,0 +1,36 @@
+{
+  "commonplace": {
+    "title": "Layout fields",
+    "created_at": "2026-01-01T00:00:00.000Z",
+    "updated_at": "2026-01-01T00:00:00.000Z",
+    "view_state": null,
+    "id": "corpus-layout",
+    "root": "root",
+    "assets": {}
+  },
+  "nodes": [
+    {
+      "type": "text",
+      "id": "root",
+      "text": "Geometry",
+      "x": -40,
+      "y": 25,
+      "width": 480,
+      "height": 320,
+      "commonplace": {
+        "title": "Sized",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1.2,
+        "collapsed": true,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": false
+      }
+    }
+  ],
+  "edges": []
+}

@@ -28,8 +28,7 @@ pub const HEAD: f32 = 35.;
 /// The empty space around the text: left, right, and above and below.
 pub const INSET: (f32, f32, f32) = (17., 13., 14.);
 pub(super) const COLLAPSED: f32 = 36.;
-pub const ROOT_SIZE: (f32, f32) = (480., 580.);
-pub const CHILD_SIZE: (f32, f32) = (420., 460.);
+pub use crate::hole::{CHILD_SIZE, ROOT_SIZE};
 
 /// The text in another card that a card was asked about.
 #[derive(Clone, Debug, PartialEq)]

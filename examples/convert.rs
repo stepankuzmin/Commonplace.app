@@ -1,4 +1,4 @@
-//! Imports a file or a PDF and writes it out again in every form: as a `.rabbithole` file, a snapshot and a store.
+//! Imports a file or a PDF and writes it out again in every form: as a `.canvas` file, a snapshot and a store.
 //!   cargo run --example convert -- FILE FOLDER
 //! scripts/check-with-original.sh uses it to compare this app with the original.
 
@@ -24,7 +24,7 @@ fn main() -> anyhow::Result<()> {
     let store = Store::at(folder.join("store"));
     store.save(&hole, &hole.updated_at)?;
     files.iter().try_for_each(|(name, bytes)| store.put_asset(&hole.id, name, bytes))?;
-    std::fs::write(folder.join("file.rabbithole"), portable::export(&hole, &files))?;
+    std::fs::write(folder.join("file.canvas"), portable::export(&hole, &files))?;
     std::fs::write(folder.join("snapshot.html"), portable::snapshot(&hole, &files))?;
     Ok(())
 }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Passes every test document back and forth between this app and a built checkout of the original:
+# Checks JSON Canvas round trips and compares PDF imports with a built checkout of the original:
 #   scripts/check-with-original.sh PATH-TO-RABBITHOLE
 set -e
 cd "$(dirname "$0")/.."

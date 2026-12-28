@@ -16,11 +16,26 @@ fn complete(hole: &Value) -> Value {
             if full["base_url_source"] == "document" {
                 full["base_url_source"] = "explicit".into();
             }
-            full
+            let (w,h) = if full["id"] == hole["root_id"] { ROOT_SIZE } else { CHILD_SIZE };
+            let size = full["size"].clone();
+            let position = full["position"].clone();
+            full["autoSize"] = size.is_null().into();
+            let mut raw = json!({"id": full["id"], "type":"text", "text":full["markdown"], "commonplace":full});
+            for (name, value, fallback) in [("x", &position["x"], 0), ("y", &position["y"], 0), ("width", &size["w"], w as i64), ("height", &size["h"], h as i64)] {
+                raw[name] = value.as_f64().map_or(fallback, |v| v.round() as i64).into();
+            }
+            raw
         })
         .collect();
-    json!({ "schema_version": 2, "hole_id": hole["hole_id"].as_str().filter(|id| !id.is_empty()).unwrap_or("h"), "title": hole["title"].as_str().unwrap_or("Untitled"),
-        "root_id": hole["root_id"].as_str().unwrap_or("root"), "created_at": hole["created_at"], "view_state": hole["view_state"], "nodes": nodes })
+    let edges: Vec<_> = nodes
+        .iter()
+        .filter_map(|node| {
+            let parent = node["commonplace"]["parent_id"].as_str()?;
+            nodes.iter().any(|other| other["id"] == parent).then(|| json!({"id":format!("edge-{}",node["id"].as_str().unwrap()), "fromNode":parent, "toNode":node["id"]}))
+        })
+        .collect();
+    json!({"commonplace":{"id":hole["hole_id"].as_str().filter(|id| !id.is_empty()).unwrap_or("h"), "title":hole["title"].as_str().unwrap_or("Untitled"),
+        "root":hole["root_id"].as_str().unwrap_or("root"),"created_at":hole["created_at"],"view_state":hole["view_state"]},"nodes":nodes,"edges":edges})
 }
 
 fn pair(value: &Value, names: (&str, &str)) -> Option<(f64, f64)> {
@@ -70,7 +85,9 @@ fn apply(hole: &mut Hole, event: &Value, now: &str) -> Result<()> {
             if hole.node(&id).is_none() {
                 // The app always asks before it answers. The original also takes an answer that nobody asked for.
                 let node = json!({ "hole_id": "x", "root_id": id, "nodes": [{ "id": id, "parent_id": event["parent_id"], "origin": event["origin"], "created_at": event["created_at"], "status": "pending" }] });
-                hole.insert(Arc::unwrap_or_clone(format::read(complete(&node))?.nodes[&id].clone()));
+                let mut answer = Arc::unwrap_or_clone(format::read(complete(&node))?.nodes[&id].clone());
+                answer.parent_id = text("parent_id");
+                hole.insert(answer);
             }
             hole.answer(&id, event["title"].as_str(), event["markdown"].as_str(), None);
             hole.update(&id, Update { title: None, markdown: None, ..update(event) });
@@ -137,14 +154,14 @@ fn corpus() -> BTreeMap<String, String> {
 }
 
 #[test]
-fn a_file_of_the_original_comes_out_as_it_went_in() {
+fn a_canvas_comes_out_as_it_went_in() {
     let corpus = corpus();
     assert_eq!(corpus.len(), 19);
     for (name, text) in corpus {
         let (hole, files) = portable::import(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
         let exported = portable::export(&hole, &files);
         assert_eq!(serde_json::from_str::<Value>(&exported).unwrap(), serde_json::from_str::<Value>(&text).unwrap(), "{name}");
-        // The original reads it again from the same text, so the order of the fields matters for people who compare files.
+        // A second export must keep field order stable.
         assert_eq!(portable::export(&portable::import(&exported).unwrap().0, &files), exported, "{name}");
     }
 }
@@ -168,17 +185,20 @@ fn newer_and_broken_files_are_refused() {
         edit(&mut file);
         portable::import(&file.to_string()).unwrap_err().to_string()
     };
-    assert_eq!(change(&|file| file["hole"]["schema_version"] = 3.into()), format::NEWER);
-    assert_eq!(change(&|file| file["format_version"] = 2.into()), "Import failed: unsupported Rabbithole file format.");
-    assert_eq!(change(&|file| file["hole"]["nodes"][0]["status"] = "done".into()), "Persisted node root status is invalid");
-    assert_eq!(change(&|file| file["assets"] = json!({ "../x.png": "" })).split(';').next().unwrap(), "asset name must be a lowercase filename with one extension from png, jpg, jpeg, gif, webp, svg, pdf");
-    assert_eq!(change(&|file| file["assets"] = json!({ "x.png": "%" })), "Import failed: asset data is not valid base64.");
+    assert_eq!(change(&|file| file["schema_version"] = 3.into()), "Expected JSON Canvas");
+    assert_eq!(change(&|file| file["format_version"] = 2.into()), "Expected JSON Canvas");
+    assert_eq!(change(&|file| file["nodes"][0]["commonplace"]["status"] = "done".into()), "Persisted node root status is invalid");
+    assert_eq!(
+        change(&|file| file["commonplace"]["assets"] = json!({ "../x.png": "" })).split(';').next().unwrap(),
+        "asset name must be a lowercase filename with one extension from png, jpg, jpeg, gif, webp, svg, pdf"
+    );
+    assert_eq!(change(&|file| file["commonplace"]["assets"] = json!({ "x.png": "%" })), "Import failed: asset data is not valid base64.");
 }
 
 #[test]
 fn a_shared_file_never_carries_the_key_of_a_provider() {
     let mut file: Value = serde_json::from_str(&corpus()["01-empty-root"]).unwrap();
-    file["hole"]["nodes"][0]["extensions"] = json!({ "future": { "rh-web-api-keys": "secret", "kept": 1 } });
+    file["nodes"][0]["commonplace"]["extensions"] = json!({ "future": { "rh-web-api-keys": "secret", "kept": 1 } });
     let (hole, files) = portable::import(&file.to_string()).unwrap();
     assert!(!portable::export(&hole, &files).contains("secret"));
     assert_eq!(hole.nodes["root"].extension("future"), &json!({ "kept": 1 }));
@@ -216,7 +236,16 @@ fn a_note_becomes_the_question_it_asks() {
     let mut hole = Hole::new("t", "one two", None);
     let root = hole.root_id.clone();
     let anchor = json!({ "offset_start": 4, "offset_end": 7 });
-    let note = |id: &str, parent: &str, anchor: &Value| New { id: id.into(), parent_id: Some(parent.into()), markdown: "Why?".into(), is_note: true, is_docked: true, anchor: anchor.clone(), selected_text: "two".into(), ..Default::default() };
+    let note = |id: &str, parent: &str, anchor: &Value| New {
+        id: id.into(),
+        parent_id: Some(parent.into()),
+        markdown: "Why?".into(),
+        is_note: true,
+        is_docked: true,
+        anchor: anchor.clone(),
+        selected_text: "two".into(),
+        ..Default::default()
+    };
     hole.create(note("n", &root, &anchor), "now").unwrap();
     hole.create(note("whole", &root, &Value::Null), "now").unwrap();
     hole.create(note("below", "whole", &Value::Null), "now").unwrap();
@@ -226,4 +255,74 @@ fn a_note_becomes_the_question_it_asks() {
     assert!(node.is_pending && !node.is_note() && !node.is_followup() && node.markdown.is_empty());
     assert_eq!((node.position, &node.origin["selected_text"], &node.origin["anchor"]), ((5., 6.), &"two".into(), &anchor));
     assert_eq!(node.origin["attachment_assets"], json!(["paste-1.png"]));
+}
+
+#[test]
+fn plain_canvas_keeps_order_types_and_all_connections() {
+    let file = json!({
+        "extra": 1,
+        "nodes": [
+            {"id":"g","type":"group","x":-10,"y":0,"width":600,"height":600,"background":"bg.jpg","backgroundStyle":"ratio","label":"Group"},
+            {"id":"a","type":"text","x":0,"y":20,"width":200,"height":80,"text":"# First","color":"2","plugin":true},
+            {"id":"b","type":"file","x":10,"y":30,"width":100,"height":90,"file":"Folder/A.md","subpath":"#Intro"},
+            {"id":"c","type":"link","x":40,"y":50,"width":100,"height":60,"url":"https://example.org/"}
+        ],
+        "edges": [
+            {"id":"edge-new","fromNode":"a","toNode":"b","fromSide":"right","toSide":"left","fromEnd":"arrow","toEnd":"none","color":"#ff0000","label":"see"},
+            {"id":"cycle","fromNode":"b","toNode":"a"},
+            {"id":"second","fromNode":"c","toNode":"b"}
+        ]
+    });
+    let (mut hole, files) = portable::import(&file.to_string()).unwrap();
+    assert_eq!(hole.lineage("b").iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(hole.nodes["b"].markdown, "Folder/A.md#Intro");
+    let mut exported: Value = serde_json::from_str(&portable::export(&hole, &files)).unwrap();
+    exported.as_object_mut().unwrap().shift_remove("commonplace");
+    for node in exported["nodes"].as_array_mut().unwrap() {
+        node.as_object_mut().unwrap().shift_remove("commonplace");
+    }
+    assert_eq!(exported, file);
+    hole.create(New { id: "new".into(), parent_id: Some("a".into()), markdown: "More".into(), position: (2.6, -1.7), ..Default::default() }, "now").unwrap();
+    let saved = format::write(&hole, &Value::Null);
+    assert_eq!(saved["nodes"][4]["x"], 3);
+    assert_eq!(saved["nodes"][4]["y"], -2);
+    assert_eq!(saved["edges"][3], json!({"id":"edge-new_","fromNode":"a","toNode":"new"}));
+    let removed = hole.take(&["b".into()]).unwrap();
+    assert_eq!(format::write(&hole, &Value::Null)["edges"].as_array().unwrap().len(), 1);
+    hole.put_back(removed);
+    assert_eq!(format::write(&hole, &Value::Null), saved);
+}
+
+#[test]
+fn arrays_are_optional_and_broken_graphs_are_refused() {
+    for text in ["{}", r#"{"nodes":[]}"#, r#"{"edges":[]}"#] {
+        assert!(portable::import(text).unwrap().0.nodes.is_empty());
+    }
+    let node = json!({"id":"a","type":"text","text":"ok","x":1,"y":2,"width":3,"height":4});
+    for file in [
+        json!({"format":"rabbithole","hole":{}}),
+        json!({"schema_version":2,"nodes":[]}),
+        json!({"nodes":null}),
+        json!({"nodes":[node,node]}),
+        json!({"edges":[{"id":"e","fromNode":"a","toNode":"a"}]}),
+        json!({"commonplace":true}),
+        json!({"nodes":[{"id":"a","type":"text"}]}),
+    ] {
+        assert!(portable::import(&file.to_string()).is_err(), "{file}");
+    }
+    for (name, value) in [("x", json!(0.1)), ("width", json!(0)), ("text", Value::Null), ("type", json!("unknown")), ("commonplace", json!(1))] {
+        let mut bad = node.clone();
+        bad[name] = value;
+        assert!(format::read(json!({"nodes":[bad]})).is_err());
+    }
+}
+
+#[test]
+fn another_editor_can_resize_an_automatically_sized_card() {
+    let hole = Hole::new("Root", "Text", None);
+    let mut file = format::write(&hole, &Value::Null);
+    file["nodes"][0]["width"] = 700.into();
+    let changed = format::read(file).unwrap();
+    assert_eq!(changed.nodes[0].size, Some((700., 580.)));
+    assert_eq!(format::write(&changed, &Value::Null)["nodes"][0]["width"], 700);
 }

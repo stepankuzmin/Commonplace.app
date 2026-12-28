@@ -1,4 +1,4 @@
-//! Every way to get another Rabbithole on the canvas: from the list, from a file, from the web or from a question.
+//! Every way to get another canvas on the canvas: from the list, from a file, from the web or from a question.
 
 mod rail;
 mod start;
@@ -22,11 +22,11 @@ use std::path::PathBuf;
 
 actions!(library, [NewDocument, OpenFile, ToggleRail]);
 
-/// The Rabbithole that was open last, by its id.
+/// The canvas that was open last, by its id.
 pub const LAST: &str = "last-hole";
 /// The one that is being opened now. It is still there at the next start if opening it ended the app.
 const OPENING: &str = "opening-hole";
-/// After this long nothing of a Rabbithole is new any more, not even an image from the web.
+/// After this long nothing of a canvas is new any more, not even an image from the web.
 pub(super) const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) fn keys() -> Vec<KeyBinding> {
@@ -72,7 +72,7 @@ impl Library {
     }
 }
 
-/// The Rabbithole to open at the start: the last one, or the one that changed last.
+/// The canvas to open at the start: the last one, or the one that changed last.
 pub fn first(store: &Store) -> Option<String> {
     let last = store.preferences().get(LAST).and_then(|id| id.as_str()).map(str::to_string);
     last.filter(|id| store.exists(id)).or_else(|| store.list().into_iter().next().map(|summary| summary.id))
@@ -95,7 +95,7 @@ pub fn has_ended_app(store: &Store, id: &str) -> bool {
 }
 
 pub fn open_saved(store: &Store, id: &str) -> Result<Hole> {
-    store.load(id)?.context("That Rabbithole no longer exists.")
+    store.load(id)?.context("That canvas no longer exists.")
 }
 
 impl Canvas {
@@ -110,7 +110,7 @@ impl Canvas {
         self.show_toast(format!("Your last change is not saved yet. {error}"), cx);
     }
 
-    /// Starts another Rabbithole, or first the setup without which nobody could answer in it.
+    /// Starts another canvas, or first the setup without which nobody could answer in it.
     pub fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup.is_ready == Some(true) {
             return self.open_entry(window, cx);
@@ -127,7 +127,7 @@ impl Canvas {
         .detach();
     }
 
-    /// Reads a Rabbithole on another thread and shows it. `read` may say what it is doing.
+    /// Reads a canvas on another thread and shows it. `read` may say what it is doing.
     fn load(&mut self, busy: &str, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Hole> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         // The one that is open may be the one to read, so its last change goes to the disk first.
         self.save();
@@ -192,7 +192,7 @@ impl Canvas {
         .detach();
     }
 
-    /// Empties the canvas, for example after the open Rabbithole was deleted.
+    /// Empties the canvas, for example after the open canvas was deleted.
     fn show_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
         self.put_away(cx);
@@ -221,12 +221,12 @@ impl Canvas {
     pub(super) fn library_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let theme = *cx.global::<Theme>();
         let is_open = self.library.rail.is_open;
-        let list = button("rail", "Rabbitholes · S", &theme)
+        let list = button("rail", "Canvases · S", &theme)
             .aria_expanded(is_open)
             .when(is_open, |button| button.bg(theme.highlight_strong))
             .child(icon("rail", &theme))
             .on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_rail(window, cx)));
-        let new = button("new", "New Rabbithole · N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)));
+        let new = button("new", "New Canvas · N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)));
         [list.into_any_element(), new.into_any_element()]
     }
 

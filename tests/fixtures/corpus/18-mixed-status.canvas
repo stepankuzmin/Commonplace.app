@@ -1,0 +1,91 @@
+{
+  "commonplace": {
+    "title": "Mixed status",
+    "created_at": "2026-01-01T00:00:00.000Z",
+    "updated_at": "2026-01-01T00:00:00.000Z",
+    "view_state": null,
+    "id": "corpus-status",
+    "root": "root",
+    "assets": {}
+  },
+  "nodes": [
+    {
+      "type": "text",
+      "id": "root",
+      "text": "Done",
+      "x": 0,
+      "y": 0,
+      "width": 480,
+      "height": 580,
+      "commonplace": {
+        "title": "Root",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "done",
+      "text": "Complete",
+      "x": 0,
+      "y": 0,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Answered",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "answered",
+        "read": false,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    },
+    {
+      "type": "text",
+      "id": "pending",
+      "text": "",
+      "x": 0,
+      "y": 0,
+      "width": 420,
+      "height": 460,
+      "commonplace": {
+        "title": "Queued",
+        "base_url": null,
+        "base_url_source": null,
+        "origin": null,
+        "font_scale": 1,
+        "collapsed": false,
+        "status": "pending",
+        "read": false,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "extensions": {},
+        "autoSize": true
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge-done",
+      "fromNode": "root",
+      "toNode": "done"
+    },
+    {
+      "id": "edge-pending",
+      "fromNode": "root",
+      "toNode": "pending"
+    }
+  ]
+}

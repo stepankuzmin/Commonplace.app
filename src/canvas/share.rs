@@ -49,13 +49,13 @@ impl Canvas {
         self.copy_document(&id, trail, cx);
     }
 
-    /// Asks where to save the open Rabbithole and writes it there.
+    /// Asks where to save the open canvas and writes it there.
     pub(super) fn export_file(&mut self, is_snapshot: bool, cx: &mut Context<Self>) {
         let state = self.view_state();
         let Some(mut hole) = self.hole.clone() else { return };
         hole.set_view_state(&state);
         let store = self.store.clone();
-        let name = portable::file_name(&hole.title, if is_snapshot { "html" } else { "rabbithole" });
+        let name = portable::file_name(&hole.title, if is_snapshot { "html" } else { "canvas" });
         let folder = std::env::home_dir().unwrap_or_default().join("Downloads");
         let chosen = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn(async move |canvas, cx| {
@@ -120,7 +120,7 @@ impl Canvas {
                 .child(item("copy-document", "Copy document as Markdown", Some("copy"), |canvas, cx| canvas.copy_current(false, cx)))
                 .child(controls::line(&theme).mx(px(8.)))
                 .child(item("save-snapshot", "Save snapshot (.html)…", Some("download"), |canvas, cx| canvas.export_file(true, cx)))
-                .child(item("save-rabbithole", "Export Rabbithole (.rabbithole)…", Some("package"), |canvas, cx| canvas.export_file(false, cx))),
+                .child(item("save-canvas", "Export JSON Canvas (.canvas)…", Some("package"), |canvas, cx| canvas.export_file(false, cx))),
             Menu::Project => {
                 let words = div().child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Commonplace")).child(div().text_size(px(10.)).text_color(theme.dim).child("Open source · MIT"));
                 body.aria_label("Commonplace project")

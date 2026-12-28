@@ -1,4 +1,4 @@
-//! The search over all documents of a Rabbithole, with commands for the canvas. Command-K opens and closes it everywhere.
+//! The search over all documents of a canvas, with commands for the canvas. Command-K opens and closes it everywhere.
 
 use super::{Canvas, card::Card, fold};
 use crate::{controls, search, settings::questions::Questions, theme::Theme};
@@ -58,7 +58,7 @@ impl Canvas {
         (self.popup, self.card_menu) = (None, None);
         self.close_note(true, window, cx);
         let theme = *cx.global::<Theme>();
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Search this Rabbithole…"));
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Search this canvas…"));
         controls::bare_field(&field, &theme, cx);
         window.focus(&field.focus_handle(cx), cx);
         let events = cx.subscribe(&field, |canvas, _, event, cx| {
@@ -193,7 +193,7 @@ impl Canvas {
         let panel = div()
             .id("palette")
             .role(gpui::Role::Dialog)
-            .aria_label("Search this Rabbithole")
+            .aria_label("Search this canvas")
             .key_context("Palette")
             .on_action(cx.listener(|canvas, _: &Next, _, cx| canvas.step_palette(1, cx)))
             .on_action(cx.listener(|canvas, _: &Last, _, cx| canvas.step_palette(-1, cx)))
