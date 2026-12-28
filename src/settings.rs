@@ -67,7 +67,7 @@ impl Choice {
     /// The address, the model that answers and the model that reads pages of a PDF, while the person has chosen none.
     fn defaults(self) -> [&'static str; 3] {
         match self {
-            Choice::OpenRouter => [OPENROUTER, "anthropic/claude-sonnet-5", "google/gemini-2.5-flash"],
+            Choice::OpenRouter => [OPENROUTER, "anthropic/claude-sonnet-5", "google/gemini-2.5-flash-lite"],
             Choice::Ollama => ["http://localhost:11434/v1", "llama3.2", "llama3.2"],
             _ => ["", "", ""],
         }
@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn every_provider_keeps_its_own_settings() {
         let store = Store::at(std::env::temp_dir().join(crate::hole::ids::uuid()));
-        assert_eq!((chosen(&store), setting(&store, Choice::OpenRouter, "transcribe-model").as_str()), (Choice::OpenRouter, "google/gemini-2.5-flash"));
+        assert_eq!((chosen(&store), setting(&store, Choice::OpenRouter, "transcribe-model").as_str()), (Choice::OpenRouter, "google/gemini-2.5-flash-lite"));
         store.set_preference("openrouter-address", Some("http://localhost")).unwrap();
         assert_eq!(setting(&store, Choice::OpenRouter, "address"), "https://openrouter.ai/api/v1");
         assert_ne!(account(Choice::Custom, "https://a.example"), account(Choice::Custom, "https://b.example"));
