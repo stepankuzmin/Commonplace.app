@@ -488,7 +488,8 @@ pub fn set_reading_scale(scale: f32) {
 
 /// The size of a text whose usual size is `base`, in whole pixels as in the original.
 pub fn em_for(base: f32, text_scale: f64) -> f32 {
-    (f64::from(base) * f64::from(reading_scale()) * text_scale).round() as f32
+    // The limits are the original's. A file from elsewhere can ask for any size, and very large letters take all the memory.
+    (f64::from(base) * f64::from(reading_scale()) * text_scale.clamp(0.7, 2.4)).round() as f32
 }
 
 pub fn text_width(card_width: f32) -> f32 {
@@ -523,4 +524,9 @@ pub fn read_cards(hole: &Hole, text_system: &Arc<gpui::TextSystem>) -> Vec<Card>
         card.live_mut().scroll_by(scroll);
     }
     cards
+}
+
+#[test]
+fn a_file_cannot_ask_for_letters_of_any_size() {
+    assert_eq!([1e-300, 1e6, f64::MAX].map(|scale| em_for(16., scale)), [0.7, 2.4, 2.4].map(|scale| em_for(16., scale)));
 }
