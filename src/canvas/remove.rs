@@ -169,7 +169,10 @@ impl Canvas {
         }
         self.delete_assets(&book.orphaned_assets(&removal.nodes));
         let ids: Vec<String> = removal.nodes.into_iter().map(|(_, node)| node.id.clone()).collect();
-        self.book.iter_mut().for_each(|book| book.forget_gone(&ids));
+        if let Some(book) = &mut self.book {
+            book.forget_gone(&ids);
+            ids.iter().for_each(|id| book.set_draft(id, None));
+        }
         self.tell_agent_removed(&ids, cx);
     }
 

@@ -321,8 +321,15 @@ impl Book {
 
     /// Writes where a passage is now, or that it is gone. Something may have changed since the search began, and then the search says nothing.
     pub fn settle(&mut self, id: &str, searched: &Unsettled, anchor: Option<&Value>) {
-        if self.unsettled.get(id) == Some(searched) {
-            self.set_passage(id, anchor, None);
+        if self.unsettled.get(id) != Some(searched) {
+            return;
+        }
+        self.set_passage(id, anchor, None);
+        // A change by hand can bring a lost passage back, and its question goes on.
+        if !self.lacks_passage(id)
+            && let Some(asking) = self.asking.get_mut(id).filter(|asking| asking.state == State::Lost)
+        {
+            asking.state = State::Queued;
         }
     }
 
@@ -437,16 +444,19 @@ impl Book {
         }
     }
 
-    /// Brings back every version that nobody finishes any more, because the app has ended. Returns whether anything has changed.
+    /// Brings back every version that nobody finishes any more, because the app has ended or the file comes from elsewhere. Returns whether anything has changed.
     /// Questions below a lost passage still wait for the person. No other question waits, so that nothing is asked at the next start.
     pub fn give_up_unfinished(&mut self) -> bool {
         let in_state = |book: &Book, state| book.asking.iter().filter(|(_, asking)| asking.state == state).map(|(id, _)| id.clone()).collect::<Vec<_>>();
         let unfinished = in_state(self, State::Running);
         unfinished.iter().for_each(|id| self.give_up_version(id));
+        // The search for this passage goes on when the book opens, and must not ask the question.
+        let searched: Vec<String> = in_state(self, State::Lost).into_iter().filter(|id| self.unsettled.contains_key(id)).collect();
+        self.forget_asking(&searched);
         let is_below_lost = |id: &String| self.above(id).iter().any(|above| self.asking(&above.id).is_some_and(|asking| asking.state == State::Lost));
         let idle: Vec<String> = in_state(self, State::Queued).into_iter().filter(|id| !is_below_lost(id)).collect();
         self.forget_asking(&idle);
-        !unfinished.is_empty() || !idle.is_empty()
+        !unfinished.is_empty() || !searched.is_empty() || !idle.is_empty()
     }
 
     /// Puts another version on the canvas, with what stood below it. The one that was there is kept in the same way.

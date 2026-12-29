@@ -845,3 +845,86 @@ fn stop_takes_a_question_back_from_the_agent_and_a_change_by_hand_reaches_it(cx:
     assert_eq!(text(&canvas, "a", cx), "Written by hand.");
     std::fs::remove_dir_all(store_of(&canvas, cx).folder()).ok();
 }
+
+#[gpui::test]
+fn a_file_from_elsewhere_asks_nothing_when_it_opens(cx: &mut TestAppContext) {
+    let mut queued = tree();
+    queued.edit_answer("a", "Words with rabbits.", "2");
+    queued.ask_again("d", false);
+    let mut lost = tree();
+    lost.ask_again("a", true);
+    lost.begin_ready("2");
+    lost.answer("a", None, Some("Many cats sleep."), None);
+    lost.set_passage("b", None, None);
+    lost.begin_ready("3");
+    lost.answer("d", None, Some("New d."), None);
+    lost.edit_answer("a", "Many rabbits sleep.", "4");
+    assert!(lost.asking("b").unwrap().state == State::Lost && lost.unsettled().any(|(id, _)| id == "b"));
+    let (canvas, cx) = open_book(tree(), cx);
+    for book in [queued, lost] {
+        let text = crate::book::portable::export(&book, &Default::default());
+        canvas.update_in(cx, |canvas, window, cx| {
+            let book = canvas.store.import(&text).unwrap();
+            let cards = card::read_cards(&book, cx.text_system());
+            canvas.show(book, cards, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(running(&canvas, cx).is_empty());
+        assert_eq!((passage(&canvas, "b", cx).as_deref(), state(&canvas, "b", cx)), (Some("rabbits"), None));
+    }
+}
+
+/// Asks the branch `a` again. The new answer has no "rabbits", so `b` waits for its passage.
+fn lose_passage(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
+    regenerate(canvas, "a", Scope::Branch, cx);
+    answer(canvas, "a", "Many cats sleep.", cx);
+    answer(canvas, "d", "New d.", cx);
+    assert_eq!(state(canvas, "b", cx), Some(State::Lost));
+}
+
+#[gpui::test]
+fn selected_words_are_for_a_new_question_when_the_old_one_does_not_wait_any_more(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    lose_passage(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.retry("b", window, cx));
+    canvas.update(cx, |canvas, cx| canvas.show_version("a", 0, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| {
+        let a = canvas.index_of("a").unwrap();
+        canvas.show_popup(a, asking::Passage::Text(0..3), window, cx);
+        assert!(canvas.popup.is_some());
+    });
+    cx.run_until_parked();
+    assert_eq!((running(&canvas, cx), passage(&canvas, "b", cx).as_deref()), (vec![], Some("rabbits")));
+}
+
+#[gpui::test]
+fn a_question_goes_on_when_a_change_by_hand_brings_its_passage_back(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    lose_passage(&canvas, cx);
+    canvas.update(cx, |canvas, cx| canvas.keep_answer("a", "Many dogs sleep.", cx));
+    cx.run_until_parked();
+    assert_eq!((state(&canvas, "b", cx), running(&canvas, cx)), (Some(State::Lost), vec![]));
+    canvas.update(cx, |canvas, cx| canvas.keep_answer("a", "Many rabbits sleep.", cx));
+    cx.run_until_parked();
+    assert_eq!((passage(&canvas, "b", cx).as_deref(), running(&canvas, cx)), (Some("rabbits"), vec!["b".to_string()]));
+    answer(&canvas, "b", "New b.", cx);
+    assert_eq!(running(&canvas, cx), ["c"]);
+}
+
+#[gpui::test]
+fn the_changed_words_of_a_question_go_away_with_its_card(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let draft = |canvas: &Entity<Canvas>, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().draft("d").map(str::to_string));
+    canvas.update(cx, |canvas, cx| canvas.keep_draft("d", Some("Changed words"), cx));
+    let remove = |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| {
+        let d = canvas.index_of("d").unwrap();
+        canvas.remove_branch(d, window, cx);
+    };
+    canvas.update_in(cx, remove);
+    canvas.update_in(cx, |canvas, window, cx| canvas.undo_removal(window, cx));
+    assert_eq!(draft(&canvas, cx).as_deref(), Some("Changed words"));
+    canvas.update_in(cx, remove);
+    canvas.update(cx, |canvas, cx| canvas.finish_removal(cx));
+    assert_eq!(draft(&canvas, cx), None);
+}

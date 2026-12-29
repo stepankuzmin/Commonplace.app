@@ -297,6 +297,11 @@ impl Canvas {
     pub(super) fn take_passage(&mut self, card: usize, passage: &Passage, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_source = |id: &String| self.index_of(id).is_some_and(|child| self.parents[child] == Some(card));
         let Some(id) = self.again.selecting.clone().filter(is_source) else { return false };
+        // The question may have stopped waiting in the meantime, for example with another version of the text above it.
+        if self.book.as_ref().and_then(|book| book.asking(&id)).is_none_or(|asking| asking.state != State::Lost) {
+            self.again.selecting = None;
+            return false;
+        }
         let (anchor, words) = self.anchor_for(card, &Some(passage.clone()));
         self.again.selecting = None;
         (self.selection, self.content.picked) = (None, None);
