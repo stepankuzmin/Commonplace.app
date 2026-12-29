@@ -36,7 +36,6 @@ struct Limit {
 #[derive(Clone, Copy, PartialEq)]
 enum By {
     Median,
-    P99,
     Worst,
 }
 
@@ -312,7 +311,6 @@ impl Bench {
             let verdict = limit(TESTS[*test], measure).map(|limit| {
                 let (judged, by) = match limit.by {
                     By::Median => (median, "median"),
-                    By::P99 => (p99, "p99"),
                     By::Worst => (worst, "worst"),
                 };
                 let holds = judged <= limit.value;
@@ -334,10 +332,10 @@ fn limit(test: &str, measure: &str) -> Option<Limit> {
         ("launch" | "open", "longest block, ms") => return None,
         (_, "longest block, ms") => (14., By::Median),
         (_, "missed refreshes") => (0., By::Worst),
-        (_, "late, ms per s") => (5., By::Median),
-        (_, "worst gap, refreshes") => (1.5, By::Worst),
-        (_, "delay, refreshes") => (2., By::P99),
-        (_, "delay, ms") => (33., By::P99),
+        (_, "late, ms per s") => (0.1, By::Worst),
+        (_, "worst gap, refreshes") => (1.1, By::Worst),
+        (_, "delay, refreshes") => (2., By::Worst),
+        (_, "delay, ms") => (33., By::Worst),
         _ => return None,
     };
     Some(Limit { value, by })

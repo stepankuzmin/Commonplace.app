@@ -566,6 +566,22 @@ fn selected_text_is_asked_about_without_a_question_and_a_whole_card_is_not(cx: &
 }
 
 #[gpui::test]
+fn the_display_timer_outlasts_painting_but_stops_after_a_long_pause(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.stay_awake(window, cx));
+    let pause = |elapsed, cx: &mut VisualTestContext| {
+        canvas.update(cx, |canvas, _| canvas.awake_until = Some(Instant::now() - elapsed));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        canvas.read_with(cx, |canvas, _| canvas.awake_until.is_some())
+    };
+    assert!(pause(Duration::from_millis(400), cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.stay_awake(window, cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(canvas.read_with(cx, |canvas, _| canvas.awake_until.unwrap() > Instant::now()));
+    assert!(!pause(super::wake::AWAKE, cx));
+}
+
+#[gpui::test]
 fn the_field_is_drawn_ahead_in_one_frame_when_nothing_moves(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     let has_field = |since_input: Option<u64>, cx: &mut VisualTestContext| {

@@ -90,9 +90,9 @@ Run each test five times on two books, 9 cards and 525 cards, with about 2.4 KB 
 | Launch with the small book until it is visible and responds, median | 250 ms |
 | Open the large book in the running app, median | 200 ms |
 | Missed refreshes in each pan, zoom, drag and card-scroll run | 0 |
-| Late time during pan, zoom and drag, median | 5 ms per second of movement |
-| Worst gap between visible motion updates | 1.5 refresh intervals |
-| Input to visible result, 99th percentile | 2 refreshes, and 33 ms at 60 Hz |
+| Late time across all movement runs, worst | 0.1 ms per second of movement |
+| Worst gap between visible motion updates | 1.1 refresh intervals |
+| Input to visible result, worst across all movement runs | 2 refreshes, and 33 ms at 60 Hz |
 | Longest main-thread block while an answer streams, median | 10 ms |
 | Longest main-thread block during any other movement, median | 14 ms |
 
