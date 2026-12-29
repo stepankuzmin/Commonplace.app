@@ -515,7 +515,9 @@ impl Card {
 
     /// The most the text can scroll down.
     pub fn overflow(&self) -> f32 {
-        if self.is_collapsed || self.is_pdf { 0. } else { (self.content_height() + 2. * INSET.2 - self.body().h).max(0.) }
+        let over = self.content_height() + 2. * INSET.2 - self.body().h;
+        // Sums of measured heights are not exact, and a part of a point is nothing to scroll.
+        if self.is_collapsed || self.is_pdf || over < 0.5 { 0. } else { over }
     }
 
     pub fn scroll_by(&mut self, by: f32) -> bool {

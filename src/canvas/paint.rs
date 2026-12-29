@@ -378,7 +378,8 @@ impl Canvas {
             paint_icon(icon, camera.place(card.x + card.w - from_right + 12., y), 16., scale, color, window, cx);
         }
         window.paint_quad(fill(camera.place_rect(Rect { x: card.x + card.w - 35., y: card.y + (HEAD - 14.) / 2., w: 1., h: 14. }), theme.border));
-        if !card.is_collapsed {
+        // The buttons below a question that is changed cover the corner.
+        if !card.is_collapsed && card.writing.is_none() {
             paint_corner(card, look, self.hovered_corner == Some(look.index), window);
         }
     }
