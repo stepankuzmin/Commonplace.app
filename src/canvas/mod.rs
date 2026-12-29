@@ -23,6 +23,7 @@ mod menu;
 mod note;
 mod paint;
 pub mod palette;
+pub mod pace;
 mod panes;
 mod pdf;
 pub mod pins;
@@ -47,7 +48,7 @@ use crate::{
     book::{Book, Update},
     motion::Fade,
     store::{Saver, Store},
-    text::{layout::TextLayout, markdown::{Document, whole}},
+    text::markdown::{Document, whole},
     theme::Theme,
 };
 use camera::{Camera, Rect};
@@ -58,7 +59,6 @@ use gpui::{
     PinchEvent, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Task, TouchPhase, Window, div, prelude::FluentBuilder, px,
 };
 pub use keys::keys;
-use letters::Letters;
 use view::TextView;
 use serde_json::{Map, Value, json};
 use std::{
@@ -71,7 +71,7 @@ use std::{
 
 /// The zoom counts as changing for this long after the last change.
 const ZOOM_REST: Duration = Duration::from_millis(120);
-/// Letters for other zoom levels are drawn only when nothing has happened for this long.
+/// Frames keep coming for this long after the last input.
 const IDLE: Duration = Duration::from_millis(200);
 /// Changes are saved when nothing has changed for this long.
 const SAVE_PAUSE: Duration = Duration::from_millis(400);
@@ -191,13 +191,14 @@ pub struct Canvas {
     hovered: Option<usize>,
     /// The corner of this card is under the pointer.
     hovered_corner: Option<usize>,
-    letters: Letters,
     zoomed_at: Option<Instant>,
     active_at: Instant,
     dots: Option<(bool, Arc<RenderImage>)>,
     focus: FocusHandle,
     /// Shows everything once the size of the window is known.
     frames_all: bool,
+    /// How many paintings of a card at another zoom are done since the last input.
+    drawn_ahead: usize,
     /// Whether some cards still show bars although they are readable.
     waits_for_letters: bool,
     /// Answers that are arriving, by the id of their card.
@@ -208,6 +209,7 @@ pub struct Canvas {
     pdfs: pdf::Pdfs,
     attached: attached::Attached,
     popup: Option<asking::Popup>,
+    needs_popup_ahead: bool,
     card_menu: Option<menu::Menu>,
     note: Option<note::NotePanel>,
     writing: Option<writing::Writing>,
@@ -273,12 +275,12 @@ impl Canvas {
             active: None,
             hovered: None,
             hovered_corner: None,
-            letters: Letters::default(),
             zoomed_at: None,
             active_at: Instant::now(),
             dots: None,
             focus: cx.focus_handle(),
             frames_all: false,
+            drawn_ahead: 0,
             waits_for_letters: false,
             running: HashMap::new(),
             layouts: HashMap::new(),
@@ -286,6 +288,7 @@ impl Canvas {
             pdfs: Default::default(),
             attached: Default::default(),
             popup: None,
+            needs_popup_ahead: false,
             card_menu: None,
             note: None,
             writing: None,
@@ -375,9 +378,14 @@ impl Canvas {
         let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.reader_event(event, window, cx));
         self.reader.composer = Some((composer, events));
         // The first sideways title takes 22 ms, because AppKit prepares its fonts. Later ones take 0.1 ms.
-        cx.background_spawn(async move {
+        // The thumbs are here because their font takes 7 ms, which made the frame that opens the first question late.
+        let fonts = cx.background_spawn(async move {
             timer.await;
-            crate::sideways::draw("A", 12., gpui::black(), 40., 40., 2.);
+            crate::sideways::draw("A👍👎", 12., gpui::black(), 40., 80., 2.);
+        });
+        cx.spawn(async move |canvas, cx| {
+            fonts.await;
+            let _ = canvas.update(cx, |canvas, _| canvas.needs_popup_ahead = true);
         })
         .detach();
         cx.notify();
@@ -1056,11 +1064,6 @@ impl Canvas {
             cx.notify();
         }
     }
-
-    fn visible_layouts(&self) -> impl Iterator<Item = &TextLayout> {
-        let visible = self.visible();
-        self.order.iter().map(|i| &self.cards[*i]).filter(move |card| card.frame().intersects(&visible)).flat_map(|card| [&*card.title, &*card.layout].into_iter().chain(card.question.as_deref()))
-    }
 }
 
 /// How much farther than two fingers the canvas moves. The content of a card moves as far as the fingers.
@@ -1111,6 +1114,7 @@ impl Focusable for Canvas {
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pace(window, cx);
         self.sync_theme(window, cx);
         self.area = Bounds { origin: Point::default(), size: window.viewport_size() };
         if self.reader.is_shown {
@@ -1132,6 +1136,7 @@ impl Render for Canvas {
         let (fields, pinned_fields) = self.fields(window, cx);
         let (stops, pinned_stops) = self.stops(window, cx);
         let popup = self.popup_field(window, cx);
+        let popup_ahead = self.popup_ahead(window, cx);
         let lightbox = self.lightbox(window, cx);
         // A question about words in the lightbox stands over it.
         let (popup, popup_above) = if lightbox.is_some() { (None, popup) } else { (popup, None) };
@@ -1166,6 +1171,7 @@ impl Render for Canvas {
             .children(reader)
             .children(reader_content)
             .children(popup)
+            .children(popup_ahead)
             .children(self.title_field(cx))
             .children(self.writing_field(window, cx))
             .children(self.card_menu_panel(cx))

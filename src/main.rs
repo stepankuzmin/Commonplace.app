@@ -8,6 +8,7 @@ use commonplace::{
     theme::Theme,
     window::{self, Source},
 };
+use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGMainDisplayID};
 use std::path::PathBuf;
 
 fn main() {
@@ -18,10 +19,13 @@ fn main() {
         }
         return;
     }
+    canvas::pace::watch();
     #[cfg(feature = "bench")]
     commonplace::bench::install();
     // Finding the graphics processor takes a while, and GPUI does it when the window opens. By then it is known.
     std::thread::spawn(|| drop(objc2_metal::MTLCopyAllDevices()));
+    // The first question about a display connects to macOS, which goes on while GPUI reads the keyboard layout.
+    std::thread::spawn(|| drop(CGDisplayCopyDisplayMode(CGMainDisplayID())));
     // Closing the window leaves the app in the Dock, where agents still reach it.
     let app = gpui_platform::application().with_assets(Icons).with_quit_mode(QuitMode::Explicit);
     let (urls, mut received) = futures::channel::mpsc::unbounded::<Vec<String>>();

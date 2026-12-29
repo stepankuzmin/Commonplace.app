@@ -4,7 +4,7 @@ use super::{
     BUTTONS, Canvas,
     camera::{Camera, MAX_SCALE, MIN_SCALE},
     card::Card,
-    letters::level_for,
+    letters::letter_scale,
     paint::Look,
     tail::TailPainter,
 };
@@ -162,14 +162,7 @@ impl Canvas {
     fn paint_windows(&mut self, theme: &Theme, window: &mut Window, cx: &mut App) {
         for index in self.pins.clone() {
             let camera = self.camera_of(index);
-            let level = level_for(camera.scale, false);
-            let card = self.cards[index].live_mut();
-            for (part, text) in [Some(card.title.clone()), Some(card.layout.clone()), card.question.clone()].into_iter().enumerate() {
-                if let Some(text) = text {
-                    self.letters.drew(level, &text, &mut card.ready[part]);
-                }
-            }
-            let look = Look { index, camera, levels: [Some(level); 3], theme: *theme };
+            let look = Look { index, camera, letters: Some(letter_scale(camera.scale)), theme: *theme };
             window.paint_layer(|window| self.paint_card(self.cards[index].live(), &look, window, cx));
         }
     }

@@ -3,7 +3,6 @@
 use super::{
     Canvas, Drag,
     attached::SIZE,
-    letters::level_for,
     paint::TextPainter,
     reader::{BAR, GUTTER, LEAVE, TOP, strip_place},
     tail::{TailPainter, paint_caret},
@@ -204,13 +203,6 @@ impl Canvas {
     }
 
     fn paint_pane(&mut self, place: Place, theme: &Theme, window: &mut Window, cx: &mut App) {
-        // Letters at this one size are drawn as they are needed.
-        let level = level_for(1., false);
-        let pane = match place {
-            Place::Open(index) => &mut self.reader.panes[index],
-            Place::Leaving(index) => &mut self.reader.leaving[index].0,
-        };
-        self.letters.drew(level, &pane.layout, &mut pane.ready[0]);
         let (pane, frame, open) = match place {
             Place::Open(index) => (&self.reader.panes[index], self.reader.stage.frames()[index], self.reader.panes.get(index + 1).map(|pane| pane.id.as_str())),
             Place::Leaving(index) => (&self.reader.leaving[index].0, self.reader.leaving[index].1, None),

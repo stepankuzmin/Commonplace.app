@@ -5,7 +5,6 @@ use super::{
     camera::Rect,
     attached::ROW,
     card::{self, Tail, em_for, plain},
-    letters::ReadyLevels,
     view::TextView,
 };
 use crate::{
@@ -69,7 +68,6 @@ pub(super) struct Pane {
     pub shifts: Vec<f32>,
     /// The widths that the person gave to images.
     pub resized: HashMap<usize, f32>,
-    pub ready: [ReadyLevels; 2],
     pub opened_at: Instant,
     /// The ground of the bar, which hides the text that passes below it.
     pub ground: Fade,
@@ -421,7 +419,6 @@ impl Canvas {
             attached: card::attached(node),
             is_strip_open: false,
             scroll: self.reader.places.get(id).copied().unwrap_or(0.),
-            ready: Default::default(),
             opened_at: Instant::now(),
             ground: Fade::new(false, BAR_FADE),
             heading: Fade::new(false, BAR_FADE),
@@ -794,7 +791,6 @@ impl Pane {
             self.scroll = self.text_top() - BAR + layout.height_of(self.layout.place_at(above));
         }
         self.shifts.resize(layout.wides.len(), 0.);
-        self.ready[0] = ReadyLevels::default();
         (self.layout, self.width, self.em) = (layout, width, em);
     }
 }

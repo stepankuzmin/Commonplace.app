@@ -14,7 +14,7 @@ use crate::{
 };
 use futures::StreamExt;
 use gpui::{App, AppContext, Bounds, Context, Focusable, Global, Pixels, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size};
-use objc2::{MainThreadMarker, msg_send, runtime::AnyObject};
+use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
@@ -26,6 +26,8 @@ type Reading = Task<anyhow::Result<Contents>>;
 
 /// How long the window may wait for its first document before it opens empty.
 const FIRST_FRAME: Duration = Duration::from_millis(100);
+/// macOS drops the first frame of a new window, and one that comes sooner after it. The display timer would draw the next one only after 35 ms.
+const SECOND_FRAME: Duration = Duration::from_millis(20);
 /// The preference with the place of the window.
 const PLACE: &str = "window";
 
@@ -148,6 +150,8 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
         cx.update(|cx| cx.global_mut::<Desk>().is_opening = false);
         let window = opened.map_err(|error| eprintln!("The window could not be opened. {error:#}")).ok()?;
         let _ = window.update(cx, |_, window, _| draw_now(window));
+        cx.background_executor().timer(SECOND_FRAME).await;
+        let _ = window.update(cx, |_, window, _| draw_now(window));
         if let Some(file) = cx.update(|cx| cx.global_mut::<Desk>().next.take()) {
             cx.update(|cx| show(Source::File(file), cx));
         }
@@ -258,16 +262,26 @@ pub fn set_appearance(is_dark: Option<bool>) {
 }
 
 /// Draws the window at the end of this turn of the event loop.
-///
-/// macOS drops the first frame of a new window, and GPUI draws the second one only after its display timer has started.
 pub fn draw_now(window: &mut Window) {
     window.refresh();
-    let Ok(RawWindowHandle::AppKit(handle)) = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) else { return };
-    // SAFETY: The handle holds the live view of this window, and this runs on the main thread.
-    unsafe {
-        let view: &AnyObject = handle.ns_view.cast().as_ref();
-        let _: () = msg_send![view, setNeedsDisplay: true];
+    if let Some(view) = view(window) {
+        // SAFETY: Every view has this method, and this runs on the main thread.
+        unsafe {
+            let _: () = msg_send![&*view, setNeedsDisplay: true];
+        }
     }
+}
+
+/// The layer that GPUI draws the window into, a CAMetalLayer.
+pub fn layer(window: &Window) -> Option<Retained<AnyObject>> {
+    // SAFETY: Every view has this method, and this runs on the main thread.
+    view(window).and_then(|view| unsafe { msg_send![&*view, layer] })
+}
+
+fn view(window: &Window) -> Option<Retained<AnyObject>> {
+    let Ok(RawWindowHandle::AppKit(handle)) = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) else { return None };
+    // SAFETY: The handle holds the live view of this window.
+    unsafe { Retained::retain(handle.ns_view.as_ptr().cast()) }
 }
 
 #[cfg(test)]

@@ -67,6 +67,7 @@ unsafe impl Encode for Activity {
 }
 
 unsafe extern "C-unwind" fn next_drawable(layer: *mut AnyObject, selector: Sel) -> *mut AnyObject {
+    watch_command_buffers(layer);
     let original = NEXT_DRAWABLE.get().expect("the method was replaced");
     // SAFETY: This is the method that was replaced, which has this signature.
     let original: unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject = unsafe { std::mem::transmute(*original) };
@@ -108,6 +109,26 @@ unsafe extern "C-unwind" fn command_buffer(queue: *mut AnyObject, selector: Sel)
     buffer
 }
 
+/// Finds the class of command queues with the first frame. Asking for the graphics processor earlier would make the start slower.
+fn watch_command_buffers(layer: *mut AnyObject) {
+    if COMMAND_BUFFER.get().is_some() {
+        return;
+    }
+    // SAFETY: The layer is live, and GPUI has given it a device.
+    let queue: Option<Retained<AnyObject>> = unsafe {
+        let device: *mut AnyObject = msg_send![layer, device];
+        msg_send![device, newCommandQueue]
+    };
+    let queue = queue.expect("the graphics processor has queues");
+    let method = queue.class().instance_method(sel!(commandBuffer)).expect("a command queue makes command buffers");
+    let _ = COMMAND_BUFFER.set(method.implementation());
+    // SAFETY: The replacement has the signature of the original and calls it.
+    unsafe {
+        let replacement: Imp = std::mem::transmute(command_buffer as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject);
+        ffi::method_setImplementation(method as *const _ as *mut _, replacement);
+    }
+}
+
 /// Starts writing to the file in COMMONPLACE_BENCH_LOG.
 pub fn install() {
     let Some(path) = std::env::var_os("COMMONPLACE_BENCH_LOG") else { return };
@@ -133,17 +154,6 @@ pub fn install() {
     unsafe {
         let replacement: Imp = std::mem::transmute(next_drawable as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject);
         ffi::method_setImplementation(method as *const _ as *mut _, replacement);
-    }
-
-    if let Some(queue) = objc2_metal::MTLCreateSystemDefaultDevice().and_then(|device| objc2_metal::MTLDevice::newCommandQueue(&*device)) {
-        let queue: &AnyObject = queue.as_ref();
-        let method = queue.class().instance_method(sel!(commandBuffer)).expect("a command queue makes command buffers");
-        let _ = COMMAND_BUFFER.set(method.implementation());
-        // SAFETY: The replacement has the signature of the original and calls it.
-        unsafe {
-            let replacement: Imp = std::mem::transmute(command_buffer as unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject);
-            ffi::method_setImplementation(method as *const _ as *mut _, replacement);
-        }
     }
 
     let mask = NSEventMask::ScrollWheel | NSEventMask::LeftMouseDown | NSEventMask::LeftMouseDragged | NSEventMask::LeftMouseUp | NSEventMask::Magnify | NSEventMask::KeyDown;

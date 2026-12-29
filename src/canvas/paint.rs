@@ -9,7 +9,7 @@ use super::{
     card::{Card, EM, HEAD, em_for, text_width},
     edges,
     tail::{TailPainter, paint_caret},
-    letters::{Level, Letters, level_for, readable_scale, scale_of},
+    letters::{self, icon_scale, letter_scale, readable_scale},
     view::TextView,
 };
 use crate::{
@@ -31,12 +31,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How a card is painted: where it is on the screen, at which sizes its letters are drawn, and its colors.
+/// How a card is painted: where it is on the screen, at which scale its letters are drawn, and its colors.
 pub(super) struct Look {
     pub index: usize,
     pub camera: Camera,
-    /// For the title, the text and the question. Without letters, each line is a bar.
-    pub levels: [Option<Level>; 3],
+    /// The scale the letters are drawn at. Without letters, each line is a bar.
+    pub letters: Option<f32>,
     pub theme: Theme,
 }
 
@@ -46,8 +46,10 @@ const GRID: f32 = 26.;
 /// How long a new card takes to appear.
 pub(super) const ENTER: Duration = Duration::from_millis(160);
 pub(super) const FLIGHT: Duration = Duration::from_millis(340);
+/// The time in a frame after which drawing ahead waits for the next frame.
+const AHEAD_TIME: Duration = Duration::from_micros(1500);
 /// The most letters that one frame adds to what the frame before it showed.
-const NEW_LETTERS: usize = 20_000;
+const NEW_LETTERS: usize = 12_000;
 
 impl Element for Surface {
     type RequestLayoutState = ();
@@ -80,7 +82,10 @@ impl Element for Surface {
                 window.paint_layer(|window| canvas.paint_edges(&theme, window));
                 canvas.paint_cards(&theme, window, cx);
             });
-            if canvas.prepare_letters(&theme, window) {
+            let needs_frame = canvas.needs_frame();
+            // Frames with bars take little time, so they prepare the letters while the zoom goes on.
+            let is_free = !needs_frame || !canvas.is_readable();
+            if (is_free && canvas.draw_ahead(&theme, window, cx)) || needs_frame {
                 window.request_animation_frame();
             }
             #[cfg(feature = "bench")]
@@ -145,9 +150,6 @@ impl Canvas {
         const TILES: u32 = 10;
         let tile = GRID * TILES as f32;
         if self.dots.as_ref().is_none_or(|(is_dark, _)| *is_dark != theme.is_dark) {
-            // The letters have other colors now.
-            self.letters = Letters::default();
-            self.cards.iter_mut().for_each(|card| card.ready = Default::default());
             let image = dots(theme.grid, (tile * window.scale_factor()) as u32, TILES);
             if let Some((_, old)) = self.dots.replace((theme.is_dark, image)) {
                 let _ = window.drop_image(old);
@@ -191,9 +193,7 @@ impl Canvas {
 
     fn paint_cards(&mut self, theme: &Theme, window: &mut Window, cx: &mut App) {
         let visible = self.visible().grown(40. / self.camera.scale.max(0.4));
-        let is_zooming = self.zoomed_at.is_some_and(|at| at.elapsed() < ZOOM_REST);
-        let wanted = level_for(self.camera.scale, is_zooming);
-        let readable = self.readable_scale();
+        let is_readable = self.is_readable();
         let mut new_letters = 0;
         self.waits_for_letters = false;
         for at in 0..self.order.len() {
@@ -205,28 +205,16 @@ impl Canvas {
             let card = &mut self.cards[index];
             // When many cards become readable at once, a frame that switched all of them would be late.
             let may_switch = card.has_letters || new_letters < NEW_LETTERS;
-            if !may_switch && self.camera.scale >= readable {
-                self.waits_for_letters = true;
-            }
-            let texts = [Some(&card.title), Some(&card.layout), card.question.as_ref()];
-            let levels = [0, 1, 2].map(|part| {
-                let (text, known) = (texts[part]?, &mut card.ready[part]);
-                if self.camera.scale < readable || !may_switch {
-                    return None;
-                }
-                // Drawing many new letters at once would miss frames, so during a zoom they stay bars until some are ready.
-                let level = self.letters.level(wanted, text, known).or((!is_zooming).then_some(wanted))?;
-                self.letters.drew(level, text, known);
-                Some(level)
-            });
-            let had_letters = std::mem::replace(&mut card.has_letters, levels[1].is_some());
+            self.waits_for_letters |= is_readable && !may_switch;
+            let letters = (is_readable && may_switch).then(|| letter_scale(self.camera.scale));
+            let had_letters = std::mem::replace(&mut card.has_letters, letters.is_some());
             if card.has_letters && !had_letters {
                 // Only the part of the text inside the card is painted.
                 let shown = (card.body().h / card.layout.height.max(1.)).min(1.);
                 new_letters += (card.layout.glyphs.len() as f32 * shown) as usize;
             }
             let (camera, theme) = self.flight_of(index, theme).unwrap_or_else(|| self.on_its_way(index, theme));
-            let look = Look { index, camera, levels, theme };
+            let look = Look { index, camera, letters, theme };
             window.paint_layer(|window| self.paint_card(&self.cards[index], &look, window, cx));
             if self.cards[index].pin.is_some() {
                 window.paint_layer(|window| self.paint_origin(&self.cards[index], &theme, window, cx));
@@ -269,9 +257,13 @@ impl Canvas {
         readable_scale(self.area.size.width.into(), self.area.size.height.into())
     }
 
+    fn is_readable(&self) -> bool {
+        self.camera.scale >= self.readable_scale()
+    }
+
     pub(super) fn paint_card(&self, card: &Card, look: &Look, window: &mut Window, cx: &mut App) {
-        let Look { index, camera, levels, theme } = look;
-        let (index, scale) = (*index, camera.scale);
+        let Look { index, camera, letters, theme } = look;
+        let (index, scale, letters) = (*index, camera.scale, *letters);
         let frame = camera.place_rect(card.frame());
         let radius = px(10. * scale);
         let (paper, head, border) = if card.is_note { (theme.note, theme.note_head, theme.note_border) } else { (theme.card, theme.card_head, theme.border) };
@@ -294,7 +286,7 @@ impl Canvas {
             window.paint_quad(fill(Bounds::from_corners(point(head_area.left() + line, head_area.bottom() - line), point(head_area.right() - line, head_area.bottom())), below));
         }
 
-        let title = TextPainter { layout: &card.title, origin: camera.place(card.x + card.title_left(), card.y + 9.), scale, letters: levels[0].map(scale_of), shifts: &[], pictures: None, theme };
+        let title = TextPainter { layout: &card.title, origin: camera.place(card.x + card.title_left(), card.y + 9.), scale, letters, shifts: &[], pictures: None, theme };
         title.paint(frame, window);
         self.paint_head(card, look, window, cx);
         let flash = theme.accent.opacity(0.16 * self.flash_of(index));
@@ -319,7 +311,7 @@ impl Canvas {
         let body = camera.place_rect(card.body());
         let origin = card.text_origin();
         let view = TextView { layout: &card.layout, shifts: &card.shifts, origin: camera.place(origin.0, origin.1), scale, clip: body };
-        let text = TextPainter { layout: &card.layout, origin: view.origin, scale, letters: levels[1].map(scale_of), shifts: &card.shifts, pictures: Some(&self.content.pictures), theme };
+        let text = TextPainter { layout: &card.layout, origin: view.origin, scale, letters, shifts: &card.shifts, pictures: Some(&self.content.pictures), theme };
         window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
             text.paint_shapes(body, window);
             self.paint_over_figures(index, &view, theme, window, cx);
@@ -336,7 +328,7 @@ impl Canvas {
                 let (x, y) = card.question_origin();
                 window.paint_quad(fill(camera.place_rect(Rect { x: x - 11., y, w: 2., h: question.height + if card.attached.is_empty() { 0. } else { ROW } }), theme.border_strong));
                 self.paint_attached(&card.attached, camera.place(x, y + question.height + 8.), scale, window);
-                TextPainter { layout: question, origin: camera.place(x, y), scale, letters: levels[2].map(scale_of), shifts: &[], pictures: None, theme }.paint(body, window);
+                TextPainter { layout: question, origin: camera.place(x, y), scale, letters, shifts: &[], pictures: None, theme }.paint(body, window);
             }
             if let Some((since, moves)) = card.tail.caret().filter(|_| !card.is_empty()) {
                 paint_caret(&view, since, em_for(EM, card.text_scale), moves && !cx.reduce_motion(), theme, window);
@@ -375,20 +367,35 @@ impl Canvas {
         }
     }
 
-    /// Draws letters that will be needed soon. Returns whether there is more to do.
-    fn prepare_letters(&mut self, theme: &Theme, window: &mut Window) -> bool {
-        let until = Letters::deadline();
-        let is_zooming = self.zoomed_at.is_some_and(|at| at.elapsed() < ZOOM_REST);
-        let wanted = level_for(self.camera.scale, is_zooming);
-        let mut letters = std::mem::take(&mut self.letters);
-        let readable = self.readable_scale();
-        let mut is_done = self.camera.scale < readable || letters.prepare(wanted, self.visible_layouts(), until, theme, window);
-        let is_idle = self.active_at.elapsed() > IDLE && matches!(self.drag, Drag::None);
-        if is_done && is_idle {
-            is_done = Letters::neighbours(self.camera.scale, readable).all(|level| letters.prepare(level, self.visible_layouts(), until, theme, window));
+    /// Whether something may still change without input. After an input, frames keep coming for a moment, so that the next input is shown without delay.
+    fn needs_frame(&mut self) -> bool {
+        let needs_frame = self.zoomed_at.is_some_and(|at| at.elapsed() < ZOOM_REST) || self.active_at.elapsed() <= IDLE || !matches!(self.drag, Drag::None) || self.waits_for_letters;
+        if needs_frame && self.is_readable() {
+            self.drawn_ahead = 0;
         }
-        self.letters = letters;
-        !is_done || is_zooming || !is_idle || self.waits_for_letters
+        needs_frame
+    }
+
+    /// Paints cards where nobody sees them at the zooms around this one, which makes GPUI keep the letters.
+    /// Otherwise the first frame of a zoom is late, and all frames after it too. Behind bars, it does the same for the
+    /// zoom at which letters appear, with a few cards, because cards share most letters. Returns whether there is more to do.
+    fn draw_ahead(&mut self, theme: &Theme, window: &mut Window, cx: &mut App) -> bool {
+        let (visible, readable, is_readable) = (self.visible(), self.readable_scale(), self.is_readable());
+        let shown = self.order.iter().copied().filter(|card| self.cards[*card].has_letters == is_readable && self.cards[*card].frame().intersects(&visible));
+        let cards: Vec<usize> = shown.take(if is_readable { usize::MAX } else { 10 }).collect();
+        let zooms = letters::neighbours(self.camera.scale.max(readable)).filter(|scale| *scale >= readable);
+        let zooms = zooms.flat_map(|scale| cards.iter().map(move |card| (scale, *card)));
+        let until = Instant::now() + AHEAD_TIME;
+        for (scale, index) in zooms.skip(self.drawn_ahead) {
+            if Instant::now() >= until {
+                return true;
+            }
+            let look = Look { index, camera: Camera { scale, ..self.camera }, letters: Some(letter_scale(scale)), theme: *theme };
+            let nowhere = ContentMask { bounds: Bounds::default() };
+            window.with_content_mask(Some(nowhere), |window| self.paint_card(&self.cards[index], &look, window, cx));
+            self.drawn_ahead += 1;
+        }
+        false
     }
 
     /// One step of a movement for `bench::print_costs`.
@@ -431,7 +438,7 @@ impl Canvas {
 
 /// Paints an icon around a point. Icons are drawn at a few sizes only and stretched a little, so that a zoom does not draw them anew for each frame.
 pub(super) fn paint_icon(icon: &'static str, middle: Point<Pixels>, side: f32, scale: f32, color: Hsla, window: &mut Window, cx: &App) {
-    let drawn = scale_of(level_for(scale, true));
+    let drawn = icon_scale(scale);
     let (stretch, side) = (scale / drawn, px(side * drawn));
     let center = middle.scale(window.scale_factor());
     let turn = TransformationMatrix::unit().translate(center).scale(size(stretch, stretch)).translate(point(-center.x, -center.y));
@@ -470,9 +477,9 @@ fn dots(color: Hsla, side: u32, tiles: u32) -> Arc<RenderImage> {
     let color = color.to_rgb();
     let step = side as f32 / tiles as f32;
     let radius = step / GRID;
+    let from_dot: Vec<f32> = (0..side).map(|at| (at as f32 + 0.5) % step - step / 2.).collect();
     let image = image::RgbaImage::from_fn(side, side, |x, y| {
-        let from_dot = |at: u32| (at as f32 + 0.5) % step - step / 2.;
-        let coverage = (radius + 0.5 - from_dot(x).hypot(from_dot(y))).clamp(0., 1.);
+        let coverage = (radius + 0.5 - from_dot[x as usize].hypot(from_dot[y as usize])).clamp(0., 1.);
         // GPUI takes blue first, and mixes the color with the paper itself.
         image::Rgba([color.b, color.g, color.r, coverage].map(|part| (part * 255.).round() as u8))
     });
@@ -721,13 +728,14 @@ impl TextPainter<'_> {
     }
 
     fn paint_spans(&self, spans: Range<usize>, x: f32, y: f32, window: &mut Window) {
-        let Some(letters) = self.letters else { return };
+        let Some(scale) = self.letters else { return };
+        let pixels = window.scale_factor();
         for span in &self.layout.spans[spans] {
             let color = self.color(span);
-            let size = px(span.size * letters);
+            let size = px(span.size * scale);
             let origin = self.origin + point(px(x * self.scale), px((y + span.baseline) * self.scale));
             for glyph in &self.layout.glyphs[span.glyphs.0 as usize..span.glyphs.1 as usize] {
-                let at = point(origin.x + px(glyph.x * self.scale), origin.y);
+                let at = point(px(letters::place(f32::from(origin.x) + glyph.x * self.scale, pixels)), origin.y);
                 // A letter that cannot be drawn leaves a gap, as in every text view.
                 let _ = if span.is_emoji { window.paint_emoji(at, span.font, glyph.id, size) } else { window.paint_glyph(at, span.font, glyph.id, size, color) };
             }

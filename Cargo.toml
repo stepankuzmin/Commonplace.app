@@ -9,7 +9,7 @@ publish = false
 
 [features]
 # Records input, frames that reached the display and main-thread work. Only for scripts/bench.sh.
-bench = ["dep:objc2-quartz-core"]
+bench = []
 
 [dependencies]
 anyhow = "1"
@@ -48,11 +48,14 @@ unicode-segmentation = "1"
 url = "2"
 
 objc2-core-foundation = "0.3"
-objc2-quartz-core = { version = "0.3", optional = true }
+objc2-quartz-core = "0.3"
 
 [dev-dependencies]
 # Tests open the canvas in a window that exists only in memory, with a clipboard of its own.
 gpui = { version = "=0.3.0", features = ["test-support"] }
+# One test looks at the pixels of such a window, with real fonts.
+gpui_platform = { version = "=0.3.0", features = ["test-support"] }
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
 
 [[test]]
 name = "drawing"

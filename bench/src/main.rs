@@ -329,8 +329,10 @@ impl Bench {
 fn limit(test: &str, measure: &str) -> Option<Limit> {
     let (value, by) = match (test, measure) {
         ("launch", "ready, ms") => (250., By::Median),
-        ("stream" | "pan-stream", "longest block, ms") => (16.7, By::Median),
-        ("open", "ready, ms") => (320., By::Median),
+        ("stream" | "pan-stream", "longest block, ms") => (10., By::Median),
+        ("open", "ready, ms") => (200., By::Median),
+        ("launch" | "open", "longest block, ms") => return None,
+        (_, "longest block, ms") => (14., By::Median),
         (_, "missed refreshes") => (0., By::Worst),
         (_, "late, ms per s") => (5., By::Median),
         (_, "worst gap, refreshes") => (1.5, By::Worst),

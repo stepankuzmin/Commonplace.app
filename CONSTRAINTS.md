@@ -27,7 +27,7 @@ These rules are the same for every coding agent. Hooks start the first two comma
 | Measurement | Limit | Tool | Reason |
 | --- | --- | --- | --- |
 | Clippy warnings | at most 23 | `cargo clippy` | The number on 2026-12-28. |
-| Coverage of the app | at least 80.7% | `cargo llvm-cov` | 81.2% on 2026-12-28, less half a point, because the result moves a little between runs. Test code does not count. |
+| Coverage of the app | at least 82.0% | `cargo llvm-cov` | 82.5% on 2026-12-28, less half a point, because the result moves a little between runs. Test code does not count. |
 | Coverage of changed lines | at least 80% | `cargo llvm-cov` | Forces a test, and leaves room for a line that is hard to test. |
 | Test strength | at least 49% | `cargo mutants` | On 2026-12-28 the tests noticed 29 of 59 deliberate breaks spread over the whole app. Only changed lines are tried. |
 | Breaks tried for each push | at least 20 | `cargo mutants` | Each takes about 15 seconds. A change with fewer possible breaks tries them all. |
@@ -88,12 +88,13 @@ Run each test five times on two books, 9 cards and 525 cards, with about 2.4 KB 
 | Measurement | Limit |
 | --- | --- |
 | Launch with the small book until it is visible and responds, median | 250 ms |
-| Open the large book in the running app, median | 320 ms |
+| Open the large book in the running app, median | 200 ms |
 | Missed refreshes in each pan, zoom, drag and card-scroll run | 0 |
 | Late time during pan, zoom and drag, median | 5 ms per second of movement |
 | Worst gap between visible motion updates | 1.5 refresh intervals |
 | Input to visible result, 99th percentile | 2 refreshes, and 33 ms at 60 Hz |
-| Longest main-thread block while an answer streams, median | 16.7 ms |
+| Longest main-thread block while an answer streams, median | 10 ms |
+| Longest main-thread block during any other movement, median | 14 ms |
 
 Also pan while an answer streams and while an autosave runs. Both must miss zero refreshes.
 

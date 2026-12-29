@@ -177,19 +177,7 @@ pub struct TextLayout {
     pub wides: Vec<Wide>,
     pub figures: Vec<Placed>,
     pub insets: Vec<Inset>,
-    /// Every different letter in the text, for drawing them ahead of time.
-    pub letters: Vec<Letter>,
     pub height: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Letter {
-    pub font: FontId,
-    pub id: GlyphId,
-    /// The bits of the size, because floating-point numbers cannot be compared exactly.
-    pub size: u32,
-    /// Letters of different colors are different pictures, because macOS draws light text thicker.
-    pub ink: Ink,
 }
 
 pub fn font_for(face: Face, weight: Weight, italic: bool) -> Font {
@@ -306,7 +294,6 @@ pub fn lay_out(document: Arc<Document>, room: Room, system: &WindowTextSystem) -
         end = end.max(bottom + quote.below * em);
     }
     builder.layout.height = end;
-    builder.collect_letters();
     builder.layout
 }
 
@@ -1004,18 +991,6 @@ impl Builder<'_> {
         }
         before += f32::from(line.width) + added + space(ends.end == part.end);
         shaped.width = before;
-    }
-
-    fn collect_letters(&mut self) {
-        let layout = &mut self.layout;
-        let mut letters: Vec<_> = (layout.spans.iter())
-            .filter(|span| !span.is_emoji)
-            .flat_map(|span| layout.glyphs[span.glyphs.0 as usize..span.glyphs.1 as usize].iter().map(|glyph| Letter { font: span.font, id: glyph.id, size: span.size.to_bits(), ink: span.ink }))
-            .chain(layout.insets.iter().flat_map(|inset| inset.layout.letters.iter().copied()))
-            .collect();
-        letters.sort_unstable_by_key(|letter| (letter.font.0, letter.size, letter.id.0, letter.ink));
-        letters.dedup();
-        layout.letters = letters;
     }
 }
 

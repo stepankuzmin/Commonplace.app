@@ -2,6 +2,7 @@
 
 mod active;
 mod arrange;
+mod zoom;
 
 use super::*;
 use crate::{book::New, pictures, settings::questions::Questions, text::markdown::parse};
@@ -19,17 +20,21 @@ fn example() -> Book {
     book
 }
 
-pub(super) fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
+/// Prepares an app as `main` does, with an empty folder for its books.
+fn prepare(cx: &mut App) -> Store {
     let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
-    cx.update(|cx| {
-        cx.set_global(Theme::light());
-        cx.set_global(Questions::default());
-        gpui_base::init(cx);
-        cx.bind_keys(crate::composer::keys());
-        cx.bind_keys(keys());
-        cx.bind_keys(crate::controls::keys());
-        agent::prepare(&store, cx);
-    });
+    cx.set_global(Theme::light());
+    cx.set_global(Questions::default());
+    gpui_base::init(cx);
+    cx.bind_keys(crate::composer::keys());
+    cx.bind_keys(keys());
+    cx.bind_keys(crate::controls::keys());
+    agent::prepare(&store, cx);
+    store
+}
+
+pub(super) fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
+    let store = cx.update(prepare);
     let saver = Saver::new(store.clone(), |_| {});
     let (canvas, cx) = cx.add_window_view(|_, cx| Canvas::new(store, saver, cx));
     canvas.update_in(cx, |canvas, window, cx| {
@@ -558,6 +563,25 @@ fn selected_text_is_asked_about_without_a_question_and_a_whole_card_is_not(cx: &
     cx.run_until_parked();
     cx.simulate_keystrokes("cmd-enter enter cmd-shift-enter");
     assert_eq!(ids(&canvas, cx).len(), count);
+}
+
+#[gpui::test]
+fn the_field_is_drawn_ahead_in_one_frame_when_nothing_moves(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let has_field = |since_input: Option<u64>, cx: &mut VisualTestContext| {
+        canvas.update(cx, |canvas, cx| {
+            canvas.awake_until = since_input.map(|ms| std::time::Instant::now() + super::wake::AWAKE - Duration::from_millis(ms));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.debug_bounds("ahead").is_some()
+    };
+    assert!(!has_field(Some(500), cx), "the fonts are not ready");
+    canvas.update(cx, |canvas, _| canvas.needs_popup_ahead = true);
+    assert!(!has_field(None, cx), "no other frame would take it away");
+    assert!(!has_field(Some(0), cx), "something moves");
+    assert!(has_field(Some(500), cx));
+    assert!(!has_field(Some(500), cx), "it would take clicks");
 }
 
 #[gpui::test]

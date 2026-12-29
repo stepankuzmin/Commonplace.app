@@ -1,6 +1,6 @@
 //! One card: a document at a place on the canvas.
 
-use super::{Part, attached::ROW, camera::Rect, letters::ReadyLevels, pdf::Marks, pins::Pin};
+use super::{Part, attached::ROW, camera::Rect, pdf::Marks, pins::Pin};
 use crate::{
     book::{Book, Node, assets},
     pdf::Source,
@@ -138,8 +138,6 @@ pub struct Card {
     pub sizes: Sizes,
     /// The widths that the person gave to images.
     pub resized: HashMap<usize, f32>,
-    /// The sizes at which the title, the text and the question can be shown without drawing new letters.
-    pub ready: [ReadyLevels; 3],
     /// Whether the last frame showed letters and not bars.
     pub has_letters: bool,
     /// The window that shows the card while it is pinned. The card itself then only marks its place on the canvas.
@@ -239,7 +237,6 @@ impl Card {
             is_pdf: false,
             is_converting: false,
             scroll: 0.,
-            ready: Default::default(),
             has_letters: false,
             pin: None,
             is_window: false,
@@ -252,7 +249,7 @@ impl Card {
 
     pub fn set_title(&mut self, title: &str, system: &WindowTextSystem) {
         let width = self.w - self.title_left() - self.buttons().last().map_or(0., |(.., from_right)| from_right + 11.);
-        (self.title, self.ready[0]) = (title_layout(title, width, system), ReadyLevels::default());
+        self.title = title_layout(title, width, system);
     }
 
     /// Where the title starts. The first document has the mark ※ before it, and a window its pin.
@@ -334,7 +331,7 @@ impl Card {
         if layout.wides.len() != self.shifts.len() {
             self.shifts.resize(layout.wides.len(), 0.);
         }
-        (self.document, self.layout, self.ready[1]) = (document, layout, ReadyLevels::default());
+        (self.document, self.layout) = (document, layout);
         self.scroll_by(0.);
     }
 
@@ -361,7 +358,7 @@ impl Card {
         if self.w != w {
             self.w = w;
             self.set_title(&node.title, system);
-            (self.question, self.ready[2]) = (question_layout(node, text_width(w), system), ReadyLevels::default());
+            self.question = question_layout(node, text_width(w), system);
             let layout = lay_out(self.document.clone(), self.room(), system);
             self.set_text(self.document.clone(), Arc::new(layout));
         }

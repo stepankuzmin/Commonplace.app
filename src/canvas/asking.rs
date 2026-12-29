@@ -4,6 +4,7 @@ use super::{
     Canvas,
     camera::Rect,
     pdf::{PagePassage, Surface},
+    wake::AWAKE,
 };
 use crate::{
     composer::{self, Composer, HINT},
@@ -14,7 +15,10 @@ use gpui::{
     AnyElement, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
-use std::ops::Range;
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 /// What a question or a note is about.
 #[derive(Clone, Debug)]
@@ -61,6 +65,13 @@ pub(super) const HANDLE: (f32, f32) = (104., 24.);
 /// The space around the field in which it still belongs to the card.
 const DRAWER_REACH: f32 = 26.;
 
+/// The field in which a person asks about selected text.
+fn new_field(window: &mut Window, cx: &mut Context<Canvas>) -> Entity<Composer> {
+    let field = cx.new(|cx| Composer::new(5, window, cx));
+    field.update(cx, |field, _| field.selection = true);
+    field
+}
+
 impl Canvas {
     /// Opens the field at the selection, if there is one.
     pub(super) fn open_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -75,12 +86,25 @@ impl Canvas {
 
     pub(super) fn show_popup(&mut self, card: usize, passage: Passage, window: &mut Window, cx: &mut Context<Self>) {
         let card = self.cards[card].id.clone();
-        let composer = cx.new(|cx| Composer::new(5, window, cx));
-        composer.update(cx, |composer, _| (composer.selection, composer.can_note) = (true, !matches!(passage, Passage::Block { .. })));
+        let composer = new_field(window, cx);
+        composer.update(cx, |composer, _| composer.can_note = !matches!(passage, Passage::Block { .. }));
         window.focus(&composer.focus_handle(cx), cx);
         let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.popup_event(event, window, cx));
         self.popup = Some(Popup { composer, card, passage, _events: events });
         cx.notify();
+    }
+
+    /// Draws the field once, where nobody sees it. The first time, its letters take 7 ms, which made the frame that opens the
+    /// popup late. This happens in one of the frames that follow an input anyway, when nothing has moved for a while.
+    pub(super) fn popup_ahead(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        const QUIET: Duration = Duration::from_millis(400);
+        let is_quiet = self.awake_until.is_some_and(|until| until.saturating_duration_since(Instant::now()) < AWAKE - QUIET);
+        if !(self.needs_popup_ahead && is_quiet) {
+            return None;
+        }
+        self.needs_popup_ahead = false;
+        // GPUI draws no letters outside the window. The next frame is without the field, so it takes no clicks.
+        Some(div().absolute().left_0().top_0().w(px(POPUP_WIDTH)).opacity(0.).debug_selector(|| "ahead".into()).child(new_field(window, cx)))
     }
 
     fn popup_event(&mut self, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
@@ -279,6 +303,7 @@ impl Canvas {
         let top = if has_room { below } else { place.top() - px(GAP) - height };
         let left = place.left().min(self.area.right() - px(POPUP_WIDTH + EDGE)).max(self.area.left() + px(EDGE));
         let top = top.min(self.area.bottom() - height - px(EDGE)).max(self.area.top() + px(EDGE));
-        Some(div().absolute().left(left).top(top).w(px(POPUP_WIDTH)).shadow_lg().rounded(px(12.)).when(!is_shown, |field| field.invisible()).child(popup.composer.clone()).into_any_element())
+        // On whole points it uses the letters that were drawn ahead.
+        Some(div().absolute().left(left.round()).top(top.round()).w(px(POPUP_WIDTH)).shadow_lg().rounded(px(12.)).when(!is_shown, |field| field.invisible()).child(popup.composer.clone()).into_any_element())
     }
 }
