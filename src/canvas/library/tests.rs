@@ -166,7 +166,7 @@ fn a_document_that_is_shown_for_a_while_or_closed_opens_again_at_the_next_start(
     cx.run_until_parked();
     assert!(!has_ended_app(&store, &id));
     note_opening(&store, &id).unwrap();
-    canvas.update(cx, |canvas, cx| canvas.close(cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.close(window, cx));
     assert!(!has_ended_app(&store, &id));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }

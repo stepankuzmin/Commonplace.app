@@ -325,7 +325,7 @@ impl Canvas {
     /// Saves the open book and ends everything that belongs to it.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_entry(window, cx);
-        self.keep_open_question(cx);
+        self.keep_all_text(window, cx);
         window.focus(&self.focus, cx);
         self.library.end();
         self.drop_removal_toast();
@@ -429,8 +429,8 @@ impl Canvas {
     }
 
     /// Stops all answers and returns when everything is on disk.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.keep_open_question(cx);
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_all_text(window, cx);
         self.drop_toast(true);
         self.finish_removal(cx);
         self.stop_all_answers();

@@ -273,7 +273,7 @@ fn files_that_only_a_removed_branch_needs_go_with_it(cx: &mut TestAppContext) {
         let file = canvas.store.asset(&id, "a.png").unwrap();
         canvas.remove_branch(canvas.index_of("docked").unwrap(), window, cx);
         assert!(file.exists());
-        canvas.close(cx);
+        canvas.close(window, cx);
         assert!(!file.exists());
     });
 }

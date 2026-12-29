@@ -15,6 +15,7 @@ These rules are the same for every coding agent. Hooks start the first two comma
 
 ## Basics
 
+- Never lose what a person has written. It is still there after they quit, close the window or open another book, and after a failure or a damaged file. Only the person throws it away, for example with Escape or Delete.
 - All tests pass.
 - No new lint suppressions, such as `#[allow(...)]`, and no new marks that hide code from a check.
 - No stubs, such as `todo!()`, and no `TODO` or `FIXME` in the code.

@@ -267,10 +267,10 @@ fn a_book_that_was_left_during_the_search_finds_its_passages_when_it_opens(cx: &
     let store = store_of(&canvas, cx);
     let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
     regenerate(&canvas, "a", Scope::Branch, cx);
-    canvas.update(cx, |canvas, cx| {
+    canvas.update_in(cx, |canvas, window, cx| {
         canvas.receive("a", Answer::Text("Today rabbits sleep.".into()), cx);
         canvas.receive("a", Answer::End(Ok("new-model".into())), cx);
-        canvas.close(cx);
+        canvas.close(window, cx);
     });
     let book = library::open_saved(&store, &id).unwrap();
     assert_eq!((book.asking("b"), &book.node("b").unwrap().origin["anchor"]), (None, &Value::Null), "the old place is not taken for the new one");
@@ -456,11 +456,59 @@ fn the_answer_makes_room_for_the_question_that_is_changed_above_it(cx: &mut Test
     let (one, four) = (write(1), write(4));
     assert_eq!((one.0, four.0), (question, question), "the question stays where it is");
     assert!((one.1 - answer).abs() < 1., "one line needs no more room: {} and {answer}", one.1);
-    assert!(four.1 > one.1 + 50. && four.2 > one.2 + 50. && one.2 > height, "the answer and the edge move down: {one:?}, {four:?}");
+    assert!(four.1 > one.1 + 50. && four.2 > one.2 + 50. && (one.2 - height - card::FOOT).abs() < 1., "the answer and the edge move down: {one:?}, {four:?}");
     assert_eq!(write(1), one);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(place(cx), (question, answer, height));
+}
+
+#[gpui::test]
+fn a_question_that_was_scrolled_away_is_in_sight_when_it_is_changed(cx: &mut TestAppContext) {
+    let mut book = tree();
+    book.answer("a", Some("a"), Some(&"One paragraph.\n\n".repeat(60)), None);
+    let (canvas, cx) = open_book(book, cx);
+    let scroll = canvas.update_in(cx, |canvas, window, cx| {
+        let card = canvas.index_of("a").unwrap();
+        assert!(canvas.cards[card].scroll_by(300.));
+        canvas.edit_question(card, window, cx);
+        canvas.cards[card].scroll
+    });
+    assert_eq!(scroll, 0.);
+}
+
+/// Opens a field, writes ` MORE` in it, and lets the book go away in one of two ways. Returns the saved book.
+fn write_and_go(goes: impl FnOnce(&mut Canvas, &mut Window, &mut Context<Canvas>), opens: impl FnOnce(&mut Canvas, &mut Window, &mut Context<Canvas>), cx: &mut TestAppContext) -> Book {
+    cx.executor().allow_parking();
+    let (canvas, cx) = open_book(tree(), cx);
+    let store = store_of(&canvas, cx);
+    let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    canvas.update_in(cx, opens);
+    cx.run_until_parked();
+    cx.simulate_input(" MORE");
+    canvas.update_in(cx, goes);
+    canvas.read_with(cx, |canvas, _| canvas.saver.flush());
+    let book = library::open_saved(&store, &id).unwrap();
+    std::fs::remove_dir_all(store.folder()).unwrap();
+    book
+}
+
+#[gpui::test]
+fn what_someone_still_writes_is_kept_when_the_book_goes_away(cx: &mut TestAppContext) {
+    type Go = fn(&mut Canvas, &mut Window, &mut Context<Canvas>);
+    let ways: [Go; 2] = [|canvas, window, cx| canvas.close(window, cx), |canvas, window, cx| canvas.leave(window, cx)];
+    for goes in ways {
+        let book = write_and_go(goes, |canvas, window, cx| canvas.write_answer("c".into(), "Old words.", window, cx), cx);
+        assert_eq!((book.node("c").unwrap().markdown.as_str(), book.versions("c").len()), ("Old words. MORE", 2));
+        let book = write_and_go(goes, |canvas, window, cx| canvas.write_question("c".into(), "What is c?", window, cx), cx);
+        assert_eq!(book.draft("c"), Some("What is c? MORE"));
+        let book = write_and_go(goes, |canvas, window, cx| canvas.write_on_card(canvas.index_of("n").unwrap(), window, cx), cx);
+        assert_eq!(book.node("n").unwrap().markdown, "A note. MORE");
+        let book = write_and_go(goes, |canvas, window, cx| canvas.start_note(point(px(20.), px(700.)), window, cx), cx);
+        assert!(book.nodes.values().any(|node| node.is_note() && node.markdown == "MORE"));
+        let book = write_and_go(goes, |canvas, window, cx| canvas.rename(canvas.index_of("c").unwrap(), window, cx), cx);
+        assert!(book.node("c").unwrap().title.contains("MORE"), "{}", book.node("c").unwrap().title);
+    }
 }
 
 #[gpui::test]
@@ -698,7 +746,7 @@ fn a_book_that_is_left_in_the_middle_has_its_old_answers_and_the_new_words(cx: &
         canvas.write_question("c".into(), "What is c?", window, cx);
     });
     cx.simulate_input(" Or not?");
-    canvas.update(cx, |canvas, cx| canvas.close(cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.close(window, cx));
     let book = library::open_saved(&store, &id).unwrap();
     assert_eq!((book.node("a").unwrap().markdown.as_str(), book.draft("c")), ("All rabbits can dig.", Some("What is c? Or not?")));
     assert_eq!((book.asking("a").map(|asking| asking.state), book.asking("b")), (Some(State::Failed), None));

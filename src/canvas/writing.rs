@@ -122,10 +122,11 @@ impl Canvas {
         }
     }
 
-    /// Keeps the words of a question that someone still writes when the book goes away.
-    pub(super) fn keep_open_question(&mut self, cx: &mut Context<Self>) {
-        if let Some((What::Question(id), text)) = self.writing.as_ref().map(|writing| (writing.what.clone(), writing.field.read(cx).draft(cx))) {
-            self.keep_draft(&id, Some(&text), cx);
+    /// Keeps the words in a field that is still open, without the pictures that are not ready.
+    pub(super) fn keep_unfinished(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.writing_in().filter(|field| field.read(cx).has_content(cx)) {
+            let text = field.read(cx).draft(cx);
+            self.keep_writing(&text, false, window, cx);
         }
     }
 
@@ -193,7 +194,8 @@ impl Canvas {
             }
             // A window that goes behind another one leaves the question open.
             composer::Event::Left if !field.focus_handle(cx).contains_focused(window, cx) => {
-                self.keep_open_question(cx);
+                let text = field.read(cx).draft(cx);
+                self.keep_draft(id, Some(&text), cx);
                 self.end_writing(window, cx);
             }
             _ => {}

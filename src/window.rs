@@ -76,7 +76,7 @@ pub fn prepare(store: Store, cx: &mut App) {
     .detach();
     cx.on_app_quit(|cx| {
         // Quitting from the Dock or a logout closes no window, so both ways save.
-        let _ = front(cx).map(|window| window.update(cx, |canvas, _, cx| canvas.close(cx)));
+        let _ = front(cx).map(|window| window.update(cx, |canvas, window, cx| canvas.close(window, cx)));
         crate::canvas::agent::leave(cx);
         cx.global::<Desk>().saver.flush();
         keep_place(cx);
@@ -139,9 +139,9 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
             note_place(&place, window, cx);
         });
         let closing = canvas.downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             keep_place(cx);
-            closing.update(cx, |canvas, cx| canvas.close(cx)).is_ok()
+            closing.update(cx, |canvas, cx| canvas.close(window, cx)).is_ok()
         });
         canvas
     });
