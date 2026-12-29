@@ -2,7 +2,7 @@
 
 use super::{
     Canvas,
-    commands::{ActualSize, Alone, CopyDocument, Help, LastMark, NextMark, Save, SaveAs, Settings, Source, StopAnswer, Tidy, ToggleTheme, ZoomIn, ZoomOut, ZoomToFit},
+    commands::{ActualSize, Alone, CopyDocument, EditAnswer, EditQuestion, Help, LastMark, NextMark, Rewrite, RewriteBranch, Save, SaveAs, Settings, Source, StopAnswer, Tidy, ToggleTheme, ZoomIn, ZoomOut, ZoomToFit},
     keys::{Back, Branch, Delete, End, Fold, LastStop, LeaveCard, Left, LineDown, LineUp, NextStop, OpenMark, PageDown, PageUp, Read, Right, SelectDown, SelectLeft, SelectRight, SelectUp, Top, Write},
     library, note, palette,
 };
@@ -22,7 +22,7 @@ type Row = (&'static str, &'static [&'static dyn Action]);
 type Group = (&'static str, &'static [Row]);
 
 /// What every shortcut does, by the place where it works. The keys themselves come from the key bindings.
-const GROUPS: [Group; 7] = [
+const GROUPS: [Group; 8] = [
     (
         "General",
         &[
@@ -32,7 +32,6 @@ const GROUPS: [Group; 7] = [
             ("Open File", &[&library::OpenFile]),
             ("Save", &[&Save]),
             ("Save As", &[&SaveAs]),
-            ("Stop Answer", &[&StopAnswer]),
             ("Keyboard Shortcuts", &[&Help]),
             ("Light or Dark Appearance", &[&ToggleTheme]),
             ("Settings", &[&Settings]),
@@ -71,10 +70,20 @@ const GROUPS: [Group; 7] = [
         ],
     ),
     (
+        "Questions and Answers",
+        &[
+            ("Edit Question or Note", &[&EditQuestion]),
+            ("Edit Answer", &[&EditAnswer]),
+            ("Rewrite", &[&Rewrite]),
+            ("Rewrite Branch", &[&RewriteBranch]),
+            ("Stop Answer", &[&StopAnswer]),
+        ],
+    ),
+    (
         "Question or Note Field",
         &[
-            ("Ask", &[&Enter { secondary: true, shift: false }]),
-            ("Keep as Note", &[&Enter { secondary: false, shift: false }]),
+            ("Ask or Rewrite", &[&Enter { secondary: true, shift: false }]),
+            ("Keep Note or Answer", &[&Enter { secondary: false, shift: false }]),
             ("Place Note on Canvas", &[&composer::PlaceNote]),
             ("New Line", &[&Enter { secondary: false, shift: true }]),
             ("Ask a Quick Question", &[&composer::First, &composer::Second, &composer::Third]),

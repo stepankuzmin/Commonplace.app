@@ -1,6 +1,6 @@
 //! Asks questions again and shows their versions. A new answer comes on top, and the ones before it stay below with their cards.
 
-use super::{Canvas, agent, asking::Passage, library::ago};
+use super::{Canvas, agent, asking::Passage, library::ago, reader::BAR};
 use crate::{
     book::{Book, Node, ids, shorten, versions::{State, Unsettled}},
     controls::{icon, popover, press, with_menu_keys},
@@ -18,6 +18,9 @@ use std::{
     sync::Arc,
     time::Instant,
 };
+
+/// How wide the list of versions is.
+const LIST: f32 = 340.;
 
 /// The open list of versions.
 struct List {
@@ -243,7 +246,7 @@ impl Canvas {
     }
 
     pub(super) fn can_stop(&self, id: &str) -> bool {
-        self.index_of(id).is_some_and(|card| self.cards[card].buttons().any(|(part, ..)| part == super::Part::Stop))
+        self.index_of(id).is_some_and(|card| self.cards[card].can_stop())
     }
 
     /// Does what the button below an answer says.
@@ -328,13 +331,22 @@ impl Canvas {
         true
     }
 
+    pub(super) fn has_answer(&self, card: usize) -> bool {
+        self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(|node| node.is_ask() && !node.is_pending)
+    }
+
     /// Opens the answer at a point of the window. A link and a marked passage do what they do with one click.
     pub(super) fn edit_answer_at(&mut self, card: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let id = self.cards[card].id.clone();
-        let Some(text) = self.book.as_ref().and_then(|book| book.node(&id)).filter(|node| node.is_ask() && !node.is_pending).map(|node| node.markdown.clone()) else { return false };
-        if self.passage_at(card, at).is_some() || self.text_view(card).link_at(at).is_some() {
+        self.has_answer(card) && self.passage_at(card, at).is_none() && self.text_view(card).link_at(at).is_none() && self.edit_answer(card, window, cx)
+    }
+
+    /// Opens the words of an answer. Returns whether the card has one.
+    pub(super) fn edit_answer(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.has_answer(card) {
             return false;
         }
+        let id = self.cards[card].id.clone();
+        let Some(text) = self.book.as_ref().and_then(|book| book.node(&id)).map(|node| node.markdown.clone()) else { return false };
         match self.obstacle(&id, cx) {
             Some(reason) => self.show_toast(reason, cx),
             None => self.write_answer(id, &text, window, cx),
@@ -475,8 +487,12 @@ impl Canvas {
 
     // The list.
 
-    /// Opens the list of versions at the edges of the card.
+    /// Opens the list of versions at the edges of the card, or below the bar of its pane in the reader.
     pub(super) fn toggle_versions(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.reader.index_of(&self.cards[card].id).filter(|_| self.reader.is_shown) {
+            let pane = self.pane_view(pane).clip;
+            return self.toggle_versions_at(card, Bounds { origin: point(pane.right() - px(LIST), pane.top() + px(BAR)), size: Default::default() }, window, cx);
+        }
         let (shown, camera) = (self.cards[card].live(), self.camera_of(card));
         self.toggle_versions_at(card, camera.place_rect(shown.stack().unwrap_or(shown.frame())), window, cx);
     }
@@ -494,7 +510,13 @@ impl Canvas {
         self.again.list = Some(List { card: id, place, opened_at: Instant::now(), focus });
     }
 
-    fn close_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the list is open and has the keyboard.
+    #[cfg(test)]
+    pub(super) fn is_choosing_version(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.again.list.as_ref().is_some_and(|list| list.focus.contains_focused(window, cx))
+    }
+
+    pub(super) fn close_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(list) = self.again.list.take() {
             if list.focus.contains_focused(window, cx) {
                 window.focus(&self.focus, cx);
@@ -547,7 +569,7 @@ impl Canvas {
                     }
                 })
             }))
-            .w(px(340.))
+            .w(px(LIST))
             .max_h(px(420.))
             .overflow_y_scroll()
             .p(px(6.))

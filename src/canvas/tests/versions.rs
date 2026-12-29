@@ -1176,3 +1176,123 @@ fn retry_sends_the_draft_to_the_agent(cx: &mut TestAppContext) {
         assert_eq!((book.nodes["first"].whole_question().as_str(), book.draft("first")), ("When?", None));
     });
 }
+
+/// The names of the commands that the palette has for some words.
+fn offered(words: &str, canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input(words);
+    let names = canvas.read_with(cx, |canvas, _| canvas.found_commands());
+    cx.simulate_keystrokes("escape");
+    names
+}
+
+fn run(words: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input(words);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+fn versions_of(canvas: &Entity<Canvas>, id: &str, cx: &VisualTestContext) -> usize {
+    canvas.read_with(cx, |canvas, _| canvas.cards[canvas.index_of(id).unwrap()].versions)
+}
+
+#[gpui::test]
+fn the_palette_has_everything_for_questions_on_the_canvas_and_in_the_reader(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(two_branches(), cx);
+    canvas.update(cx, |canvas, cx| {
+        canvas.keep_answer("a", "All rabbits can dig well.", cx);
+        canvas.active = Some("a".into());
+    });
+    cx.run_until_parked();
+    let all = ["Edit Question", "Edit Answer", "Rewrite", "Rewrite Branch", "Rewrite Siblings", "Rewrite Tree", "Versions"];
+    let has = |names: &[String]| all.map(|name| names.iter().filter(|own| *own == name).count());
+    assert_eq!(has(&offered("", &canvas, cx)), [1; 7]);
+    // The list of versions opens with the keyboard in it, here and in the reader.
+    for place in ["canvas", "reader"] {
+        run("versions", cx);
+        assert!(canvas.update_in(cx, |canvas, window, cx| canvas.is_choosing_version(window, cx)), "{place}");
+        cx.simulate_keystrokes("escape");
+        canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader("a", window, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(has(&offered("", &canvas, cx)), [1; 7]);
+    // A document that nobody asked for has none of its own.
+    let root = canvas.read_with(cx, |canvas, _| canvas.cards[0].id.clone());
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader(&root, window, cx));
+    cx.run_until_parked();
+    assert_eq!(has(&offered("", &canvas, cx)), [0, 0, 0, 0, 0, 1, 0]);
+}
+
+#[gpui::test]
+fn keys_edit_and_rewrite_the_selected_card(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    // From far away, the words that are changed come close enough to be read.
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.reach(canvas.index_of("a").unwrap(), window, cx);
+        canvas.camera.scale = 0.2;
+    });
+    cx.simulate_keystrokes("cmd-e");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a") && canvas.camera.scale >= 0.6));
+    cx.simulate_keystrokes("cmd-right");
+    cx.simulate_input(" Now?");
+    // The keys do not reach the card while its words are changed, so nothing that was typed gets lost.
+    cx.simulate_keystrokes("cmd-shift-e cmd-r");
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")) && running(&canvas, cx).is_empty());
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(running(&canvas, cx), ["a"]);
+    answer(&canvas, "a", "Rabbits dig.", cx);
+    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().node("a").unwrap().whole_question()), "What is a? Now?");
+
+    // A folded card opens for it.
+    canvas.update(cx, |canvas, cx| canvas.fold(canvas.index_of("a").unwrap(), fold::Scope::Card, cx));
+    cx.simulate_keystrokes("cmd-shift-e cmd-right");
+    assert!(canvas.read_with(cx, |canvas, _| !canvas.cards[canvas.index_of("a").unwrap()].is_collapsed));
+    cx.simulate_input(" Often.");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!((text(&canvas, "a", cx).as_str(), versions_of(&canvas, "a", cx)), ("Rabbits dig. Often.", 3));
+    cx.simulate_keystrokes("cmd-r");
+    cx.run_until_parked();
+    assert_eq!(running(&canvas, cx), ["a"]);
+}
+
+#[gpui::test]
+fn a_key_rewrites_the_branch_in_the_reader(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader("a", window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-shift-r");
+    cx.run_until_parked();
+    assert_eq!((running(&canvas, cx), state(&canvas, "d", cx)), (vec!["a".to_string()], Some(State::Queued)));
+}
+
+#[gpui::test]
+fn the_stop_key_also_takes_back_a_question_that_waits(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    regenerate(&canvas, "a", Scope::Branch, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("d").unwrap(), window, cx));
+    assert_eq!(state(&canvas, "d", cx), Some(State::Queued));
+    cx.simulate_keystrokes("cmd-.");
+    cx.run_until_parked();
+    assert_eq!((state(&canvas, "d", cx), running(&canvas, cx)), (None, vec!["a".to_string()]));
+    // The selected card has nothing to stop any more, so the key is for the answer that is written.
+    cx.simulate_keystrokes("cmd-.");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.running["a"].is_stopped()));
+}
+
+#[gpui::test]
+fn the_palette_selects_a_lost_passage_again(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    lose_passage(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("b").unwrap(), window, cx));
+    let offered = offered("", &canvas, cx);
+    assert!(offered.contains(&"Select Passage Again".to_string()) && !offered.contains(&"Retry Answer".to_string()), "{offered:?}");
+    run("select passage", cx);
+    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.active.clone()).as_deref(), Some("a"));
+    canvas.update_in(cx, |canvas, window, cx| canvas.show_popup(canvas.index_of("a").unwrap(), asking::Passage::Text(5..9), window, cx));
+    cx.run_until_parked();
+    assert_eq!((passage(&canvas, "b", cx).as_deref(), running(&canvas, cx)), (Some("cats"), vec!["b".to_string()]));
+}

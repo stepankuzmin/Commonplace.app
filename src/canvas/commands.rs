@@ -1,7 +1,8 @@
 //! What the menu bar can do with the canvas, wherever the keyboard is in the window.
 
-use super::{Canvas, library};
+use super::{Canvas, card::Card, library, versions::Scope};
 use crate::{
+    book::Node,
     menu_bar::{CloseWindow, Minimize, Zoom},
     theme::Theme,
     window::keep_place,
@@ -9,7 +10,7 @@ use crate::{
 use gpui::{App, AppContext, Context, Div, Global, InteractiveElement, KeyBinding, Window, actions, point, prelude::FluentBuilder};
 use std::{path::PathBuf, rc::Rc};
 
-actions!(commands, [Settings, CopyDocument, CopyTrail, Save, SaveAs, ZoomIn, ZoomOut, ActualSize, ToggleTheme, ReadOrReturn, NewNote, ZoomToFit, Tidy, Alone, NextMark, LastMark, Source, StopAnswer, Help]);
+actions!(commands, [Settings, CopyDocument, CopyTrail, Save, SaveAs, ZoomIn, ZoomOut, ActualSize, ToggleTheme, ReadOrReturn, NewNote, ZoomToFit, Tidy, Alone, NextMark, LastMark, Source, StopAnswer, EditQuestion, EditAnswer, Rewrite, RewriteBranch, Help]);
 
 pub(super) fn keys() -> Vec<KeyBinding> {
     vec![
@@ -33,6 +34,10 @@ pub(super) fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-.", StopAnswer, None),
         // A field has its own meaning for this key.
         KeyBinding::new("cmd-.", StopAnswer, Some("Input")),
+        KeyBinding::new("cmd-e", EditQuestion, None),
+        KeyBinding::new("cmd-shift-e", EditAnswer, None),
+        KeyBinding::new("cmd-r", Rewrite, None),
+        KeyBinding::new("cmd-shift-r", RewriteBranch, None),
         KeyBinding::new("cmd-shift-c", CopyDocument, None),
         KeyBinding::new("cmd-shift-l", ToggleTheme, None),
     ]
@@ -76,12 +81,31 @@ impl Canvas {
         self.zoom(middle, factor, cx);
     }
 
-    /// Stops the answer on the selected card, or else the one that was asked for last.
-    fn stop_last_answer(&self) {
-        let selected = self.selected_card().filter(|card| self.running.contains_key(&self.cards[*card].id));
-        let card = selected.or_else(|| (0..self.cards.len()).rev().find(|card| self.running.contains_key(&self.cards[*card].id)));
-        if let Some(running) = card.and_then(|card| self.running.get(&self.cards[card].id)) {
-            running.stop();
+    /// Stops the answer on the selected card, or else the one that was asked for last. A question that still waits for its turn comes after those.
+    fn stop_last_answer(&mut self, cx: &mut Context<Self>) {
+        let last = |is_it: &dyn Fn(&Card) -> bool| self.cards.iter().rposition(is_it);
+        let selected = self.selected_card().filter(|card| self.cards[*card].can_stop());
+        let card = selected.or_else(|| last(&|card| self.running.contains_key(&card.id))).or_else(|| last(&Card::can_stop));
+        if let Some(card) = card {
+            self.stop(&self.cards[card].id.clone(), cx);
+        }
+    }
+
+    /// Commands that change or repeat a question. While words are written they wait, so that nothing that was typed gets lost.
+    fn question_commands(&self, view: Div, cx: &mut Context<Self>) -> Div {
+        let Some(card) = self.selected_card().filter(|_| self.writing.is_none()) else { return view };
+        let is_ask = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(Node::is_ask);
+        view.when(is_ask || self.can_edit_note(card), |view| view.on_action(cx.listener(|canvas, _: &EditQuestion, window, cx| canvas.on_selected(Self::edit_own_words, window, cx))))
+            .when(self.has_answer(card), |view| view.on_action(cx.listener(|canvas, _: &EditAnswer, window, cx| canvas.on_selected(Self::edit_whole_answer, window, cx))))
+            .when(is_ask, |view| {
+                view.on_action(cx.listener(|canvas, _: &Rewrite, window, cx| canvas.on_selected(|canvas, card, _, cx| canvas.regenerate(&canvas.cards[card].id.clone(), Scope::One, cx), window, cx)))
+                    .on_action(cx.listener(|canvas, _: &RewriteBranch, window, cx| canvas.on_selected(|canvas, card, _, cx| canvas.regenerate(&canvas.cards[card].id.clone(), Scope::Branch, cx), window, cx)))
+            })
+    }
+
+    fn on_selected(&mut self, act: fn(&mut Self, usize, &mut Window, &mut Context<Self>), window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(card) = self.selected_card() {
+            act(self, card, window, cx);
         }
     }
 
@@ -114,7 +138,8 @@ impl Canvas {
 
     /// Commands that need a document are not there without one, so that their menu items are gray.
     pub(super) fn commands(&self, view: Div, cx: &mut Context<Self>) -> Div {
-        view.on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.toggle_settings(window, cx)))
+        self.question_commands(view, cx)
+            .on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.toggle_settings(window, cx)))
             .on_action(cx.listener(|canvas, _: &Help, window, cx| canvas.toggle_shortcuts(window, cx)))
             .on_action(cx.listener(|canvas, _: &ToggleTheme, window: &mut Window, cx| canvas.toggle_theme(window, cx)))
             .on_action(cx.listener(|canvas, _: &CloseWindow, window, cx| canvas.close_window(window, cx)))
@@ -129,7 +154,7 @@ impl Canvas {
                         if canvas.reader.is_shown { canvas.close_reader(window, cx) } else { canvas.read_card_at_hand(window, cx) }
                     }))
             })
-            .when(!self.running.is_empty(), |view| view.on_action(cx.listener(|canvas, _: &StopAnswer, _, _| canvas.stop_last_answer())))
+            .when(self.cards.iter().any(|card| card.can_stop()), |view| view.on_action(cx.listener(|canvas, _: &StopAnswer, _, cx| canvas.stop_last_answer(cx))))
             .when(self.reader.is_shown, |view| {
                 view.on_action(cx.listener(|canvas, _: &Alone, window, cx| canvas.toggle_alone(canvas.reader.index_of(&canvas.current).unwrap_or(0), window, cx)))
                     .on_action(cx.listener(|canvas, _: &NextMark, _, cx| canvas.step_mark(1, cx)))

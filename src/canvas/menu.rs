@@ -85,7 +85,7 @@ impl Canvas {
     }
 
     /// What the menu offers for questions. The whole tree can also be asked again from its first document.
-    fn question_items(&self, id: &str) -> Vec<(Item, &'static str, &'static str)> {
+    pub(super) fn question_items(&self, id: &str) -> Vec<(Item, &'static str, &'static str)> {
         let Some((book, node)) = self.book.as_ref().and_then(|book| Some((book, book.node(id)?))) else { return vec![] };
         let mut items = vec![];
         let tree = self.starts(id, Again::Tree);
@@ -137,7 +137,7 @@ impl Canvas {
             }
             Item::Rename => self.rename(card, window, cx),
             Item::Ask => drop(self.turn_into_question(card, None, window, cx)),
-            Item::EditQuestion => drop(self.edit_question(card, window, cx)),
+            Item::EditQuestion => self.edit_own_words(card, window, cx),
             Item::Again(scope) => {
                 let id = self.cards[card].id.clone();
                 self.regenerate(&id, scope, cx);

@@ -44,12 +44,13 @@ Preconditions:
 - **Failure.** Ask `FAIL please`. The new card has a button `Retry` and no answer.
 - **From the canvas.** Run `u click X Y 2` on an empty place, `u shot field.png`, `u type Third`, `u press Ask` and `u wait "“Third”"`. A card `Stand-in answer` is at that place.
 
-The next steps start from a book that begins with a question. Run `u key n`, `u press "Ask a question"`, `u type "What is a fjord?"` and `u key enter`. Ask `Why there?` about `harbour` in its answer, and `And then?` below the card.
+The next steps start from a book that begins with a question. Run `u key cmd-n`, `u press "Ask a question"`, `u type "What is a fjord?"` and `u key enter`. Ask `Why there?` about `harbour` in its answer, and `And then?` below the card.
 
 - **Rewrite a branch.** Run `u press "Card menu" 1` and `u shot menu.png`, then `u press "Rewrite branch"`. `provider.jsonl` gets the first question again, and the other two after it. Each card has a button `2 versions`.
 - **Change an answer.** Click a word of the first answer with a count of 2, run `u type " Edited."` and `u key enter`. The card has `3 versions`, and the cards below it stay.
 - **Change a question.** Choose `Edit question` in the first card menu, run `u type " PICTURE"` and `u key cmd-enter`. Only the first card is left. Run `$V quit NAME` and `$V launch NAME`, then `u press "4 versions"` and `u press "Version 3"`. The other cards are back.
 - **Lose a passage.** Choose `Edit question`, run `u type " PICTURE"` and `u key cmd-s`, then choose `Rewrite branch`. `Why there?` keeps its answer and has a button `Select again`, and `provider.jsonl` has no new question about `harbour`. `And then?` has a new answer. Press `Select again` and drag over a word of the first answer. `Why there?` goes out with that word.
+- **Without the pointer.** Press Escape until no card has a blue edge, then run `u key right`, which selects a card, and go to an answer with the arrows. `u key cmd-e` opens its question and `u key escape` closes it. `u key cmd-shift-e` opens the answer. `u key cmd-r` and `u key cmd-shift-r` do the same as `Rewrite` and `Rewrite branch`. Run `u key cmd-shift-p`, `u type versions` and `u key enter`. The list of versions opens, and the arrows move in it.
 - **Fail and stop.** Go back to a version without `PICTURE`. Double-click `Why there?`, run `u type " FAIL"` and `u key cmd-enter`. The old answer stays, with `Retry` below it. Do the same with `SLOW`, and run `u press Stop` while the answer arrives. The old answer is back.
 
 ## Gotchas

@@ -77,14 +77,50 @@ impl Canvas {
 
     /// Starts a new card that branches from another, with the keyboard in it.
     pub(super) fn start_branch(&mut self, parent: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.camera.scale < READABLE {
-            self.zoom(self.area.center(), 1. / self.camera.scale, cx);
-        }
+        self.make_readable(cx);
         let (x, y) = self.place_child(parent, true);
         let place = (x as f32, y as f32);
         self.bring_into_view(Rect { x: place.0, y: place.1, w: CHILD_SIZE.0, h: NEW.1 }, cx);
         self.write(What::New(place), "", 15, true, Pictures::Ignored, window, cx);
         self.writing.as_mut().expect("it is open").parent = Some(self.cards[parent].id.clone());
+    }
+
+    fn make_readable(&mut self, cx: &mut Context<Self>) {
+        if self.camera.scale < READABLE {
+            self.zoom(self.area.center(), 1. / self.camera.scale, cx);
+        }
+    }
+
+    /// Opens a card on the canvas and brings it close enough that its words can be changed. In the reader they can be read already.
+    fn bring_close(&mut self, card: usize, cx: &mut Context<Self>) {
+        if self.reader.is_shown {
+            return;
+        }
+        if self.cards[card].is_collapsed {
+            self.fold(card, fold::Scope::Card, cx);
+        }
+        if self.cards[card].pin.is_none() {
+            self.make_readable(cx);
+            self.bring_into_view(self.cards[card].frame(), cx);
+        }
+    }
+
+    /// Changes the words that the person wrote: a question, or a note on the canvas.
+    pub(super) fn edit_own_words(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_close(card, cx);
+        if !self.edit_question(card, window, cx) && self.can_edit_note(card) {
+            self.write_on_card(card, window, cx);
+        }
+    }
+
+    pub(super) fn edit_whole_answer(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_close(card, cx);
+        self.edit_answer(card, window, cx);
+    }
+
+    /// Notes are only changed on the canvas.
+    pub(super) fn can_edit_note(&self, card: usize) -> bool {
+        self.cards[card].is_note && !self.reader.is_shown
     }
 
     /// Tab on a card starts a branch. On a button it goes to the next one.

@@ -2,14 +2,14 @@
 
 use super::{
     Canvas, Part,
-    card::Card,
-    commands::{Alone, Help, LastMark, NewNote, NextMark, Source, StopAnswer, ZoomToFit},
+    card::{Card, Tail},
+    commands::{Alone, EditAnswer, EditQuestion, Help, LastMark, NewNote, NextMark, Rewrite, RewriteBranch, Source, StopAnswer, ZoomToFit},
     fold,
     keys::{Branch, Delete, Fold, Left, OpenMark, Right, Write},
     menu::Item,
     note,
     shortcuts::{joined, keys_of},
-    toast,
+    toast, versions,
 };
 use crate::{composer, controls, menu_bar, search, settings::questions::Questions, theme::Theme};
 use gpui::{
@@ -118,6 +118,7 @@ impl Canvas {
         }
         let (commands, before) = (self.commands_now(window, cx), window.focused(cx).map(|focus| focus.downgrade()));
         self.card_menu = None;
+        self.close_versions(window, cx);
         let theme = *cx.global::<Theme>();
         let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         controls::bare_field(&field, &theme, cx);
@@ -197,6 +198,8 @@ impl Canvas {
     fn commands_of_card(&self, card: usize, cx: &App) -> Vec<Command> {
         const BRANCH: &str = "New branch";
         const WRITE: &str = "Ask or note about card";
+        const NOTE: &str = "Edit note";
+        const ANSWER: &str = "Edit answer";
         let id = self.cards[card].id.clone();
         let command = |name: &str, act: fn(&mut Canvas, usize, Option<Item>, &mut Window, &mut Context<Canvas>), item: Option<Item>| {
             let id = id.clone();
@@ -210,6 +213,10 @@ impl Canvas {
                 (WRITE, _) => &[&Write],
                 (_, Some(Item::Fold(fold::Scope::Card))) => &[&Fold],
                 (_, Some(Item::Delete)) => &[&Delete],
+                (NOTE, _) | (_, Some(Item::EditQuestion)) => &[&EditQuestion],
+                (ANSWER, _) => &[&EditAnswer],
+                (_, Some(Item::Again(versions::Scope::One))) => &[&Rewrite],
+                (_, Some(Item::Again(versions::Scope::Branch))) => &[&RewriteBranch],
                 _ => &[],
             };
             Command { name: titled(name).into(), also: "", keys: joined(&keys_of(key, cx)), run: Rc::new(run) }
@@ -217,9 +224,19 @@ impl Canvas {
         let run_item = |canvas: &mut Canvas, card, item: Option<Item>, window: &mut Window, cx: &mut Context<Canvas>| canvas.run_item(card, item.expect("it is given"), window, cx);
         let mut commands = vec![];
         if self.cards[card].tail_button().is_some() {
-            commands.push(command("Retry answer", |canvas, card, _, window, cx| canvas.press_button(card, Part::Retry, true, window, cx), None));
+            let name = if matches!(self.cards[card].tail, Tail::Lost(_)) { "Select passage again" } else { "Retry answer" };
+            commands.push(command(name, |canvas, card, _, window, cx| canvas.press_button(card, Part::Retry, true, window, cx), None));
         }
-        if !self.reader.is_shown {
+        if self.has_answer(card) {
+            commands.push(command(ANSWER, |canvas, card, _, window, cx| canvas.edit_whole_answer(card, window, cx), None));
+        }
+        if self.reader.is_shown {
+            commands.extend(self.question_items(&id).into_iter().map(|(item, _, label)| command(label, run_item, Some(item))));
+        } else {
+            // An open note has a command with this name.
+            if self.can_edit_note(card) && self.note.is_none() {
+                commands.push(command(NOTE, |canvas, card, _, window, cx| canvas.edit_own_words(card, window, cx), None));
+            }
             commands.push(command(BRANCH, |canvas, card, _, window, cx| canvas.start_branch(card, window, cx), None));
             commands.push(command(WRITE, |canvas, card, _, window, cx| canvas.open_drawer(card, window, cx), None));
             if self.cards[card].pin.is_some() {
