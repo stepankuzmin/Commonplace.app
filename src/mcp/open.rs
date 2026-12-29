@@ -119,8 +119,8 @@ fn new_pdf(store: &Store, path: &str, title: &str) -> Result<Book> {
     crate::pdf::import_pdf(store, bytes, crate::pdf::Name { title, fallback: &stem, label: &shown.to_string(), id: Some(new_id(store)) }, None, |_, _| {})
 }
 
-/// Makes and saves the document an agent starts with.
-fn new_document(store: &Store, args: &Value) -> Result<Book> {
+/// Makes and saves the document an agent starts with. A `.canvas` file is the document itself. `is_running` is whether the app runs, which may have the file open.
+fn new_document(store: &Store, args: &Value, is_running: bool) -> Result<Book> {
     let title = args["title"].as_str().unwrap_or_default();
     let content = args["content"].as_str().filter(|text| !text.is_empty());
     let path = args["file_path"].as_str().unwrap_or_default();
@@ -128,7 +128,8 @@ fn new_document(store: &Store, args: &Value) -> Result<Book> {
     if content.is_none() && is_json_canvas(path) {
         let path = Path::new(path);
         ensure!(path.metadata()?.len() <= 160 * MB as u64, "Import failed: file exceeds 160 MB.");
-        let mut book = store.import(&std::fs::read_to_string(path)?)?;
+        let known = store.book_at(path).filter(|_| is_running).map(|id| store.load(&id)).transpose()?.flatten();
+        let mut book = known.map_or_else(|| store.open_file(path), Ok)?;
         if !title.is_empty() {
             book.title = title.into();
             store.save(&book, &ids::now().into())?;
@@ -194,7 +195,7 @@ pub fn open(call: Call, args: Value) {
                     add_files(store, &book, &files)?;
                     book
                 }
-                None => new_document(store, &args)?.id,
+                None => new_document(store, &args, call.server.app().is_some())?.id,
             };
             let app = call.server.app().map_or_else(|| start_app(&call, &book), Ok)?;
             Ok((book, app))
@@ -293,16 +294,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opening_a_json_canvas_imports_its_cards() {
+    fn a_json_canvas_is_opened_in_its_place() {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/corpus/05-deep-lineage.canvas");
+        let path = store.folder().join("Documents/lineage.canvas");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/corpus/05-deep-lineage.canvas"), &path).unwrap();
         let args = json!({"file_path":path});
         check_open(&args).unwrap();
-        let book = new_document(&store, &args).unwrap();
+        let book = new_document(&store, &args, false).unwrap();
         assert_eq!(book.nodes.len(), 7);
         assert_eq!(store.load(&book.id).unwrap().unwrap().nodes, book.nodes);
-        let named = new_document(&store, &json!({"file_path":path, "title":"My title"})).unwrap();
-        assert_eq!(store.load(&named.id).unwrap().unwrap().title, "My title");
+        let named = new_document(&store, &json!({"file_path":path, "title":"My title"}), false).unwrap();
+        assert_eq!((named.id, store.load(&book.id).unwrap().unwrap().title), (book.id.clone(), "My title".to_string()));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("My title"));
+        // While the app has the file open, a change by another app is for the app to notice.
+        std::fs::write(&path, r#"{"nodes":[],"edges":[]}"#).unwrap();
+        assert_eq!(new_document(&store, &args, true).unwrap().nodes.len(), 7);
+        // Text of an agent starts a book without a file.
+        let new = new_document(&store, &json!({"title":"Rivers", "content":"Wet"}), false).unwrap();
+        assert!(store.file_of(&new.id).is_none());
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }
