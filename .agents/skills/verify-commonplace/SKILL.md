@@ -23,7 +23,7 @@ $V launch NAME .agents/skills/verify-commonplace/seed/tour.md
 
 It builds the app with `make bench-app` (about 90 seconds the first time, seconds after that), starts it and returns when the window can be driven. The last line is `NAME is ready: process …`. Any other ending is a failure with its reason.
 
-- The file is optional. It can be Markdown, a PDF, a JSON Canvas file (`.canvas`) or a Commonplace HTML snapshot. Without it, the last document of that copy opens.
+- The file is optional. It can be Markdown, a PDF, a JSON Canvas file (`.canvas`) or a Commonplace HTML snapshot. Without it, the last document of that copy opens. The app changes a `.canvas` file in its place, so `launch` gives it a copy in `build/verify/NAME/files`.
 - `launch NAME --new` starts without a provider, as at the first start.
 - `quit NAME` ends the app with Command-Q and keeps its data. The next `launch NAME` shows what was saved.
 

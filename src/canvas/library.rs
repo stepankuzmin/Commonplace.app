@@ -172,6 +172,13 @@ impl Canvas {
     }
 
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // A file that is open already is not read again, because the window may have newer changes.
+        if let Some(id) = self.store.book_at(&path)
+            && (self.has_book(&id) || window::showing(&id, cx).is_some())
+        {
+            self.close_entry(window, cx);
+            return self.open_from_library(&id, window, cx);
+        }
         // A file from elsewhere has the questions of someone else.
         self.load("Opening the file…", false, move |store, say| ingest::open(store, &path, say), window, cx);
     }

@@ -1,6 +1,6 @@
 # Start a book
 
-Start a book with a question, a file, pasted text or a link. Commonplace saves a copy in the library. A JSON Canvas file can already contain several cards.
+Start a book with a question, a file, pasted text or a link. A JSON Canvas file is changed in its place and can already contain several cards. Everything else becomes a new document in the library.
 
 ## Sub-features
 

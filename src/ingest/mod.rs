@@ -1,4 +1,4 @@
-//! Imports always become private copies in the library.
+//! Opens files, web pages and questions. Only a `.canvas` file is changed in its place. Everything else becomes a new book.
 pub mod link;
 use crate::{
     ai::title::first_heading,
@@ -16,10 +16,11 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Book> {
     let extension = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     let title = path.file_stem().unwrap_or_default().to_string_lossy();
     let file = path.metadata().with_context(|| format!("{} cannot be read.", path.display()))?;
-    let read = |limit: u64| {
+    let check = |limit: u64| {
         ensure!(file.len() <= limit, "The file is larger than {} MB.", limit / 1024 / 1024);
-        Ok(fs::read(path)?)
+        Ok(())
     };
+    let read = |limit: u64| check(limit).and_then(|()| Ok(fs::read(path)?));
     match extension.as_str() {
         _ if !file.is_file() => bail!("Choose a file, not a folder."),
         "pdf" => {
@@ -33,7 +34,11 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Book> {
             let text = String::from_utf8_lossy(&read(TEXT)?).trim_start_matches('\u{feff}').to_string();
             by_person(store, save(store, Book::new(&title, &text, None))?)
         }
-        "canvas" | "html" | "htm" => store.import(&String::from_utf8_lossy(&read(WHOLE)?)),
+        "canvas" => {
+            check(WHOLE)?;
+            store.open_file(path)
+        }
+        "html" | "htm" => store.import(&String::from_utf8_lossy(&read(WHOLE)?)),
         _ => bail!("Choose a Markdown, PDF, .canvas, or snapshot HTML file."),
     }
 }

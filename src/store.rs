@@ -1,13 +1,14 @@
-//! One JSON Canvas file per document in the library.
+//! One JSON Canvas file per document in the library. A document that the person opened from a file is written to that file too.
 
 use crate::book::{Book, assets, json_canvas, ids, portable, portable::Files};
 use anyhow::{Context, Result, bail};
+use objc2_foundation::{NSFileManager, NSFileManagerItemReplacementOptions, NSURL};
 use serde_json::{Map, Value, json};
 use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, mpsc},
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 #[derive(Clone, Debug)]
@@ -52,6 +53,37 @@ pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     result.with_context(|| format!("{} could not be written", path.display()))
+}
+
+/// Writes a file of the person over the one that is there. Its tags and its date of creation stay.
+fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let new = path.with_file_name(format!(".{}.tmp", ids::short()));
+    let address = |path: &Path| NSURL::from_file_path(path).with_context(|| format!("{} is not a place for a file", path.display()));
+    let replaced = fs::write(&new, bytes).map_err(anyhow::Error::from).and_then(|()| {
+        let (files, usual) = (NSFileManager::defaultManager(), NSFileManagerItemReplacementOptions::empty());
+        let result = files.replaceItemAtURL_withItemAtURL_backupItemName_options_resultingItemURL_error(&*address(path)?, &*address(&new)?, None, usual, None);
+        result.map_err(|error| anyhow::anyhow!("{}", error.localizedDescription()))
+    });
+    if replaced.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    replaced.with_context(|| format!("{} could not be written", path.display()))
+}
+
+/// Tells one state of a file from another: when it changed, and how long it is.
+fn stamp(path: &Path) -> Option<String> {
+    let file = path.metadata().ok()?;
+    let changed = file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(format!("{}-{}", changed.as_nanos(), file.len()))
+}
+
+/// The file of the person that a book belongs to.
+struct Home {
+    path: PathBuf,
+    /// The file as the app read or wrote it last.
+    stamp: Option<String>,
+    /// Whether the app has changes that are not in the file.
+    is_behind: bool,
 }
 
 fn remove(path: &Path) -> Result<()> {
@@ -148,7 +180,77 @@ impl Store {
         Ok(Some(book))
     }
 
+    /// Saves a book in the folder of the app, and then in the file it belongs to.
     pub fn save(&self, book: &Book, updated_at: &Value) -> Result<()> {
+        let Some(home) = self.home(&book.id)? else { return self.save_copy(book, updated_at) };
+        // Until the file is written, the copy is the newer one. The next opening looks at this.
+        self.write_home(&book.id, &Home { is_behind: true, ..home })?;
+        self.save_copy(book, updated_at)?;
+        self.save_file(book, updated_at)
+    }
+
+    /// Writes a book to the file it belongs to, unless something else has happened to the file.
+    fn save_file(&self, book: &Book, updated_at: &Value) -> Result<()> {
+        let Some(home) = self.home(&book.id)? else { return Ok(()) };
+        let name = home.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let Some(now) = stamp(&home.path) else { bail!("{name} was moved or deleted. Choose Save As to keep this book in a file.") };
+        if home.stamp.as_ref() != Some(&now) {
+            bail!("Another app changed {name}. Choose Save As to keep your version in another file.");
+        }
+        let mut book = book.clone();
+        book.updated_at = updated_at.clone();
+        replace(&home.path, portable::export(&book, &self.files(&book.id)?).as_bytes())?;
+        self.write_home(&book.id, &Home { stamp: stamp(&home.path), path: home.path, is_behind: false })
+    }
+
+    /// Opens a `.canvas` file of the person. From now on, changes to the book go to this file.
+    pub fn open_file(&self, path: &Path) -> Result<Book> {
+        let path = path.canonicalize()?;
+        if let Some(id) = self.book_at(&path)
+            && let Some(home) = self.home(&id)?
+        {
+            if home.stamp == stamp(&path)
+                && let Some(book) = self.load(&id)?
+            {
+                if home.is_behind {
+                    self.save_file(&book, &book.updated_at)?;
+                }
+                return Ok(book);
+            }
+            // Another app changed the file. What only the app has stays, in a book without a file.
+            if home.is_behind { remove(&self.home_file(&id)?)? } else { self.delete(&id)? }
+        }
+        // Taken before the file is read, so that a change in between is noticed.
+        let stamp = stamp(&path);
+        let book = self.import(&String::from_utf8_lossy(&fs::read(&path)?))?;
+        self.write_home(&book.id, &Home { path, stamp, is_behind: false })?;
+        Ok(book)
+    }
+
+    /// The book of a file that was opened before.
+    pub fn book_at(&self, path: &Path) -> Option<String> {
+        let path = path.canonicalize().ok()?;
+        let names = fs::read_dir(self.folder.join("homes")).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok());
+        let mut ids = names.filter_map(|name| Some(name.strip_suffix(".json")?.to_string()));
+        ids.find(|id| self.home(id).ok().flatten().is_some_and(|home| home.path == path) && self.exists(id))
+    }
+
+    fn home_file(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.folder.join("homes").join(format!("{}.json", check_id(id)?)))
+    }
+
+    fn home(&self, id: &str) -> Result<Option<Home>> {
+        let saved = fs::read(self.home_file(id)?).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let text = |saved: &Value, name: &str| saved[name].as_str().map(str::to_string);
+        Ok(saved.and_then(|saved| Some(Home { path: text(&saved, "path")?.into(), stamp: text(&saved, "stamp"), is_behind: saved["is_behind"] == true })))
+    }
+
+    fn write_home(&self, id: &str, home: &Home) -> Result<()> {
+        let path = home.path.to_str().context("The name of the file has letters that cannot be saved.")?;
+        write(&self.home_file(id)?, json!({ "path": path, "stamp": home.stamp, "is_behind": home.is_behind }).to_string().as_bytes())
+    }
+
+    fn save_copy(&self, book: &Book, updated_at: &Value) -> Result<()> {
         let (document, summary_file) = (self.document(&book.id)?, self.summary(&book.id)?);
         // The list must never know more than the document, so the old summary goes first.
         remove(&summary_file)?;
@@ -166,7 +268,7 @@ impl Store {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
-        for path in [self.document(id)?, self.summary(id)?, self.view(id)?, self.loads(id)?] {
+        for path in [self.document(id)?, self.summary(id)?, self.view(id)?, self.loads(id)?, self.home_file(id)?] {
             remove(&path)?;
         }
         match fs::remove_dir_all(self.assets(id)?) {
@@ -203,9 +305,9 @@ impl Store {
     }
 
     /// Where the files of a book are, and where they wait after it was removed.
-    fn aside(&self, id: &str) -> Result<[(PathBuf, PathBuf); 4]> {
+    fn aside(&self, id: &str) -> Result<[(PathBuf, PathBuf); 5]> {
         let folder = self.folder.join("removed").join(check_id(id)?);
-        Ok([(self.document(id)?, folder.join("document.canvas")), (self.view(id)?, folder.join("view.json")), (self.loads(id)?, folder.join("loads.json")), (self.assets(id)?, folder.join("assets"))])
+        Ok([(self.document(id)?, folder.join("document.canvas")), (self.view(id)?, folder.join("view.json")), (self.loads(id)?, folder.join("loads.json")), (self.assets(id)?, folder.join("assets")), (self.home_file(id)?, folder.join("home.json"))])
     }
 
     /// Where a file of a book is. It may not exist.
@@ -427,6 +529,94 @@ mod tests {
         assert_ne!(first.id, second.id);
         assert_eq!(store.files(&first.id).unwrap(), store.files(&second.id).unwrap());
         assert_eq!(store.files(&first.id).unwrap().len(), 2);
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    /// A file of the person, outside the folder of the app.
+    fn file(store: &Store, text: &str) -> PathBuf {
+        let path = store.folder().join("Documents/river.canvas");
+        write(&path, text.as_bytes()).unwrap();
+        path
+    }
+
+    fn move_root(book: &mut Book, x: f64) {
+        book.update(&book.root_id.clone(), Update { position: Some((x, 0.)), ..Default::default() });
+    }
+
+    fn root_x(path: &Path) -> f64 {
+        let (book, _) = portable::import(&fs::read_to_string(path).unwrap()).unwrap();
+        book.nodes[&book.root_id].position.0
+    }
+
+    #[test]
+    fn a_file_is_changed_in_its_place_with_its_pictures() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas"));
+        let mut book = store.open_file(&path).unwrap();
+        move_root(&mut book, 70.);
+        store.save(&book, &ids::now().into()).unwrap();
+        assert_eq!(root_x(&path), 70.);
+        assert_eq!(portable::import(&fs::read_to_string(&path).unwrap()).unwrap().1, store.files(&book.id).unwrap());
+        // A second look at the same file is the same book.
+        assert_eq!((store.book_at(&path), store.open_file(&path).unwrap().id), (Some(book.id.clone()), book.id.clone()));
+        // Deleting the copy of the app leaves the file alone.
+        store.delete(&book.id).unwrap();
+        assert!(path.exists() && store.book_at(&path).is_none());
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn what_another_app_wrote_to_a_file_is_never_overwritten() {
+        let store = temporary();
+        let path = file(&store, r#"{"nodes":[{"id":"a","type":"text","text":"Mine","x":0,"y":0,"width":300,"height":200,"other":1}],"edges":[]}"#);
+        let mut book = store.open_file(&path).unwrap();
+        let theirs = r#"{"nodes":[{"id":"a","type":"text","text":"Theirs","x":5,"y":0,"width":300,"height":200}],"edges":[]}"#;
+        fs::write(&path, theirs).unwrap();
+        move_root(&mut book, 70.);
+        let error = store.save(&book, &ids::now().into()).unwrap_err().to_string();
+        assert!(error.contains("river.canvas") && fs::read_to_string(&path).unwrap() == theirs, "{error}");
+        // The file opens as it is now, and the own changes stay in a book without a file.
+        let reopened = store.open_file(&path).unwrap();
+        assert_eq!(reopened.nodes[&reopened.root_id].markdown, "Theirs");
+        assert_eq!((store.load(&book.id).unwrap().unwrap().nodes["a"].position.0, store.book_at(&path)), (70., Some(reopened.id)));
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_file_keeps_its_tags() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let xattr = |arguments: &[&str]| std::process::Command::new("xattr").args(arguments).arg(&path).output().unwrap();
+        assert!(xattr(&["-w", "com.apple.metadata:_kMDItemUserTags", "(Red)"]).status.success());
+        let mut book = store.open_file(&path).unwrap();
+        move_root(&mut book, 70.);
+        store.save(&book, &ids::now().into()).unwrap();
+        assert_eq!((root_x(&path), xattr(&["-p", "com.apple.metadata:_kMDItemUserTags"]).stdout), (70., b"(Red)\n".to_vec()));
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_not_made_again() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let book = store.open_file(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(store.save(&book, &ids::now().into()).is_err() && !path.exists());
+        assert!(store.load(&book.id).unwrap().is_some(), "the app still has it");
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn changes_that_a_crash_kept_from_the_file_are_there_again() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let mut book = store.open_file(&path).unwrap();
+        move_root(&mut book, 70.);
+        // The app ended after its own copy was written and before the file was.
+        store.write_home(&book.id, &Home { is_behind: true, ..store.home(&book.id).unwrap().unwrap() }).unwrap();
+        store.save_copy(&book, &ids::now().into()).unwrap();
+        let again = store.open_file(&path).unwrap();
+        assert_eq!((again.id.as_str(), root_x(&path)), (book.id.as_str(), 70.));
         fs::remove_dir_all(store.folder()).unwrap();
     }
 

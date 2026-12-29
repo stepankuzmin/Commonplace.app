@@ -53,6 +53,31 @@ fn a_book_is_never_open_in_two_windows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_is_changed_in_its_place_and_open_only_once(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    let path = store.folder().join("river.canvas.d/river.canvas");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"nodes":[{"id":"a","type":"text","text":"River","x":0,"y":0,"width":300,"height":200}],"edges":[]}"#).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path.clone(), window, cx));
+    cx.run_until_parked();
+    let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.add_note(0, None, "Wet", true, cx);
+        canvas.save_soon(false, cx);
+        canvas.save_book(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(std::fs::read_to_string(&path).unwrap().contains("Wet"));
+    // Another window does not open it a second time.
+    let second = another(&canvas, None, cx);
+    assert_eq!((store.book_at(&path).as_ref(), store.open_file(&path).unwrap().id.as_str()), (Some(&id), id.as_str()));
+    let _ = TestAppContext::update(cx, |cx| second.update(cx, |canvas, window, cx| canvas.open_path(path.clone(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!((shown(second, cx), canvas.read_with(cx, |canvas, _| canvas.has_book(&id))), (None, true));
+}
+
+#[gpui::test]
 fn agents_work_on_the_books_of_all_windows(cx: &mut TestAppContext) {
     use crate::mcp::{Event, Message, connection};
     let (canvas, cx) = open(cx);

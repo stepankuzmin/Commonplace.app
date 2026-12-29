@@ -4,7 +4,7 @@ The app saves by itself. A person can also save at once, save a copy as a JSON C
 
 ## Sub-features
 
-- `save-now` writes the open book to the library, with a title or a note that is still being written.
+- `save-now` writes the open book to its `.canvas` file, or to the library if it has none, with a title or a note that is still being written.
 - `save-as` saves a copy as a `.canvas` file or as an HTML page that opens in any browser.
 - `share-copy-document` copies the current document.
 - `share-copy-trail` copies it with everything above it.
