@@ -84,11 +84,10 @@ impl Tail {
         if is_empty { 0. } else { GAP }
     }
 
-    /// The word that stops the answer or the button that asks again, from where the tail starts.
-    pub fn button(&self, width: f32) -> Option<Rect> {
+    /// The button that asks again, from where the tail starts.
+    pub fn button(&self) -> Option<Rect> {
         match self {
-            Tail::None | Tail::Agent { .. } => None,
-            Tail::Writing(_) => Some(Rect { x: width - 40., y: 0., w: 40., h: 22. }),
+            Tail::None | Tail::Agent { .. } | Tail::Writing(_) => None,
             Tail::Unanswered(reason) => Some(Rect { x: 0., y: reason.height + GAP, w: 58., h: RETRY }),
             Tail::Failed { reason, can_retry } => can_retry.then(|| retry_place(reason)),
         }
@@ -269,10 +268,11 @@ impl Card {
 
     /// The buttons in the head from right to left: what each does, its icon and where it starts, counted from the right edge.
     pub fn buttons(&self) -> impl Iterator<Item = (Part, &'static str, f32)> + use<> {
+        let stop = (self.is_pending && matches!(self.tail, Tail::Writing(_))).then_some((Part::Stop, "stop"));
         let locate = self.is_window.then_some((Part::Locate, "locate"));
         let fold = (Part::Fold, if self.is_collapsed { "restore" } else { "collapse" });
         // A line stands between the menu and the others.
-        let others = locate.into_iter().chain([(Part::Open, "expand"), fold]).enumerate().map(|(at, (part, icon))| (part, icon, 62. + 24. * at as f32));
+        let others = locate.into_iter().chain([(Part::Open, "expand"), fold]).chain(stop).enumerate().map(|(at, (part, icon))| (part, icon, 62. + 24. * at as f32));
         std::iter::once((Part::Menu, "more", 31.)).chain(others)
     }
 
@@ -292,7 +292,7 @@ impl Card {
         } else if from_right < 16. && frame.bottom() - y < 16. {
             Part::Corner
         } else if self.tail_button().is_some_and(|button| button.contains(x, y)) {
-            Part::Tail
+            Part::Retry
         } else {
             Part::Body
         })
@@ -354,7 +354,7 @@ impl Card {
     /// The part of the tail that can be clicked, on the canvas.
     pub fn tail_button(&self) -> Option<Rect> {
         let (x, y) = self.tail_origin();
-        self.tail.button(text_width(self.w)).map(|button| Rect { x: x + button.x, y: y + button.y, ..button })
+        self.tail.button().map(|button| Rect { x: x + button.x, y: y + button.y, ..button })
     }
 
     pub fn tail_origin(&self) -> (f32, f32) {

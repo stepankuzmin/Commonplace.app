@@ -52,6 +52,7 @@ icons!(
     "search",
     "settings",
     "share",
+    "stop",
     "theme",
     "tidy",
     "trail",

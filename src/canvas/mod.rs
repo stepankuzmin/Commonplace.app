@@ -125,8 +125,8 @@ enum Drag {
 pub enum Part {
     Head,
     Body,
-    /// The word that stops the answer of the card or the button that asks again.
-    Tail,
+    Stop,
+    Retry,
     /// The button that folds the card.
     Fold,
     /// The button that opens the document in the reader.
@@ -145,7 +145,7 @@ pub enum Part {
 
 impl Part {
     fn is_button(self) -> bool {
-        matches!(self, Part::Tail | Part::Fold | Part::Open | Part::Menu | Part::Locate | Part::Unpin)
+        matches!(self, Part::Stop | Part::Retry | Part::Fold | Part::Open | Part::Menu | Part::Locate | Part::Unpin)
     }
 }
 

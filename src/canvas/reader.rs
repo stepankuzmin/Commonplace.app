@@ -1,10 +1,10 @@
 //! The reader: the documents from the start of the tree to the one a person reads, beside each other.
 
 use super::{
-    Canvas, Drag, answers,
+    Canvas, Drag,
     camera::Rect,
     attached::ROW,
-    card::{self, Tail, em_for, plain},
+    card::{self, em_for, plain},
     view::TextView,
 };
 use crate::{
@@ -632,7 +632,7 @@ impl Canvas {
         let card = self.index_of(&self.reader.panes[index].id)?;
         let view = self.pane_view(index);
         let tail = &self.cards[card].tail;
-        let Rect { x, y, w, h } = tail.button(self.reader.panes[index].width)?;
+        let Rect { x, y, w, h } = tail.button()?;
         let top = view.layout.height + tail.above(self.cards[card].is_empty());
         Some(bounds(view.origin + point(px(x), px(top + y)), size(px(w), px(h))))
     }
@@ -645,7 +645,7 @@ impl Canvas {
         window.focus(&self.focus, cx);
         let Some(card) = self.index_of(&id) else { return };
         if self.tail_button(index).is_some_and(|button| button.contains(&event.position)) {
-            return if matches!(self.cards[card].tail, Tail::Writing(_)) { self.running.get(&id).into_iter().for_each(answers::Running::stop) } else { self.start_answer(&id, cx) };
+            return self.start_answer(&id, cx);
         }
         if let Some((strip, more)) = strip_place(&self.reader.panes[index], &self.pane_view(index)) {
             let pane = &mut self.reader.panes[index];

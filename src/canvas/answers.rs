@@ -222,11 +222,14 @@ impl Canvas {
                 (Box::new(messages), 0.4, Some(fallback))
             }
         };
+        let title = node.title.clone();
         book.progress(id, "", None);
+        let system = self.system(cx);
         let now = Instant::now();
         self.cards[index].change(|card| {
             card.set_text(Arc::default(), Arc::default());
             card.tail = Tail::Writing(now);
+            card.set_title(&title, &system);
         });
         let (sender, mut parts) = futures::channel::mpsc::unbounded();
         let store = self.store.clone();
@@ -410,5 +413,56 @@ impl Canvas {
                 self.cards[child].find_anchor(node, Some(&document));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::{Part, tests::open};
+
+    #[gpui::test]
+    fn stop_stays_in_the_toolbar_as_the_answer_grows(cx: &mut gpui::TestAppContext) {
+        use crate::ai::Part as Answer;
+        let (canvas, cx) = open(cx);
+        let (id, x, y) = canvas.update_in(cx, |canvas, window, cx| {
+            canvas.ask(0, None, "Why?", None, window, cx);
+            let card = canvas.cards.last().unwrap();
+            let (_, _, right) = card.buttons().find(|(part, ..)| *part == Part::Stop).unwrap();
+            let (x, y) = (card.x + card.w - right + 12., card.y + card::HEAD / 2.);
+            assert_eq!(card.part_at(x, y, true), Some(Part::Stop));
+            assert!(card.tail_button().is_none());
+            let id = card.id.clone();
+            canvas.receive(&id, Answer::Text("One more sentence. ".repeat(12)), cx);
+            canvas.reach(canvas.index_of(&id).unwrap(), window, cx);
+            (id, x, y)
+        });
+        cx.run_until_parked();
+        canvas.update_in(cx, |canvas, window, cx| {
+            let card = canvas.cards.last().unwrap();
+            assert!(!card.is_empty());
+            assert_eq!(card.part_at(x, y, true), Some(Part::Stop));
+            assert!(card.tail_button().is_none());
+            let index = canvas.index_of(&id).unwrap();
+            canvas.press_button(index, Part::Stop, true, window, cx);
+            assert!(canvas.running[&id].stop.is_stopped());
+            canvas.receive(&id, Answer::End(Err(Failure::new(Kind::Stopped, "Stopped."))), cx);
+            let card = canvas.cards.last().unwrap();
+            assert_eq!(card.part_at(x, y, true), Some(Part::Head));
+            let retry = card.tail_button().unwrap();
+            assert_eq!(card.part_at(retry.x + 1., retry.y + 1., true), Some(Part::Retry));
+        });
+        cx.run_until_parked();
+        canvas.update_in(cx, |canvas, window, cx| {
+            let index = canvas.index_of(&id).unwrap();
+            canvas.press_button(index, Part::Retry, true, window, cx);
+            assert!(!canvas.running[&id].stop.is_stopped());
+            canvas.open_in_reader(&id, window, cx);
+            canvas.reader.flight = None;
+        });
+        cx.run_until_parked();
+        canvas.read_with(cx, |canvas, _| {
+            assert!(canvas.tail_button(canvas.reader.panes.len() - 1).is_none());
+        });
     }
 }
