@@ -257,6 +257,7 @@ impl Canvas {
     pub(super) fn try_once_more(&mut self, id: &str, cx: &mut Context<Self>) {
         match self.book.as_ref().and_then(|book| book.asking(id)).filter(|asking| asking.state == State::Failed) {
             Some(asking) => self.regenerate(id, if asking.branch { Scope::Branch } else { Scope::One }, cx),
+            None if self.book.as_ref().and_then(|book| book.draft(id)).is_some() => self.regenerate(id, Scope::One, cx),
             None => self.start_answer(id, cx),
         }
     }

@@ -1085,3 +1085,50 @@ fn a_picture_that_is_not_ready_is_kept_when_the_book_goes_away(cx: &mut TestAppC
     let book = write_and_go(paste, |canvas, window, cx| canvas.start_note(point(px(20.), px(700.)), window, cx), cx);
     assert!(book.nodes.values().any(|node| node.markdown.starts_with("MORE") && node.markdown.contains("](asset:")));
 }
+
+#[gpui::test]
+fn retry_and_text_only_send_the_draft_after_a_failed_first_answer(cx: &mut TestAppContext) {
+    let mut book = tree();
+    book.ask(Ask { node_id: "first".into(), parent_id: Some("a".into()), question: "Why?".into(), is_followup: true, ..Default::default() }, "1").unwrap();
+    let (canvas, cx) = open_book(book, cx);
+    canvas.update(cx, |canvas, cx| canvas.start_answer("first", cx));
+    fail(&canvas, "first", Kind::Network, cx);
+    canvas.update(cx, |canvas, cx| {
+        canvas.keep_draft("first", Some("When?"), cx);
+        canvas.try_once_more("first", cx);
+        assert_eq!(canvas.book.as_ref().unwrap().nodes["first"].whole_question(), "When?");
+    });
+    fail(&canvas, "first", Kind::Network, cx);
+    canvas.update(cx, |canvas, cx| {
+        assert_eq!(canvas.book.as_ref().unwrap().draft("first"), Some("When?"));
+        canvas.keep_draft("first", Some("Where?"), cx);
+        canvas.try_text_only("first", cx);
+        assert_eq!(canvas.book.as_ref().unwrap().nodes["first"].whole_question(), "Where?");
+    });
+    answer(&canvas, "first", "Here.", cx);
+    canvas.read_with(cx, |canvas, _| {
+        let book = canvas.book.as_ref().unwrap();
+        assert_eq!((book.nodes["first"].whole_question().as_str(), book.draft("first")), ("Where?", None));
+    });
+}
+
+#[gpui::test]
+fn retry_sends_the_draft_to_the_agent(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    canvas.update(cx, |canvas, cx| {
+        let book = canvas.book.as_mut().unwrap();
+        book.ask(Ask { node_id: "first".into(), parent_id: Some("a".into()), question: "Why?".into(), is_followup: true, ..Default::default() }, "1").unwrap();
+        canvas.sync_cards(&[], cx);
+        canvas.keep_draft("first", Some("When?"), cx);
+        canvas.try_once_more("first", cx);
+    });
+    cx.run_until_parked();
+    let asked = agent.question().unwrap();
+    assert_eq!(asked["question"], "When?");
+    agent.answer(&canvas, &asked, "Now.", cx);
+    canvas.read_with(cx, |canvas, _| {
+        let book = canvas.book.as_ref().unwrap();
+        assert_eq!((book.nodes["first"].whole_question().as_str(), book.draft("first")), ("When?", None));
+    });
+}
