@@ -31,7 +31,7 @@ impl Canvas {
         book.nodes.insert(id.to_string(), Arc::new(note));
         self.show_again(id, cx);
         self.prune_trail(cx);
-        self.show_toast("Couldn't get an answer — that ask was undone.", cx);
+        self.show_toast("Couldn't get an answer. Your note is back.", cx);
     }
 
     /// Makes the card of a node anew, because the node has become something else.

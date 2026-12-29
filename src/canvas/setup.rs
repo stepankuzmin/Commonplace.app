@@ -55,7 +55,7 @@ fn help_for(choice: Choice, failure: &Failure, was_retried: bool) -> Help {
     match (failure.kind, choice.agent()) {
         (Kind::Key | Kind::Refused | Kind::Settings | Kind::Missing | Kind::SignedOut, _) => Help::Settings,
         (Kind::Model, Some(_)) if !was_retried => Help::OtherModel,
-        (Kind::Provider | Kind::Network, Some(agent)) => Help::Toast { message: format!("{} could not finish the answer.", agent.name()), action: "Try again", opens_settings: false },
+        (Kind::Provider | Kind::Network, Some(agent)) => Help::Toast { message: format!("{} could not finish the answer.", agent.name()), action: "Retry", opens_settings: false },
         (Kind::Provider | Kind::Network, None) if choice == Choice::Ollama => Help::Toast { message: failure.message.clone(), action: "Troubleshoot", opens_settings: true },
         _ => Help::None,
     }

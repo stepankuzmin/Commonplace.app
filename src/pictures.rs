@@ -12,7 +12,7 @@ const LONGEST_EDGE: u32 = 2048;
 const LARGEST_PNG: usize = 3 * 1024 * 1024;
 const LARGEST: usize = 3584 * 1024;
 pub const TOO_LARGE: &str = "That image is too large.";
-pub const TOO_MANY: &str = "Up to 4 images per ask or note.";
+pub const TOO_MANY: &str = "Up to 4 images per question or note.";
 
 /// A picture that is ready to be saved.
 #[derive(Clone)]

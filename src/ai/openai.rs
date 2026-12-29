@@ -97,7 +97,7 @@ fn refusal(status: u16, body: &str) -> Failure {
         401 => (Kind::Refused, "Bad or missing API key".to_string()),
         403 => (Kind::Refused, format!("Provider returned HTTP {status}")),
         413 => (Kind::TooLarge, format!("Provider returned HTTP {status}")),
-        429 => (Kind::Provider, "Rate limited by the provider".to_string()),
+        429 => (Kind::Provider, "You reached the provider's request limit".to_string()),
         _ => (Kind::Provider, format!("Provider returned HTTP {status}")),
     };
     Failure::new(kind, if detail.is_empty() { reason } else { format!("{reason}: {detail}") })

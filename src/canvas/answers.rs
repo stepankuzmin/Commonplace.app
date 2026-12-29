@@ -312,7 +312,7 @@ impl Canvas {
                 }
                 if failure.kind == Kind::NoImages && self.can_try(id) {
                     let id = id.to_string();
-                    return self.show_toast_with(failure.message, "Ask text-only", move |canvas, _, cx| canvas.try_text_only(&id, cx), cx);
+                    return self.show_toast_with(failure.message, "Ask without images", move |canvas, _, cx| canvas.try_text_only(&id, cx), cx);
                 }
                 self.help_after(id, failure, cx);
             }
@@ -322,7 +322,7 @@ impl Canvas {
                 let lost_images = running.lost_images;
                 let is_root = id == book.root_id;
                 if (is_root || book.asking(id).is_some()) && running.text.trim().is_empty() {
-                    return self.fail(id, &Failure::new(Kind::Provider, "The provider returned an empty document."), cx);
+                    return self.fail(id, &Failure::new(Kind::Provider, "The provider sent a blank answer."), cx);
                 }
                 let title = if is_root { first_heading(&running.text).or(running.title) } else { running.title };
                 book.answer(id, title.as_deref(), Some(&running.text), None);
@@ -344,7 +344,7 @@ impl Canvas {
                 self.save_soon(false, cx);
                 self.text_changed(id, cx);
                 if lost_images {
-                    self.show_toast("Answered without the pasted image(s) — the request was too large for this model.", cx);
+                    self.show_toast("The model answered using only the text, because the pasted images were too large for it.", cx);
                 }
             }
         }

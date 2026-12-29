@@ -104,7 +104,7 @@ impl TailPainter {
                 let retry = retry_place(reason);
                 window.paint_quad(quad(self.place(retry), px(6. * self.scale), theme.bar, edge, theme.border, BorderStyle::Solid));
                 if has_words {
-                    self.bold("Provider request failed", (BOX, BOX), 13., 16., theme.heading, window, cx);
+                    self.bold("Couldn't get an answer", (BOX, BOX), 13., 16., theme.heading, window, cx);
                     let mut y = BOX + BOX_TITLE;
                     for line in &reason.lines {
                         self.words(reason.document.text[line.range.clone()].trim_end().to_string(), (BOX, y), 13., line.height, theme.text, window, cx);

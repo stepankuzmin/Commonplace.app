@@ -66,7 +66,7 @@ impl Canvas {
         let card = &self.cards[card];
         let mut texts = vec![(Item::Copy, "copy", "Copy as Markdown"), (Item::Rename, "rename", "Rename")];
         if book.can_become_question(&card.id) {
-            texts.push((Item::Ask, "question", "Convert to Ask"));
+            texts.push((Item::Ask, "question", "Ask"));
         }
         let pin = vec![(Item::Pin, "pin", if card.pin.is_some() { "Unpin window" } else { "Pin window" })];
         let word = |scope, folds, opens| if is_folded(book, &card.id, scope) { opens } else { folds };
@@ -90,17 +90,17 @@ impl Canvas {
         let mut items = vec![];
         let tree = self.starts(id, Again::Tree);
         if node.is_ask() {
-            items.extend([(Item::EditQuestion, "question", "Edit question"), (Item::Again(Again::One), "regenerate", "Regenerate")]);
+            items.extend([(Item::EditQuestion, "question", "Edit question"), (Item::Again(Again::One), "regenerate", "Rewrite")]);
             if book.below(id).iter().filter_map(|below| book.node(below)).any(|below| below.is_ask()) {
-                items.push((Item::Again(Again::Branch), "fold-branch", "Regenerate branch"));
+                items.push((Item::Again(Again::Branch), "fold-branch", "Rewrite branch"));
             }
             if self.starts(id, Again::Siblings).len() > 1 {
-                items.push((Item::Again(Again::Siblings), "fold-children", "Regenerate siblings"));
+                items.push((Item::Again(Again::Siblings), "fold-children", "Rewrite siblings"));
             }
         }
         // From the only first question it is the same as its branch.
         if (node.is_ask() || id == book.root_id) && !tree.is_empty() && tree != [id] {
-            items.push((Item::Again(Again::Tree), "tidy", "Regenerate tree"));
+            items.push((Item::Again(Again::Tree), "tidy", "Rewrite tree"));
         }
         if node.history.count() > 1 {
             items.push((Item::Versions, "copy", "Versions"));

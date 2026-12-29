@@ -141,9 +141,9 @@ pub fn leave(cx: &mut App) {
 fn words(work: Work, away: Option<Away>, is_empty: bool) -> &'static str {
     match work {
         _ if away.is_some() => "Saved — waiting for the agent",
-        Work::Queued => "Waiting for previous answer",
+        Work::Queued => "Waiting for the previous answer",
         Work::Drawing => "Drawing…",
-        Work::Delegated => "Working in sub-agent…",
+        Work::Delegated => "Another agent is helping…",
         Work::Thinking if is_empty => "Thinking",
         Work::Thinking => "Writing",
     }
@@ -153,9 +153,9 @@ fn words(work: Work, away: Option<Away>, is_empty: bool) -> &'static str {
 fn banner_words(away: Option<Away>, ended: Option<&str>, has_questions: bool) -> Option<(&'static str, String)> {
     let questions = if has_questions { " Your unanswered questions are saved and will be answered there." } else { "" };
     Some(match (away, ended) {
-        (Some(Away::Quiet), _) => ("The agent went quiet", "No response for a while — it may have stopped. You can keep asking: questions are saved and answered when the agent returns.".into()),
+        (Some(Away::Quiet), _) => ("The agent went quiet", "The agent may have stopped. You can keep asking. Commonplace saves your questions until the agent returns.".into()),
         (Some(Away::Cancelled), _) => {
-            ("The agent stopped listening", "The tool call was cancelled. You can keep asking — questions are saved and answered when the agent picks this book back up.".into())
+            ("The agent stopped listening", "You can keep asking. Commonplace saves your questions until the agent returns to this book.".into())
         }
         (None, Some("done")) => ("Session ended", format!("This book is saved. Reopen it from your terminal any time to keep exploring with the agent.{questions}")),
         (None, Some(_)) => ("The agent has left", format!("Everything answered so far is saved. Reopen this book from your terminal to keep exploring with the agent.{questions}")),

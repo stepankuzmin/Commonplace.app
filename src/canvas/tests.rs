@@ -195,7 +195,7 @@ fn a_question_is_asked_again_without_the_pictures_that_failed(cx: &mut TestAppCo
         canvas.receive("q", Part::Text("Fine.".into()), cx);
         canvas.receive("q", Part::End(Ok("test-model".into())), cx);
         assert_eq!(canvas.book.as_ref().unwrap().node("q").unwrap().markdown, "Fine.");
-        assert!(canvas.toasts.iter().any(|toast| toast.says("Answered without the pasted image(s) — the request was too large for this model.")));
+        assert!(canvas.toasts.iter().any(|toast| toast.says("The model answered using only the text, because the pasted images were too large for it.")));
     });
 }
 

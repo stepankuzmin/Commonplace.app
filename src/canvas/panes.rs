@@ -143,7 +143,7 @@ impl Canvas {
                     .child(div().flex_1().min_w_0().px(px(6.)).overflow_hidden().whitespace_nowrap().text_ellipsis().when(!pane.heading.is_gone(), |bar| bar.child(div().relative().top(px(3. * (1. - pane.heading.amount()))).opacity(pane.heading.amount()).overflow_hidden().text_ellipsis().child(title.clone()))))
                     .when(self.can_stop(&pane.id), |bar| {
                         let id = pane.id.clone();
-                        bar.child(button("stop", "stop", "Stop".into(), "Stop generating", true).on_click(cx.listener(move |canvas, _, _, cx| canvas.stop(&id, cx))))
+                        bar.child(button("stop", "stop", "Stop".into(), "Stop writing", true).on_click(cx.listener(move |canvas, _, _, cx| canvas.stop(&id, cx))))
                     })
                     .children(self.index_of(&pane.id).filter(|card| self.cards[*card].versions > 1).map(|card| {
                         let label = format!("{} versions", self.cards[card].versions);

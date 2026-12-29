@@ -675,9 +675,9 @@ fn the_menu_offers_what_makes_sense_for_each_card(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(book, cx);
     let labels = |id: &str, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.question_labels(id));
     let root = canvas.read_with(cx, |canvas, _| canvas.cards[0].id.clone());
-    assert_eq!(labels("a", cx), ["Edit question", "Regenerate", "Regenerate branch"]);
-    assert_eq!(labels("d", cx), ["Edit question", "Regenerate", "Regenerate siblings", "Regenerate tree", "Versions"]);
-    assert_eq!((labels(&root, cx), labels("n", cx)), (vec!["Regenerate tree"], vec![]));
+    assert_eq!(labels("a", cx), ["Edit question", "Rewrite", "Rewrite branch"]);
+    assert_eq!(labels("d", cx), ["Edit question", "Rewrite", "Rewrite siblings", "Rewrite tree", "Versions"]);
+    assert_eq!((labels(&root, cx), labels("n", cx)), (vec!["Rewrite tree"], vec![]));
     // The question can be changed even when the card is folded.
     canvas.update_in(cx, |canvas, window, cx| {
         let card = canvas.index_of("a").unwrap();
@@ -691,7 +691,7 @@ fn the_menu_offers_what_makes_sense_for_each_card(cx: &mut TestAppContext) {
     cx.run_until_parked();
     canvas.update_in(cx, |canvas, window, cx| {
         assert!(!canvas.is_writing_on("a"), "the keyboard went to the menu");
-        canvas.choose_in_menu("Regenerate branch", window, cx);
+        canvas.choose_in_menu("Rewrite branch", window, cx);
     });
     cx.run_until_parked();
     assert_eq!((running(&canvas, cx), state(&canvas, "c", cx)), (vec!["a".to_string()], Some(State::Queued)));

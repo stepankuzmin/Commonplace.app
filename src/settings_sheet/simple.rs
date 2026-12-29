@@ -92,9 +92,9 @@ impl Sheet {
 
     pub(super) fn images(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_on = settings::draws_images(&self.store);
-        let toggle = controls::switch("ai-images", "AI images", is_on, theme).on_click(cx.listener(move |sheet, _, _, cx| sheet.set("ai-images", (!is_on).then_some("on"), cx)));
-        let detail = "An agent connected to Commonplace can draw a picture when you ask for one, using Codex image generation. Each picture costs extra tokens, so this is off by default. Needs Codex installed and signed in.";
-        row("AI images", detail, toggle, theme)
+        let toggle = controls::switch("ai-images", "Draw with Codex", is_on, theme).on_click(cx.listener(move |sheet, _, _, cx| sheet.set("ai-images", (!is_on).then_some("on"), cx)));
+        let detail = "When you ask for a picture, your agent can use Codex to draw it. Each picture costs extra tokens, so this is off by default. Install Codex and sign in to use it.";
+        row("Draw with Codex", detail, toggle, theme)
     }
 }
 

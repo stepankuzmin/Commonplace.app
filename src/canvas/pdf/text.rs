@@ -79,7 +79,7 @@ impl Canvas {
             reason => {
                 self.forget_page_reader();
                 self.check_page_reader(cx);
-                let reason = reason.and_then(Result::err).unwrap_or_else(|| "Checking the local endpoint for a vision model…".into());
+                let reason = reason.and_then(Result::err).unwrap_or_else(|| "Checking which models can read PDF pages…".into());
                 return self.show_toast_with(reason, "Settings", |canvas, window, cx| canvas.open_setup(Purpose::Settings, None, window, cx), cx);
             }
         }
@@ -127,7 +127,7 @@ impl Canvas {
         if let Err(failure) = end
             && failure.kind != Kind::Stopped
         {
-            self.show_toast(format!("PDF conversion failed: {}", failure.message), cx);
+            self.show_toast(format!("Couldn't create a text version of this PDF. {}", failure.message), cx);
         }
     }
 

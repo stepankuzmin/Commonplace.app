@@ -211,7 +211,7 @@ impl Canvas {
                 Part::Fold if card.is_collapsed => ("Expand card", "Expand card · Right-click toggles branch"),
                 Part::Fold => ("Collapse card", "Collapse card · Right-click toggles branch"),
                 Part::Open => ("Expand document", "Expand document"),
-                Part::Stop => ("Stop", "Stop generating"),
+                Part::Stop => ("Stop", "Stop writing"),
                 Part::Locate => ("Focus original on canvas", "Focus original on canvas"),
                 Part::Unpin => ("Unpin window", "Unpin window"),
                 _ => ("Card menu", "Card menu"),

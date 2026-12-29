@@ -458,12 +458,12 @@ impl Render for Composer {
         let buttons = div().rounded_b((radius - line).max(px(0.))).flex().gap(px(2. * scale)).p(px(5. * scale)).border_t(px(scale)).border_color(theme.border).bg(theme.text.opacity(0.025));
         let is_new = self.purpose == Purpose::New;
         let buttons = if self.purpose == Purpose::Question {
-            buttons.child(self.button("ask", "Regenerate", "⌘↵", self.can_ask, &theme).flex_1().tooltip(tip("Ask again (Command+Enter)")).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx))))
+            buttons.child(self.button("ask", "Rewrite", "⌘↵", self.can_ask, &theme).flex_1().tooltip(tip("Rewrite the answer (Command+Enter)")).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx))))
         } else if self.purpose == Purpose::Answer {
             buttons.child(self.button("note", "Save", "↵", has_draft && !self.is_busy(), &theme).flex_1().tooltip(tip("Save as a new version (Enter)")).on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
         } else if has_draft || !is_new {
             buttons
-                .child(self.button("note", "Note", "↵", has_draft && self.can_note && !self.is_busy(), &theme).flex_1().tooltip(tip(if self.can_note { "Save note (Enter)" } else { "Visual selections can be asked about" })).on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
+                .child(self.button("note", "Note", "↵", has_draft && self.can_note && !self.is_busy(), &theme).flex_1().tooltip(tip(if self.can_note { "Save note (Enter)" } else { "You can ask about this selection, but you can't add a note." })).on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
                 .when(self.purpose != (Purpose::Note { can_ask: false }), |buttons| buttons.child(self.button("ask", "Ask", "⌘↵", self.can_ask && has_draft && !self.is_busy(), &theme).flex_1().tooltip(tip("Ask (Command+Enter)")).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)))))
         } else {
             let presets = cx.global::<Questions>();

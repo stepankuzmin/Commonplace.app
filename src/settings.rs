@@ -89,7 +89,7 @@ pub fn check_address(address: &str) -> anyhow::Result<()> {
     let url = url::Url::parse(address).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
     let url = url.ok_or_else(|| anyhow::anyhow!("Enter a full URL, like https://api.example.com/v1."))?;
     let is_bare = url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none();
-    anyhow::ensure!(is_bare, "Enter only the address. A key belongs in the field for the key.");
+    anyhow::ensure!(is_bare, "Enter only the address. Put your key in the API key field.");
     Ok(())
 }
 
@@ -180,7 +180,7 @@ fn provider_with(store: &Store, choice: Choice, model: &str) -> Result<Provider,
         return Err(Failure::new(Kind::Settings, "Enter the address of your endpoint in the settings."));
     }
     if choice == Choice::OpenRouter && server.key.is_none() {
-        return Err(Failure::new(Kind::Key, "Add your provider key to keep asking."));
+        return Err(Failure::new(Kind::Key, "Add your API key to keep asking."));
     }
     if server.model.trim().is_empty() {
         return Err(Failure::new(Kind::Settings, "Choose a model in the settings."));

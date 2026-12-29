@@ -281,7 +281,7 @@ impl Canvas {
                 Some(composer) => {
                     composer.update(cx, |composer, cx| {
                         composer.scale = scale;
-                        composer.set_hint(if is_away { "Asks are saved for the agent…" } else { HINT }, window, cx);
+                        composer.set_hint(if is_away { "Questions are saved for the agent…" } else { HINT }, window, cx);
                     });
                     let at = camera.place(frame.x, frame.bottom() + 5.);
                     div().absolute().left(at.x).top(at.y).w(px(frame.w * scale)).child(composer).into_any_element()

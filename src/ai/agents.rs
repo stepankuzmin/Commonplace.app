@@ -63,7 +63,7 @@ impl Agent {
         if detail.contains("model") && has(&["not exist", "not found", "unknown", "access", "unsupported", "selected model"]) {
             return Failure::new(Kind::Model, format!("{} could not use that model. Refresh models and try again.", self.name()));
         }
-        Failure::new(Kind::Provider, format!("{} could not complete the response. Try again.", self.name()))
+        Failure::new(Kind::Provider, format!("{} could not finish the answer. Try again.", self.name()))
     }
 
     fn signed_out(self) -> Failure {
@@ -278,7 +278,7 @@ fn ask_claude(model: &str, reasoning: &str, messages: &Value, folder: &Path, sta
             _ => {}
         }
     }
-    Err(Failure::new(Kind::Provider, if wait == START { "Claude Code did not start in time." } else { "Claude Code stopped before completing the response." }))
+    Err(Failure::new(Kind::Provider, if wait == START { "Claude Code did not start in time." } else { "Claude Code stopped before finishing the answer." }))
 }
 
 /// A conversation with `codex app-server`: requests with a number, their results, and events in between.
@@ -380,7 +380,7 @@ fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home
         "environments": [], "dynamicTools": [], "selectedCapabilityRoots": [],
     }))?;
     let mut answered_by = thread["model"].as_str().unwrap_or(model).to_owned();
-    let thread = thread["thread"]["id"].as_str().ok_or_else(|| Failure::new(Kind::Provider, "Codex could not start the response."))?.to_string();
+    let thread = thread["thread"]["id"].as_str().ok_or_else(|| Failure::new(Kind::Provider, "Codex could not start the answer."))?.to_string();
     let effort = if reasoning.is_empty() { Value::Null } else { reasoning.into() };
     let mut input = vec![json!({ "type": "text", "text": transcript })];
     input.extend(images.iter().map(|image| json!({ "type": "image", "url": image, "detail": "auto" })));
