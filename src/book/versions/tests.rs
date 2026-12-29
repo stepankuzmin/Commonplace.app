@@ -314,3 +314,39 @@ fn a_running_answer_without_the_version_before_it_is_only_unanswered() {
     assert!(!book.give_up_unfinished());
     assert_eq!((state(&book, "a"), book.node("a").unwrap().is_pending), (None, true));
 }
+
+#[test]
+fn each_version_keeps_its_own_draft_after_reopening() {
+    let mut book = example();
+    again(&mut book, "a", "Two.");
+    book.set_draft("a", Some("Second?"));
+    book.show_version("a", 0).unwrap();
+    assert_eq!(book.draft("a"), None);
+    book.set_draft("a", Some("First?"));
+    book.show_version("a", 1).unwrap();
+    assert_eq!(book.draft("a"), Some("Second?"));
+
+    assert!(book.edit_answer("a", "By hand.", "3"));
+    assert_eq!(book.draft("a"), None);
+    let mut book = json_canvas::read(json_canvas::write(&book, &book.updated_at)).unwrap();
+    book.show_version("a", 0).unwrap();
+    assert_eq!(book.draft("a"), Some("First?"));
+    again(&mut book, "a", "Four.");
+    assert_eq!(book.nodes["a"].whole_question(), "First?");
+    assert_eq!(book.draft("a"), None);
+    book.show_version("a", 0).unwrap();
+    assert_eq!(book.draft("a"), None);
+    book.show_version("a", 1).unwrap();
+    assert_eq!(book.draft("a"), Some("Second?"));
+}
+
+#[test]
+fn an_answer_clears_only_the_words_that_were_sent() {
+    let mut book = example();
+    book.set_draft("a", Some("Sent?"));
+    book.ask_again("a", false);
+    book.begin_ready("2");
+    book.set_draft("a", Some("Later?"));
+    book.answer("a", None, Some("Yes."), None);
+    assert_eq!(book.draft("a"), Some("Later?"));
+}

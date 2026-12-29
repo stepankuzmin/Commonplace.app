@@ -449,7 +449,11 @@ impl Book {
     pub fn answer(&mut self, id: &str, title: Option<&str>, markdown: Option<&str>, base_url: Option<&str>) {
         self.runs.remove(id);
         self.asking.shift_remove(id);
-        self.drafts.shift_remove(id);
+        if let Some(draft) = self.draft(id)
+            && self.node(id).is_some_and(|node| node.is_pending && node.whole_question() == draft)
+        {
+            self.drafts.shift_remove(id);
+        }
         let Some(node) = self.node_mut(id) else { return };
         let was_pending = node.is_pending;
         let title = title.unwrap_or(&node.title).trim();

@@ -15,6 +15,7 @@ use std::{
 pub struct Version {
     /// The question and its answer. Its own history is empty.
     pub node: Arc<Node>,
+    draft: Option<String>,
     /// What stood below it, in the order of the book.
     pub branch: Vec<Arc<Node>>,
 }
@@ -415,7 +416,7 @@ impl Book {
     }
 
     /// Puts the node as it is now among its versions. The copy on the canvas becomes the newest one, with or without the cards below it.
-    fn keep_version(&mut self, id: &str, keeps_branch: bool) {
+    fn keep_version(&mut self, id: &str, keeps_branch: bool, draft: Option<String>) {
         let below = self.below(id);
         let branch: Vec<Arc<Node>> = self.nodes.values().filter(|node| below.contains(&node.id)).cloned().collect();
         if !keeps_branch {
@@ -425,7 +426,7 @@ impl Book {
         let Some(node) = self.node_mut(id) else { return };
         let mut history = std::mem::take(&mut node.history);
         let from = history.at.min(history.others.len());
-        history.others.insert(from, Arc::new(Version { node: Arc::new(node.clone()), branch }));
+        history.others.insert(from, Arc::new(Version { node: Arc::new(node.clone()), draft, branch }));
         node.history = History { at: history.others.len(), from, others: history.others };
     }
 
@@ -436,7 +437,8 @@ impl Book {
             // Nothing is lost when a question without an answer is asked again.
             self.asking.shift_remove(id);
         } else {
-            self.keep_version(id, branch);
+            // The draft goes with the request until the answer arrives.
+            self.keep_version(id, branch, None);
             self.asking.insert(id.to_string(), Asking { state: State::Running, branch });
         }
         let parent = self.nodes[id].parent_id.clone();
@@ -521,8 +523,9 @@ impl Book {
         ensure!(chosen.branch.iter().all(|node| below.contains(&node.id) || !self.nodes.contains_key(&node.id)), "A card of this version is already elsewhere on the canvas.");
         let has_name_of_book = id == self.root_id && self.title == node.title;
         self.forget_asking(below.iter().chain([&id.to_string()]));
-        self.drafts.shift_remove(id);
-        self.keep_version(id, false);
+        let draft = self.drafts.shift_remove(id);
+        self.keep_version(id, false, draft);
+        self.set_draft(id, chosen.draft.as_deref());
         let node = self.node_mut(id).expect("it was just there");
         let mut history = std::mem::take(&mut node.history);
         history.others.remove(version);
@@ -553,7 +556,8 @@ impl Book {
         if !is_new {
             return false;
         }
-        self.keep_version(id, true);
+        let draft = self.drafts.shift_remove(id);
+        self.keep_version(id, true, draft);
         self.asking.shift_remove(id);
         let node = self.node_mut(id).expect("it was just there");
         node.markdown = blocks::with_ids(markdown.trim());
@@ -583,7 +587,7 @@ impl Archive {
         if history.others.is_empty() {
             return None;
         }
-        let others: Vec<Value> = history.others.iter().map(|version| json!({ "node": self.place(book, &version.node), "branch": version.branch.iter().map(|node| self.place(book, node)).collect::<Vec<_>>() })).collect();
+        let others: Vec<Value> = history.others.iter().map(|version| json!({ "node": self.place(book, &version.node), "draft": version.draft, "branch": version.branch.iter().map(|node| self.place(book, node)).collect::<Vec<_>>() })).collect();
         Some(json!({ "at": history.at, "from": history.from, "others": others }))
     }
 
@@ -623,7 +627,7 @@ pub(super) fn read_history(value: &Value, nodes: &[Arc<Node>]) -> Result<History
     let node = |place: &Value| place.as_u64().and_then(|place| nodes.get(place as usize)).cloned();
     let others = value["others"].as_array().into_iter().flatten().map(|version| {
         let branch = version["branch"].as_array()?.iter().map(node).collect::<Option<Vec<_>>>()?;
-        Some(Arc::new(Version { node: node(&version["node"])?, branch }))
+        Some(Arc::new(Version { node: node(&version["node"])?, draft: version["draft"].as_str().map(str::to_string), branch }))
     });
     let others = others.collect::<Option<Vec<_>>>();
     let place = |name: &str| value[name].as_u64().map(|place| place as usize);
