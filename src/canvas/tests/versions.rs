@@ -982,6 +982,49 @@ fn selected_words_are_for_a_new_question_when_the_old_one_does_not_wait_any_more
 }
 
 #[gpui::test]
+fn importing_an_unfinished_answer_restores_the_branch_and_its_drafts(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let store = store_of(&canvas, cx);
+    let mut book = tree();
+    book.set_draft("a", Some("Changed question"));
+    book.set_draft("b", Some("Unsent follow-up"));
+    book.ask_again("a", false);
+    assert_eq!(book.begin_ready("2"), ["a"]);
+    assert!(book.node("b").is_none());
+    let file = crate::book::portable::export(&book, &Default::default());
+    let imported = store.import(&file).unwrap();
+    assert_eq!(imported.node("a").unwrap().markdown, "All rabbits can dig.");
+    assert_eq!(imported.draft("a"), Some("Changed question"));
+    assert_eq!(imported.draft("b"), Some("Unsent follow-up"));
+    assert_eq!(imported.asking("a").unwrap().state, State::Failed);
+    std::fs::remove_dir_all(store.folder()).ok();
+}
+
+#[gpui::test]
+fn an_imported_question_stays_unsent_when_its_passage_returns(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let store = store_of(&canvas, cx);
+    lose_passage(&canvas, cx);
+    canvas.update(cx, |canvas, cx| canvas.keep_draft("b", Some("Changed words"), cx));
+    let file = canvas.read_with(cx, |canvas, _| crate::book::portable::export(canvas.book.as_ref().unwrap(), &Default::default()));
+    let book = store.import(&file).unwrap();
+    assert_eq!(book.draft("b"), Some("Changed words"));
+    canvas.update_in(cx, |canvas, window, cx| {
+        let cards = card::read_cards(&book, cx.text_system());
+        canvas.show(book, cards, window, cx);
+    });
+    cx.run_until_parked();
+    canvas.update(cx, |canvas, cx| canvas.keep_answer("a", "Many rabbits sleep.", cx));
+    cx.run_until_parked();
+    assert_eq!(running(&canvas, cx), Vec::<String>::new());
+    for id in ["b", "c"] {
+        assert_eq!(state(&canvas, id, cx), None);
+        assert_eq!(text(&canvas, id, cx), "Old words.");
+    }
+    std::fs::remove_dir_all(store.folder()).ok();
+}
+
+#[gpui::test]
 fn a_question_goes_on_when_a_change_by_hand_brings_its_passage_back(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     lose_passage(&canvas, cx);

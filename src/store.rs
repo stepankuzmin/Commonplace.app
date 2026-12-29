@@ -243,7 +243,7 @@ impl Store {
         let (mut book, files) = portable::import(text)?;
         portable::avoid_id(&mut book, |id| self.exists(id));
         // A file from elsewhere must not ask anything when it opens.
-        book.give_up_unfinished();
+        book.cancel_imported_requests();
         let updated_at = if book.updated_at.is_string() { book.updated_at.clone() } else { ids::now().into() };
         let saved = self.save(&book, &updated_at).and_then(|()| files.iter().try_for_each(|(name, bytes)| self.put_asset(&book.id, name, bytes)));
         if let Err(error) = saved {

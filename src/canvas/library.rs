@@ -131,8 +131,8 @@ impl Canvas {
         .detach();
     }
 
-    /// Reads a book on another thread and shows it. `read` may say what it is doing.
-    fn load(&mut self, busy: &str, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads a book on another thread and shows it. `read` may say what it is doing. `may_ask` sends a first question that has no answer.
+    fn load(&mut self, busy: &str, may_ask: bool, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         // The one that is open may be the one to read, so its last change goes to the disk first.
         self.save();
         self.library.status = Some(Status::Busy(busy.to_string()));
@@ -156,7 +156,7 @@ impl Canvas {
             let _ = canvas.update_in(cx, |canvas, window, cx| match result {
                 Ok((book, cards)) => {
                     let root = book.root_id.clone();
-                    let asks = book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
+                    let asks = may_ask && book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
                     canvas.show(book, cards, window, cx);
                     canvas.refresh_rail(cx);
                     if asks {
@@ -170,13 +170,14 @@ impl Canvas {
     }
 
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.load("Opening the file…", move |store, say| ingest::open(store, &path, say), window, cx);
+        // A file from elsewhere has the questions of someone else.
+        self.load("Opening the file…", false, move |store, say| ingest::open(store, &path, say), window, cx);
     }
 
     fn open_from_library(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.book.as_ref().is_none_or(|book| book.id != id) {
             let id = id.to_string();
-            self.load("Opening…", move |store, _| open_saved(store, &id), window, cx);
+            self.load("Opening…", true, move |store, _| open_saved(store, &id), window, cx);
         }
     }
 

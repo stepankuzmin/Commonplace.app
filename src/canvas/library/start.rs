@@ -98,9 +98,9 @@ impl Canvas {
         let Some(Entry { field: Some((way, field, _)), .. }) = &self.library.entry else { return };
         let (way, text) = (*way, field.read(cx).value().to_string());
         match way {
-            Way::Ask => self.load("Starting book…", move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
-            Way::Link => self.load("Fetching the page…", move |store, say| ingest::link::open(store, &text, say), window, cx),
-            Way::Paste => self.load("Reading the text…", move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
+            Way::Ask => self.load("Starting book…", true, move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
+            Way::Link => self.load("Fetching the page…", true, move |store, say| ingest::link::open(store, &text, say), window, cx),
+            Way::Paste => self.load("Reading the text…", true, move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
         }
     }
 

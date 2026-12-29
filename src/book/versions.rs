@@ -517,6 +517,13 @@ impl Book {
         !unfinished.is_empty() || !searched.is_empty() || !idle.is_empty()
     }
 
+    /// Takes back everything that was to be asked again in a file from elsewhere, because this person did not ask for it.
+    /// The questions keep their answers and their drafts.
+    pub fn cancel_imported_requests(&mut self) {
+        self.give_up_unfinished();
+        self.asking.retain(|_, asking| !asking.is_waiting());
+    }
+
     /// Puts another version on the canvas, with what stood below it. The one that was there is kept in the same way.
     pub fn show_version(&mut self, id: &str, version: usize) -> Result<()> {
         self.give_up_version(id);
