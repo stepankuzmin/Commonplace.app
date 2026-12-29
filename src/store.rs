@@ -390,7 +390,8 @@ impl Store {
 
     /// Removes working copies that the last run of the app has left.
     pub fn tidy(&self) {
-        for (id, _) in self.homes() {
+        // Only these can have something to remove. Everything that was ever opened would make the start slower.
+        for id in self.copies().collect::<Vec<_>>() {
             let _ = self.release(&id);
         }
     }
