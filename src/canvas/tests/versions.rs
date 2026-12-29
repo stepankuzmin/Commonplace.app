@@ -1359,3 +1359,28 @@ fn question_keys_leave_the_card_behind_the_new_book_form_alone(cx: &mut TestAppC
     assert!(running(&canvas, cx).is_empty());
     assert!(canvas.read_with(cx, |canvas, _| canvas.library.has_entry() && canvas.writing.is_none()));
 }
+
+#[gpui::test]
+fn opening_a_changed_file_keeps_the_agents_book_separate(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    let path = store.folder().join("own.canvas");
+    let id = store.book_at(&path).unwrap();
+    let _agent = Agent::open(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.show_nothing(window, cx));
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, cx| {
+        assert!(canvas.book.is_none());
+        assert!(cx.global::<agent::Agents>().has(&id));
+        assert!(canvas.saver.flush().is_none());
+    });
+    assert!(store.is_safe(&id));
+    std::fs::write(&path, include_bytes!("../../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path.clone(), window, cx));
+    cx.run_until_parked();
+    let reopened = store.book_at(&path).unwrap();
+    assert_ne!(reopened, id);
+    assert!(canvas.read_with(cx, |canvas, _| canvas.has_book(&reopened)));
+    assert!(store.file_of(&id).is_none());
+}

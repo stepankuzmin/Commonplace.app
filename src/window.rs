@@ -340,7 +340,7 @@ fn options(place: Value, cx: &App) -> WindowOptions {
 }
 
 fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Result<Reading, String>> {
-    let (store, text_system) = (store.clone(), cx.text_system().clone());
+    let (store, text_system) = (crate::canvas::agent::store_for_opening(store, cx), cx.text_system().clone());
     set_dark(crate::settings::is_dark(&store).unwrap_or(cx.global::<Theme>().is_dark));
     let last = match source {
         Source::Ready(contents) => return Some(Ok(Task::ready(Ok(*contents)))),

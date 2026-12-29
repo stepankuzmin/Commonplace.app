@@ -100,3 +100,42 @@ fn the_search_and_the_palette_are_one_field(cx: &mut TestAppContext) {
     let names = offered("", &canvas, cx);
     assert!(has(&names, "New Book…") && !has(&names, "Save"), "{names:?}");
 }
+
+#[gpui::test]
+fn document_search_skips_delete_commands(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update(cx, |canvas, _| canvas.active = Some("answer".into()));
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("delete");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.found_commands().is_empty()));
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert!(has(&canvas.read_with(cx, |canvas, _| canvas.found_commands()), "Delete Branch"));
+    cx.simulate_keystrokes("escape");
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_note(canvas.index_of("docked").unwrap(), true, false, window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_input("delete");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.found_commands().is_empty()));
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert!(has(&canvas.read_with(cx, |canvas, _| canvas.found_commands()), "Delete Note"));
+}
+
+#[gpui::test]
+fn a_covered_book_stays_out_of_search(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+        canvas.paste_for_test("abc", window, cx);
+    });
+    cx.run_until_parked();
+    let field = cx.update(|window, cx| window.focused(cx).unwrap());
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("rabbits");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.palette.is_some() && canvas.found_cards().is_empty()));
+    cx.simulate_keystrokes("escape");
+    assert!(cx.update(|window, _| field.is_focused(window)));
+    cx.simulate_keystrokes("cmd-right backspace");
+    assert!(canvas.read_with(cx, |canvas, cx| canvas.has_entry_text(cx)));
+    assert!(ids(&canvas, cx).contains(&"answer".to_string()));
+}

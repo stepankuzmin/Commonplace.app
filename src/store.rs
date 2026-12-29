@@ -21,6 +21,8 @@ pub struct Store {
     /// Where the working copies are.
     books: PathBuf,
     opening: std::sync::Arc<Mutex<()>>,
+    /// Books the app still holds when it starts a read.
+    kept: Vec<String>,
 }
 
 /// What the list of books shows, without reading the documents.
@@ -69,11 +71,7 @@ fn replace(home: &Home, bytes: &[u8]) -> Result<()> {
     let address = |path: &Path| NSURL::from_file_path(path).with_context(|| format!("{} is not a place for a file", path.display()));
     let failed = || format!("{} could not be written", path.display());
     let replaced = fs::write(&new, bytes).with_context(failed).and_then(|()| {
-        let name = home.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let Some(now) = stamp(&home.path) else { bail!("{name} was moved or deleted. Choose Save As to keep this book in a file.") };
-        if home.stamp.as_ref() != Some(&now) {
-            bail!("Another app changed {name}. Choose Save As to keep your version in another file.");
-        }
+        home.check_file()?;
         let (files, usual) = (NSFileManager::defaultManager(), NSFileManagerItemReplacementOptions::empty());
         let result = files.replaceItemAtURL_withItemAtURL_backupItemName_options_resultingItemURL_error(&*address(path)?, &*address(&new)?, None, usual, None);
         result.map_err(|error| anyhow::anyhow!("{}", error.localizedDescription())).with_context(failed)
@@ -102,6 +100,17 @@ struct Home {
     opened_at: u64,
     /// Finds the file after the person has moved or renamed it.
     bookmark: Option<String>,
+}
+
+impl Home {
+    fn check_file(&self) -> Result<()> {
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let Some(now) = stamp(&self.path) else { bail!("{name} was moved or deleted. Choose Save As to keep this book in a file.") };
+        if self.stamp.as_ref() != Some(&now) {
+            bail!("Another app changed {name}. Choose Save As to keep your version in another file.");
+        }
+        Ok(())
+    }
 }
 
 fn bookmark(path: &Path) -> Option<String> {
@@ -153,7 +162,11 @@ impl Store {
     }
 
     pub fn at(folder: PathBuf) -> Store {
-        Store { books: folder.join("books"), folder, opening: Default::default() }
+        Store { books: folder.join("books"), folder, opening: Default::default(), kept: vec![] }
+    }
+
+    pub(crate) fn keeping(&self, ids: Vec<String>) -> Store {
+        Store { kept: ids, ..self.clone() }
     }
 
     pub fn folder(&self) -> &Path {
@@ -197,17 +210,26 @@ impl Store {
 
     /// Books that only the app has, such as after it was ended.
     pub fn drafts(&self) -> Vec<String> {
-        self.copies().filter(|id| !self.is_safe(id)).collect()
+        self.copies().filter(|id| self.home(id).ok().flatten().is_none_or(|home| home.is_behind || !home.path.is_file())).collect()
     }
 
     /// Whether the file of a book has everything that was saved.
     pub fn is_safe(&self, id: &str) -> bool {
-        self.home(id).ok().flatten().is_some_and(|home| !home.is_behind && home.stamp.is_some() && home.stamp == stamp(&home.path))
+        self.check_saved(id).is_ok()
+    }
+
+    pub(crate) fn check_saved(&self, id: &str) -> Result<()> {
+        let home = self.home(id)?.context("Choose Save As to keep this book in a file.")?;
+        home.check_file()?;
+        if home.is_behind {
+            bail!("Choose Save As to keep your version in another file.");
+        }
+        Ok(())
     }
 
     /// Whether the file of a book is not the one that this app read or wrote last.
     pub fn is_changed_elsewhere(&self, id: &str) -> bool {
-        self.home(id).ok().flatten().is_some_and(|home| home.stamp.is_none() || home.stamp != stamp(&home.path))
+        self.home(id).ok().flatten().is_some_and(|home| home.check_file().is_err())
     }
 
     fn copies(&self) -> impl Iterator<Item = String> {
@@ -235,12 +257,22 @@ impl Store {
         read_summary(&value)
     }
 
+    /// A clean copy is only a cache unless an agent still works on it.
+    fn keeps_copy(&self, id: &str, home: &Home) -> bool {
+        home.is_behind || self.kept.iter().any(|kept| kept == id)
+    }
+
     pub fn load(&self, id: &str) -> Result<Option<Book>> {
-        if let Some(book) = self.load_copy(id)? {
+        let Some(home) = self.home(id)? else { return self.load_copy(id) };
+        if !home.path.exists() {
+            return self.load_copy(id);
+        }
+        if (self.keeps_copy(id, &home) || home.stamp == stamp(&home.path))
+            && let Some(book) = self.load_copy(id)?
+        {
             return Ok(Some(book));
         }
-        let file = self.home(id)?.map(|home| home.path).filter(|path| path.exists());
-        file.map(|path| self.open_file(&path)).transpose()
+        self.open_file(&home.path).map(Some)
     }
 
     /// A closed book loses its working copy. Opening it again then reads the file.
@@ -281,9 +313,14 @@ impl Store {
         self.save_file(book, updated_at)
     }
 
+    /// A retry need only finish the part of a save that did not reach the file.
+    pub(crate) fn finish_save(&self, book: &Book) -> Result<()> {
+        self.save_file(book, &book.updated_at)
+    }
+
     /// Writes a book to the file it belongs to, unless something else has happened to the file.
     fn save_file(&self, book: &Book, updated_at: &Value) -> Result<()> {
-        let Some(home) = self.home(&book.id)? else { return Ok(()) };
+        let Some(home) = self.home(&book.id)?.filter(|home| home.is_behind) else { return Ok(()) };
         let mut book = book.clone();
         book.updated_at = updated_at.clone();
         replace(&home, portable::export(&book, &self.files(&book.id)?)?.as_bytes())?;
@@ -297,23 +334,16 @@ impl Store {
         let _opening = self.opening.lock();
         // Taken before the file is read, so that a change in between is noticed.
         let stamp = stamp(&path);
-        let mut known = self.homes().into_iter().find(|(_, home)| home.path == path);
-        if let Some((id, home)) = &known {
-            if home.stamp != stamp && (home.is_behind || self.has_copy(id)?) {
-                // An agent may still have the working copy. It keeps its id and loses the file.
-                remove(&self.home_file(id)?)?;
-                known = None;
-            } else if home.stamp != stamp {
-                self.delete(id)?;
-            } else if let Some(book) = self.load_copy(id)? {
-                if home.is_behind {
-                    self.save_file(&book, &book.updated_at)?;
-                }
-                if let Some(home) = self.home(id)? {
-                    self.write_home(id, &Home { opened_at: now(), ..home })?;
-                }
-                return Ok(book);
+        let known = self.homes().into_iter().find(|(_, home)| home.path == path);
+        if let Some((id, home)) = &known
+            && home.stamp == stamp
+            && let Some(book) = self.load_copy(id)?
+        {
+            self.finish_save(&book)?;
+            if let Some(home) = self.home(id)? {
+                self.write_home(id, &Home { opened_at: now(), ..home })?;
             }
+            return Ok(book);
         }
         let (mut book, files) = portable::import(&String::from_utf8_lossy(&fs::read(&path)?))?;
         // What the person left waiting in this app waits again. A file that someone else has written must not ask anything.
@@ -321,8 +351,16 @@ impl Store {
             book.cancel_imported_requests();
         }
         match known {
-            // Agents know the book by its id.
-            Some((id, _)) => book.id = id,
+            Some((id, home)) if home.stamp != stamp && self.keeps_copy(&id, &home) => {
+                remove(&self.home_file(&id)?)?;
+                portable::avoid_id(&mut book, |id| self.exists(id));
+            }
+            Some((id, home)) => {
+                if home.stamp != stamp {
+                    self.delete(&id)?;
+                }
+                book.id = id;
+            }
             None => portable::avoid_id(&mut book, |id| self.exists(id)),
         }
         self.unpack(&book, &files)?;
@@ -804,6 +842,24 @@ mod tests {
     }
 
     #[test]
+    fn a_clean_copy_follows_the_file_under_the_same_id() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let id = store.open_file(&path).unwrap().id;
+        store.release(&id).unwrap();
+        let agent = Store::at(store.folder().to_owned());
+        agent.load(&id).unwrap().unwrap();
+        fs::write(&path, include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas")).unwrap();
+        assert!(store.drafts().is_empty());
+        let read = agent.load(&id).unwrap().unwrap();
+        assert_eq!((read.id, agent.files(&id).unwrap().len()), (id.clone(), 2));
+        fs::write(&path, include_str!("../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+        assert_eq!(store.open_file(&path).unwrap().id, id);
+        assert!(store.drafts().is_empty() && store.files(&id).unwrap().is_empty());
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
     fn a_parked_book_cannot_overwrite_a_file_changed_while_it_was_closed() {
         let store = temporary();
         let path = file(&store, include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas"));
@@ -811,7 +867,7 @@ mod tests {
         let mut other = parked.clone();
         move_root(&mut other, 50.);
         fs::write(&path, portable::export(&other, &store.files(&parked.id).unwrap()).unwrap()).unwrap();
-        let reopened = store.open_file(&path).unwrap();
+        let reopened = store.keeping(vec![parked.id.clone()]).open_file(&path).unwrap();
         move_root(&mut parked, 70.);
         store.save(&parked, &parked.updated_at).unwrap();
         assert_eq!(root_x(&path), 50.);

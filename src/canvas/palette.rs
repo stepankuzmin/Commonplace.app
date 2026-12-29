@@ -67,6 +67,7 @@ struct Command {
     /// Other words that find it.
     also: &'static str,
     keys: String,
+    deletes: bool,
     run: toast::Action,
 }
 
@@ -164,6 +165,7 @@ impl Canvas {
                 return None;
             }
             let (keys, is_help) = (joined(&keys_of(&[&*action], cx)), action.partial_eq(&Help));
+            let deletes = action.partial_eq(&note::Delete) || action.partial_eq(&Delete);
             let run = move |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| {
                 if !is_here {
                     window.focus(&canvas.focus, cx);
@@ -171,7 +173,7 @@ impl Canvas {
                 window.dispatch_action(action.boxed_clone(), cx);
             };
             let also = if is_help { "hotkeys" } else { "" };
-            Some(Command { name, also, keys, run: Rc::new(run) })
+            Some(Command { name, also, keys, deletes, run: Rc::new(run) })
         };
         let of_places = OF_PLACES.iter().filter(|_| !is_behind);
         let mut commands: Vec<Command> = of_places.filter_map(|(name, action)| of_action((*name).into(), action.boxed_clone())).collect();
@@ -219,7 +221,7 @@ impl Canvas {
                 (_, Some(Item::Again(versions::Scope::Branch))) => &[&RewriteBranch],
                 _ => &[],
             };
-            Command { name: titled(name).into(), also: "", keys: joined(&keys_of(key, cx)), run: Rc::new(run) }
+            Command { name: titled(name).into(), also: "", keys: joined(&keys_of(key, cx)), deletes: item == Some(Item::Delete), run: Rc::new(run) }
         };
         let run_item = |canvas: &mut Canvas, card, item: Option<Item>, window: &mut Window, cx: &mut Context<Canvas>| canvas.run_item(card, item.expect("it is given"), window, cx);
         let mut commands = vec![];
@@ -254,11 +256,13 @@ impl Canvas {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
+        let is_behind = self.is_behind();
         let Some(palette) = &mut self.palette else { return };
         palette.words = search::words(palette.field.read(cx).value().as_ref());
-        let commands = palette.commands.iter().filter(|command| search::has_all(&palette.words, &format!("{} {}", command.name, command.also))).cloned().map(Found::Command);
+        let commands = palette.commands.iter().filter(|command| palette.lead == Lead::Commands || !command.deletes);
+        let commands = commands.filter(|command| search::has_all(&palette.words, &format!("{} {}", command.name, command.also))).cloned().map(Found::Command);
         // Without words, the commands stand alone.
-        let shows_documents = palette.lead == Lead::Documents || !palette.words.is_empty();
+        let shows_documents = !is_behind && (palette.lead == Lead::Documents || !palette.words.is_empty());
         let documents = self.book.iter().filter(|_| shows_documents).flat_map(|book| {
             let documents = self.cards.iter().filter_map(|card| book.node(&card.id).map(|node| (node, card.words(node))));
             search::find(&palette.words, documents).into_iter().map(|id| Found::Card(id.to_string())).collect::<Vec<_>>()

@@ -359,7 +359,13 @@ mod tests {
         assert!(std::fs::read_to_string(&path).unwrap().contains("My title"));
         // While the app has the file open, a change by another app is for the app to notice.
         std::fs::write(&path, r#"{"nodes":[],"edges":[]}"#).unwrap();
-        assert_eq!(prepared_book(&store, &args, true).unwrap().nodes.len(), 7);
+        let request = prepare_open(&store, &args, true).unwrap();
+        assert_eq!(request["book_id"], book.id);
+        assert!(store.is_changed_elsewhere(&book.id));
+        let app = store.keeping(vec![book.id.clone()]);
+        assert_eq!(app.load(&book.id).unwrap().unwrap().nodes.len(), 7);
+        let agent = Store::at(store.folder().to_owned());
+        assert!(prepared_book(&agent, &args, false).unwrap().nodes.is_empty());
         // Text of an agent starts a book without a file.
         let new = prepared_book(&store, &json!({"title":"Rivers", "content":"Wet"}), false).unwrap();
         assert!(store.file_of(&new.id).is_none());

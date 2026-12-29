@@ -109,6 +109,11 @@ impl Host {
         Some((usage, session.is_busy())).filter(|(usage, _)| usage["quality"] == "reported")
     }
 
+    /// A file read must leave the books of agents alone, even after their last save succeeded.
+    pub(crate) fn parked_ids(&self) -> Vec<String> {
+        self.parked.keys().cloned().collect()
+    }
+
     /// Keeps a document that leaves the screen, if an agent works on it.
     pub fn park(&mut self, book: Book) {
         if self.session(&book.id).is_some() {

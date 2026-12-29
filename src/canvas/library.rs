@@ -156,7 +156,7 @@ impl Canvas {
         // The one that is open may be the one to read, so its last change goes to the disk first.
         self.save();
         self.library.status = Some(Status::Busy(busy.to_string()));
-        let (store, saver, text_system) = (self.store.clone(), self.saver.clone(), cx.text_system().clone());
+        let (store, saver, text_system) = (super::agent::store_for_opening(&self.store, cx), self.saver.clone(), cx.text_system().clone());
         let (sender, mut said) = futures::channel::mpsc::unbounded();
         let work = cx.background_spawn(async move {
             saver.flush();

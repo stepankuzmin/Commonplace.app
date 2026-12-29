@@ -288,15 +288,19 @@ impl Server {
         if let Err(error) = stored::check_publish(args) {
             return call.end(Err(error));
         }
-        self.open_or_saved(call, "publish", args, |store, args| {
-            let mut book = stored::load(store, &stored::required_id(args, "book_id")?)?;
-            let (node, is_duplicate) = stored::publish(&mut book, args)?;
-            if !is_duplicate {
-                store.save(&book, &crate::book::ids::now().into())?;
-            }
-            Ok(stored::published(&book.id, &node, is_duplicate))
-        });
+        self.open_or_saved(call, "publish", args, publish_saved);
     }
+}
+
+fn publish_saved(store: &Store, args: &Value) -> Result<Value> {
+    let mut book = stored::load(store, &stored::required_id(args, "book_id")?)?;
+    let (node, is_duplicate) = stored::publish(&mut book, args)?;
+    if is_duplicate {
+        store.finish_save(&book)?;
+    } else {
+        store.save(&book, &crate::book::ids::now().into())?;
+    }
+    Ok(stored::published(&book.id, &node, is_duplicate))
 }
 
 fn initialize(params: &Value, has_images: bool) -> Value {
@@ -318,4 +322,23 @@ fn check_base_url(args: &Value) -> Result<()> {
     let Some(url) = url else { anyhow::bail!("base_url must be an absolute http: or https: URL") };
     ensure!(url.username().is_empty() && url.password().is_none(), "base_url must not include credentials");
     Ok(())
+}
+
+#[test]
+fn a_repeated_publish_finishes_the_save_before_reporting_success() {
+    let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+    let path = store.folder().join("river.canvas");
+    crate::store::write(&path, include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+    let book = store.open_file(&path).unwrap();
+    let args = json!({"book_id":book.id,"operation_id":"learn","content":"A rocky planet."});
+    let away = store.folder().join(".Trash/river.canvas");
+    std::fs::create_dir(away.parent().unwrap()).unwrap();
+    std::fs::rename(&path, &away).unwrap();
+    assert!(publish_saved(&store, &args).is_err());
+    assert!(publish_saved(&store, &args).is_err());
+    std::fs::rename(&away, &path).unwrap();
+    assert_eq!(publish_saved(&store, &args).unwrap()["duplicate"], true);
+    assert!(store.is_safe(&book.id));
+    assert_eq!(std::fs::read_to_string(path).unwrap().matches("A rocky planet.").count(), 1);
+    std::fs::remove_dir_all(store.folder()).unwrap();
 }

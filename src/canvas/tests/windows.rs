@@ -599,3 +599,16 @@ fn a_window_opens_the_file_saved_after_the_cards_were_laid_out(cx: &mut TestAppC
         assert_eq!(other.read(cx).unwrap().book.as_ref().unwrap().title, "Newer");
     });
 }
+
+#[gpui::test]
+fn saving_without_edits_warns_when_the_file_is_gone(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    std::fs::remove_file(store_of(&canvas, cx).folder().join("own.canvas")).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.toasts.clear();
+        canvas.save_book(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.starts_with("Your last change is not saved yet. own.canvas was moved or deleted. Choose Save As"))));
+}

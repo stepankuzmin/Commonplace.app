@@ -32,6 +32,10 @@ impl Agents {
     }
 }
 
+pub(crate) fn store_for_opening(store: &Store, cx: &App) -> Store {
+    store.keeping(cx.try_global::<Agents>().map(|agents| agents.0.parked_ids()).unwrap_or_default())
+}
+
 /// How often the app looks for agents that have been quiet for too long.
 const LOOK: Duration = Duration::from_secs(5);
 

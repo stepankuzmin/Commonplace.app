@@ -250,7 +250,11 @@ impl Canvas {
             .justify_center()
             .p(px(20.))
             .bg(theme.scrim)
-            .on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| canvas.close_entry(window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| {
+                if !canvas.has_entry_text(cx) {
+                    canvas.close_entry(window, cx);
+                }
+            }))
             .child(controls::enter("entry-in", div().child(card), px(2.), cx));
         Some(layer.into_any_element())
     }
@@ -361,4 +365,23 @@ fn a_restored_form_stays_on_disk_until_its_book_opens(cx: &mut gpui::TestAppCont
     cx.run_until_parked();
     assert!(!path.exists());
     assert_eq!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().title.clone()), "First");
+}
+
+#[gpui::test]
+fn clicking_beside_a_form_keeps_its_text(cx: &mut gpui::TestAppContext) {
+    let (canvas, cx) = crate::canvas::tests::open(cx);
+    let path = canvas.update_in(cx, |canvas, window, cx| {
+        canvas.open_entry(window, cx);
+        canvas.paste_for_test("Keep me", window, cx);
+        canvas.keep_entry(cx);
+        let path = canvas.library.entry.take().unwrap().saved.unwrap();
+        canvas.restore_entry(path.clone(), window, cx);
+        path
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_down(gpui::point(px(10.), px(60.)), MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(canvas.read_with(cx, |canvas, cx| canvas.entry_text(cx)), "Keep me");
+    assert!(path.exists());
+    cx.simulate_keystrokes("escape");
+    assert!(!path.exists());
 }
