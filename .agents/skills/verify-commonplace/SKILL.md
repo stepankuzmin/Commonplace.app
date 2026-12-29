@@ -92,6 +92,16 @@ $V ui NAME tree > build/verify/NAME/evidence/after.txt
 - For anything that is saved, run `quit`, then `launch NAME`, and look again.
 - The provider and the agents are stand-ins. A pass says nothing about a real provider.
 
+## Bugs
+
+A bug is anything the app does that a person would not expect, also when it has nothing to do with the task.
+
+1. Do the same steps again in a fresh copy. If the bug does not come back, report it as seen once.
+2. Report every bug in the final answer, and in the text of the pull request if there is one. Say what the person does, what happens, what should happen, which file in the evidence folder shows it, and whether it is fixed. Name the cause only if the source shows it. If there are no bugs, say so.
+3. If the bug is not fixed, add a line that starts with `Bug:` to `Gotchas` in the file of the feature. The change that fixes the bug removes the line.
+
+Never describe a bug in the map as the right behavior, and never work around it without reporting it.
+
 ## Cleanup
 
 ```sh
