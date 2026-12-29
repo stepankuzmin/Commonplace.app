@@ -28,13 +28,6 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
-    "ask-sonner": {
-      "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
-      "computedHash": "edecb2b9a86288e52f54a95ac2887297be1c2f024822762a95da1d32fc979347",
-      "skillPath": "skills/ask-sonner/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
     "break-ui": {
       "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
       "computedHash": "0c935c5466050f33881d3ee5fcd1a4f17d13372995d3c1171817066a770c8e72",
@@ -91,13 +84,6 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
-    "pick-ui-library": {
-      "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
-      "computedHash": "d2664d0251f9999baa0476119184c5dc2bdc8fb1b9173cfff87eee62e3967a13",
-      "skillPath": "skills/pick-ui-library/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
     "prototype": {
       "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
       "computedHash": "edf605585f50e5244dbdef490f29504575ea87a1f11c9d2e3203f7edc3a211d6",
@@ -109,13 +95,6 @@
       "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
       "computedHash": "8e48f4168e89545e4ae8e392e6d50cb8f8add1dbb1d4a4b77ca54d2510776cc9",
       "skillPath": "skills/ui-research/SKILL.md",
-      "source": "emilkowalski/skills",
-      "sourceType": "github"
-    },
-    "write-swift": {
-      "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
-      "computedHash": "749d1f94b66456cf3e985fe01a75afd70cceb238872a0eccc6ae25104ea9234a",
-      "skillPath": "skills/write-swift/SKILL.md",
       "source": "emilkowalski/skills",
       "sourceType": "github"
     }
