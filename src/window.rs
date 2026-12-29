@@ -161,8 +161,8 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
             canvas.update(cx, |canvas, cx| canvas.show_books(window, cx));
         }
         canvas.update(cx, |_, cx| {
-            // The menu bar follows the window that the person works in.
-            cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();
+            // The menu bar follows the window that the person works in, and a file may have another name after a visit to Finder.
+            cx.observe_window_activation(window, |canvas, _, cx| canvas.look_for_recent(cx)).detach();
             let own_place = place.clone();
             cx.observe_window_bounds(window, move |_, window, cx| note_place(&own_place, window, cx)).detach();
             note_place(&place, window, cx);

@@ -2,7 +2,8 @@
 
 use crate::book::{Book, assets, json_canvas, ids, portable, portable::Files};
 use anyhow::{Context, Result, bail};
-use objc2_foundation::{NSFileManager, NSFileManagerItemReplacementOptions, NSURL};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use objc2_foundation::{NSData, NSFileManager, NSFileManagerItemReplacementOptions, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions};
 use serde_json::{Map, Value, json};
 use std::{
     fs, io,
@@ -86,6 +87,24 @@ struct Home {
     is_behind: bool,
     /// When the person opened it last, in nanoseconds since 1970.
     opened_at: u64,
+    /// Finds the file after the person has moved or renamed it.
+    bookmark: Option<String>,
+}
+
+fn bookmark(path: &Path) -> Option<String> {
+    let address = NSURL::from_file_path(path)?;
+    let data = address.bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(NSURLBookmarkCreationOptions::empty(), None, None).ok()?;
+    Some(BASE64.encode(data.to_vec()))
+}
+
+fn follow(bookmark: &str) -> Option<PathBuf> {
+    let data = NSData::with_bytes(&BASE64.decode(bookmark).ok()?);
+    let quietly = NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting;
+    // SAFETY: Null says that nobody asks whether the bookmark is old.
+    let address = unsafe { NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(&data, quietly, None, std::ptr::null_mut()) };
+    let path = address.ok()?.to_file_path()?.canonicalize().ok()?;
+    // A file in the trash is deleted for the person.
+    (!path.iter().any(|part| part == ".Trash")).then_some(path)
 }
 
 fn now() -> u64 {
@@ -209,7 +228,7 @@ impl Store {
         let mut book = book.clone();
         book.updated_at = updated_at.clone();
         replace(&home.path, portable::export(&book, &self.files(&book.id)?).as_bytes())?;
-        self.write_home(&book.id, &Home { stamp: stamp(&home.path), path: home.path, is_behind: false, ..home })
+        self.write_home(&book.id, &Home { stamp: stamp(&home.path), bookmark: bookmark(&home.path), is_behind: false, ..home })
     }
 
     /// Opens a `.canvas` file of the person. From now on, changes to the book go to this file.
@@ -235,7 +254,7 @@ impl Store {
         // Taken before the file is read, so that a change in between is noticed.
         let stamp = stamp(&path);
         let book = self.import(&String::from_utf8_lossy(&fs::read(&path)?))?;
-        self.write_home(&book.id, &Home { path, stamp, is_behind: false, opened_at: now() })?;
+        self.write_home(&book.id, &Home { bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at: now() })?;
         Ok(book)
     }
 
@@ -248,7 +267,7 @@ impl Store {
         if let Some(other) = self.book_at(&path).filter(|other| *other != book.id) {
             remove(&self.home_file(&other)?)?;
         }
-        self.write_home(&book.id, &Home { stamp: stamp(&path), path, is_behind: false, opened_at: now() })
+        self.write_home(&book.id, &Home { stamp: stamp(&path), bookmark: bookmark(&path), path, is_behind: false, opened_at: now() })
     }
 
     /// The file that a book belongs to. A new book has none.
@@ -281,12 +300,16 @@ impl Store {
     fn home(&self, id: &str) -> Result<Option<Home>> {
         let saved = fs::read(self.home_file(id)?).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let text = |saved: &Value, name: &str| saved[name].as_str().map(str::to_string);
-        Ok(saved.and_then(|saved| Some(Home { path: text(&saved, "path")?.into(), stamp: text(&saved, "stamp"), is_behind: saved["is_behind"] == true, opened_at: saved["opened_at"].as_u64().unwrap_or_default() })))
+        Ok(saved.and_then(|saved| {
+            let (path, bookmark) = (PathBuf::from(text(&saved, "path")?), text(&saved, "bookmark"));
+            let path = if path.exists() { path } else { bookmark.as_deref().and_then(follow).unwrap_or(path) };
+            Some(Home { path, bookmark, stamp: text(&saved, "stamp"), is_behind: saved["is_behind"] == true, opened_at: saved["opened_at"].as_u64().unwrap_or_default() })
+        }))
     }
 
     fn write_home(&self, id: &str, home: &Home) -> Result<()> {
         let path = home.path.to_str().context("The name of the file has letters that cannot be saved.")?;
-        write(&self.home_file(id)?, json!({ "path": path, "stamp": home.stamp, "is_behind": home.is_behind, "opened_at": home.opened_at }).to_string().as_bytes())
+        write(&self.home_file(id)?, json!({ "path": path, "stamp": home.stamp, "is_behind": home.is_behind, "opened_at": home.opened_at, "bookmark": home.bookmark }).to_string().as_bytes())
     }
 
     fn save_copy(&self, book: &Book, updated_at: &Value) -> Result<()> {
@@ -682,6 +705,28 @@ mod tests {
         names.push("5.canvas".into());
         let expected: Vec<PathBuf> = names.iter().rev().take(10).map(|name| place(name)).collect();
         assert_eq!(store.recent(), expected);
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_book_follows_its_file_to_another_folder_but_not_to_the_trash() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let mut book = store.open_file(&path).unwrap();
+        // The app writes the file before the person moves it, which gives it another place on the disk.
+        store.save(&book, &ids::now().into()).unwrap();
+        let moved = store.folder().canonicalize().unwrap().join("Trips/water.canvas");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(&path, &moved).unwrap();
+        move_root(&mut book, 70.);
+        store.save(&book, &ids::now().into()).unwrap();
+        assert_eq!((root_x(&moved), path.exists(), store.file_of(&book.id)), (70., false, Some(moved.clone())));
+        assert_eq!((store.open_file(&moved).unwrap().id, store.recent()), (book.id.clone(), vec![moved.clone()]));
+        let trash = store.folder().join(".Trash/water.canvas");
+        fs::create_dir_all(trash.parent().unwrap()).unwrap();
+        fs::rename(&moved, &trash).unwrap();
+        move_root(&mut book, 90.);
+        assert!(store.save(&book, &ids::now().into()).is_err() && root_x(&trash) == 70.);
         fs::remove_dir_all(store.folder()).unwrap();
     }
 

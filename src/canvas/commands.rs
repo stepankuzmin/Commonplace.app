@@ -59,8 +59,8 @@ impl Canvas {
         Shown { has_books: self.library.width() > 0., has_reader: self.reader.is_shown, is_dark: cx.global::<Theme>().is_dark, recent: cx.try_global::<Recent>().cloned().unwrap_or_default().0 }
     }
 
-    /// Looks up the files that were opened last, after one was opened or saved.
-    pub(super) fn look_for_recent(&self, cx: &mut Context<Self>) {
+    /// Looks up the files that were opened last, after one was opened or saved, or could have moved.
+    pub fn look_for_recent(&self, cx: &mut Context<Self>) {
         let store = self.store.clone();
         let look = cx.background_spawn(async move { store.recent() });
         cx.spawn(async move |canvas, cx| {

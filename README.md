@@ -4,7 +4,7 @@
 
 A native macOS app that opens a document on a canvas. Select a passage and ask about it. The answer becomes a new card beside it, and you can ask about that one too. All cards that grow from one document are a book.
 
-It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It saves books as [JSON Canvas](https://jsoncanvas.org/spec/1.0/) files (`.canvas`). A `.canvas` file is opened in its place, and changes are saved to it by themselves. If another app has changed the file, Commonplace leaves it alone and says so. Any other file opens as a new book in the library and is never changed. Command-S saves at once, and asks where to put a new book. `Save As…` moves the book to another `.canvas` file, or writes a copy as a web page. Questions, reading positions and embedded attachments use the `commonplace` field.
+It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It saves books as [JSON Canvas](https://jsoncanvas.org/spec/1.0/) files (`.canvas`). A `.canvas` file is opened in its place, and changes are saved to it by themselves. A book follows its file when you move or rename it in Finder. If another app has changed the file, Commonplace leaves it alone and says so. Any other file opens as a new book in the library and is never changed. Command-S saves at once, and asks where to put a new book. `Save As…` moves the book to another `.canvas` file, or writes a copy as a web page. Questions, reading positions and embedded attachments use the `commonplace` field.
 
 ## Build and start
 
