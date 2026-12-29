@@ -222,3 +222,36 @@ fn failed_save_needs_answer(cx: &mut TestAppContext) {
         assert!(!canvas.needs_answer());
     });
 }
+
+#[gpui::test]
+fn an_edit_after_save_as_reaches_the_chosen_file(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let path = store_of(&canvas, cx).folder().join("own.canvas");
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.save_book_to(path.clone(), window, cx).detach();
+        canvas.book.as_mut().unwrap().title = "Later".into();
+        canvas.save_soon(false, cx);
+        canvas.save();
+        assert!(canvas.saver.flush().is_none());
+    });
+    cx.run_until_parked();
+    assert_eq!(crate::book::portable::import(&std::fs::read_to_string(path).unwrap()).unwrap().0.title, "Later");
+}
+
+#[gpui::test]
+fn a_note_with_unsaved_pictures_keeps_the_window_open(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.start_note(point(px(20.), px(700.)), window, cx);
+        let mut bytes = vec![];
+        image::DynamicImage::new_rgba8(8, 8).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        let picture = pictures::prepare(&pictures::Raw::Bytes(bytes, false)).unwrap();
+        canvas.store.put_asset(&canvas.book.as_ref().unwrap().id, &picture.name, b"taken").unwrap();
+        let field = canvas.writing_in().unwrap();
+        field.update(cx, |field, _| field.pictures.push(picture));
+        assert!(!futures::executor::block_on(canvas.let_go(window, cx)));
+        assert!(!canvas.may_close(window, cx));
+        assert_eq!(canvas.writing_in(), Some(field));
+    });
+}

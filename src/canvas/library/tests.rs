@@ -160,7 +160,7 @@ fn opening_a_file_never_sends_its_first_question(cx: &mut TestAppContext) {
     let path = store.folder().join("question.canvas");
     std::fs::create_dir_all(store.folder()).unwrap();
     let book = ingest::ask("Why?").unwrap();
-    std::fs::write(&path, crate::book::portable::export(&book, &Default::default())).unwrap();
+    std::fs::write(&path, crate::book::portable::export(&book, &Default::default()).unwrap()).unwrap();
     canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
     cx.run_until_parked();
     canvas.read_with(cx, |canvas, _| {

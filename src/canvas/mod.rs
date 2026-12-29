@@ -331,9 +331,11 @@ impl Canvas {
     }
 
     /// Saves the open book and ends everything that belongs to it.
-    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.keep_all_text(window, cx) {
+            return false;
+        }
         self.close_entry(window, cx);
-        self.keep_all_text(window, cx);
         window.focus(&self.focus, cx);
         self.library.end();
         self.drop_removal_toast();
@@ -356,11 +358,14 @@ impl Canvas {
         self.drawers.clear();
         (self.selection, self.active, self.hovered, self.drag) = (None, None, None, Drag::None);
         self.scroll.end();
+        true
     }
 
     /// Replaces everything on the canvas and returns to where the person was.
     pub fn show(&mut self, book: Book, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave(window, cx);
+        if !self.leave(window, cx) {
+            return;
+        }
         if !self.has_book(&book.id) {
             self.release_book(cx);
         }
@@ -446,7 +451,9 @@ impl Canvas {
 
     /// Stops all answers and returns when everything is on disk.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep_all_text(window, cx);
+        if !self.keep_all_text(window, cx) {
+            return;
+        }
         self.drop_toast(true);
         self.finish_removal(cx);
         self.stop_all_answers();

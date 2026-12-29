@@ -23,6 +23,7 @@ pub struct Opening {
     pub book_id: String,
     /// Whether the agent wrote the first document itself.
     has_content: bool,
+    changes: Value,
 }
 
 pub enum Change {
@@ -177,7 +178,7 @@ impl Host {
         if args["focus"] == true && self.session(&book_id).is_some_and(|session| session.connection.id == reply.connection.id) {
             self.changes.push(Change::Show(book_id.clone()));
         }
-        let opening = Opening { reply, book_id, has_content: args["has_content"] == true };
+        let opening = Opening { reply, book_id, has_content: args["has_content"] == true, changes: args["changes"].clone() };
         if find(&opening.book_id, shown, &mut self.parked).is_some() {
             self.open(opening, None, shown);
         } else {
@@ -187,18 +188,25 @@ impl Host {
 
     /// Gives a document to an agent. `loaded` is what the file had, for a document that was not open.
     pub fn open(&mut self, opening: Opening, loaded: Option<Result<Book>>, shown: &mut [Book]) {
-        let Opening { reply, book_id, has_content } = opening;
+        let Opening { reply, book_id, has_content, changes } = opening;
         let connection = reply.connection.clone();
         let is_cancelled = self.cancelled.iter().position(|call| *call == (connection.id, reply.id)).map(|index| self.cancelled.remove(index)).is_some();
-        if self.session(&book_id).is_none_or(|session| session.connection.id != connection.id) {
-            // It may have come on the screen while the file was read. What is on the screen is newer.
-            if find(&book_id, shown, &mut self.parked).is_none() {
-                match loaded {
-                    Some(Ok(book)) => drop(self.parked.insert(book_id.clone(), book)),
-                    Some(Err(error)) => return reply.send(Err(error)),
-                    None => return reply.send(Err(anyhow!("Book {book_id} not found."))),
-                }
+        // It may have come on the screen while the file was read. What is on the screen is newer.
+        if find(&book_id, shown, &mut self.parked).is_none() {
+            match loaded {
+                Some(Ok(book)) => drop(self.parked.insert(book_id.clone(), book)),
+                Some(Err(error)) => return reply.send(Err(error)),
+                None => return reply.send(Err(anyhow!("Book {book_id} not found."))),
             }
+        }
+        if !changes.is_null() {
+            let book = find(&book_id, shown, &mut self.parked).expect("it was just found or added");
+            if let Err(error) = super::open::apply_changes(&self.store, book, &changes) {
+                return reply.send(Err(error));
+            }
+            self.changes.push(Change::Save(book_id.clone()));
+        }
+        if self.session(&book_id).is_none_or(|session| session.connection.id != connection.id) {
             let parked = self.parked.remove(&book_id);
             self.close_where(|session| session.book_id == book_id, "superseded", shown);
             self.parked.extend(parked.map(|book| (book_id.clone(), book)));

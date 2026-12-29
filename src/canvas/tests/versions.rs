@@ -496,7 +496,7 @@ fn write_and_go(goes: impl FnOnce(&mut Canvas, &mut Window, &mut Context<Canvas>
 #[gpui::test]
 fn what_someone_still_writes_is_kept_when_the_book_goes_away(cx: &mut TestAppContext) {
     type Go = fn(&mut Canvas, &mut Window, &mut Context<Canvas>);
-    let ways: [Go; 2] = [|canvas, window, cx| canvas.close(window, cx), |canvas, window, cx| canvas.leave(window, cx)];
+    let ways: [Go; 2] = [|canvas, window, cx| canvas.close(window, cx), |canvas, window, cx| assert!(canvas.leave(window, cx))];
     for goes in ways {
         let book = write_and_go(goes, |canvas, window, cx| canvas.write_answer("c".into(), "Old words.", window, cx), cx);
         assert_eq!((book.node("c").unwrap().markdown.as_str(), book.versions("c").len()), ("Old words. MORE", 2));
@@ -946,7 +946,7 @@ fn a_file_from_elsewhere_asks_nothing_when_it_opens(cx: &mut TestAppContext) {
     assert!(lost.asking("b").unwrap().state == State::Lost && lost.unsettled().any(|(id, _)| id == "b"));
     let (canvas, cx) = open_book(tree(), cx);
     for book in [queued, lost] {
-        let text = crate::book::portable::export(&book, &Default::default());
+        let text = crate::book::portable::export(&book, &Default::default()).unwrap();
         canvas.update_in(cx, |canvas, window, cx| {
             let book = canvas.store.import(&text).unwrap();
             let cards = card::read_cards(&book, cx.text_system());
@@ -992,7 +992,7 @@ fn importing_an_unfinished_answer_restores_the_branch_and_its_drafts(cx: &mut Te
     book.ask_again("a", false);
     assert_eq!(book.begin_ready("2"), ["a"]);
     assert!(book.node("b").is_none());
-    let file = crate::book::portable::export(&book, &Default::default());
+    let file = crate::book::portable::export(&book, &Default::default()).unwrap();
     let imported = store.import(&file).unwrap();
     assert_eq!(imported.node("a").unwrap().markdown, "All rabbits can dig.");
     assert_eq!(imported.draft("a"), Some("Changed question"));
@@ -1007,7 +1007,7 @@ fn an_imported_question_stays_unsent_when_its_passage_returns(cx: &mut TestAppCo
     let store = store_of(&canvas, cx);
     lose_passage(&canvas, cx);
     canvas.update(cx, |canvas, cx| canvas.keep_draft("b", Some("Changed words"), cx));
-    let file = canvas.read_with(cx, |canvas, _| crate::book::portable::export(canvas.book.as_ref().unwrap(), &Default::default()));
+    let file = canvas.read_with(cx, |canvas, _| crate::book::portable::export(canvas.book.as_ref().unwrap(), &Default::default()).unwrap());
     let book = store.import(&file).unwrap();
     assert_eq!(book.draft("b"), Some("Changed words"));
     canvas.update_in(cx, |canvas, window, cx| {

@@ -13,7 +13,9 @@ impl Canvas {
 
     /// Makes the open book safe. The answer is whether it may leave the screen now.
     pub fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        self.keep_all_text(window, cx);
+        if !self.keep_all_text(window, cx) {
+            return Task::ready(false);
+        }
         self.save();
         if !self.needs_answer() {
             return Task::ready(true);

@@ -214,7 +214,9 @@ impl Canvas {
 
     /// Empties the canvas, for example after the open book was deleted.
     pub(super) fn show_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave(window, cx);
+        if !self.leave(window, cx) {
+            return;
+        }
         self.release_book(cx);
         self.cards.clear();
         self.order.clear();

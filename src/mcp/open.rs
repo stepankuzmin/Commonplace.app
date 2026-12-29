@@ -119,26 +119,12 @@ fn new_pdf(store: &Store, path: &str, title: &str) -> Result<Book> {
     crate::pdf::import_pdf(store, bytes, crate::pdf::Name { title, fallback: &stem, label: &shown.to_string(), id: Some(new_id(store)) }, None, |_, _| {})
 }
 
-/// Makes and saves the document an agent starts with. A `.canvas` file is the document itself. `is_running` is whether the app runs, which may have the file open.
-fn new_document(store: &Store, args: &Value, is_running: bool) -> Result<Book> {
+/// Starts a new book from Markdown or a PDF.
+fn new_document(store: &Store, args: &Value) -> Result<Book> {
     let title = args["title"].as_str().unwrap_or_default();
     let content = args["content"].as_str().filter(|text| !text.is_empty());
     let path = args["file_path"].as_str().unwrap_or_default();
     let files = check_files(args)?;
-    if content.is_none() && is_json_canvas(path) {
-        let path = Path::new(path);
-        ensure!(path.metadata()?.len() <= 160 * MB as u64, "Import failed: file exceeds 160 MB.");
-        let known = store.book_at(path).filter(|_| is_running).map(|id| store.load(&id)).transpose()?.flatten();
-        let mut book = known.map_or_else(|| store.open_file(path), Ok)?;
-        if !title.is_empty() {
-            book.title = title.into();
-        }
-        add_files(store, &book.id, &files)?;
-        if !title.is_empty() || !files.is_empty() {
-            store.save(&book, &ids::now().into())?;
-        }
-        return Ok(book);
-    }
     if content.is_none() && is_pdf(path) {
         let book = new_pdf(store, path, title)?;
         add_files(store, &book.id, &files)?;
@@ -181,32 +167,71 @@ fn start_app(call: &Call, book: &str) -> Result<Arc<App>> {
     bail!("Commonplace did not start in time.")
 }
 
+/// Applies changes only after the book and its pictures have been read.
+pub(super) fn apply_changes(store: &Store, book: &mut Book, changes: &Value) -> Result<()> {
+    add_files(store, &book.id, &check_files(changes)?)?;
+    if let Some(title) = changes["title"].as_str().filter(|title| !title.is_empty()) {
+        book.title = title.into();
+    }
+    Ok(())
+}
+
+/// The running app owns changes to a saved book. Otherwise save them before the app tidies its working copies.
+fn prepare_open(store: &Store, args: &Value, is_running: bool) -> Result<Value> {
+    let saved = id(args, "book_id");
+    let has_content = saved.is_none() && args["content"].as_str().is_some_and(|text| !text.is_empty());
+    let path = args["file_path"].as_str().unwrap_or_default();
+    let mut request = json!({ "focus": args["focus"] == true, "has_content": has_content });
+    let mut title = None;
+    let book = if let Some(book) = saved {
+        ensure!(store.is_saved(&book)?, "Book {book} not found.");
+        book
+    } else if !has_content && is_json_canvas(path) {
+        let path = Path::new(path);
+        ensure!(path.metadata()?.len() <= 160 * MB as u64, "Import failed: file exceeds 160 MB.");
+        title = args["title"].as_str().filter(|title| !title.is_empty());
+        match store.book_at(path) {
+            Some(id) if is_running => id,
+            _ => store.open_file(path)?.id,
+        }
+    } else {
+        request["book_id"] = new_document(store, args)?.id.into();
+        return Ok(request);
+    };
+    let files = check_files(args)?;
+    if title.is_some() || !files.is_empty() {
+        // The app may have a different working directory.
+        let mut assets = Vec::new();
+        for (name, path) in files {
+            assets.push(json!({"name": name, "file_path": std::path::absolute(path)?}));
+        }
+        let changes = json!({"title": title, "assets": assets});
+        if is_running {
+            request["changes"] = changes;
+        } else {
+            let mut book = store.load(&book)?.context("The book is gone.")?;
+            apply_changes(store, &mut book, &changes)?;
+            store.save(&book, &ids::now().into())?;
+        }
+    }
+    request["book_id"] = book.into();
+    Ok(request)
+}
+
 /// Opens a new or a saved document. It takes a while, so it has its own thread.
 pub fn open(call: Call, args: Value) {
     if let Err(error) = check_open(&args) {
         return call.end(Err(error));
     }
     std::thread::spawn(move || {
-        let store = &call.server.store;
-        let prepare = || -> Result<(String, Arc<App>)> {
-            let book = match id(&args, "book_id") {
-                Some(book) => {
-                    // A mistake in the id must not start the app or leave files behind.
-                    ensure!(store.is_saved(&book)?, "Book {book} not found.");
-                    let files = check_files(&args)?;
-                    add_files(store, &book, &files)?;
-                    book
-                }
-                None => new_document(store, &args, call.server.app().is_some())?.id,
-            };
-            let app = call.server.app().map_or_else(|| start_app(&call, &book), Ok)?;
-            Ok((book, app))
+        let app = call.server.app();
+        let prepare = || -> Result<_> {
+            let request = prepare_open(&call.server.store, &args, app.is_some())?;
+            let app = app.map_or_else(|| start_app(&call, request["book_id"].as_str().unwrap()), Ok)?;
+            Ok((request, app))
         };
         match prepare() {
-            Ok((book, app)) => {
-                let has_content = id(&args, "book_id").is_none() && args["content"].as_str().is_some_and(|text| !text.is_empty());
-                call.forward(&app, "open", &json!({ "book_id": book, "focus": args["focus"] == true, "has_content": has_content }));
-            }
+            Ok((request, app)) => call.forward(&app, "open", &request),
             Err(error) => call.end(Err(error)),
         }
     });
@@ -295,6 +320,11 @@ pub fn answer(call: Call, args: &Value) {
 mod tests {
     use super::*;
 
+    fn prepared_book(store: &Store, args: &Value, is_running: bool) -> Result<Book> {
+        let request = prepare_open(store, args, is_running)?;
+        store.load(request["book_id"].as_str().unwrap())?.context("Missing book")
+    }
+
     #[test]
     fn a_json_canvas_is_opened_in_its_place() {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
@@ -303,17 +333,17 @@ mod tests {
         std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/corpus/05-deep-lineage.canvas"), &path).unwrap();
         let args = json!({"file_path":path});
         check_open(&args).unwrap();
-        let book = new_document(&store, &args, false).unwrap();
+        let book = prepared_book(&store, &args, false).unwrap();
         assert_eq!(book.nodes.len(), 7);
         assert_eq!(store.load(&book.id).unwrap().unwrap().nodes, book.nodes);
-        let named = new_document(&store, &json!({"file_path":path, "title":"My title"}), false).unwrap();
+        let named = prepared_book(&store, &json!({"file_path":path, "title":"My title"}), false).unwrap();
         assert_eq!((named.id, store.load(&book.id).unwrap().unwrap().title), (book.id.clone(), "My title".to_string()));
         assert!(std::fs::read_to_string(&path).unwrap().contains("My title"));
         // While the app has the file open, a change by another app is for the app to notice.
         std::fs::write(&path, r#"{"nodes":[],"edges":[]}"#).unwrap();
-        assert_eq!(new_document(&store, &args, true).unwrap().nodes.len(), 7);
+        assert_eq!(prepared_book(&store, &args, true).unwrap().nodes.len(), 7);
         // Text of an agent starts a book without a file.
-        let new = new_document(&store, &json!({"title":"Rivers", "content":"Wet"}), false).unwrap();
+        let new = prepared_book(&store, &json!({"title":"Rivers", "content":"Wet"}), false).unwrap();
         assert!(store.file_of(&new.id).is_none());
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
@@ -327,11 +357,70 @@ mod tests {
         std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
         std::fs::write(&image, b"picture").unwrap();
         let args = json!({"file_path":path, "assets":[{"name":"river.png","file_path":image}]});
-        let book = new_document(&store, &args, false).unwrap();
+        let book = prepared_book(&store, &args, false).unwrap();
         store.tidy();
         assert!(!store.asset(&book.id, "river.png").unwrap().exists());
         let again = store.load(&book.id).unwrap().unwrap();
         assert_eq!(std::fs::read(store.asset(&again.id, "river.png").unwrap()).unwrap(), b"picture");
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn an_agent_renames_the_live_book_without_replacing_newer_words() {
+        use crate::mcp::{Event, Host, Message, connection};
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        let path = store.folder().join("river.canvas");
+        std::fs::create_dir_all(store.folder()).unwrap();
+        std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
+        let mut book = store.open_file(&path).unwrap();
+        Arc::make_mut(book.nodes.get_mut(&book.root_id).unwrap()).markdown = "New words".into();
+        let original = std::fs::read(&path).unwrap();
+        let args = prepare_open(&store, &json!({"file_path":path,"title":"Water"}), true).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let mut host = Host::new(store.clone());
+        let (connection, _heard) = connection(1);
+        let message = Message::Call { id: 1, name: "open".into(), args };
+        host.receive(Event { connection, message }, std::slice::from_mut(&mut book));
+        assert_eq!(book.title, "Water");
+        assert_eq!(book.nodes[&book.root_id].markdown, "New words");
+        assert!(host.take_changes().iter().any(|change| matches!(change, crate::mcp::Change::Save(id) if *id == book.id)));
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn an_agent_replaces_and_adds_pictures_in_a_closed_book() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        let path = store.folder().join("river.canvas");
+        let image = store.folder().join("water.png");
+        std::fs::create_dir_all(store.folder()).unwrap();
+        std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
+        std::fs::write(&image, b"old").unwrap();
+        let book = prepared_book(&store, &json!({"file_path":path,"assets":[{"name":"old.png","file_path":image}]}), false).unwrap();
+        let args = json!({"book_id":book.id,"assets":[{"name":"old.png","file_path":image},{"name":"new.png","file_path":image}]});
+        for running in [true, false] {
+            store.tidy();
+            let bytes = if running { b"one" } else { b"two" };
+            std::fs::write(&image, bytes).unwrap();
+            let request = prepare_open(&store, &args, running).unwrap();
+            if running {
+                use crate::mcp::{Change, Event, Host, Message, connection};
+                let mut host = Host::new(store.clone());
+                let (connection, _heard) = connection(1);
+                let message = Message::Call { id: 1, name: "open".into(), args: request };
+                host.receive(Event { connection, message }, &mut []);
+                let Some(Change::Load(opening)) = host.take_changes().pop() else { panic!("The closed book must load first") };
+                host.open(opening, store.load(&book.id).transpose(), &mut []);
+                assert!(host.take_changes().iter().any(|change| matches!(change, Change::Save(id) if *id == book.id)));
+                let saver = crate::store::Saver::new(store.clone(), |_| {});
+                saver.save(host.unpark(&book.id).unwrap(), false);
+                assert!(saver.flush().is_none());
+            }
+            store.tidy();
+            store.load(&book.id).unwrap().unwrap();
+            for name in ["old.png", "new.png"] {
+                assert_eq!(std::fs::read(store.asset(&book.id, name).unwrap()).unwrap(), bytes);
+            }
+        }
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }

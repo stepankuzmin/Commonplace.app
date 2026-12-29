@@ -125,7 +125,9 @@ impl Canvas {
 
     /// Answers whether the window may close now. If the person has to be asked, it closes after the answer.
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.keep_all_text(window, cx);
+        if !self.keep_all_text(window, cx) {
+            return false;
+        }
         self.save();
         if self.needs_answer() {
             self.close_window(window, cx);

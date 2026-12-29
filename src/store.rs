@@ -257,9 +257,6 @@ impl Store {
 
     /// Saves a book in the folder of the app, and then in the file it belongs to.
     pub fn save(&self, book: &Book, updated_at: &Value) -> Result<()> {
-        let Some(home) = self.home(&book.id)? else { return self.save_copy(book, updated_at) };
-        // Until the file is written, the copy is the newer one. The next opening looks at this.
-        self.write_home(&book.id, &Home { is_behind: true, ..home })?;
         self.save_copy(book, updated_at)?;
         self.save_file(book, updated_at)
     }
@@ -269,7 +266,7 @@ impl Store {
         let Some(home) = self.home(&book.id)? else { return Ok(()) };
         let mut book = book.clone();
         book.updated_at = updated_at.clone();
-        replace(&home, portable::export(&book, &self.files(&book.id)?).as_bytes())?;
+        replace(&home, portable::export(&book, &self.files(&book.id)?)?.as_bytes())?;
         self.write_home(&book.id, &Home { stamp: stamp(&home.path), bookmark: bookmark(&home.path), is_behind: false, ..home })
     }
 
@@ -343,7 +340,7 @@ impl Store {
     /// Puts a book into a file that the person has chosen. From now on, changes go there.
     fn save_to(&self, book: &Book, path: &Path) -> Result<()> {
         self.save_copy(book, &book.updated_at)?;
-        write(path, portable::export(book, &self.files(&book.id)?).as_bytes())?;
+        write(path, portable::export(book, &self.files(&book.id)?)?.as_bytes())?;
         let path = path.canonicalize()?;
         // A book that had this file before stays in the app and does not write to it any more.
         if let Some(other) = self.book_at(&path).filter(|other| *other != book.id) {
@@ -395,6 +392,10 @@ impl Store {
     }
 
     fn save_copy(&self, book: &Book, updated_at: &Value) -> Result<()> {
+        // Until the file is written, the copy is the newer one, even if Save As fails.
+        if let Some(home) = self.home(&book.id)? {
+            self.write_home(&book.id, &Home { is_behind: true, ..home })?;
+        }
         self.write_copy(book, updated_at)?;
         remove(&self.view(&book.id)?)
     }
@@ -448,8 +449,20 @@ impl Store {
     }
 
     pub fn files(&self, id: &str) -> Result<Files> {
-        let names = fs::read_dir(self.assets(id)?).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
-        names.filter(|name| assets::check_name(name, "").is_ok()).map(|name| Ok((name.clone(), fs::read(self.asset(id, &name)?)?))).collect()
+        let entries = match fs::read_dir(self.assets(id)?) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Files::new()),
+            entries => entries?,
+        };
+        let mut files = Files::new();
+        for entry in entries {
+            let entry = entry?;
+            if let Ok(name) = entry.file_name().into_string()
+                && assets::check_name(&name, "").is_ok()
+            {
+                files.insert(name, fs::read(entry.path())?);
+            }
+        }
+        Ok(files)
     }
 
     /// Starts a book with what a snapshot or a `.canvas` text has.
@@ -464,7 +477,7 @@ impl Store {
 
     pub fn export(&self, id: &str) -> Result<String> {
         let book = self.load(id)?.context("That book no longer exists.")?;
-        Ok(portable::export(&book, &self.files(id)?))
+        portable::export(&book, &self.files(id)?)
     }
 }
 
@@ -525,11 +538,11 @@ impl Saver {
         let _ = self.jobs.send(Job::Save(Box::new(book), is_only_view));
     }
 
-    /// Returns when the book is in the file.
-    pub fn save_to(&self, book: Book, path: PathBuf) -> Result<()> {
+    /// Queues the book now. The receiver gets the result when the file is written.
+    pub fn save_to(&self, book: Book, path: PathBuf) -> mpsc::Receiver<Result<()>> {
         let (done, wait) = mpsc::channel();
         let _ = self.jobs.send(Job::SaveTo(Box::new(book), path, done));
-        wait.recv().context("The thread that saves has ended.")?
+        wait
     }
 
     /// Takes away the working copy of a closed book after its last save, if its file has everything.
@@ -794,7 +807,7 @@ mod tests {
         assert!(store.file_of(&book.id).is_none());
         let [first, second] = ["first", "second"].map(|name| store.folder().join(format!("Documents/{name}.canvas")));
         fs::create_dir_all(first.parent().unwrap()).unwrap();
-        saver.save_to(book.clone(), first.clone()).unwrap();
+        saver.save_to(book.clone(), first.clone()).recv().unwrap().unwrap();
         move_root(&mut book, 70.);
         saver.save(book.clone(), false);
         assert!(saver.flush().is_none());
@@ -802,14 +815,14 @@ mod tests {
         // The second file takes the place of what was there, and the first one stays as it was.
         fs::write(&second, "old").unwrap();
         move_root(&mut book, 90.);
-        saver.save_to(book.clone(), second.clone()).unwrap();
+        saver.save_to(book.clone(), second.clone()).recv().unwrap().unwrap();
         assert_eq!((root_x(&first), root_x(&second)), (70., 90.));
         // Another book that had this file does not write to it any more.
         let other = store.import(include_str!("../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
-        saver.save_to(other.clone(), second.clone()).unwrap();
+        saver.save_to(other.clone(), second.clone()).recv().unwrap().unwrap();
         assert_eq!((store.file_of(&book.id), store.book_at(&second)), (None, Some(other.id)));
         // A place that cannot be written changes nothing.
-        assert!(saver.save_to(book.clone(), "/dev/null/a.canvas".into()).is_err() && store.file_of(&book.id).is_none());
+        assert!(saver.save_to(book.clone(), "/dev/null/a.canvas".into()).recv().unwrap().is_err() && store.file_of(&book.id).is_none());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 
@@ -925,7 +938,7 @@ mod tests {
         assert!(error.is_some());
         assert_eq!(saver.flush_for(Some(b.id.clone())), None);
         saver.release(&b.id);
-        saver.save_to(b, store.folder().join("b.canvas")).unwrap();
+        saver.save_to(b, store.folder().join("b.canvas")).recv().unwrap().unwrap();
         assert!(saver.flush().is_some());
         fs::remove_dir(blocked).unwrap();
         assert_eq!(saver.flush(), None);
@@ -969,6 +982,41 @@ mod tests {
             let other = scope.spawn(open);
             assert_eq!(open(), other.join().unwrap());
         });
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_file_over_the_asset_limit_keeps_the_working_copy() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let original = fs::read(&path).unwrap();
+        let mut book = store.open_file(&path).unwrap();
+        for i in 0..201 {
+            store.put_asset(&book.id, &format!("{i}.png"), b"picture").unwrap();
+        }
+        for save_as in [true, false] {
+            book.title = format!("New {save_as}");
+            let result = if save_as { store.save_to(&book, &path) } else { store.save(&book, &book.updated_at) };
+            assert!(result.unwrap_err().to_string().contains("200 assets"));
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert!(!store.is_safe(&book.id));
+            store.tidy();
+            assert_eq!(store.load(&book.id).unwrap().unwrap().title, book.title);
+        }
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_folder_error_leaves_the_pictures_in_the_file() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas"));
+        let original = fs::read(&path).unwrap();
+        let book = store.open_file(&path).unwrap();
+        let folder = store.assets(&book.id).unwrap();
+        fs::rename(&folder, folder.with_extension("old")).unwrap();
+        fs::write(folder, "not a folder").unwrap();
+        assert!(store.save(&book, &book.updated_at).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
         fs::remove_dir_all(store.folder()).unwrap();
     }
 }

@@ -2,6 +2,7 @@
 
 use super::Canvas;
 use crate::{book::portable, composer};
+use anyhow::Context as _;
 use futures::channel::oneshot;
 use gpui::{AppContext, Context, Focusable, Task, Window};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject};
@@ -126,16 +127,20 @@ impl Canvas {
         let state = self.view_state();
         let Some(mut book) = self.book.clone() else { return Task::ready(false) };
         book.set_view_state(&state);
-        let (store, saver) = (self.store.clone(), self.saver.clone());
-        let work = cx.background_spawn(async move {
-            let is_page = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm"));
-            if is_page {
+        let is_page = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm"));
+        let work = if is_page {
+            let store = self.store.clone();
+            cx.background_spawn(async move {
                 crate::store::write(&path, portable::snapshot(&book, &store.files(&book.id)?).as_bytes())?;
-            } else {
-                saver.save_to(book, path.clone())?;
-            }
-            anyhow::Ok(path)
-        });
+                anyhow::Ok(path)
+            })
+        } else {
+            let wait = self.saver.save_to(book, path.clone());
+            cx.background_spawn(async move {
+                wait.recv().context("The thread that saves has ended.")??;
+                anyhow::Ok(path)
+            })
+        };
         cx.spawn(async move |canvas, cx| {
             let result = work.await;
             let is_saved = result.is_ok();
@@ -151,10 +156,11 @@ impl Canvas {
     }
 
     /// Takes over everything that someone still writes, because the book goes away now.
-    pub(super) fn keep_all_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn keep_all_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // A field that still makes a picture ready would take it later, and then the book is gone.
         self.finish_pictures(window, cx);
         self.keep_open_text(window, cx);
+        self.writing_in().is_none()
     }
 
     /// Takes over a title and a note that someone still writes, as a click beside them does.

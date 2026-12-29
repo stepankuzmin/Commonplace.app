@@ -1,7 +1,7 @@
 //! Files to share: `.canvas` files and snapshots, which are pages that open in any browser.
 
 use super::{Book, assets, blocks, json_canvas, ids};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -12,9 +12,36 @@ const PAYLOAD_CLOSE: &str = "</script>";
 
 pub type Files = BTreeMap<String, Vec<u8>>;
 
-/// The text of a `.canvas` file.
-pub fn export(book: &Book, files: &Files) -> String {
-    serde_json::to_string_pretty(&with_assets(json_canvas::write(book, &book.updated_at), files)).expect("JSON values can always be written") + "\n"
+fn check_payload(size: usize, action: &str) -> Result<()> {
+    ensure!(size <= 150 * MB, "{action} failed: portable payload exceeds 150 MB.");
+    Ok(())
+}
+
+fn check_counts(file: &Value, count: usize, action: &str) -> Result<()> {
+    ensure!(file["nodes"].as_array().is_none_or(|nodes| nodes.len() <= 5000), "{action} failed: portable payload exceeds 5,000 nodes.");
+    ensure!(count <= 200, "{action} failed: portable payload exceeds 200 assets.");
+    Ok(())
+}
+
+fn check_asset(name: &str, size: usize, total: &mut usize, action: &str) -> Result<()> {
+    ensure!(size <= assets::size_limit(name), "{action} failed: asset {name} exceeds {} MB.", assets::size_limit(name) / MB);
+    *total += size;
+    ensure!(*total <= 140 * MB, "{action} failed: decoded assets exceed 140 MB aggregate.");
+    Ok(())
+}
+
+/// Writes only books that fit the limits for opening a file again.
+pub fn export(book: &Book, files: &Files) -> Result<String> {
+    let file = json_canvas::write(book, &book.updated_at);
+    check_counts(&file, files.values().filter(|bytes| !bytes.is_empty()).count(), "Save")?;
+    let mut total = 0;
+    for (name, bytes) in files {
+        assets::check_name(name, "asset name")?;
+        check_asset(name, bytes.len(), &mut total, "Save")?;
+    }
+    let text = serde_json::to_string_pretty(&with_assets(file, files))? + "\n";
+    check_payload(text.len(), "Save")?;
+    Ok(text)
 }
 
 fn with_assets(mut book: Value, files: &Files) -> Value {
@@ -45,37 +72,24 @@ fn payload(page: &str) -> Result<&str> {
 }
 
 fn read(text: &str, what: &str) -> Result<(Book, Files)> {
-    if text.len() > 150 * MB {
-        bail!("Import failed: portable payload exceeds 150 MB.");
-    }
+    check_payload(text.len(), "Import")?;
     let Ok(mut file) = serde_json::from_str::<Value>(text) else { bail!("Import failed: {what} must be valid JSON.") };
     if !file.is_object() {
         bail!("Import failed: .canvas must be a JSON object.");
-    }
-    if file["nodes"].as_array().is_some_and(|nodes| nodes.len() > 5000) {
-        bail!("Import failed: portable payload exceeds 5,000 nodes.");
     }
     let encoded = match file.get_mut("commonplace").and_then(Value::as_object_mut).and_then(|meta| meta.shift_remove("assets")) {
         None => Map::new(),
         Some(Value::Object(files)) => files,
         _ => bail!("Import failed: file assets must be an object."),
     };
-    if encoded.len() > 200 {
-        bail!("Import failed: portable payload exceeds 200 assets.");
-    }
+    check_counts(&file, encoded.len(), "Import")?;
     let mut files = Files::new();
     let mut total = 0;
     for (name, data) in encoded {
         assets::check_name(&name, "asset name")?;
         let Some(data) = data.as_str() else { bail!("Import failed: asset {name} must be base64.") };
         let bytes = BASE64.decode(data.split_ascii_whitespace().collect::<String>()).ok().context("Import failed: asset data is not valid base64.")?;
-        if bytes.len() > assets::size_limit(&name) {
-            bail!("Import failed: asset {name} exceeds {} MB.", assets::size_limit(&name) / MB);
-        }
-        total += bytes.len();
-        if total > 140 * MB {
-            bail!("Import failed: decoded assets exceed 140 MB aggregate.");
-        }
+        check_asset(&name, bytes.len(), &mut total, "Import")?;
         files.insert(name, bytes);
     }
     for node in file.get_mut("nodes").and_then(Value::as_array_mut).into_iter().flatten() {
