@@ -255,3 +255,87 @@ fn a_note_with_unsaved_pictures_keeps_the_window_open(cx: &mut TestAppContext) {
         assert_eq!(canvas.writing_in(), Some(field));
     });
 }
+
+#[gpui::test]
+fn quitting_saves_the_book_even_when_a_picture_cannot_be_saved(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let mut bytes = vec![];
+    image::DynamicImage::new_rgba8(8, 8).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+    let picture = pictures::prepare(&pictures::Raw::Bytes(bytes, false)).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| {
+        let id = canvas.book.as_ref().unwrap().id.clone();
+        canvas.add_note(0, None, "Keep this", true, cx);
+        canvas.start_note(point(px(300.), px(700.)), window, cx);
+        // A picture with this name is already on disk.
+        canvas.store.put_asset(&id, &picture.name, &picture.bytes).unwrap();
+        canvas.writing_in().unwrap().update(cx, |field, _| field.pictures.push(picture));
+        assert!(!canvas.may_close(window, cx));
+        assert!(canvas.writing_in().is_some());
+        canvas.close(window, cx);
+        assert!(canvas.store.load(&id).unwrap().is_some_and(|book| book.nodes.values().any(|node| node.markdown == "Keep this")));
+    });
+}
+
+#[gpui::test]
+fn a_skipped_draft_opens_only_when_the_person_asks(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    save("draft", &canvas, cx);
+    library::note_opening(&store, "draft").unwrap();
+    TestAppContext::update(cx, |cx| {
+        window::prepare(store, cx);
+        window::open(window::Source::Book("draft".into()), cx).detach();
+    });
+    cx.run_until_parked();
+    let other = cx.update(|_, cx| window::front(cx).unwrap());
+    assert_eq!(shown(other, cx), None);
+    cx.update(|_, cx| other.update(cx, |canvas, window, cx| canvas.press_toast(window, cx)).unwrap());
+    cx.run_until_parked();
+    assert_eq!(shown(other, cx).as_deref(), Some("draft"));
+}
+
+/// The agent asks to see its book again. The cards are still being laid out when this returns.
+fn show_again(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Book {
+    use crate::mcp::{Event, Message, connection};
+    let (connection, _calls) = connection(1);
+    let book = canvas.read_with(cx, |canvas, _| canvas.book.clone().unwrap());
+    let ask = |id, cx: &mut VisualTestContext| {
+        let message = Message::Call { id, name: "open".into(), args: json!({ "book_id": book.id, "focus": true }) };
+        TestAppContext::update(cx, |cx| agent::receive(Event { connection: connection.clone(), message }, cx));
+    };
+    ask(1, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.show_nothing(window, cx));
+    ask(2, cx);
+    book
+}
+
+#[gpui::test]
+fn an_agent_uses_the_window_that_opened_its_book_during_layout(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let second = another(&canvas, None, cx);
+    let book = show_again(&canvas, cx);
+    let id = book.id.clone();
+    TestAppContext::update(cx, |cx| second.update(cx, |canvas, window, cx| {
+        let cards = card::read_cards(&book, cx.text_system());
+        canvas.show(book, cards, window, cx);
+    })).unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(second, cx), Some(id));
+    assert!(canvas.read_with(cx, |canvas, _| canvas.book.is_none()));
+}
+
+#[gpui::test]
+fn an_agent_leaves_words_typed_during_layout_in_the_new_book_form(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    TestAppContext::update(cx, |cx| window::prepare(store, cx));
+    let book = show_again(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+        canvas.paste_for_test("Keep this", window, cx);
+    });
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.library.has_entry() && canvas.book.is_none()));
+    assert!(cx.update(|_, cx| window::showing(&book.id, cx).is_some()));
+}

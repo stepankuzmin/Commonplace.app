@@ -100,7 +100,7 @@ fn follow(cx: &mut App) {
             }
             Change::Show(id) => {
                 // A book that no file has must not leave the screen without a word, so the agent gets another window.
-                let free = || window::front(cx).filter(|window| window.read(cx).is_ok_and(|canvas| !canvas.needs_answer()));
+                let free = || window::front(cx).filter(|window| window.read(cx).is_ok_and(|canvas| canvas.free_for_agent(cx)));
                 match window::showing(&id, cx).or_else(free) {
                     Some(window) => drop(window.update(cx, |canvas, window, cx| canvas.show_for_agent(id, window, cx))),
                     None => window::open(Source::Book(id), cx).detach(),
@@ -259,6 +259,10 @@ impl Canvas {
         self.lay_out_soon(id, cx);
     }
 
+    fn free_for_agent(&self, cx: &App) -> bool {
+        !self.has_entry_text(cx) && !self.needs_answer()
+    }
+
     /// Brings the book of an agent on the screen.
     fn show_for_agent(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         // Tests and benchmarks must not take the keyboard away from the person at this Mac.
@@ -284,7 +288,16 @@ impl Canvas {
         });
         cx.spawn_in(window, async move |canvas, cx| {
             let (book, cards) = reading.await;
-            let _ = canvas.update_in(cx, |canvas, window, cx| canvas.show(book, cards, window, cx));
+            let _ = canvas.update_in(cx, |canvas, window, cx| {
+                if canvas.has_book(&book.id) || window::activate_book(&book.id, cx) {
+                    return;
+                }
+                if canvas.free_for_agent(cx) {
+                    canvas.show(book, cards, window, cx);
+                } else {
+                    window::open(Source::Ready(Box::new((book, cards))), cx).detach();
+                }
+            });
         })
         .detach();
     }
@@ -342,6 +355,12 @@ impl Canvas {
     /// Whether questions have to wait, because the agent does not listen now.
     pub(super) fn is_agent_away(&self, cx: &Context<Self>) -> bool {
         self.book.as_ref().is_some_and(|book| cx.global::<Agents>().0.away(&book.id).is_some())
+    }
+
+    /// The last rewrite sent to the agent that still has no answer.
+    pub(super) fn last_agent_rewrite(&self, cx: &App) -> Option<usize> {
+        let session = cx.global::<Agents>().0.session(&self.book.as_ref()?.id)?;
+        session.questions().find(|id| self.has_answer_before(id)).and_then(|id| self.index_of(id))
     }
 
     /// Sends the question of a card to the agent of this book. Returns whether there is one.

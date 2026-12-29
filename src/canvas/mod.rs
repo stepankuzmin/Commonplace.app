@@ -451,9 +451,8 @@ impl Canvas {
 
     /// Stops all answers and returns when everything is on disk.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.keep_all_text(window, cx) {
-            return;
-        }
+        // Logout cannot wait for an open field. Save the rest of the book even if that field stays open.
+        self.keep_all_text(window, cx);
         self.drop_toast(true);
         self.finish_removal(cx);
         self.stop_all_answers();

@@ -82,7 +82,9 @@ impl Canvas {
                 .on_action(cx.listener(|canvas, _: &SelectUp, window, cx| canvas.select_toward(Side::Top, window, cx)))
                 .on_action(cx.listener(|canvas, _: &SelectDown, window, cx| canvas.select_toward(Side::Bottom, window, cx)))
                 .on_action(cx.listener(|canvas, _: &Branch, window, cx| canvas.branch_or_step(window, cx)))
-                .on_action(cx.listener(|canvas, _: &Write, window, cx| canvas.with_selected(Self::open_drawer, window, cx)))
+                .when(self.selected_card().is_none_or(|card| !self.cards[card].is_busy()), |element| {
+                    element.on_action(cx.listener(|canvas, _: &Write, window, cx| canvas.with_selected(Self::open_drawer, window, cx)))
+                })
                 .on_action(cx.listener(|canvas, _: &Delete, window, cx| canvas.with_selected(Self::delete_card, window, cx)))
                 .on_action(cx.listener(|canvas, _: &Fold, window, cx| canvas.with_selected(|canvas, card, _, cx| canvas.fold(card, fold::Scope::Card, cx), window, cx)))
                 .on_action(cx.listener(|canvas, _: &Read, window, cx| canvas.read_card_at_hand(window, cx)))

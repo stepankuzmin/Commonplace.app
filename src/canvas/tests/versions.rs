@@ -1310,3 +1310,52 @@ fn last_rewrite_stops_first(cx: &mut TestAppContext) {
         assert!(!canvas.running["d"].is_stopped());
     });
 }
+
+#[gpui::test]
+fn stop_prefers_the_latest_agent_rewrite_to_older_and_queued_questions(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let _agent = Agent::open(&canvas, cx);
+    regenerate(&canvas, "d", Scope::One, cx);
+    regenerate(&canvas, "b", Scope::Branch, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
+    assert_eq!((state(&canvas, "b", cx), state(&canvas, "c", cx)), (Some(State::Running), Some(State::Queued)));
+    cx.simulate_keystrokes("cmd-.");
+    assert_eq!((state(&canvas, "b", cx), state(&canvas, "d", cx)), (Some(State::Failed), Some(State::Running)));
+    cx.simulate_keystrokes("cmd-.");
+    assert_eq!(state(&canvas, "d", cx), Some(State::Failed));
+}
+
+#[gpui::test]
+fn space_opens_a_folded_card_before_typing(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
+    cx.simulate_keystrokes("alt-. space");
+    cx.simulate_input("Why?");
+    canvas.read_with(cx, |canvas, _| {
+        assert!(!canvas.cards[canvas.index_of("a").unwrap()].is_collapsed);
+        assert_eq!(canvas.book.as_ref().unwrap().unsent(Field::Below("a")), "Why?");
+    });
+}
+
+#[gpui::test]
+fn busy_cards_offer_neither_space_nor_the_command_to_write_below_them(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
+    regenerate(&canvas, "a", Scope::One, cx);
+    assert!(!cx.update(|window, cx| window.is_action_available(&keys::Write, cx)));
+    assert!(offered("Ask or note about card", &canvas, cx).is_empty());
+}
+
+#[gpui::test]
+fn question_keys_leave_the_card_behind_the_new_book_form_alone(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.reach(canvas.index_of("a").unwrap(), window, cx);
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-r cmd-shift-r cmd-e cmd-shift-e");
+    assert!(running(&canvas, cx).is_empty());
+    assert!(canvas.read_with(cx, |canvas, _| canvas.library.has_entry() && canvas.writing.is_none()));
+}

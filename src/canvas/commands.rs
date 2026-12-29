@@ -85,15 +85,20 @@ impl Canvas {
     fn stop_last_answer(&mut self, cx: &mut Context<Self>) {
         let selected = self.selected_card().filter(|card| self.cards[*card].can_stop());
         let latest = || self.running.keys().filter_map(|id| self.index_of(id)).max_by_key(|&index| self.cards[index].tail.caret().map(|(since, _)| since));
-        let card = selected.or_else(latest).or_else(|| self.cards.iter().rposition(Card::can_stop));
+        let card = selected.or_else(latest).or_else(|| self.last_agent_rewrite(cx)).or_else(|| self.cards.iter().rposition(Card::can_stop));
         if let Some(card) = card {
             self.stop(&self.cards[card].id.clone(), cx);
         }
     }
 
+    /// Whether a dialog covers the card and the canvas.
+    pub(super) fn is_behind(&self) -> bool {
+        self.setup.sheet().is_some() || self.library.has_entry() || self.content.has_lightbox()
+    }
+
     /// Commands that change or repeat a question. While words are written they wait, so that nothing that was typed gets lost.
     fn question_commands(&self, view: Div, cx: &mut Context<Self>) -> Div {
-        let Some(card) = self.selected_card().filter(|_| self.writing.is_none()) else { return view };
+        let Some(card) = self.selected_card().filter(|_| self.writing.is_none() && !self.is_behind()) else { return view };
         let is_ask = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(Node::is_ask);
         view.when(is_ask || self.can_edit_note(card), |view| view.on_action(cx.listener(|canvas, _: &EditQuestion, window, cx| canvas.on_selected(Self::edit_own_words, window, cx))))
             .when(self.has_answer(card), |view| view.on_action(cx.listener(|canvas, _: &EditAnswer, window, cx| canvas.on_selected(Self::edit_whole_answer, window, cx))))

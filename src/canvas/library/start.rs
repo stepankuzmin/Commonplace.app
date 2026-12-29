@@ -38,6 +38,10 @@ pub(super) struct Entry {
 }
 
 impl Canvas {
+    pub(in crate::canvas) fn has_entry_text(&self, cx: &gpui::App) -> bool {
+        self.library.entry.as_ref().and_then(|entry| entry.field.as_ref()).is_some_and(|(_, field, _)| !field.read(cx).value().is_empty())
+    }
+
     pub(super) fn open_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup.is_open() {
             self.close_settings(window, cx);
@@ -84,7 +88,7 @@ impl Canvas {
     }
 
     #[cfg(test)]
-    pub(super) fn paste_for_test(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::canvas) fn paste_for_test(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.choose_way(Way::Paste, window, cx);
         let field = &self.library.entry.as_ref().unwrap().field.as_ref().unwrap().1;
         field.update(cx, |field, cx| field.set_value(text.to_string(), window, cx));

@@ -188,6 +188,11 @@ impl Canvas {
         self.load("Opening the file…", false, move |store, say| ingest::open(store, &path, say), window, cx);
     }
 
+    /// Only the person can retry a book that ended the app while it was opening.
+    pub fn offer_reopen(&mut self, id: String, cx: &mut Context<Self>) {
+        self.show_toast_with("Commonplace quit while opening this book. It was skipped this time.", "Open Again", move |canvas, window, cx| canvas.open_from_library(&id, window, cx), cx);
+    }
+
     pub(super) fn open_from_library(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Two windows with one book would overwrite each other's changes.
         if !self.has_book(id) && !window::activate_book(id, cx) {

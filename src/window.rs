@@ -40,6 +40,8 @@ pub enum Source {
     File(PathBuf),
     /// A book that the app has, by its id.
     Book(String),
+    /// An agent finished laying out the cards but now needs another window.
+    Ready(Box<Contents>),
     /// Nothing. The person chooses or creates a book there.
     Empty,
 }
@@ -190,7 +192,9 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
         window.focus(&canvas.focus_handle(cx), cx);
         // GPUI tells VoiceOver where the focus is only if the window gets the keyboard after it was made.
         window.activate_window();
-        if let Some(reading) = reading {
+        if let Some(Err(id)) = reading {
+            canvas.update(cx, |canvas, cx| canvas.offer_reopen(id, cx));
+        } else if let Some(Ok(reading)) = reading {
             // A long document may take longer. Then it appears when it is ready.
             match cx.foreground_executor().block_with_timeout(FIRST_FRAME, reading) {
                 Ok(result) => canvas.update(cx, |canvas, cx| show_contents(result, canvas, window, cx)),
@@ -284,19 +288,20 @@ fn options(place: Value, cx: &App) -> WindowOptions {
     }
 }
 
-fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
+fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Result<Reading, String>> {
     let (store, text_system) = (store.clone(), cx.text_system().clone());
     set_dark(crate::settings::is_dark(&store).unwrap_or(cx.global::<Theme>().is_dark));
-    let last = match &source {
+    let last = match source {
+        Source::Ready(contents) => return Some(Ok(Task::ready(Ok(*contents)))),
         Source::Last => Some(library::first(&store)?),
-        Source::Book(id) => Some(id.clone()),
+        Source::Book(ref id) => Some(id.clone()),
         Source::File(_) => None,
         Source::Empty => return None,
     };
-    if last.as_ref().is_some_and(|id| library::has_ended_app(&store, id)) {
-        return Some(Task::ready(Err(anyhow::anyhow!("Commonplace ended while it opened the last document, so it started without it. You can open it again from the list."))));
+    if let Some(id) = &last && library::has_ended_app(&store, id) {
+        return Some(Err(id.clone()));
     }
-    Some(cx.background_executor().spawn(async move {
+    Some(Ok(cx.background_executor().spawn(async move {
         let book = match (source, last) {
             (Source::File(file), _) => crate::ingest::open(&store, &file, &|_| {})?,
             (_, last) => library::open_saved(&store, &last.unwrap_or_default())?,
@@ -306,7 +311,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
         Questions::load(&store);
         let cards = read_cards(&book, &text_system);
         Ok((book, cards))
-    }))
+    })))
 }
 
 fn show_contents(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>) {
@@ -370,12 +375,12 @@ mod tests {
         let book = Book::new("Title", "Text", None);
         store.save(&book, &book.updated_at).unwrap();
         let start = |cx: &mut gpui::TestAppContext| cx.update(|cx| start_reading(Source::Last, &store, cx)).unwrap();
-        assert!(start(cx).await.is_ok(), "the first start opens it");
-        assert!(start(cx).await.err().unwrap().to_string().contains("started without it"), "nothing said that it was shown");
+        assert!(start(cx).unwrap().await.is_ok(), "the first start opens it");
+        assert!(start(cx).err() == Some(book.id.clone()), "nothing said that it was shown");
         library::note_opened(&store, "another");
-        assert!(start(cx).await.is_err());
+        assert!(start(cx).is_err());
         library::note_opened(&store, &book.id);
-        assert!(start(cx).await.is_ok());
+        assert!(start(cx).unwrap().await.is_ok());
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 

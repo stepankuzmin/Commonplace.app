@@ -156,7 +156,7 @@ impl Canvas {
     /// Everything that can be done now: what belongs to the place of the keyboard, then to the card, then to the app.
     fn commands_now(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Command> {
         // Behind a dialog, neither the card nor the canvas can be used.
-        let is_behind = self.setup.sheet().is_some() || self.library.has_entry() || self.content.has_lightbox();
+        let is_behind = self.is_behind();
         let of_action = |name: SharedString, action: Box<dyn Action>| {
             let is_here = window.is_action_available(&*action, cx);
             // In a field below a card, the commands of the canvas are still at hand.
@@ -238,7 +238,9 @@ impl Canvas {
                 commands.push(command(NOTE, |canvas, card, _, window, cx| canvas.edit_own_words(card, window, cx), None));
             }
             commands.push(command(BRANCH, |canvas, card, _, window, cx| canvas.start_branch(card, window, cx), None));
-            commands.push(command(WRITE, |canvas, card, _, window, cx| canvas.open_drawer(card, window, cx), None));
+            if !self.cards[card].is_busy() {
+                commands.push(command(WRITE, |canvas, card, _, window, cx| canvas.open_drawer(card, window, cx), None));
+            }
             if self.cards[card].pin.is_some() {
                 commands.push(command("Show card on canvas", |canvas, card, _, window, cx| canvas.press_button(card, Part::Locate, true, window, cx), None));
             }
