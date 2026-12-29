@@ -180,7 +180,10 @@ impl Session {
             sent: HashSet::new(),
             sent_notes: SentNotes::new(),
         };
-        let mut pending: Vec<&Node> = book.nodes.values().map(|node| &**node).filter(|node| node.is_pending && node.origin.is_object()).collect();
+        // A question whose passage has to be found again goes out later, like one below an answer.
+        let unplaced: Vec<String> = book.nodes.values().filter(|node| node.is_pending && book.lacks_passage(&node.id)).map(|node| node.id.clone()).collect();
+        unplaced.iter().for_each(|id| book.wait_for_passage(id));
+        let mut pending: Vec<&Node> = book.nodes.values().map(|node| &**node).filter(|node| node.is_pending && node.origin.is_object() && !unplaced.contains(&node.id)).collect();
         pending.sort_by_key(|node| &node.created_at);
         for id in pending.into_iter().map(|node| node.id.clone()).collect::<Vec<_>>() {
             // An answer that broke off starts again from the beginning.
@@ -243,6 +246,8 @@ impl Session {
 
     /// Sends a question that is already on the canvas.
     pub fn ask(&mut self, book: &Book, store: &Store, node: &str, changes: &mut Vec<Change>) {
+        // Its old answer is not the one that comes now.
+        self.changed(&[node.to_string()]);
         let request = self.new_request(node);
         let Some(node) = book.node(node) else { return };
         let mut event = question(&self.id, &request, book, node, false);
@@ -473,6 +478,7 @@ impl Session {
         let returns_at_once = request.returns_at_once;
         *request = Request { answered: Some(node.clone()), ..Default::default() };
         changes.push(Change::Card { book: book.id.clone(), node: node.clone() });
+        changes.push(Change::Answered { book: book.id.clone(), node: node.clone() });
         changes.push(Change::Save(book.id.clone()));
         if returns_at_once {
             return Ok(Some(json!({ "ok": true, "node_id": node, "request_id": id, "completed": true, "delegated": true })));
@@ -521,6 +527,11 @@ impl Session {
         book.set_extension(&node, "generated_images", images);
         changes.push(Change::Save(book.id.clone()));
         json!({})
+    }
+
+    /// These cards have another text than the one the agent knows, so it gets them again.
+    pub fn changed(&mut self, nodes: &[String]) {
+        self.sent.retain(|known| !nodes.contains(known));
     }
 
     /// The person removed these cards. A late answer to one of them is accepted and dropped.

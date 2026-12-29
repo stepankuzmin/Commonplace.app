@@ -1,6 +1,6 @@
 //! The menu of a card.
 
-use super::{Canvas, card::HEAD, fold::{Scope, is_folded}};
+use super::{Canvas, card::HEAD, fold::{Scope, is_folded}, versions::Scope as Again};
 use crate::{
     controls::{icon, line, popover, press, with_menu_keys},
     theme::Theme,
@@ -27,6 +27,9 @@ enum Item {
     Copy,
     Rename,
     Ask,
+    EditQuestion,
+    Again(Again),
+    Versions,
     Pin,
     Fold(Scope),
     Delete,
@@ -63,7 +66,7 @@ impl Canvas {
         let card = &self.cards[card];
         let mut texts = vec![(Item::Copy, "copy", "Copy as Markdown"), (Item::Rename, "rename", "Rename")];
         if book.can_become_question(&card.id) {
-            texts.push((Item::Ask, "question", "Convert to Ask"));
+            texts.push((Item::Ask, "question", "Ask"));
         }
         let pin = vec![(Item::Pin, "pin", if card.pin.is_some() { "Unpin window" } else { "Pin window" })];
         let word = |scope, folds, opens| if is_folded(book, &card.id, scope) { opens } else { folds };
@@ -72,11 +75,51 @@ impl Canvas {
             folds.push((Item::Fold(Scope::Branch), "fold-branch", word(Scope::Branch, "Collapse branch", "Expand branch")));
             folds.push((Item::Fold(Scope::Children), "fold-children", word(Scope::Children, "Collapse children", "Expand children")));
         }
-        let mut groups = vec![texts, pin, folds];
+        let mut groups = vec![texts];
+        groups.extend(Some(self.question_items(&card.id)).filter(|items| !items.is_empty()));
+        groups.extend([pin, folds]);
         if !card.is_root {
             groups.push(vec![(Item::Delete, "delete", "Delete branch")]);
         }
         groups
+    }
+
+    /// What the menu offers for questions. The whole tree can also be asked again from its first document.
+    fn question_items(&self, id: &str) -> Vec<(Item, &'static str, &'static str)> {
+        let Some((book, node)) = self.book.as_ref().and_then(|book| Some((book, book.node(id)?))) else { return vec![] };
+        let mut items = vec![];
+        let tree = self.starts(id, Again::Tree);
+        if node.is_ask() {
+            items.extend([(Item::EditQuestion, "question", "Edit question"), (Item::Again(Again::One), "regenerate", "Rewrite")]);
+            if book.below(id).iter().filter_map(|below| book.node(below)).any(|below| below.is_ask()) {
+                items.push((Item::Again(Again::Branch), "fold-branch", "Rewrite branch"));
+            }
+            if self.starts(id, Again::Siblings).len() > 1 {
+                items.push((Item::Again(Again::Siblings), "fold-children", "Rewrite siblings"));
+            }
+        }
+        // From the only first question it is the same as its branch.
+        if (node.is_ask() || id == book.root_id) && !tree.is_empty() && tree != [id] {
+            items.push((Item::Again(Again::Tree), "tidy", "Rewrite tree"));
+        }
+        if node.history.count() > 1 {
+            items.push((Item::Versions, "copy", "Versions"));
+        }
+        items
+    }
+
+    /// What the menu says about questions.
+    #[cfg(test)]
+    pub(super) fn question_labels(&self, id: &str) -> Vec<&'static str> {
+        self.question_items(id).into_iter().map(|(.., label)| label).collect()
+    }
+
+    /// Chooses a line of the open menu by its words.
+    #[cfg(test)]
+    pub(super) fn choose_in_menu(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let card = self.card_menu.as_ref().and_then(|menu| self.index_of(&menu.card)).expect("a menu is open");
+        let item = self.menu_items(card).into_iter().flatten().find(|(.., label)| *label == words).expect("the menu has this line").0;
+        self.run_item(item, window, cx);
     }
 
     fn run_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
@@ -95,6 +138,12 @@ impl Canvas {
             }
             Item::Rename => self.rename(card, window, cx),
             Item::Ask => drop(self.turn_into_question(card, None, window, cx)),
+            Item::EditQuestion => drop(self.edit_question(card, window, cx)),
+            Item::Again(scope) => {
+                let id = self.cards[card].id.clone();
+                self.regenerate(&id, scope, cx);
+            }
+            Item::Versions => self.toggle_versions(card, window, cx),
             Item::Pin => self.set_pinned(card, self.cards[card].pin.is_none(), window, cx),
             Item::Fold(scope) => self.fold(card, scope, cx),
             _ => self.remove_branch(card, window, cx),

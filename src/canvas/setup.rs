@@ -55,7 +55,7 @@ fn help_for(choice: Choice, failure: &Failure, was_retried: bool) -> Help {
     match (failure.kind, choice.agent()) {
         (Kind::Key | Kind::Refused | Kind::Settings | Kind::Missing | Kind::SignedOut, _) => Help::Settings,
         (Kind::Model, Some(_)) if !was_retried => Help::OtherModel,
-        (Kind::Provider | Kind::Network, Some(agent)) => Help::Toast { message: format!("{} could not finish the answer.", agent.name()), action: "Try again", opens_settings: false },
+        (Kind::Provider | Kind::Network, Some(agent)) => Help::Toast { message: format!("{} could not finish the answer.", agent.name()), action: "Retry", opens_settings: false },
         (Kind::Provider | Kind::Network, None) if choice == Choice::Ollama => Help::Toast { message: failure.message.clone(), action: "Troubleshoot", opens_settings: true },
         _ => Help::None,
     }
@@ -178,9 +178,9 @@ impl Canvas {
     }
 
     fn try_again(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(title) = self.book.as_ref().and_then(|book| book.node(id)).filter(|node| node.is_pending).map(|node| node.title.clone()) {
+        if let Some(title) = self.book.as_ref().and_then(|book| book.node(id)).filter(|_| self.can_try(id)).map(|node| node.title.clone()) {
             self.show_toast(format!("Retrying “{}”.", if title.is_empty() { "ask" } else { &title }), cx);
-            self.start_answer(id, cx);
+            self.try_once_more(id, cx);
         }
     }
 
@@ -190,7 +190,7 @@ impl Canvas {
         let id = id.to_string();
         let help = help_for(choice, &failure, self.setup.retried.contains(&id));
         // A note that became a question is a note again, so there is no question to repeat.
-        if help != Help::Settings && !self.book.as_ref().and_then(|book| book.node(&id)).is_some_and(|node| node.is_pending) {
+        if help != Help::Settings && !self.can_try(&id) {
             return;
         }
         match help {

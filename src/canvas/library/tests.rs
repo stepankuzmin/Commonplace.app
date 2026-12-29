@@ -166,9 +166,27 @@ fn a_document_that_is_shown_for_a_while_or_closed_opens_again_at_the_next_start(
     cx.run_until_parked();
     assert!(!has_ended_app(&store, &id));
     note_opening(&store, &id).unwrap();
-    canvas.update(cx, |canvas, cx| canvas.close(cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.close(window, cx));
     assert!(!has_ended_app(&store, &id));
     std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[gpui::test]
+fn opening_a_file_never_sends_its_first_question(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    let path = store.folder().join("question.canvas");
+    std::fs::create_dir_all(store.folder()).unwrap();
+    let book = ingest::ask("Why?").unwrap();
+    std::fs::write(&path, crate::book::portable::export(&book, &Default::default())).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        assert_eq!(canvas.book.as_ref().unwrap().nodes[&book.root_id].whole_question(), "Why?");
+        assert!(canvas.running.is_empty());
+        assert!(canvas.can_try(&book.root_id) && canvas.cards[0].tail_button().is_some(), "the person can still ask it");
+    });
+    std::fs::remove_dir_all(store.folder()).ok();
 }
 
 #[gpui::test]

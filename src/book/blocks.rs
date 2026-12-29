@@ -54,6 +54,31 @@ fn with_ids_from(markdown: &str, mut new_id: impl FnMut() -> String) -> String {
     out
 }
 
+/// The blocks of a text: the id of each, and its kind with everything in it.
+pub fn sources(markdown: &str) -> Vec<(String, String)> {
+    let mut open: Option<&str> = None;
+    let mut found: Vec<(String, String)> = vec![];
+    let mut is_block = false;
+    for line in markdown.lines() {
+        match (open, fence(line)) {
+            (Some(opened), Some((_, close, rest))) if close.starts_with(opened) && rest.trim().is_empty() => (open, is_block) = (None, false),
+            (None, Some((_, marks, rest))) => {
+                let (kind, id) = info(rest);
+                is_block = id.is_some() && KINDS.contains(&kind.as_str());
+                found.extend(id.filter(|_| is_block).map(|id| (id, kind)));
+                open = Some(marks);
+            }
+            (Some(_), _) if is_block => {
+                let (_, source) = found.last_mut().expect("the block has begun");
+                *source += "\n";
+                *source += line;
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// Whether the text has a block of this kind. An example inside another code block does not count.
 pub fn contains(markdown: &str, kind: &str) -> bool {
     let mut open: Option<&str> = None;
@@ -116,6 +141,12 @@ mod tests {
         let nested = "````md\n```show\n```\n````\n```js\n```";
         assert_eq!(with_ids_from(nested, id), nested);
         assert!(!contains(nested, "show") && contains("  ```show\n", "show"));
+    }
+
+    #[test]
+    fn blocks_are_found_with_their_ids_and_their_source() {
+        let text = "a\n```mermaid id=ab12\ngraph\n\nx\n```\n````md\n```show id=cd34\n```\n````\n```show\nno id\n```\n~~~show id=ef56\n<b>\n~~~";
+        assert_eq!(sources(text), [("ab12".into(), "mermaid\ngraph\n\nx".into()), ("ef56".into(), "show\n<b>".into())]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Settings
 
-The settings hold what belongs to the person and not to a document: theme, reading size, auto-tidy, quick questions and AI images. Who answers is in [model-setup.md](./model-setup.md).
+The settings hold what belongs to the person and not to a document: theme, reading size, auto-tidy, quick questions and drawing with Codex. Who answers is in [model-setup.md](./model-setup.md).
 
 ## Sub-features
 
@@ -28,7 +28,7 @@ Preconditions:
 - **Reading size.** Run `u press "Increase reading size"`, close the settings and compare `u shot` with one from before.
 - **Auto-tidy.** Run `u press Canvas` and `u press Auto-tidy`. The box changes from 0 to 1, and `preferences.json` has `"auto-tidy":"on"`.
 - **Quick question.** Run `u press "Quick questions"` and `u press Explain`. Two fields hold its label and its instruction, with `Remove` and `Done` below. `u press Remove` takes it away, and a button `Bring Explain back` appears. Press it. `Explain` is there again.
-- **AI images.** Run `u press Images` and `u press "AI images"`. The box changes from 0 to 1.
+- **Draw with Codex.** Run `u press Images` and `u press "Draw with Codex"`. The box changes from 0 to 1.
 - **Close.** Run `u key escape`. Open the settings again and run `u click 30 400` beside them. They close too. After `quit` and `launch NAME` the choices are the same.
 
 ## Gotchas

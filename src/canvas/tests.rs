@@ -2,6 +2,7 @@
 
 mod active;
 mod arrange;
+mod versions;
 mod zoom;
 
 use super::*;
@@ -194,7 +195,7 @@ fn a_question_is_asked_again_without_the_pictures_that_failed(cx: &mut TestAppCo
         canvas.receive("q", Part::Text("Fine.".into()), cx);
         canvas.receive("q", Part::End(Ok("test-model".into())), cx);
         assert_eq!(canvas.book.as_ref().unwrap().node("q").unwrap().markdown, "Fine.");
-        assert!(canvas.toasts.iter().any(|toast| toast.says("Answered without the pasted image(s) — the request was too large for this model.")));
+        assert!(canvas.toasts.iter().any(|toast| toast.says("The model answered using only the text, because the pasted images were too large for it.")));
     });
 }
 
@@ -272,7 +273,7 @@ fn files_that_only_a_removed_branch_needs_go_with_it(cx: &mut TestAppContext) {
         let file = canvas.store.asset(&id, "a.png").unwrap();
         canvas.remove_branch(canvas.index_of("docked").unwrap(), window, cx);
         assert!(file.exists());
-        canvas.close(cx);
+        canvas.close(window, cx);
         assert!(!file.exists());
     });
 }
@@ -396,7 +397,7 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     send(Message::Cancel(3), cx);
     canvas.update_in(cx, |canvas, window, cx| canvas.ask(root, None, "And?", None, window, cx));
     let last = canvas.read_with(cx, |canvas, _| canvas.cards.last().unwrap().id.clone());
-    assert_eq!(words(cx, &last), "Saved — waiting for the agent");
+    assert_eq!(words(cx, &last), "Saved, waiting for the agent");
     send(Message::Gone, cx);
     canvas.read_with(cx, |canvas, _| {
         assert!(matches!(canvas.cards.last().unwrap().tail, card::Tail::Unanswered(_)));
@@ -427,7 +428,7 @@ fn a_pdf_waits_for_the_text_of_an_agent_and_shows_its_pages_again(cx: &mut TestA
     assert_eq!(shown(cx), (false, true, Some("Creating text version".into())));
     // The agent leaves before it has begun, and its work waits for the next one.
     send(Message::Gone, cx);
-    assert_eq!((shown(cx), wants(cx)), ((false, true, Some("Saved — waiting for the agent".into())), true));
+    assert_eq!((shown(cx), wants(cx)), ((false, true, Some("Saved, waiting for the agent".into())), true));
     canvas.update_in(cx, |canvas, _, cx| canvas.stop_text_version(0, cx));
     assert_eq!((shown(cx), wants(cx)), ((true, false, None), false));
     canvas.read_with(cx, |canvas, _| canvas.saver.flush());

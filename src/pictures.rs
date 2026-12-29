@@ -5,14 +5,14 @@ use anyhow::{Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use gpui::{ClipboardEntry, ClipboardItem, ImageFormat, RenderImage};
 use image::{DynamicImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
-use std::{io::Cursor, path::{Path, PathBuf}, sync::Arc};
+use std::{borrow::Cow, io::Cursor, path::{Path, PathBuf}, sync::Arc};
 
 const LONGEST_EDGE: u32 = 2048;
 /// A larger PNG becomes a JPEG.
 const LARGEST_PNG: usize = 3 * 1024 * 1024;
 const LARGEST: usize = 3584 * 1024;
 pub const TOO_LARGE: &str = "That image is too large.";
-pub const TOO_MANY: &str = "Up to 4 images per ask or note.";
+pub const TOO_MANY: &str = "Up to 4 images per question or note.";
 
 /// A picture that is ready to be saved.
 #[derive(Clone)]
@@ -48,14 +48,14 @@ pub fn in_files(paths: &[PathBuf]) -> Vec<Raw> {
 }
 
 /// Makes a picture ready. It is slow, so it belongs on a background thread.
-pub fn prepare(raw: Raw) -> Result<Picture> {
+pub fn prepare(raw: &Raw) -> Result<Picture> {
     let (bytes, is_jpeg) = match raw {
-        Raw::Bytes(bytes, is_jpeg) => (bytes, is_jpeg),
+        Raw::Bytes(bytes, is_jpeg) => (Cow::Borrowed(bytes), *is_jpeg),
         Raw::File(path) => {
             if path.metadata()?.len() as usize > 10 * assets::size_limit("a.png") {
                 bail!(TOO_LARGE);
             }
-            (std::fs::read(&path)?, path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("jpg") || kind.eq_ignore_ascii_case("jpeg")))
+            (Cow::Owned(std::fs::read(path)?), path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("jpg") || kind.eq_ignore_ascii_case("jpeg")))
         }
     };
     let decoded = image::load_from_memory(&bytes).or_else(|_| image::load_from_memory(&png_from(&bytes).unwrap_or_default()))?;
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn a_large_picture_becomes_smaller_and_keeps_its_shape() {
-        let picture = prepare(png(&DynamicImage::new_rgba8(4096, 1024))).unwrap();
+        let picture = prepare(&png(&DynamicImage::new_rgba8(4096, 1024))).unwrap();
         let read = image::load_from_memory(&picture.bytes).unwrap();
         assert_eq!((read.width(), read.height()), (2048, 512));
         assert!(picture.name.starts_with("paste-") && picture.name.ends_with(".png") && assets::is_image(&picture.name));

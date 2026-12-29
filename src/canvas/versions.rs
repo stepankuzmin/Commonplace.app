@@ -1,0 +1,568 @@
+//! Asks questions again and shows their versions. A new answer comes on top, and the ones before it stay below with their cards.
+
+use super::{Canvas, agent, asking::Passage, library::ago};
+use crate::{
+    book::{Book, Node, ids, shorten, versions::{State, Unsettled}},
+    controls::{icon, popover, press, with_menu_keys},
+    text::passages::find_again,
+    theme::Theme,
+};
+use gpui::{
+    Anchor, AnyElement, AppContext, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Task, Window, anchored, div, point,
+    prelude::FluentBuilder, px,
+};
+use jiff::Timestamp;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+    time::Instant,
+};
+
+/// The open list of versions.
+struct List {
+    card: String,
+    /// What it belongs to.
+    place: Bounds<Pixels>,
+    opened_at: Instant,
+    focus: FocusHandle,
+}
+
+#[derive(Default)]
+pub(super) struct Again {
+    list: Option<List>,
+    /// The question whose passage the person selects now.
+    selecting: Option<String>,
+    /// The questions that go out without their pictures the next time.
+    text_only: HashSet<String>,
+    /// The question in the reader that was clicked last, until the next click.
+    clicked: Option<String>,
+}
+
+impl Again {
+    /// Whether a question goes out without its pictures now.
+    pub fn takes_text_only(&mut self, id: &str) -> bool {
+        self.text_only.remove(id)
+    }
+}
+
+/// Looks for passages of one text in the text that has taken its place. It belongs on another thread.
+pub(super) struct Search {
+    node: Arc<Node>,
+    before: Option<Arc<Node>>,
+    /// The version of `before`.
+    version: Option<usize>,
+    /// The cards that are about the passages, with what is known about each and its words.
+    cards: Vec<(String, Unsettled, Value)>,
+}
+
+/// Where the passages are now, or none for each that is gone.
+pub(super) struct Found {
+    node: Arc<Node>,
+    places: Vec<(String, Unsettled, Option<Value>)>,
+}
+
+impl Search {
+    /// Everything that has to be found in a book. A text that is still being written has nothing to find yet.
+    pub fn all(book: &Book) -> Vec<Search> {
+        let mut searches: Vec<Search> = vec![];
+        for (id, unsettled) in book.unsettled() {
+            let Some(card) = book.node(id) else { continue };
+            let Some(node) = card.parent_id.as_ref().and_then(|parent| book.nodes.get(parent)).filter(|node| !node.is_pending) else { continue };
+            let entry = (id.to_string(), unsettled.clone(), card.origin["selected_text"].clone());
+            match searches.iter_mut().find(|search| search.node.id == node.id && search.version == unsettled.version) {
+                Some(search) => search.cards.push(entry),
+                None => {
+                    let before = unsettled.version.and_then(|version| book.hidden_version(&node.id, version)).cloned();
+                    searches.push(Search { node: node.clone(), before, version: unsettled.version, cards: vec![entry] });
+                }
+            }
+        }
+        searches
+    }
+
+    pub fn run(self) -> Found {
+        let origins: Vec<Value> = self.cards.iter().map(|(_, unsettled, words)| json!({ "anchor": unsettled.anchor, "selected_text": words })).collect();
+        let anchors = find_again(self.before.as_deref(), &self.node, &origins.iter().collect::<Vec<_>>());
+        Found { node: self.node, places: self.cards.into_iter().zip(anchors).map(|((id, unsettled, _), anchor)| (id, unsettled, anchor)).collect() }
+    }
+}
+
+impl Found {
+    /// Writes the places into the document, if its text is still the one that was searched. Otherwise a later search does it.
+    pub fn apply(&self, book: &mut Book) {
+        if book.node(&self.node.id).is_some_and(|node| !node.is_pending && node.markdown == self.node.markdown) {
+            self.places.iter().for_each(|(id, unsettled, anchor)| book.settle(id, unsettled, anchor.as_ref()));
+        }
+    }
+}
+
+/// Which questions are asked again.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Scope {
+    One,
+    /// The question and every question below it.
+    Branch,
+    /// The questions about the same document.
+    Siblings,
+    /// All questions of the book.
+    Tree,
+}
+
+impl Canvas {
+    /// The questions that start with this scope. The ones below them follow, unless each is asked alone.
+    pub(super) fn starts(&self, id: &str, scope: Scope) -> Vec<String> {
+        let Some(book) = &self.book else { return vec![] };
+        match scope {
+            Scope::One | Scope::Branch => vec![id.to_string()],
+            Scope::Siblings => book.sibling_asks(id),
+            Scope::Tree => book.first_asks(),
+        }
+    }
+
+    /// Why a question and what is below it cannot change now.
+    fn obstacle(&self, id: &str, cx: &Context<Self>) -> Option<&'static str> {
+        let book = self.book.as_ref()?;
+        let is_written = |id: &String| self.running.contains_key(id) || self.is_with_agent(id, cx);
+        if book.asking(id).is_some_and(|asking| asking.is_waiting()) {
+            return Some("This question is waiting. Stop it first.");
+        }
+        let below = book.below(id);
+        if below.iter().chain([&id.to_string()]).any(is_written) {
+            return Some("An answer here is still being written.");
+        }
+        // The version that is put away would not know where these passages were.
+        book.unsettled().any(|(card, _)| below.iter().any(|below| below == card)).then_some("Still looking for the passages in this text. Try again in a moment.")
+    }
+
+    /// Asks questions again. Each new answer becomes a version of its own.
+    pub(super) fn regenerate(&mut self, id: &str, scope: Scope, cx: &mut Context<Self>) {
+        let starts = self.starts(id, scope);
+        if let Some(reason) = starts.iter().find_map(|id| self.obstacle(id, cx)) {
+            return self.show_toast(reason, cx);
+        }
+        self.ask_again(&starts, matches!(scope, Scope::Branch | Scope::Tree), cx);
+    }
+
+    fn ask_again(&mut self, starts: &[String], branch: bool, cx: &mut Context<Self>) {
+        // A branch that comes back later would not know its place in the new version.
+        self.drop_toast(true);
+        self.finish_removal(cx);
+        let Some(book) = &mut self.book else { return };
+        starts.iter().for_each(|id| book.ask_again(id, branch));
+        self.go_on(cx);
+    }
+
+    /// Follows the passages after a text has changed, and asks what waited for it.
+    pub(super) fn text_changed(&mut self, id: &str, cx: &mut Context<Self>) {
+        // A branch that can still come back was not there when the text changed.
+        self.with_removed(|book| book.iter_mut().for_each(|book| book.unsettle_again(id)));
+        self.go_on(cx);
+    }
+
+    /// Asks every question that is ready, and looks for the passages of the others. Each of those goes out when its own is found.
+    pub(super) fn go_on(&mut self, cx: &mut Context<Self>) {
+        self.ask_ready(cx);
+        let mut searches = vec![];
+        self.with_removed(|book| searches = book.as_ref().map(Search::all).unwrap_or_default());
+        let Some(book) = self.book.as_ref().map(|book| book.id.clone()).filter(|_| !searches.is_empty()) else { return };
+        let work = cx.background_spawn(async move { searches.into_iter().map(Search::run).collect::<Vec<Found>>() });
+        cx.spawn(async move |canvas, cx| {
+            let found = work.await;
+            if !canvas.update(cx, |canvas, cx| canvas.take_found(&book, &found, cx)).unwrap_or(false) {
+                // The person has gone to another book in the meantime, or has closed the window.
+                cx.update(|cx| agent::go_on_behind(&book, &found, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Takes over where the passages are now. Returns whether they are in the open book.
+    pub(super) fn take_found(&mut self, book: &str, found: &[Found], cx: &mut Context<Self>) -> bool {
+        if self.book.as_ref().is_none_or(|open| open.id != book) {
+            return false;
+        }
+        self.with_removed(|book| book.iter_mut().for_each(|book| found.iter().for_each(|found| found.apply(book))));
+        for found in found {
+            if let Some(card) = self.index_of(&found.node.id).filter(|_| !self.layouts.contains_key(&found.node.id)) {
+                self.find_anchors_in(card);
+            }
+        }
+        self.ask_ready(cx);
+        true
+    }
+
+    /// Asks every question that waits for nothing any more.
+    pub(super) fn ask_ready(&mut self, cx: &mut Context<Self>) {
+        let Some(book) = &mut self.book else { return };
+        let ready = book.begin_ready(&ids::now());
+        self.sync_cards(&ready, cx);
+        ready.iter().for_each(|id| self.start_answer(id, cx));
+        self.save_soon(false, cx);
+    }
+
+    /// Shows the answer from before again, because there is no new one.
+    pub(super) fn bring_back(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(book) = &mut self.book {
+            book.give_up_version(id);
+            self.sync_cards(&[id.to_string()], cx);
+            self.save_soon(false, cx);
+        }
+    }
+
+    /// Whether the question is asked again now, so that the answer from before comes back if there is no new one.
+    pub(super) fn has_answer_before(&self, id: &str) -> bool {
+        self.book.as_ref().and_then(|book| book.asking(id)).is_some_and(|asking| asking.state == State::Running)
+    }
+
+    /// Versions that nobody will finish go away before the book is saved for the last time. An agent goes on with its own.
+    pub(super) fn give_up_unfinished(&mut self, cx: &mut Context<Self>) {
+        if !self.has_agent(cx) && self.book.as_mut().is_some_and(Book::give_up_unfinished) {
+            self.is_document_changed = true;
+            self.saving = Some(Task::ready(()));
+        }
+    }
+
+    /// Stops an answer, or keeps a question from being asked again.
+    pub(super) fn stop(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(running) = self.running.get(id) {
+            return running.stop();
+        }
+        if self.has_answer_before(id) {
+            self.tell_agent_removed(&[id.to_string()], cx);
+            return self.bring_back(id, cx);
+        }
+        let Some(book) = &mut self.book else { return };
+        let below = book.below(id);
+        book.forget_asking(below.iter().chain([&id.to_string()]));
+        if self.again.selecting.as_deref() == Some(id) {
+            self.again.selecting = None;
+        }
+        self.sync_cards(&[], cx);
+        self.save_soon(false, cx);
+    }
+
+    pub(super) fn can_stop(&self, id: &str) -> bool {
+        self.index_of(id).is_some_and(|card| self.cards[card].buttons().any(|(part, ..)| part == super::Part::Stop))
+    }
+
+    /// Does what the button below an answer says.
+    pub(super) fn retry(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.book.as_ref().and_then(|book| book.asking(id)).map(|asking| asking.state) {
+            Some(State::Lost) => self.select_again(id, window, cx),
+            _ => self.try_once_more(id, cx),
+        }
+    }
+
+    pub(super) fn try_once_more(&mut self, id: &str, cx: &mut Context<Self>) {
+        match self.book.as_ref().and_then(|book| book.asking(id)).filter(|asking| asking.state == State::Failed) {
+            Some(asking) => self.regenerate(id, if asking.branch { Scope::Branch } else { Scope::One }, cx),
+            None if self.book.as_ref().and_then(|book| book.draft(id)).is_some() => self.regenerate(id, Scope::One, cx),
+            None => self.start_answer(id, cx),
+        }
+    }
+
+    pub(super) fn try_text_only(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.again.text_only.insert(id.to_string());
+        self.try_once_more(id, cx);
+    }
+
+    /// Whether a question has no answer, or no new one, and can be asked again as it is.
+    pub(super) fn can_try(&self, id: &str) -> bool {
+        self.book.as_ref().is_some_and(|book| book.node(id).is_some_and(|node| node.is_pending) || book.asking(id).is_some_and(|asking| asking.state == State::Failed))
+    }
+
+    // The passage that a question is about.
+
+    /// Leads to the text in which the person selects the passage again.
+    fn select_again(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.index_of(id).and_then(|card| self.parents[card]) else { return };
+        let source_id = self.cards[source].id.clone();
+        self.again.selecting = Some(id.to_string());
+        if self.reader.is_shown {
+            self.open_in_reader(&source_id, window, cx);
+        } else {
+            self.active = Some(source_id);
+            self.dive_to(source, false, cx);
+        }
+        self.show_toast("Select the passage that this question is about. Escape leaves it.", cx);
+    }
+
+    /// Whether the person was about to select a passage, and does not any more.
+    pub(super) fn stop_selecting(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        self.again.selecting.take().is_some()
+    }
+
+    /// Takes selected words as the passage of the question that waits for them. Returns whether there is one.
+    pub(super) fn take_passage(&mut self, card: usize, passage: &Passage, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_source = |id: &String| self.index_of(id).is_some_and(|child| self.parents[child] == Some(card));
+        let Some(id) = self.again.selecting.clone().filter(is_source) else { return false };
+        // The question may have stopped waiting in the meantime, for example with another version of the text above it.
+        if self.book.as_ref().and_then(|book| book.asking(&id)).is_none_or(|asking| asking.state != State::Lost) {
+            self.again.selecting = None;
+            return false;
+        }
+        let (anchor, words) = self.anchor_for(card, &Some(passage.clone()));
+        self.again.selecting = None;
+        (self.selection, self.content.picked) = (None, None);
+        self.close_lightbox(window, cx);
+        let Some(book) = &mut self.book else { return false };
+        let branch = book.asking(&id).is_none_or(|asking| asking.branch);
+        book.set_passage(&id, Some(&anchor), Some(&words));
+        self.ask_again(&[id], branch, cx);
+        true
+    }
+
+    // Changing a question and an answer where they stand.
+
+    /// Opens the words of a question. Returns whether the card is a question.
+    pub(super) fn edit_question(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let id = self.cards[card].id.clone();
+        let Some((book, node)) = self.book.as_ref().and_then(|book| Some((book, book.node(&id).filter(|node| node.is_ask())?))) else { return false };
+        let text = book.draft(&id).map_or_else(|| node.whole_question(), str::to_string);
+        match self.obstacle(&id, cx) {
+            Some(reason) => self.show_toast(reason, cx),
+            None => self.write_question(id, &text, window, cx),
+        }
+        true
+    }
+
+    /// Opens the answer at a point of the window. A link and a marked passage do what they do with one click.
+    pub(super) fn edit_answer_at(&mut self, card: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let id = self.cards[card].id.clone();
+        let Some(text) = self.book.as_ref().and_then(|book| book.node(&id)).filter(|node| node.is_ask() && !node.is_pending).map(|node| node.markdown.clone()) else { return false };
+        if self.passage_at(card, at).is_some() || self.text_view(card).link_at(at).is_some() {
+            return false;
+        }
+        match self.obstacle(&id, cx) {
+            Some(reason) => self.show_toast(reason, cx),
+            None => self.write_answer(id, &text, window, cx),
+        }
+        true
+    }
+
+    /// Keeps the changed words of a question until it is asked. Words that are the same are no change.
+    pub(super) fn keep_draft(&mut self, id: &str, text: Option<&str>, cx: &mut Context<Self>) {
+        let Some(book) = &mut self.book else { return };
+        let before = book.draft(id).map(str::to_string);
+        let words = book.node(id).map(Node::whole_question).unwrap_or_default();
+        let draft = text.map(str::trim).filter(|text| *text != words);
+        if before.as_deref() != draft {
+            book.set_draft(id, draft);
+            self.save_soon(false, cx);
+        }
+    }
+
+    /// Whether a question with these words asks for anything.
+    pub(super) fn is_question(&self, id: &str, text: &str) -> bool {
+        !text.trim().is_empty() || self.book.as_ref().and_then(|book| book.node(id)).is_some_and(Node::asks_without_words)
+    }
+
+    /// Saves what the person wrote as a new version of an answer. The cards below it stay.
+    pub(super) fn keep_answer(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
+        self.drop_toast(true);
+        self.finish_removal(cx);
+        if self.book.as_mut().is_some_and(|book| book.edit_answer(id, text, &ids::now())) {
+            self.tell_agent_changed(&[id.to_string()], cx);
+            self.sync_cards(&[id.to_string()], cx);
+            self.text_changed(id, cx);
+        }
+    }
+
+    /// Puts another version on the canvas.
+    pub(super) fn show_version(&mut self, id: &str, version: usize, cx: &mut Context<Self>) {
+        if let Some(reason) = self.obstacle(id, cx) {
+            return self.show_toast(reason, cx);
+        }
+        self.drop_toast(true);
+        self.finish_removal(cx);
+        let Some(book) = &mut self.book else { return };
+        let before = book.nodes.clone();
+        if let Err(error) = book.show_version(id, version) {
+            return self.show_toast(error.to_string(), cx);
+        }
+        // Both versions can have the same card, with another text in each.
+        let is_same = |node: &Arc<Node>| before.get(&node.id).is_some_and(|before| Arc::ptr_eq(before, node));
+        let changed: Vec<String> = book.nodes.values().filter(|node| !is_same(node)).map(|node| node.id.clone()).collect();
+        self.tell_agent_changed(&changed, cx);
+        self.sync_cards(&changed, cx);
+        self.go_on(cx);
+    }
+
+    // Cards.
+
+    /// Makes the canvas show what is in the document. Cards that are not in it any more go away, and new ones come.
+    /// `remade` are the ones whose text is another one now.
+    pub(super) fn sync_cards(&mut self, remade: &[String], cx: &mut Context<Self>) {
+        let Some(book) = &self.book else { return };
+        let gone: Vec<usize> = (0..self.cards.len()).filter(|card| book.node(&self.cards[*card].id).is_none()).collect();
+        let known: HashSet<&str> = self.cards.iter().map(|card| card.id.as_str()).collect();
+        let fresh: Vec<String> = book.nodes.keys().filter(|id| !known.contains(id.as_str())).cloned().collect();
+        if !gone.is_empty() {
+            self.glows.clear();
+            self.take_cards(&gone);
+        }
+        remade.iter().filter(|id| !fresh.contains(id)).for_each(|id| self.remake(id, cx));
+        for id in &fresh {
+            self.insert_card(id, cx);
+        }
+        self.link_cards();
+        let changed: Vec<usize> = remade.iter().chain(&fresh).filter_map(|id| self.index_of(id)).collect();
+        let around: BTreeSet<usize> = changed.iter().flat_map(|card| self.parents[*card].into_iter().chain([*card])).collect();
+        around.into_iter().for_each(|card| self.find_anchors_in(card));
+        let system = self.system(cx);
+        let Some(book) = &self.book else { return };
+        for card in &mut self.cards {
+            let asking = book.asking(&card.id);
+            if let Some(node) = book.node(&card.id).filter(|_| card.asking != asking) {
+                card.change(|card| {
+                    card.show_asking(asking, &system);
+                    card.set_title(&node.title, &system);
+                });
+            }
+        }
+        if self.index_of(&self.current).is_none() {
+            self.current = remade.first().unwrap_or(&book.root_id).clone();
+        }
+        self.prune_trail(cx);
+        cx.notify();
+    }
+
+    /// Makes a card anew in its place, because its node has another text.
+    fn remake(&mut self, id: &str, cx: &mut Context<Self>) {
+        let system = self.system(cx);
+        let (Some(index), Some((book, node))) = (self.index_of(id), self.book.as_ref().and_then(|book| Some((book, book.node(id)?)))) else { return };
+        let mut card = super::card::Card::new(book, node, &system);
+        card.share_sizes(&self.content.pictures.sizes);
+        let before = &self.cards[index];
+        (card.has_letters, card.settled) = (before.has_letters, before.settled);
+        card.scroll_by(before.scroll);
+        if let (Some(pin), Some(before)) = (&mut card.pin, &before.pin) {
+            pin.card.scroll_by(before.card.scroll);
+        }
+        let needs_layout = card.document.is_rough || !card.document.figures.is_empty();
+        self.cards[index] = card;
+        self.layouts.remove(id);
+        self.selection.take_if(|selection| selection.card == index);
+        self.popup.take_if(|popup| popup.is_on(id));
+        self.content.forget_places();
+        self.refresh_pane(id, &system);
+        if needs_layout {
+            self.lay_out_soon(id, cx);
+        }
+    }
+
+    // The reader.
+
+    /// Leads from the question at the top of a document to its source, and remembers it for a second click.
+    pub(super) fn click_question(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.jump_to_source(id, false, window, cx);
+        self.again.clicked = Some(id.to_string());
+    }
+
+    /// Takes a press in the reader that may be the second click on a question. The first one has already led to the source, so this
+    /// goes back and opens the question. Returns whether it was one.
+    pub(super) fn click_question_twice(&mut self, clicks: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let clicked = self.again.clicked.take().filter(|_| clicks == 2);
+        let Some((id, card)) = clicked.and_then(|id| self.index_of(&id).map(|card| (id, card))) else { return false };
+        if self.book.as_ref().and_then(|book| book.node(&id)).is_none_or(|node| !node.is_ask()) {
+            return false;
+        }
+        self.open_in_reader(&id, window, cx);
+        self.edit_question(card, window, cx)
+    }
+
+    // The list.
+
+    /// Opens the list of versions at the edges of the card.
+    pub(super) fn toggle_versions(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (shown, camera) = (self.cards[card].live(), self.camera_of(card));
+        self.toggle_versions_at(card, camera.place_rect(shown.stack().unwrap_or(shown.frame())), window, cx);
+    }
+
+    /// Opens the list of versions, or closes it when it is open.
+    pub(super) fn toggle_versions_at(&mut self, card: usize, place: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.glide = None;
+        let id = self.cards[card].id.clone();
+        cx.notify();
+        if self.again.list.take().is_some_and(|list| list.card == id) {
+            return window.focus(&self.focus, cx);
+        }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.again.list = Some(List { card: id, place, opened_at: Instant::now(), focus });
+    }
+
+    fn close_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(list) = self.again.list.take() {
+            if list.focus.contains_focused(window, cx) {
+                window.focus(&self.focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn versions_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let list = self.again.list.as_ref()?;
+        let book = self.book.as_ref()?;
+        let theme = *cx.global::<Theme>();
+        let (shown, opened_at, now) = (book.node(&list.card)?.history.at, list.opened_at, Timestamp::now());
+        let rows = book.versions(&list.card).into_iter().enumerate().rev().map(|(version, node)| {
+            let is_shown = version == shown;
+            let (id, wash, bold) = (list.card.clone(), theme.highlight, theme.heading);
+            let first_line = node.markdown.lines().map(|line| line.trim_start_matches('#').trim()).find(|line| !line.is_empty()).unwrap_or("No answer yet");
+            let cut = |text: String| div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text);
+            let words = div()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_size(px(11.)).text_color(theme.dim).child(cut(origin_of(node, version, now))))
+                .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.heading).child(cut(shorten(&node.whole_question().replace('\n', " "), 120))))
+                .child(div().text_size(px(12.)).child(cut(shorten(first_line, 120))));
+            press(("version", version), format!("Version {}{}", version + 1, if is_shown { ", shown" } else { "" }), &theme)
+                .role(gpui::Role::MenuItem)
+                .gap(px(9.))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(8.))
+                .hover(move |row| row.bg(wash).text_color(bold))
+                .child(div().w(px(16.)).flex_none().when(is_shown, |mark| mark.child(icon("check", 14., theme.accent))))
+                .child(words)
+                .on_click(cx.listener(move |canvas, _, _, cx| canvas.show_version(&id, version, cx)))
+        });
+        let panel = with_menu_keys(popover(&theme).id("versions"), &list.focus)
+            .role(gpui::Role::Menu)
+            .aria_label("Versions")
+            .on_key_down(cx.listener(|canvas, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    canvas.close_versions(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            // The press may be on what opened this list, which closes it too.
+            .on_mouse_down_out(cx.listener(move |_, _, window, cx| {
+                cx.defer_in(window, move |canvas, window, cx| {
+                    if canvas.again.list.as_ref().is_some_and(|list| list.opened_at == opened_at) {
+                        canvas.close_versions(window, cx);
+                    }
+                })
+            }))
+            .w(px(340.))
+            .max_h(px(420.))
+            .overflow_y_scroll()
+            .p(px(6.))
+            .text_size(px(13.))
+            .children(rows);
+        let place = anchored().attach(list.place, Anchor::BottomLeft).anchor(Anchor::TopLeft).offset(point(px(0.), px(8.))).snap_to_window_with_margin(px(12.));
+        Some(place.child(panel).into_any_element())
+    }
+}
+
+/// Which version it is, who wrote it and when.
+fn origin_of(node: &Node, version: usize, now: Timestamp) -> String {
+    let answer = node.extension("answer");
+    let model = answer["model"].as_str().filter(|model| !model.is_empty()).map(str::to_string);
+    let edited = node.is_edited().then(|| "edited".to_string());
+    let when = node.created_at.as_ref().map(|at| ago(at, now).trim_start_matches("Updated ").to_string());
+    [Some(format!("Version {}", version + 1)), model, edited, when].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}

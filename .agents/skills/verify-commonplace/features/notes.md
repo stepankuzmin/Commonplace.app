@@ -17,7 +17,7 @@ A person can keep a thought on a passage as a dot in the margin, give a note a p
 - Choose the dot in the margin or the passage to open a note.
 - Double-click the empty canvas, or choose `New note` in the search.
 - Double-click a note card to change it.
-- Choose `Convert to Ask` in the menu of a note card, or `Ask` in an open note.
+- Choose `Ask` in the menu of a note card or in an open note.
 - Press the up or down arrow, or choose a thumb, while the field at a selection is empty.
 
 ## Driving it with verify
@@ -33,7 +33,7 @@ Preconditions:
 - **Change a card.** Run `u click-words Placed 2`, `u key cmd-a`, `u type Edited` and `u key enter`. The card shows `Edited`.
 - **On the canvas.** Run `u key cmd-k`, `u type "New note"`, `u key enter`, `u type "Canvas thought"` and `u key enter`. A card `Note` shows `Canvas thought`.
 - **With a double-click.** Run `u click 150 600 2`, `u shot field.png`, `u type "Second thought"` and `u key enter`. A card `Note` at that place shows `Second thought`.
-- **Turn into a question.** Open the menu of the card `Canvas thought` with `u press "Card menu" N` and run `u press "Convert to Ask"`. The card becomes `Stand-in answer` with `“Canvas thought”` above the text.
+- **Turn into a question.** Open the menu of the card `Canvas thought` with `u press "Card menu" N` and run `u press "Ask"`. The card becomes `Stand-in answer` with `“Canvas thought”` above the text.
 - **Delete.** Make another docked note `Dock` on `high`. Run `u press "Note: Dock"` and `u press "Delete note"`. The button is gone.
 - **React.** Run `u click-words sea 2`, `u wait "Thumbs up"` and `u key up`. The passage is a link `Note on this passage`. Run `u press "Note on this passage" N` and `u press "Remove reaction"`. The link is gone.
 
@@ -42,5 +42,5 @@ Preconditions:
 - `Remove reaction` disappears a moment after the pointer leaves. Press it right after the passage.
 - After a double-click on the canvas, take a picture before you type. It waits for the field, and letters typed earlier are shortcuts.
 - An empty note keeps the words it had.
-- `Convert to Ask` is only there for a note that can be a question.
+- `Ask` is only there for a note that can be a question.
 - Not driven yet: bold and italic, pasted pictures, and `Ask` in an open note.

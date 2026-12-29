@@ -67,7 +67,7 @@ impl Canvas {
     }
 
     /// Takes cards off the canvas. `gone` is in ascending order.
-    fn take_cards(&mut self, gone: &[usize]) -> Vec<(usize, Card)> {
+    pub(super) fn take_cards(&mut self, gone: &[usize]) -> Vec<(usize, Card)> {
         self.move_indices(&closed_up(self.cards.len(), gone));
         let mut cards: Vec<(usize, Card)> = gone.iter().rev().map(|at| (*at, self.cards.remove(*at))).collect();
         cards.reverse();
@@ -132,6 +132,8 @@ impl Canvas {
         // An agent may have written here in the meantime, and a layout that was not done when the branch went away was given up.
         ids.iter().for_each(|id| self.sync_card(id, cx));
         self.show_agent_work(cx);
+        // The answer above the branch may have come while it was away.
+        self.ask_ready(cx);
         if self.current != removal.current && self.index_of(&removal.current).is_some() {
             self.set_current(&removal.current, window, cx);
             if self.reader.is_shown {
@@ -167,7 +169,12 @@ impl Canvas {
         }
         self.delete_assets(&book.orphaned_assets(&removal.nodes));
         let ids: Vec<String> = removal.nodes.into_iter().map(|(_, node)| node.id.clone()).collect();
+        if let Some(book) = &mut self.book {
+            book.forget_gone(&ids);
+            book.forget_words(&ids);
+        }
         self.tell_agent_removed(&ids, cx);
+        self.save_soon(false, cx);
     }
 
     /// A file that cannot be deleted only takes up space.

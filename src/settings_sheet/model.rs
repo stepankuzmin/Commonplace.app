@@ -749,7 +749,7 @@ impl Sheet {
                 };
                 part.child(words)
                     .children(command.map(|command| self.command(command, theme, cx)))
-                    .child(if by_itself { hint("Commonplace notices by itself — no restart needed.") } else { hint(&failure.message) })
+                    .child(if by_itself { hint("Commonplace notices by itself. You don't need to restart it.") } else { hint(&failure.message) })
                     .into_any_element()
             }
         }

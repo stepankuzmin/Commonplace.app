@@ -17,7 +17,7 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Book> {
     let title = path.file_stem().unwrap_or_default().to_string_lossy();
     let file = path.metadata().with_context(|| format!("{} cannot be read.", path.display()))?;
     let read = |limit: u64| {
-        ensure!(file.len() <= limit, "Import failed: file exceeds {} MB.", limit / 1024 / 1024);
+        ensure!(file.len() <= limit, "The file is larger than {} MB.", limit / 1024 / 1024);
         Ok(fs::read(path)?)
     };
     match extension.as_str() {

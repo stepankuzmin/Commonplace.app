@@ -6,11 +6,13 @@ use super::{
     camera::Rect,
     paint,
     card::{self, Card, CHILD_SIZE, EM, Tail, em_for, text_width},
-    place::place_child,
+    fold,
+    place::{Block, make_room, place_child},
+    Drag,
 };
 use crate::{
     ai::{self, Failure, Kind, Part, Stop, prompts, title::first_heading},
-    book::{Ask, New, Run, Update, assets, ids},
+    book::{Ask, New, Node, Run, Update, assets, ids},
     pdf::Region,
     pictures,
     settings::{self, questions::Questions},
@@ -42,6 +44,60 @@ impl Running {
 }
 
 impl Canvas {
+    /// Keeps the space between cards when one of them has grown. Where the person has put cards, they are only moved out of the way.
+    pub(super) fn keep_gaps(&mut self, cx: &mut Context<Self>) {
+        let resized = if let Drag::Corner { card, .. } = &self.drag { Some(*card) } else { None };
+        let (mut has_grown, mut are_new) = (false, 0);
+        for (index, card) in self.cards.iter_mut().enumerate() {
+            let height = card.open_height();
+            let Some(settled) = card.settled else {
+                are_new += 1;
+                continue;
+            };
+            let is_as_opened = || {
+                let node = self.book.as_ref().and_then(|book| book.node(&card.id));
+                let is_same = |before: &Arc<Node>| node.is_some_and(|node| node.markdown == before.markdown && node.font_scale == before.font_scale);
+                card.writing.is_none() && matches!(card.tail, Tail::None) && card.opened_with.as_ref().is_some_and(is_same)
+            };
+            if height < settled || resized == Some(index) || height > settled + 0.5 && is_as_opened() {
+                card.settled = Some(height);
+            } else if height > settled + 0.5 {
+                has_grown = true;
+            }
+        }
+        if has_grown || are_new > 0 && are_new < self.cards.len() {
+            self.make_room(cx);
+        }
+        if has_grown || are_new > 0 {
+            self.cards.iter_mut().for_each(|card| card.settled = Some(card.open_height()));
+        }
+    }
+
+    fn make_room(&mut self, cx: &mut Context<Self>) {
+        let shown: Vec<usize> = (0..self.cards.len()).filter(|card| !self.cards[*card].is_docked).collect();
+        let place_of: HashMap<usize, usize> = shown.iter().enumerate().map(|(place, card)| (*card, place)).collect();
+        let held: &[(usize, f32, f32)] = if let Drag::Cards { origins, .. } = &self.drag { origins } else { &[] };
+        let block = |card: &usize| Block {
+            frame: self.cards[*card].open_frame(),
+            was: self.cards[*card].settled,
+            parent: self.parents[*card].and_then(|parent| place_of.get(&parent)).copied(),
+            is_held: held.iter().any(|(held, ..)| held == card),
+        };
+        let down = make_room(&shown.iter().map(block).collect::<Vec<_>>());
+        let Some(book) = &mut self.book else { return };
+        let mut has_moved = false;
+        for (index, down) in shown.into_iter().zip(down).filter(|(_, down)| *down > 0.) {
+            let card = &mut self.cards[index];
+            card.y += down;
+            book.update(&card.id, Update { position: Some((card.x.into(), card.y.into())), ..Default::default() });
+            fold::translate(book, &card.id, (0., down.into()));
+            has_moved = true;
+        }
+        if has_moved {
+            self.save_soon(false, cx);
+        }
+    }
+
     pub(super) fn system(&self, cx: &Context<Self>) -> WindowTextSystem {
         WindowTextSystem::new(cx.text_system().clone())
     }
@@ -52,7 +108,8 @@ impl Canvas {
 
     /// A card with everything below it, as far as it takes up space.
     fn branch_bounds(&self, card: usize) -> Rect {
-        let frame = self.cards[card].frame();
+        // A folded card opens again, and needs its room then.
+        let frame = self.cards[card].open_frame();
         if self.cards[card].is_collapsed {
             return frame;
         }
@@ -63,7 +120,9 @@ impl Canvas {
         let children = self.children[parent].iter().filter(|child| !self.cards[**child].is_docked);
         let (same, others): (Vec<usize>, Vec<usize>) = children.partition(|child| self.cards[**child].is_followup == is_followup);
         let bounds = |cards: Vec<usize>| cards.into_iter().map(|card| self.branch_bounds(card)).collect::<Vec<_>>();
-        let (x, y) = place_child(self.cards[parent].frame(), is_followup, &bounds(same), &bounds(others), CHILD_SIZE);
+        let everything = self.cards.iter().enumerate().filter(|(card, shown)| *card != parent && !shown.is_docked).map(|(_, shown)| shown.open_frame());
+        let others: Vec<Rect> = bounds(others).into_iter().chain(everything).collect();
+        let (x, y) = place_child(self.cards[parent].frame(), is_followup, &bounds(same), &others, CHILD_SIZE);
         (x.into(), y.into())
     }
 
@@ -156,19 +215,30 @@ impl Canvas {
 
     /// Shows a node that has just been added to the document. A new card rises into its place.
     pub(super) fn add_card(&mut self, id: &str, cx: &mut Context<Self>) {
-        let system = self.system(cx);
-        let Some(node) = self.book.as_ref().and_then(|book| book.node(id)) else { return };
-        let mut card = Card::new(node, self.book.as_ref().is_some_and(|book| book.root_id == id), &system);
-        card.share_sizes(&self.content.pictures.sizes);
-        let is_rough = card.document.is_rough;
-        let parent = node.parent_id.as_deref().and_then(|parent| self.index_of(parent));
-        card.find_anchor(node, parent.map(|parent| &*self.cards[parent].document));
-        let index = self.cards.len();
+        let Some(index) = self.insert_card(id, cx) else { return };
+        let card = &mut self.cards[index];
+        // It got its place just now, so the other cards need not move.
+        card.settled = Some(card.open_height());
         // A note on the empty canvas was written there and is in its place already.
         if !card.is_docked && card.parent.is_some() && !cx.reduce_motion() {
             card.entered_at = Some(Instant::now());
             self.cards_move_for(paint::ENTER);
         }
+        self.save_soon(false, cx);
+        cx.notify();
+    }
+
+    /// Makes the card of a node that has none, and returns its place among the cards.
+    pub(super) fn insert_card(&mut self, id: &str, cx: &mut Context<Self>) -> Option<usize> {
+        let system = self.system(cx);
+        let book = self.book.as_ref()?;
+        let node = book.node(id)?;
+        let mut card = Card::new(book, node, &system);
+        card.share_sizes(&self.content.pictures.sizes);
+        let is_rough = card.document.is_rough;
+        let parent = node.parent_id.as_deref().and_then(|parent| self.index_of(parent));
+        card.find_anchor(node, parent.map(|parent| &*self.cards[parent].document));
+        let index = self.cards.len();
         if !card.is_docked {
             self.order.push(index);
             self.pins.extend(card.pin.is_some().then_some(index));
@@ -182,17 +252,23 @@ impl Canvas {
         if is_rough {
             self.lay_out_soon(id, cx);
         }
-        self.save_soon(false, cx);
-        cx.notify();
+        Some(index)
     }
 
     /// Starts an answer, or starts it again from the beginning.
     pub(super) fn start_answer(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.start_answer_with(id, true, false, cx);
+        let has_images = !self.again.takes_text_only(id);
+        self.start_answer_with(id, has_images, false, cx);
     }
 
     fn start_answer_with(&mut self, id: &str, has_images: bool, lost_images: bool, cx: &mut Context<Self>) {
         self.stop_answer(id);
+        // Every way to a model or an agent leads through here, so no question goes out with words that may be gone from the text above it.
+        if let Some(book) = self.book.as_mut().filter(|book| book.lacks_passage(id)) {
+            book.wait_for_passage(id);
+            self.sync_cards(&[id.to_string()], cx);
+            return self.go_on(cx);
+        }
         if self.ask_agent(id, cx) {
             return;
         }
@@ -295,10 +371,9 @@ impl Canvas {
                     Some(note) if failure.kind != Kind::Stopped => self.restore_note(id, note, cx),
                     _ => self.fail(id, &failure, cx),
                 }
-                let is_pending = self.book.as_ref().and_then(|book| book.node(id)).is_some_and(|node| node.is_pending);
-                if failure.kind == Kind::NoImages && is_pending {
+                if failure.kind == Kind::NoImages && self.can_try(id) {
                     let id = id.to_string();
-                    return self.show_toast_with(failure.message, "Ask text-only", move |canvas, _, cx| canvas.start_answer_with(&id, false, false, cx), cx);
+                    return self.show_toast_with(failure.message, "Ask without images", move |canvas, _, cx| canvas.try_text_only(&id, cx), cx);
                 }
                 self.help_after(id, failure, cx);
             }
@@ -307,8 +382,8 @@ impl Canvas {
                 self.conversions.remove(id);
                 let lost_images = running.lost_images;
                 let is_root = id == book.root_id;
-                if is_root && running.text.trim().is_empty() {
-                    return self.fail(id, &Failure::new(Kind::Provider, "The provider returned an empty document."), cx);
+                if (is_root || book.asking(id).is_some()) && running.text.trim().is_empty() {
+                    return self.fail(id, &Failure::new(Kind::Provider, "The provider sent a blank answer."), cx);
                 }
                 let title = if is_root { first_heading(&running.text).or(running.title) } else { running.title };
                 book.answer(id, title.as_deref(), Some(&running.text), None);
@@ -321,21 +396,26 @@ impl Canvas {
                 let system = self.system(cx);
                 if let Some(index) = self.index_of(id) {
                     self.cards[index].change(|card| {
-                        card.is_pending = false;
+                        (card.is_pending, card.asking) = (false, None);
                         card.title_mark = Some((provider, model.clone()));
                         card.set_title(&title, &system);
                     });
                 }
                 self.lay_out_soon(id, cx);
                 self.save_soon(false, cx);
+                self.text_changed(id, cx);
                 if lost_images {
-                    self.show_toast("Answered without the pasted image(s) — the request was too large for this model.", cx);
+                    self.show_toast("The model answered using only the text, because the pasted images were too large for it.", cx);
                 }
             }
         }
     }
 
+    /// Says below the text why there is no answer. A question that was asked again has the answer from before.
     fn fail(&mut self, id: &str, failure: &Failure, cx: &mut Context<Self>) {
+        if self.has_answer_before(id) {
+            self.bring_back(id, cx);
+        }
         let system = self.system(cx);
         if let Some(index) = self.index_of(id) {
             self.cards[index].change(|card| {
@@ -395,7 +475,12 @@ impl Canvas {
                 if !is_current || is_waiting {
                     canvas.lay_out_soon(&own_id, cx);
                 } else if !canvas.cards[index].is_busy() {
-                    canvas.cards[index].change(|card| card.tail = Tail::None);
+                    canvas.cards[index].change(|card| {
+                        // A reason why there is no new answer stays.
+                        if card.tail.caret().is_some() {
+                            card.tail = Tail::None;
+                        }
+                    });
                 } else {
                     canvas.show_agent_work(cx);
                 }
@@ -407,10 +492,11 @@ impl Canvas {
 
     /// Finds the passages that branches of a card are about in its new text.
     pub(super) fn find_anchors_in(&mut self, card: usize) {
-        let document = self.cards[card].document.clone();
+        // While an answer is written again, nobody knows yet where the passages will be.
+        let document = (!self.cards[card].is_pending).then(|| self.cards[card].document.clone());
         for child in self.children[card].clone() {
             if let Some(node) = self.book.as_ref().and_then(|book| book.node(&self.cards[child].id)) {
-                self.cards[child].find_anchor(node, Some(&document));
+                self.cards[child].find_anchor(node, document.as_deref());
             }
         }
     }

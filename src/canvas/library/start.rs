@@ -98,9 +98,9 @@ impl Canvas {
         let Some(Entry { field: Some((way, field, _)), .. }) = &self.library.entry else { return };
         let (way, text) = (*way, field.read(cx).value().to_string());
         match way {
-            Way::Ask => self.load("Starting book…", move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
-            Way::Link => self.load("Fetching the page…", move |store, say| ingest::link::open(store, &text, say), window, cx),
-            Way::Paste => self.load("Reading the text…", move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
+            Way::Ask => self.load("Starting book…", true, move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
+            Way::Link => self.load("Opening the page…", true, move |store, say| ingest::link::open(store, &text, say), window, cx),
+            Way::Paste => self.load("Reading the text…", true, move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
         }
     }
 
@@ -119,12 +119,12 @@ impl Canvas {
             .shadow_md()
             .font_weight(FontWeight::SEMIBOLD)
             .hover(move |style| style.border_color(edge).text_color(bold).bg(bar))
-            .when(!is_ready, |button| button.tooltip(controls::tip("Set up AI before starting a book.")))
+            .when(!is_ready, |button| button.tooltip(controls::tip("Choose who answers before starting a book.")))
             .on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)))
             .child(controls::icon("plus", 14., theme.dim))
             .child("New Book")
             .child(controls::key_hint("N", theme));
-        let words = if is_ready { "Model settings" } else { "Set up AI" };
+        let words = if is_ready { "Model settings" } else { "Choose who answers" };
         let setup = press("start-setup", words, theme)
             .px(px(16.))
             .py(px(10.))

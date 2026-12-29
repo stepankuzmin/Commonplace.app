@@ -48,7 +48,7 @@ impl Canvas {
 
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         keep_place(cx);
-        self.close(cx);
+        self.close(window, cx);
         window.remove_window();
     }
 

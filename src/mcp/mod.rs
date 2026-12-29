@@ -17,7 +17,7 @@ mod stored;
 pub use host::{Change, Host, Opening};
 pub use session::{Away, QUIET, Work};
 #[cfg(test)]
-pub use socket::connection;
+pub use socket::{Connection, connection};
 pub use socket::{Event, Message, serve};
 
 use crate::{ai::Stop, store::Store};

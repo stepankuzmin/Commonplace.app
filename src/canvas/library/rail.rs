@@ -29,7 +29,7 @@ pub(super) struct Rail {
 }
 
 /// How long ago something changed, as the original says it.
-fn ago(updated_at: &str, now: Timestamp) -> String {
+pub(in crate::canvas) fn ago(updated_at: &str, now: Timestamp) -> String {
     let Ok(at) = updated_at.parse::<Timestamp>() else { return "Updated at an unknown time".into() };
     let seconds = (now.as_second() - at.as_second()).max(0);
     let units = [(60, 1, "second"), (3600, 60, "minute"), (86_400, 3600, "hour"), (2_592_000, 86_400, "day"), (31_536_000, 2_592_000, "month")];

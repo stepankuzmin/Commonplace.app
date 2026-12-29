@@ -15,7 +15,7 @@ const ELSE: &str = "Try another link or open a file instead.";
 /// The whole way, with every redirect, may take this long.
 const PATIENCE: Duration = Duration::from_secs(300);
 const ARTICLE: usize = 25 * 1024 * 1024;
-const UNREADABLE: &str = "Couldn't extract readable article content from that URL.";
+const UNREADABLE: &str = "Couldn't read the article at that address.";
 /// How much of a page is read before the next look at it.
 const PART: usize = 8 * 1024;
 /// Browsers do not go deeper than this either.
@@ -23,7 +23,7 @@ const DEEPEST: usize = 512;
 
 fn address(input: &str) -> Result<Url> {
     let input = input.trim();
-    ensure!(!input.is_empty(), "Enter a URL first.");
+    ensure!(!input.is_empty(), "Paste a link first.");
     let url = if input.contains("://") { Url::parse(input) } else { Url::parse(&format!("https://{input}")) }.map_err(|_| anyhow!("That is not a web address."))?;
     if matches!(url.host_str(), Some("arxiv.org" | "www.arxiv.org")) {
         let path = url.path();

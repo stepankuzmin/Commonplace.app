@@ -50,7 +50,8 @@ impl Canvas {
             return self.dots_on_pdf(card);
         }
         let is_in_margin = |child: &usize| match self.cards[*child].is_docked {
-            true => !self.is_reaction(*child),
+            // A reaction shows on its passage. Only one that has lost its passage needs a dot.
+            true => !self.is_reaction(*child) || !self.cards[card].is_pending && !self.cards[*child].is_about_a_part(),
             // On the canvas a branch has a card of its own.
             false => pane.is_some(),
         };

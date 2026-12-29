@@ -31,14 +31,16 @@ impl Canvas {
         book.nodes.insert(id.to_string(), Arc::new(note));
         self.show_again(id, cx);
         self.prune_trail(cx);
-        self.show_toast("Couldn't get an answer — that ask was undone.", cx);
+        self.show_toast("Couldn't get an answer. Your note is back.", cx);
     }
 
     /// Makes the card of a node anew, because the node has become something else.
     pub(super) fn show_again(&mut self, id: &str, cx: &mut Context<Self>) {
         let system = self.system(cx);
-        let (Some(index), Some(node)) = (self.index_of(id), self.book.as_ref().and_then(|book| book.node(id))) else { return };
-        let mut card = Card::new(node, node.id == self.book.as_ref().map_or("", |book| &book.root_id), &system);
+        let (Some(index), Some((book, node))) = (self.index_of(id), self.book.as_ref().and_then(|book| Some((book, book.node(id)?)))) else { return };
+        let mut card = Card::new(book, node, &system);
+        // A note that was in the margin gets a place that is free.
+        card.settled = if self.cards[index].is_docked { Some(card.open_height()) } else { self.cards[index].settled };
         card.find_anchor(node, self.parents[index].map(|parent| &*self.cards[parent].document));
         for stack in [&mut self.order, &mut self.pins] {
             stack.retain(|other| *other != index);

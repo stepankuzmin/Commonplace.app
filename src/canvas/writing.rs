@@ -1,14 +1,22 @@
-//! Writing on the canvas itself: a new note where the person clicked twice, and a note that is changed on its card.
+//! Writing where the text stands: a new note where the person clicked twice, and a note, an answer or a question that is changed.
 
-use super::{BUTTONS, Canvas, camera::Rect, card::HEAD};
+use super::{
+    BUTTONS, Canvas,
+    camera::Rect,
+    card::{self, EM, FOOT, HEAD, RADIUS, text_width},
+    reader::{BAR, strip_place},
+    fold,
+    versions::Scope,
+};
 use crate::{
-    composer::{self, Composer, Pictures},
+    composer::{self, Composer, Pictures, Place, Purpose, QUESTION},
     book::{Ask, New, assets, ids},
     pictures::Picture,
+    text::markdown::PLAIN_LINE,
     theme::Theme,
 };
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, px,
+    AnyElement, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, px,
 };
 use std::time::Duration;
 
@@ -16,9 +24,33 @@ use std::time::Duration;
 const NEW: (f32, f32) = (300., 180.);
 const TALLEST: f32 = 460.;
 
+/// The space around the words in a field, with its line.
+const INSET: (f32, f32) = (17., 15.);
+/// The height of a line in a field.
+const LINE: f32 = 24.;
+
+/// What is written, and where.
+#[derive(Clone, PartialEq)]
+enum What {
+    /// A new note at a place of the canvas.
+    New((f32, f32)),
+    /// The rest is about a card.
+    Note(String),
+    Answer(String),
+    Question(String),
+}
+
+impl What {
+    fn card(&self) -> Option<&str> {
+        match self {
+            What::New(_) => None,
+            What::Note(id) | What::Answer(id) | What::Question(id) => Some(id),
+        }
+    }
+}
+
 pub(super) struct Writing {
-    /// The card that is changed, or the place of a new note.
-    card: Result<String, (f32, f32)>,
+    what: What,
     field: Entity<Composer>,
     /// Files that were saved for pictures in the text.
     saved: Vec<String>,
@@ -30,7 +62,7 @@ impl Canvas {
     pub(super) fn start_note(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.book.is_some() {
             let place = self.to_canvas(at);
-            self.write(Err(place), "", 15, true, Pictures::Below, window, cx);
+            self.write(What::New(place), "", 15, true, Pictures::Below, window, cx);
         }
     }
 
@@ -44,23 +76,80 @@ impl Canvas {
         let id = self.cards[card].id.clone();
         let Some((text, can_ask)) = self.book.as_ref().and_then(|book| Some((book.node(&id)?.markdown.clone(), book.can_become_question(&id)))) else { return };
         self.selection = None;
-        self.write(Ok(id), &text, 40, can_ask, Pictures::InText, window, cx);
+        self.write(What::Note(id), &text, 40, can_ask, Pictures::InText, window, cx);
+    }
+
+    /// Changes an answer where it stands.
+    pub(super) fn write_answer(&mut self, id: String, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection = None;
+        // In the reader the field has the height of the pane at most, and its text scrolls.
+        let pane = self.reader.index_of(&id).filter(|_| self.reader.is_shown).map(|pane| &self.reader.panes[pane]);
+        let rows = pane.map_or(40, |pane| ((f32::from(self.reader_area().size.height) - BAR - FOOT - 3. * INSET.1) / (LINE * pane.em / EM)).max(3.) as usize);
+        self.write(What::Answer(id), text, rows, false, Pictures::InText, window, cx);
+    }
+
+    /// Changes a question where it stands.
+    pub(super) fn write_question(&mut self, id: String, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection = None;
+        let mut rows = 10;
+        if let Some(card) = self.index_of(&id).filter(|_| !self.reader.is_shown) {
+            if self.cards[card].is_collapsed {
+                self.fold(card, fold::Scope::Card, cx);
+            }
+            // All of the question is in sight, however low the card is.
+            let live = self.cards[card].live_mut();
+            live.scroll = 0.;
+            rows = ((live.max_h - HEAD - FOOT - 2. * card::INSET.2) / (QUESTION * PLAIN_LINE)).clamp(1., 10.) as usize;
+        }
+        self.write(What::Question(id), text, rows, true, Pictures::Ignored, window, cx);
+    }
+
+    /// Gives the question that is changed on its card as much room as its words need. The answer moves down.
+    pub(super) fn make_room_for_question(&mut self, cx: &mut Context<Self>) {
+        let writing = self.writing.as_ref().filter(|_| !self.reader.is_shown).and_then(|writing| match &writing.what {
+            What::Question(id) => Some((self.index_of(id)?, f32::from(writing.field.read(cx).height) / writing.field.read(cx).scale)),
+            _ => None,
+        });
+        for (index, card) in self.cards.iter_mut().enumerate() {
+            let card = card.live_mut();
+            let height = writing.filter(|(on, _)| *on == index).map(|(_, height)| {
+                // Before the field was shown, the words are as tall as they were.
+                if height > 0. { height } else { card.question.as_ref().map_or(QUESTION * PLAIN_LINE, |question| question.height) }
+            });
+            if std::mem::replace(&mut card.writing, height) != height {
+                card.scroll_by(0.);
+            }
+        }
+    }
+
+    /// Waits for the pictures in the open field.
+    pub(super) fn finish_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.writing_in() else { return };
+        for picture in field.update(cx, |field, _| field.finish_pictures()) {
+            self.writing_event(field.clone(), &composer::Event::Picture(picture), window, cx);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn write(&mut self, card: Result<String, (f32, f32)>, text: &str, rows: usize, can_ask: bool, pictures: Pictures, window: &mut Window, cx: &mut Context<Self>) {
+    fn write(&mut self, what: What, text: &str, rows: usize, can_ask: bool, pictures: Pictures, window: &mut Window, cx: &mut Context<Self>) {
         self.glide = None;
-        let field = cx.new(|cx| Composer::for_note(text, rows, can_ask, pictures, window, cx));
+        let purpose = match what {
+            What::New(_) | What::Note(_) => Purpose::Note { can_ask },
+            What::Answer(_) => Purpose::Answer,
+            What::Question(_) => Purpose::Question,
+        };
+        let field = cx.new(|cx| Composer::with_words(text, rows, purpose, pictures, window, cx));
         window.focus(&field.focus_handle(cx), cx);
         let events = cx.subscribe_in(&field, window, |canvas, field, event, window, cx| canvas.writing_event(field.clone(), event, window, cx));
-        self.writing = Some(Writing { card, field, saved: vec![], _events: events });
+        self.writing = Some(Writing { what, field, saved: vec![], _events: events });
         cx.notify();
     }
 
     pub(super) fn writing_event(&mut self, field: Entity<Composer>, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
         // A field that was replaced has nothing more to say.
-        if self.writing.as_ref().is_none_or(|writing| writing.field != field) {
-            return;
+        let Some(what) = self.writing.as_ref().filter(|writing| writing.field == field).map(|writing| writing.what.clone()) else { return };
+        if let What::Question(id) = what {
+            return self.question_event(&id, &field, event, window, cx);
         }
         match event {
             composer::Event::Note { text, .. } => self.keep_writing(text, false, window, cx),
@@ -87,7 +176,29 @@ impl Canvas {
                 }
             }
             composer::Event::Say(message) => self.show_toast(*message, cx),
-            composer::Event::Quick(..) | composer::Event::Reaction(_) => {}
+            composer::Event::Typed | composer::Event::Quick(..) | composer::Event::Reaction(_) => {}
+        }
+    }
+
+    /// A question is asked again, or its changed words wait for the next time. Escape takes them back.
+    fn question_event(&mut self, id: &str, field: &Entity<Composer>, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            composer::Event::Ask(text) if self.is_question(id, text) => {
+                self.keep_draft(id, Some(text), cx);
+                self.end_writing(window, cx);
+                self.regenerate(id, Scope::One, cx);
+            }
+            composer::Event::Close => {
+                self.keep_draft(id, None, cx);
+                self.end_writing(window, cx);
+            }
+            // A window that goes behind another one leaves the question open.
+            composer::Event::Left if !field.focus_handle(cx).contains_focused(window, cx) => {
+                let text = field.read(cx).draft(cx);
+                self.keep_draft(id, Some(&text), cx);
+                self.end_writing(window, cx);
+            }
+            _ => {}
         }
     }
 
@@ -98,7 +209,7 @@ impl Canvas {
         if saved.contains(&false) {
             let names: Vec<String> = pictures.iter().zip(saved).filter(|(_, is_saved)| *is_saved).map(|(picture, _)| picture.name.clone()).collect();
             self.delete_assets(&names);
-            self.show_toast("Couldn't save those images — try again.", cx);
+            self.show_toast("Couldn't save those images. Try again.", cx);
             return false;
         }
         true
@@ -106,19 +217,21 @@ impl Canvas {
 
     fn keep_writing(&mut self, text: &str, asks: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(writing) = &self.writing else { return };
-        if let Ok(id) = &writing.card {
+        if let Some(id) = writing.what.card() {
             let unused: Vec<String> = writing.saved.iter().filter(|name| !assets::images_in(text).contains(*name)).cloned().collect();
-            let card = self.index_of(id);
+            let (id, card, is_answer) = (id.to_string(), self.index_of(id), matches!(writing.what, What::Answer(_)));
             self.end_writing(window, cx);
             self.delete_assets(&unused);
-            if let Some(card) = card
+            if is_answer {
+                self.keep_answer(&id, text, cx);
+            } else if let Some(card) = card
                 && !(asks && self.turn_into_question(card, Some(text), window, cx))
             {
                 self.write_note(card, text, cx);
             }
             return;
         }
-        let Err((x, y)) = writing.card else { return };
+        let What::New((x, y)) = writing.what else { return };
         let composer = writing.field.read(cx);
         let (pictures, height) = (composer.pictures.clone(), f32::from(composer.height) / composer.scale + HEAD);
         if !self.save_pictures(&pictures, cx) {
@@ -169,48 +282,84 @@ impl Canvas {
     }
 
     pub(super) fn is_writing_on(&self, id: &str) -> bool {
-        self.writing.as_ref().is_some_and(|writing| writing.card.as_deref() == Ok(id))
+        self.writing.as_ref().is_some_and(|writing| writing.what.card() == Some(id))
     }
 
-    /// The note that is written, where it stands on the canvas.
+    /// The field in the reader, over the words that are changed. Notes are only changed on the canvas.
+    fn writing_in_pane(&self, writing: &Writing, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pane = self.reader.index_of(writing.what.card()?).filter(|_| !matches!(writing.what, What::Note(_)))?;
+        let (view, shown) = (self.pane_view(pane), &self.reader.panes[pane]);
+        let is_answer = matches!(writing.what, What::Answer(_));
+        let top = strip_place(shown, &view).filter(|_| !is_answer).map_or(view.origin.y, |(strip, _)| strip.top());
+        let letters = if is_answer { shown.em / EM } else { 1. };
+        writing.field.update(cx, |field, _| (field.scale, field.letters, field.least, field.place) = (1., letters, 0., Place::Alone));
+        // It never reaches over the bar or below the window, however far the text is scrolled.
+        let (first, last) = (view.clip.top() + px(BAR), view.clip.bottom() - writing.field.read(cx).height - px(INSET.1));
+        let field = div().absolute().left(view.origin.x - px(INSET.0)).top((top - px(INSET.1)).min(last).max(first)).w(px(shown.layout_width() + 2. * INSET.0));
+        Some(field.occlude().shadow_md().rounded(px(12.)).child(writing.field.clone()).into_any_element())
+    }
+
+    /// What is written, where it stands.
     pub(super) fn writing_field(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let writing = self.writing.as_ref().filter(|_| !self.reader.is_shown)?;
+        let writing = self.writing.as_ref()?;
+        if self.reader.is_shown {
+            return self.writing_in_pane(writing, cx);
+        }
         let theme = *cx.global::<Theme>();
-        let (camera, area, letters) = match &writing.card {
-            Ok(id) => {
+        let (camera, area, letters, (edge, line), question) = match &writing.what {
+            What::New((x, y)) => (self.camera, Rect { x: *x, y: *y, w: NEW.0, h: 0. }, 1., (theme.note_border, px(self.camera.scale.max(0.5))), None),
+            What::Note(id) | What::Answer(id) | What::Question(id) => {
                 let card = self.index_of(id)?;
-                (self.camera_of(card), self.cards[card].live().frame(), self.cards[card].live().text_scale as f32)
+                let (camera, live) = (self.camera_of(card), self.cards[card].live());
+                (camera, live.frame(), live.text_scale as f32, self.edge_of(card, live, camera.scale, &theme), live.writing.map(|_| live.question_origin()))
             }
-            Err((x, y)) => (self.camera, Rect { x: *x, y: *y, w: NEW.0, h: 0. }, 1.),
         };
         let scale = camera.scale;
         let can_ask = self.book.as_ref().is_some_and(|book| book.nodes.is_empty() || book.node(&book.root_id).is_some_and(|root| !root.is_pending));
-        let is_new = writing.card.is_err();
+        let is_new = writing.what.card().is_none();
+        // The field ends on the same pixels as the card that is painted behind it.
+        let frame = camera.place_rect(area);
+        let frame = Bounds::from_corners(window.pixel_snap_point(frame.origin), window.pixel_snap_point(frame.bottom_right()));
+        let below = window.pixel_snap(camera.place(area.x, area.y + HEAD).y);
+        let room = f32::from(frame.bottom() - below) / scale;
+        let radius = px(RADIUS * scale);
+        let place = match question {
+            Some((x, y)) => Place::Question { left: camera.place(x, y).x - frame.left() - line, top: camera.place(x, y).y - below, width: px((text_width(area.w) - card::BAR) * scale), radius: radius - line },
+            None => Place::Card { edge, line, radius },
+        };
         writing.field.update(cx, |field, cx| {
+            field.place = place;
             field.scale = scale;
             field.letters = letters;
-            field.least = if is_new { 80. } else { area.h - HEAD };
+            field.least = if is_new { 80. } else { room };
             // A question on the canvas is about the whole book, so the first document has to be there. In an empty book the question starts it.
             field.set_can_ask(!is_new || can_ask, window, cx);
         });
-        let at = camera.place(area.x, area.y);
         let head = div()
             .h(px(HEAD * scale))
             .px(px(13. * scale))
             .flex()
             .items_center()
             .bg(theme.note_head)
-            .border(px(scale.max(0.5)))
-            .border_color(theme.note_border)
-            .rounded_t(px(10. * scale))
+            .border(line)
+            .border_color(edge)
+            .rounded_t(px(RADIUS * scale))
             .font_family(".SystemUIFont")
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(11.5 * scale))
             .text_color(theme.heading)
             .child("Note");
-        let place = div().absolute().left(at.x).w(px(area.w * scale));
-        let place = if is_new { place.top(at.y).shadow_md().rounded(px(10. * scale)).child(head) } else { place.top(at.y + px((HEAD - 1.) * scale)) };
-        Some(place.occlude().child(writing.field.clone()).into_any_element()).filter(|_| scale >= BUTTONS / 2.)
+        let field = writing.field.clone();
+        let place = div().absolute().left(frame.left()).w(frame.size.width);
+        let place = if question.is_some() {
+            // Between its words and its buttons the card can be used, and the edge of the card stays free.
+            place.left(frame.left() + line).w(frame.size.width - line * 2.).top(below).h(frame.bottom() - below - line).child(field)
+        } else if is_new {
+            place.top(frame.top()).shadow_md().rounded(radius).occlude().child(head).child(field)
+        } else {
+            place.top(below).occlude().child(field)
+        };
+        Some(place.into_any_element()).filter(|_| scale >= BUTTONS / 2.)
     }
 }
 

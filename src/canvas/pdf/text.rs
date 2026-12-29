@@ -79,7 +79,7 @@ impl Canvas {
             reason => {
                 self.forget_page_reader();
                 self.check_page_reader(cx);
-                let reason = reason.and_then(Result::err).unwrap_or_else(|| "Checking the local endpoint for a vision model…".into());
+                let reason = reason.and_then(Result::err).unwrap_or_else(|| "Checking which models can read PDF pages…".into());
                 return self.show_toast_with(reason, "Settings", |canvas, window, cx| canvas.open_setup(Purpose::Settings, None, window, cx), cx);
             }
         }
@@ -127,7 +127,7 @@ impl Canvas {
         if let Err(failure) = end
             && failure.kind != Kind::Stopped
         {
-            self.show_toast(format!("PDF conversion failed: {}", failure.message), cx);
+            self.show_toast(format!("Couldn't create a text version of this PDF. {}", failure.message), cx);
         }
     }
 
@@ -176,12 +176,12 @@ impl Canvas {
     /// The words on the bar while the text is written.
     pub(in crate::canvas) fn text_version_words(&self, card: usize) -> Option<String> {
         if self.cards[card].is_converting && !self.pdfs.has_model_at(&self.cards[card].id) {
-            return Some(if self.pdfs.agent == Some(false) { "Creating text version" } else { "Saved — waiting for the agent" }.into());
+            return Some(if self.pdfs.agent == Some(false) { "Creating text version" } else { "Saved, waiting for the agent" }.into());
         }
         let Converting { page, pages, .. } = self.pdfs.converting.get(&self.cards[card].id)?;
         Some(match *page {
-            0 => format!("Creating text version — {pages} {}", if *pages == 1 { "page" } else { "pages" }),
-            page if page < *pages as u64 => format!("Creating text version — page {page} of {pages}"),
+            0 => format!("Creating text version, {pages} {}", if *pages == 1 { "page" } else { "pages" }),
+            page if page < *pages as u64 => format!("Creating text version, page {page} of {pages}"),
             _ => "Creating text version".into(),
         })
     }

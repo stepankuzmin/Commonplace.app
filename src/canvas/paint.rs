@@ -6,7 +6,7 @@ use super::{
     auto_tidy::SLIDE,
     BUTTONS, Canvas, Drag, IDLE, ZOOM_REST,
     camera::{Camera, Rect},
-    card::{Card, EM, HEAD, em_for, text_width},
+    card::{BAR, Card, EDGE, EM, HEAD, RADIUS, em_for, text_width},
     edges,
     tail::{TailPainter, paint_caret},
     letters::{self, icon_scale, letter_scale, readable_scale},
@@ -261,21 +261,34 @@ impl Canvas {
         self.camera.scale >= self.readable_scale()
     }
 
+    /// The color and the width of the edge of a card.
+    pub(super) fn edge_of(&self, index: usize, card: &Card, scale: f32, theme: &Theme) -> (Hsla, Pixels) {
+        // A pinned card is active in its window and not at its place on the canvas.
+        if self.active.as_ref() == Some(&card.id) && card.is_window == self.cards[index].pin.is_some() {
+            return (theme.accent, px((1.5 * scale).max(1.5)));
+        }
+        let color = if card.is_root || card.id == self.current { theme.border_strong } else if card.is_note { theme.note_border } else { theme.border };
+        (color, px(scale.max(0.5)))
+    }
+
     pub(super) fn paint_card(&self, card: &Card, look: &Look, window: &mut Window, cx: &mut App) {
         let Look { index, camera, letters, theme } = look;
         let (index, scale, letters) = (*index, camera.scale, *letters);
         let frame = camera.place_rect(card.frame());
-        let radius = px(10. * scale);
-        let (paper, head, border) = if card.is_note { (theme.note, theme.note_head, theme.note_border) } else { (theme.card, theme.card_head, theme.border) };
-        // A pinned card is active in its window and not at its place on the canvas.
-        let is_active = self.active.as_ref() == Some(&card.id) && card.is_window == self.cards[index].pin.is_some();
-        let border = if is_active { theme.accent } else if card.is_root || card.id == self.current { theme.border_strong } else { border };
+        let radius = px(RADIUS * scale);
+        let (paper, head) = if card.is_note { (theme.note, theme.note_head) } else { (theme.card, theme.card_head) };
+        let (border, line) = self.edge_of(index, card, scale, theme);
         // A window is glass above the canvas.
         let head = if card.is_window { theme.bar } else { head };
         let (drop, blur) = if card.is_window { (16., 20.) } else if theme.is_dark { (6., 12.) } else { (4., 9.) };
+        // The farther edge comes first, and the card covers the lower part of both.
+        for edge in (1..=card.edges()).rev() {
+            let by = EDGE * edge as f32;
+            let sheet = Rect { x: card.x + by, y: card.y - by, w: card.w - 2. * by, h: card.height().min(HEAD) };
+            window.paint_quad(quad(camera.place_rect(sheet), radius, head, px(scale.max(0.5)), theme.border, BorderStyle::Solid));
+        }
         let shadow = BoxShadow { color: theme.shadow, offset: point(px(0.), px(drop * scale)), blur_radius: px(blur * scale), spread_radius: px(0.), inset: false };
         window.paint_drop_shadows(frame, Corners::all(radius), &[shadow]);
-        let line = px(if is_active { (1.5 * scale).max(1.5) } else { scale.max(0.5) });
         window.paint_quad(quad(frame, radius, paper, line, border, BorderStyle::Solid));
         let head_area = camera.place_rect(Rect { h: if card.is_collapsed { card.height() } else { HEAD }, ..card.frame() });
         let corners = if card.is_collapsed { Corners::all(radius) } else { Corners { top_left: radius, top_right: radius, bottom_left: px(0.), bottom_right: px(0.) } };
@@ -324,11 +337,14 @@ impl Canvas {
                 text.fill(&selection.range, body, theme.highlight_strong, window);
             }
             text.paint(body, window);
-            if let Some(question) = &card.question {
+            if let Some(height) = card.question_height() {
                 let (x, y) = card.question_origin();
-                window.paint_quad(fill(camera.place_rect(Rect { x: x - 11., y, w: 2., h: question.height + if card.attached.is_empty() { 0. } else { ROW } }), theme.border_strong));
-                self.paint_attached(&card.attached, camera.place(x, y + question.height + 8.), scale, window);
-                TextPainter { layout: question, origin: camera.place(x, y), scale, letters, shifts: &[], pictures: None, theme }.paint(body, window);
+                window.paint_quad(fill(camera.place_rect(Rect { x: x - BAR, y, w: 2., h: height + if card.attached.is_empty() { 0. } else { ROW } }), theme.border_strong));
+                self.paint_attached(&card.attached, camera.place(x, y + height + 8.), scale, window);
+                // The field has the words while they are changed.
+                if let Some(question) = card.question.as_ref().filter(|_| card.writing.is_none()) {
+                    TextPainter { layout: question, origin: camera.place(x, y), scale, letters, shifts: &[], pictures: None, theme }.paint(body, window);
+                }
             }
             if let Some((since, moves)) = card.tail.caret().filter(|_| !card.is_empty()) {
                 paint_caret(&view, since, em_for(EM, card.text_scale), moves && !cx.reduce_motion(), theme, window);
@@ -362,7 +378,8 @@ impl Canvas {
             paint_icon(icon, camera.place(card.x + card.w - from_right + 12., y), 16., scale, color, window, cx);
         }
         window.paint_quad(fill(camera.place_rect(Rect { x: card.x + card.w - 35., y: card.y + (HEAD - 14.) / 2., w: 1., h: 14. }), theme.border));
-        if !card.is_collapsed {
+        // The buttons below a question that is changed cover the corner.
+        if !card.is_collapsed && card.writing.is_none() {
             paint_corner(card, look, self.hovered_corner == Some(look.index), window);
         }
     }
