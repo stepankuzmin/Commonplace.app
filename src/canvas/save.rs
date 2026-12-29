@@ -88,7 +88,8 @@ impl Canvas {
         let Some(book) = &self.book else { return };
         let Some(file) = self.store.file_of(&book.id) else { return self.save_book_as(window, cx) };
         let saver = self.saver.clone();
-        let saved = cx.background_spawn(async move { saver.flush() });
+        let id = book.id.clone();
+        let saved = cx.background_spawn(async move { saver.flush_for(Some(id)) });
         cx.spawn(async move |canvas, cx| {
             let error = saved.await;
             let _ = canvas.update(cx, |canvas, cx| match error {

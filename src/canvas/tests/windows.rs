@@ -183,3 +183,42 @@ fn a_window_without_a_book_offers_the_last_files(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().title.clone()), "Root");
 }
+
+#[gpui::test]
+fn concurrent_windows(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let second = another(&canvas, None, cx);
+    let store = store_of(&canvas, cx);
+    let path = store.folder().join("river.canvas");
+    std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
+    let own = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path.clone(), window, cx));
+    TestAppContext::update(cx, |cx| second.update(cx, |canvas, window, cx| canvas.open_path(path.clone(), window, cx))).unwrap();
+    cx.run_until_parked();
+    let id = store.book_at(&path).unwrap();
+    let first = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    let other = shown(second, cx);
+    assert!((first == id && other.is_none()) || (first == own && other.as_ref() == Some(&id)));
+    assert!(TestAppContext::update(cx, |cx| window::front(cx).unwrap().read(cx).unwrap().has_book(&id)));
+}
+
+#[gpui::test]
+fn failed_save_needs_answer(cx: &mut TestAppContext) {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    canvas.read_with(cx, |canvas, _| {
+        let homes = canvas.store.folder().join("books/homes");
+        let permissions = homes.metadata().unwrap().permissions();
+        fs::set_permissions(&homes, fs::Permissions::from_mode(0o555)).unwrap();
+        let mut book = canvas.book.clone().unwrap();
+        book.title = "Unsaved".into();
+        canvas.saver.save(book, false);
+        assert!(canvas.saver.flush().is_some());
+        let needs_answer = canvas.needs_answer();
+        fs::set_permissions(homes, permissions).unwrap();
+        assert!(needs_answer);
+        assert!(!canvas.needs_answer());
+    });
+}

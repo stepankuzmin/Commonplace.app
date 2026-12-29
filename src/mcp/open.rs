@@ -132,9 +132,11 @@ fn new_document(store: &Store, args: &Value, is_running: bool) -> Result<Book> {
         let mut book = known.map_or_else(|| store.open_file(path), Ok)?;
         if !title.is_empty() {
             book.title = title.into();
-            store.save(&book, &ids::now().into())?;
         }
         add_files(store, &book.id, &files)?;
+        if !title.is_empty() || !files.is_empty() {
+            store.save(&book, &ids::now().into())?;
+        }
         return Ok(book);
     }
     if content.is_none() && is_pdf(path) {
@@ -313,6 +315,23 @@ mod tests {
         // Text of an agent starts a book without a file.
         let new = new_document(&store, &json!({"title":"Rivers", "content":"Wet"}), false).unwrap();
         assert!(store.file_of(&new.id).is_none());
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn canvas_attachments_survive() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        let path = store.folder().join("river.canvas");
+        let image = store.folder().join("river.png");
+        std::fs::create_dir_all(store.folder()).unwrap();
+        std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
+        std::fs::write(&image, b"picture").unwrap();
+        let args = json!({"file_path":path, "assets":[{"name":"river.png","file_path":image}]});
+        let book = new_document(&store, &args, false).unwrap();
+        store.tidy();
+        assert!(!store.asset(&book.id, "river.png").unwrap().exists());
+        let again = store.load(&book.id).unwrap().unwrap();
+        assert_eq!(std::fs::read(store.asset(&again.id, "river.png").unwrap()).unwrap(), b"picture");
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }

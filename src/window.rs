@@ -114,6 +114,12 @@ pub fn showing(book: &str, cx: &App) -> Option<WindowHandle<Canvas>> {
     all(cx).into_iter().find(|window| window.read(cx).is_ok_and(|canvas| canvas.has_book(book)))
 }
 
+/// Another window may have finished opening this book while we were reading it.
+pub fn activate_book(id: &str, cx: &mut App) -> bool {
+    let Some(other) = showing(id, cx) else { return false };
+    other.update(cx, |_, window, _| window.activate_window()).is_ok()
+}
+
 /// Does the same in every other window, such as after a setting has changed.
 pub fn in_others(window: &Window, cx: &mut App, act: impl Fn(&mut Canvas, &mut Window, &mut Context<Canvas>)) {
     for other in all(cx).into_iter().filter(|other| other.window_id() != window.window_handle().window_id()) {
@@ -305,7 +311,11 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
 
 fn show_contents(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>) {
     match result {
-        Ok((book, cards)) => canvas.show(book, cards, window, cx),
+        Ok((book, cards)) => {
+            if !activate_book(&book.id, cx) {
+                canvas.show(book, cards, window, cx);
+            }
+        }
         Err(error) => canvas.file_error(error, cx),
     }
 }

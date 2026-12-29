@@ -8,6 +8,7 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use objc2_foundation::{NSData, NSFileManager, NSFileManagerItemReplacementOptions, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, mpsc},
@@ -19,6 +20,7 @@ pub struct Store {
     folder: PathBuf,
     /// Where the working copies are.
     books: PathBuf,
+    opening: std::sync::Arc<Mutex<()>>,
 }
 
 /// What the list of books shows, without reading the documents.
@@ -61,18 +63,25 @@ pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Writes a file of the person over the one that is there. Its tags and its date of creation stay.
-fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+fn replace(home: &Home, bytes: &[u8]) -> Result<()> {
+    let path = &home.path;
     let new = path.with_file_name(format!(".{}.tmp", ids::short()));
     let address = |path: &Path| NSURL::from_file_path(path).with_context(|| format!("{} is not a place for a file", path.display()));
-    let replaced = fs::write(&new, bytes).map_err(anyhow::Error::from).and_then(|()| {
+    let failed = || format!("{} could not be written", path.display());
+    let replaced = fs::write(&new, bytes).with_context(failed).and_then(|()| {
+        let name = home.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let Some(now) = stamp(&home.path) else { bail!("{name} was moved or deleted. Choose Save As to keep this book in a file.") };
+        if home.stamp.as_ref() != Some(&now) {
+            bail!("Another app changed {name}. Choose Save As to keep your version in another file.");
+        }
         let (files, usual) = (NSFileManager::defaultManager(), NSFileManagerItemReplacementOptions::empty());
         let result = files.replaceItemAtURL_withItemAtURL_backupItemName_options_resultingItemURL_error(&*address(path)?, &*address(&new)?, None, usual, None);
-        result.map_err(|error| anyhow::anyhow!("{}", error.localizedDescription()))
+        result.map_err(|error| anyhow::anyhow!("{}", error.localizedDescription())).with_context(failed)
     });
     if replaced.is_err() {
         let _ = fs::remove_file(&new);
     }
-    replaced.with_context(|| format!("{} could not be written", path.display()))
+    replaced
 }
 
 /// Tells one state of a file from another: when it changed, and how long it is.
@@ -144,7 +153,7 @@ impl Store {
     }
 
     pub fn at(folder: PathBuf) -> Store {
-        Store { books: folder.join("books"), folder }
+        Store { books: folder.join("books"), folder, opening: Default::default() }
     }
 
     pub fn folder(&self) -> &Path {
@@ -222,11 +231,16 @@ impl Store {
     }
 
     pub fn load(&self, id: &str) -> Result<Option<Book>> {
+        if let Some(book) = self.load_copy(id)? {
+            return Ok(Some(book));
+        }
+        let file = self.home(id)?.map(|home| home.path).filter(|path| path.exists());
+        file.map(|path| self.open_file(&path)).transpose()
+    }
+
+    fn load_copy(&self, id: &str) -> Result<Option<Book>> {
         let bytes = match fs::read(self.document(id)?) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let file = self.home(id)?.map(|home| home.path).filter(|path| path.exists());
-                return file.map(|path| self.open_file(&path)).transpose();
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             bytes => bytes?,
         };
         let mut book = json_canvas::read(serde_json::from_slice(&bytes)?)?;
@@ -253,20 +267,17 @@ impl Store {
     /// Writes a book to the file it belongs to, unless something else has happened to the file.
     fn save_file(&self, book: &Book, updated_at: &Value) -> Result<()> {
         let Some(home) = self.home(&book.id)? else { return Ok(()) };
-        let name = home.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let Some(now) = stamp(&home.path) else { bail!("{name} was moved or deleted. Choose Save As to keep this book in a file.") };
-        if home.stamp.as_ref() != Some(&now) {
-            bail!("Another app changed {name}. Choose Save As to keep your version in another file.");
-        }
         let mut book = book.clone();
         book.updated_at = updated_at.clone();
-        replace(&home.path, portable::export(&book, &self.files(&book.id)?).as_bytes())?;
+        replace(&home, portable::export(&book, &self.files(&book.id)?).as_bytes())?;
         self.write_home(&book.id, &Home { stamp: stamp(&home.path), bookmark: bookmark(&home.path), is_behind: false, ..home })
     }
 
     /// Opens a `.canvas` file of the person. From now on, changes to the book go to this file.
     pub fn open_file(&self, path: &Path) -> Result<Book> {
         let path = path.canonicalize()?;
+        // Two windows opening the same file must find the same book id.
+        let _opening = self.opening.lock();
         // Taken before the file is read, so that a change in between is noticed.
         let stamp = stamp(&path);
         let mut known = self.homes().into_iter().find(|(_, home)| home.path == path);
@@ -277,9 +288,7 @@ impl Store {
                 known = None;
             } else if home.stamp != stamp {
                 self.delete(id)?;
-            } else if self.has_copy(id)?
-                && let Some(book) = self.load(id)?
-            {
+            } else if let Some(book) = self.load_copy(id)? {
                 if home.is_behind {
                     self.save_file(&book, &book.updated_at)?;
                 }
@@ -302,7 +311,7 @@ impl Store {
         self.unpack(&book, &files)?;
         self.write_home(&book.id, &Home { bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at: now() })?;
         // The place where the person was, and which pictures may load, are not in the file.
-        self.load(&book.id)?.context("The book is gone again.")
+        self.load_copy(&book.id)?.context("The book is gone again.")
     }
 
     /// Writes the working copy of a book that was read from a file.
@@ -473,7 +482,7 @@ enum Job {
     Release(String),
     /// The person does not want the book.
     Delete(String),
-    Flush(mpsc::Sender<Option<String>>),
+    Flush(Option<String>, mpsc::Sender<Option<String>>),
 }
 
 /// Choices that are not part of a document, in the form of the original: a name and a text for each.
@@ -538,71 +547,83 @@ impl Saver {
 
     /// Returns when everything is on disk, or the error that kept it from there.
     pub fn flush(&self) -> Option<String> {
+        self.flush_for(None)
+    }
+
+    pub fn flush_for(&self, id: Option<String>) -> Option<String> {
         let (done, wait) = mpsc::channel();
-        let _ = self.jobs.send(Job::Flush(done));
+        let _ = self.jobs.send(Job::Flush(id, done));
         wait.recv().unwrap_or_else(|_| Some("The thread that saves has ended.".into()))
     }
 }
 
+struct Pending {
+    book: Box<Book>,
+    only_view: bool,
+    not_before: Instant,
+}
+
 fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow::Error>)) {
-    // The book to save, whether only its view changed, and when to save it.
-    let mut waiting: Option<(Box<Book>, bool, Instant)> = None;
-    let save = |waiting: &mut Option<(Box<Book>, bool, Instant)>| {
-        let (book, is_only_view, _) = waiting.take()?;
-        // A view alone is only worth something beside its document.
-        let result = if is_only_view && store.exists(&book.id) { store.save_view(&book.id, &book.view_state) } else { store.save(&book, &ids::now().into()) };
-        match result {
-            Ok(()) => {
-                report(None);
-                None
+    let mut waiting = HashMap::<String, Pending>::new();
+    let save = |waiting: &mut HashMap<String, Pending>, only: Option<&str>, force: bool| {
+        let mut failure = None;
+        waiting.retain(|id, pending| {
+            if only.is_some_and(|book| book != id) || (!force && pending.not_before > Instant::now()) {
+                return true;
             }
-            Err(error) => {
+            let book = &pending.book;
+            // A view alone is only worth something beside its document.
+            let result = if pending.only_view && store.exists(id) { store.save_view(id, &book.view_state) } else { store.save(book, &ids::now().into()) };
+            if let Err(error) = result {
                 // The next save writes all of it again.
-                *waiting = Some((book, false, Instant::now() + RETRY));
-                let words = format!("{error:#}");
+                pending.only_view = false;
+                pending.not_before = Instant::now() + RETRY;
+                failure = Some(format!("{error:#}"));
                 report(Some(error));
-                Some(words)
+                return true;
             }
-        }
+            report(None);
+            false
+        });
+        failure
     };
     loop {
-        // Everything that has arrived goes into one save.
-        let job = match &waiting {
+        let job = match waiting.values().map(|pending| pending.not_before).min() {
             None => jobs.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-            Some((_, _, not_before)) => jobs.recv_timeout(not_before.saturating_duration_since(Instant::now())),
+            Some(next) => jobs.recv_timeout(next.saturating_duration_since(Instant::now())),
         };
         match job {
             Ok(Job::Save(book, is_only_view)) => {
-                if waiting.as_ref().is_some_and(|(before, ..)| before.id != book.id) {
-                    save(&mut waiting);
-                }
-                let (was_only_view, not_before) = waiting.as_ref().map_or((true, Instant::now()), |(_, only, not_before)| (*only, *not_before));
-                waiting = Some((book, is_only_view && was_only_view, not_before));
+                let before = waiting.get(&book.id);
+                let only_view = is_only_view && before.is_none_or(|pending| pending.only_view);
+                let not_before = before.map_or_else(Instant::now, |pending| pending.not_before);
+                waiting.insert(book.id.clone(), Pending { book, only_view, not_before });
             }
             // Without this file the person is only asked again.
             Ok(Job::SaveLoads(book)) => drop(store.save_loads(&book)),
             Ok(Job::SaveTo(book, path, done)) => {
-                // What waits for the same book is older than this.
-                if waiting.as_ref().is_some_and(|(before, ..)| before.id == book.id) {
-                    waiting = None;
-                } else {
-                    save(&mut waiting);
+                let result = store.save_to(&book, &path);
+                if result.is_ok() {
+                    waiting.remove(&book.id);
+                } else if let Some(pending) = waiting.get_mut(&book.id) {
+                    pending.book = book;
                 }
-                let _ = done.send(store.save_to(&book, &path));
+                let _ = done.send(result);
             }
             Ok(Job::Release(id)) => {
-                save(&mut waiting);
-                let _ = store.release(&id);
+                if save(&mut waiting, Some(&id), true).is_none() {
+                    let _ = store.release(&id);
+                }
             }
             Ok(Job::Delete(id)) => {
-                waiting = waiting.filter(|(before, ..)| before.id != id);
+                waiting.remove(&id);
                 let _ = store.delete(&id);
             }
-            Ok(Job::Flush(done)) => {
-                let _ = done.send(save(&mut waiting));
+            Ok(Job::Flush(id, done)) => {
+                let _ = done.send(save(&mut waiting, id.as_deref(), true));
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => drop(save(&mut waiting)),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return drop(save(&mut waiting)),
+            Err(mpsc::RecvTimeoutError::Timeout) => drop(save(&mut waiting, None, false)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return drop(save(&mut waiting, None, true)),
         }
     }
 }
@@ -885,6 +906,69 @@ mod tests {
         saver.flush();
         assert_eq!(store.load(&book.id).unwrap().unwrap().nodes[&book.root_id].position.0, 49.);
         assert!(errors.lock().unwrap().is_empty());
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn failed_book_retries() {
+        let store = temporary();
+        let saver = Saver::new(store.clone(), |_| {});
+        let a = Book::new("A", "First", None);
+        let b = Book::new("B", "Second", None);
+        let blocked = store.document(&a.id).unwrap();
+        fs::create_dir_all(&blocked).unwrap();
+        saver.save(a.clone(), false);
+        assert!(saver.flush().is_some());
+        saver.save(b.clone(), false);
+        let error = saver.flush();
+        assert_eq!(store.load(&b.id).unwrap().unwrap().title, "B");
+        assert!(error.is_some());
+        assert_eq!(saver.flush_for(Some(b.id.clone())), None);
+        saver.release(&b.id);
+        saver.save_to(b, store.folder().join("b.canvas")).unwrap();
+        assert!(saver.flush().is_some());
+        fs::remove_dir(blocked).unwrap();
+        assert_eq!(saver.flush(), None);
+        assert_eq!(store.load(&a.id).unwrap().unwrap().title, "A");
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn concurrent_file_change() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let mut book = store.open_file(&path).unwrap();
+        move_root(&mut book, 70.);
+        let pipe = store.asset(&book.id, "image.png").unwrap();
+        fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        // Opening the writer waits until the save reads the attachment.
+        let other = path.clone();
+        let writer = std::thread::spawn(move || {
+            let _attachment = fs::File::create(pipe).unwrap();
+            fs::write(other, "Theirs").unwrap();
+        });
+        let result = store.save(&book, &ids::now().into());
+        writer.join().unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "Another app changed river.canvas. Choose Save As to keep your version in another file.");
+        assert_eq!(fs::read_to_string(path).unwrap(), "Theirs");
+        assert!(store.home(&book.id).unwrap().unwrap().is_behind);
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn concurrent_opens_share_an_id() {
+        let store = temporary();
+        let path = file(&store, r#"{"nodes":[{"id":"a","type":"text","text":"River","x":0,"y":0,"width":300,"height":200}],"edges":[]}"#);
+        let start = std::sync::Barrier::new(2);
+        let open = || {
+            start.wait();
+            store.open_file(&path).unwrap().id
+        };
+        std::thread::scope(|scope| {
+            let other = scope.spawn(open);
+            assert_eq!(open(), other.join().unwrap());
+        });
         fs::remove_dir_all(store.folder()).unwrap();
     }
 }

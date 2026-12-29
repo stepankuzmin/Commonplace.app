@@ -8,8 +8,7 @@ impl Canvas {
     pub fn needs_answer(&self) -> bool {
         let Some(book) = self.book.as_ref().filter(|book| !book.nodes.is_empty()) else { return false };
         // A change may still be on its way to the file.
-        self.saver.flush();
-        !self.store.is_safe(&book.id)
+        self.saver.flush_for(Some(book.id.clone())).is_some() || !self.store.is_safe(&book.id)
     }
 
     /// Makes the open book safe. The answer is whether it may leave the screen now.

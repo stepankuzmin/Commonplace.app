@@ -83,9 +83,9 @@ impl Canvas {
 
     /// Stops the answer on the selected card, or else the one that was asked for last. A question that still waits for its turn comes after those.
     fn stop_last_answer(&mut self, cx: &mut Context<Self>) {
-        let last = |is_it: &dyn Fn(&Card) -> bool| self.cards.iter().rposition(is_it);
         let selected = self.selected_card().filter(|card| self.cards[*card].can_stop());
-        let card = selected.or_else(|| last(&|card| self.running.contains_key(&card.id))).or_else(|| last(&Card::can_stop));
+        let latest = || self.running.keys().filter_map(|id| self.index_of(id)).max_by_key(|&index| self.cards[index].tail.caret().map(|(since, _)| since));
+        let card = selected.or_else(latest).or_else(|| self.cards.iter().rposition(Card::can_stop));
         if let Some(card) = card {
             self.stop(&self.cards[card].id.clone(), cx);
         }

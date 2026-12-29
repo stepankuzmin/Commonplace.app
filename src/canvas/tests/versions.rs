@@ -1296,3 +1296,17 @@ fn the_palette_selects_a_lost_passage_again(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!((passage(&canvas, "b", cx).as_deref(), running(&canvas, cx)), (Some("cats"), vec!["b".to_string()]));
 }
+
+#[gpui::test]
+fn last_rewrite_stops_first(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    regenerate(&canvas, "d", Scope::One, cx);
+    regenerate(&canvas, "b", Scope::One, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
+    assert_eq!(running(&canvas, cx), ["b", "d"]);
+    cx.simulate_keystrokes("cmd-.");
+    canvas.read_with(cx, |canvas, _| {
+        assert!(canvas.running["b"].is_stopped());
+        assert!(!canvas.running["d"].is_stopped());
+    });
+}

@@ -158,6 +158,11 @@ impl Canvas {
             let result = work.await;
             let _ = canvas.update_in(cx, |canvas, window, cx| match result {
                 Ok((book, cards)) => {
+                    if window::activate_book(&book.id, cx) {
+                        canvas.library.end();
+                        cx.notify();
+                        return;
+                    }
                     let root = book.root_id.clone();
                     let asks = may_ask && book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
                     canvas.show(book, cards, window, cx);
@@ -185,9 +190,7 @@ impl Canvas {
 
     pub(super) fn open_from_library(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Two windows with one book would overwrite each other's changes.
-        if let Some(other) = window::showing(id, cx) {
-            let _ = other.update(cx, |_, window, _| window.activate_window());
-        } else if !self.has_book(id) {
+        if !self.has_book(id) && !window::activate_book(id, cx) {
             let id = id.to_string();
             self.load("Opening…", true, move |store, _| open_saved(store, &id), window, cx);
         }
