@@ -268,23 +268,17 @@ impl App {
     /// Only an active card can be dragged and scrolled, and a click makes it active.
     pub fn activate(&self, at: CGPoint) -> Result<()> {
         self.point(at);
-        self.click(at, 1);
+        self.click(at);
         self.settle()
     }
 
-    pub fn double_click(&self, at: CGPoint) {
-        self.click(at, 2);
-    }
-
-    fn click(&self, at: CGPoint, times: i64) {
-        for count in 1..=times {
-            for kind in [CGEventType::LeftMouseDown, CGEventType::LeftMouseUp] {
-                let event = CGEvent::new_mouse_event(None, kind, at, CGMouseButton::Left);
-                CGEvent::set_flags(event.as_deref(), CGEventFlags(0));
-                CGEvent::set_integer_value_field(event.as_deref(), CGEventField::MouseEventClickState, count);
-                CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
-                pause(0.01);
-            }
+    fn click(&self, at: CGPoint) {
+        for kind in [CGEventType::LeftMouseDown, CGEventType::LeftMouseUp] {
+            let event = CGEvent::new_mouse_event(None, kind, at, CGMouseButton::Left);
+            CGEvent::set_flags(event.as_deref(), CGEventFlags(0));
+            CGEvent::set_integer_value_field(event.as_deref(), CGEventField::MouseEventClickState, 1);
+            CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
+            pause(0.01);
         }
     }
 

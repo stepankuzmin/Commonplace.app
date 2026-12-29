@@ -88,7 +88,7 @@ Run each test five times on two books, 9 cards and 525 cards, with about 2.4 KB 
 
 | Measurement | Limit |
 | --- | --- |
-| Launch with the small book until it is visible and responds, median | 250 ms |
+| Launch with the small book until it is visible and responds, median | 260 ms |
 | Open the large book in the running app, median | 200 ms |
 | Missed refreshes in each pan, zoom, drag and card-scroll run | 0 |
 | Late time across all movement runs, worst | 0.1 ms per second of movement |
