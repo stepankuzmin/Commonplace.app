@@ -3,8 +3,7 @@
 use crate::{
     canvas::{
         Canvas,
-        commands::{ActualSize, CopyDocument, CopyTrail, ReadOrReturn, Save, SaveAs, Settings, Shown, ToggleTheme, ZoomIn, ZoomOut},
-        keys::{Help, Tidy},
+        commands::{ActualSize, CopyDocument, CopyTrail, ReadOrReturn, Save, SaveAs, Settings, Shown, Help, Tidy, ToggleTheme, ZoomIn, ZoomOut},
         library::{NewDocument, OpenFile, ToggleRail},
         palette,
     },
@@ -14,8 +13,9 @@ use gpui::{Action, App, Context, Entity, KeyBinding, Menu, MenuItem, OsAction, S
 use gpui_base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
+use std::{cell::Cell, rc::Rc};
 
-actions!(app, [About, Quit, Hide, HideOthers, ShowAll, CloseWindow, Minimize, Zoom, Project]);
+actions!(app, [About, Quit, Hide, HideOthers, ShowAll, CloseWindow, Minimize, Zoom, Project, NewWindow]);
 
 /// The original project, from which this app is rebuilt.
 pub const PROJECT: &str = "https://github.com/shlokkhemani/rabbithole";
@@ -31,6 +31,7 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-shift-n", NewWindow, None),
         KeyBinding::new("cmd-w", CloseWindow, None),
         KeyBinding::new("cmd-m", Minimize, None),
     ]);
@@ -39,33 +40,39 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &NewWindow, cx| window::open(Source::Empty, cx).detach());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     // Without a window, these open one first. With a window, the canvas gets them.
     reopen::<NewDocument>(cx, |canvas, window, cx| canvas.new_document(window, cx));
     reopen::<OpenFile>(cx, |canvas, window, cx| canvas.choose_file(window, cx));
     reopen::<Settings>(cx, |canvas, window, cx| canvas.toggle_settings(window, cx));
     // Some items say what they will do, so their words follow the window.
-    let canvas = window::front(cx).and_then(|window| window.entity(cx).ok());
-    cx.set_menus(menus(canvas.as_ref().map_or(Shown::default(), |canvas| canvas.read(cx).shown(cx))));
-    if let Some(canvas) = canvas {
-        follow(&canvas, cx);
+    let shown = front(cx).map_or(Shown::default(), |canvas| canvas.read(cx).shown(cx));
+    cx.set_menus(menus(shown));
+    let last = Rc::new(Cell::new(shown));
+    for canvas in window::all(cx).into_iter().filter_map(|window| window.entity(cx).ok()).collect::<Vec<_>>() {
+        follow(&canvas, last.clone(), cx);
     }
-    cx.observe_new(|_: &mut Canvas, _, cx| follow(&cx.entity(), cx)).detach();
+    cx.observe_new(move |_: &mut Canvas, _, cx| follow(&cx.entity(), last.clone(), cx)).detach();
 }
 
-fn follow(canvas: &Entity<Canvas>, cx: &mut App) {
-    let mut last = None;
+fn front(cx: &App) -> Option<Entity<Canvas>> {
+    window::front(cx)?.entity(cx).ok()
+}
+
+/// `last` is what the menu bar says now, for all windows.
+fn follow(canvas: &Entity<Canvas>, last: Rc<Cell<Shown>>, cx: &mut App) {
     cx.observe(canvas, move |canvas, cx| {
         let shown = canvas.read(cx).shown(cx);
-        if last != Some(shown) {
-            last = Some(shown);
+        if front(cx) == Some(canvas) && last.get() != shown {
+            last.set(shown);
             cx.set_menus(menus(shown));
         }
     })
     .detach();
 }
 
-fn menus(shown: Shown) -> [Menu; 6] {
+pub fn menus(shown: Shown) -> [Menu; 6] {
     [
         Menu::new("Commonplace").items([
             MenuItem::action("About Commonplace", About),
@@ -82,6 +89,7 @@ fn menus(shown: Shown) -> [Menu; 6] {
         ]),
         Menu::new("File").items([
             MenuItem::action("New Book…", NewDocument),
+            MenuItem::action("New Window", NewWindow),
             MenuItem::action("Open…", OpenFile),
             MenuItem::separator(),
             MenuItem::action("Close", CloseWindow),
@@ -100,9 +108,11 @@ fn menus(shown: Shown) -> [Menu; 6] {
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
             MenuItem::separator(),
-            MenuItem::action("Find…", palette::Toggle),
+            MenuItem::action("Find…", palette::Find),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Command Palette…", palette::Commands),
+            MenuItem::separator(),
             MenuItem::action(if shown.has_books { "Hide Books" } else { "Show Books" }, ToggleRail),
             MenuItem::action(if shown.has_reader { "Back to Canvas" } else { "Open in Reader" }, ReadOrReturn),
             MenuItem::separator(),

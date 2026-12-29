@@ -56,7 +56,7 @@ Keep how the code works out of the map.
 - [Cards](./cards.md): moving, resizing, renaming, folding, pinning and deleting.
 - [Move around the canvas](./canvas.md): panning, zooming, tidying and the keyboard.
 - [Reader](./reader.md): the trail of documents beside each other.
-- [Search](./search.md): documents and commands with Command-K.
+- [Search](./search.md): documents with Command-F and commands with Shift-Command-P.
 - [What documents show](./document-content.md): formulas, code, diagrams, visuals, quizzes and pictures.
 - [PDFs](./pdf.md): pages, selections, areas and the text version.
 - [Save and share](./save-share.md): saving, JSON Canvas files, web pages and copying Markdown.

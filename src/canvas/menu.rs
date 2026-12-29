@@ -20,7 +20,7 @@ pub(super) struct Menu {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Item {
+pub(super) enum Item {
     Smaller,
     UsualSize,
     Larger,
@@ -61,7 +61,7 @@ impl Canvas {
     }
 
     /// What the menu offers, in groups: the icon and the words of each line.
-    fn menu_items(&self, card: usize) -> Vec<Vec<(Item, &'static str, &'static str)>> {
+    pub(super) fn menu_items(&self, card: usize) -> Vec<Vec<(Item, &'static str, &'static str)>> {
         let Some(book) = &self.book else { return vec![] };
         let card = &self.cards[card];
         let mut texts = vec![(Item::Copy, "copy", "Copy as Markdown"), (Item::Rename, "rename", "Rename")];
@@ -119,11 +119,10 @@ impl Canvas {
     pub(super) fn choose_in_menu(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
         let card = self.card_menu.as_ref().and_then(|menu| self.index_of(&menu.card)).expect("a menu is open");
         let item = self.menu_items(card).into_iter().flatten().find(|(.., label)| *label == words).expect("the menu has this line").0;
-        self.run_item(item, window, cx);
+        self.run_item(card, item, window, cx);
     }
 
-    fn run_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(card) = self.card_menu.as_ref().and_then(|menu| self.index_of(&menu.card)) else { return };
+    pub(super) fn run_item(&mut self, card: usize, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         let size = self.cards[card].live().text_scale;
         match item {
             Item::Smaller => return self.set_text_size(card, size - 0.1, cx),
@@ -158,7 +157,7 @@ impl Canvas {
         let size = |item, id: &'static str, label: &'static str, text: SharedString, width: f32, cx: &mut Context<Self>| {
             let (wash, bold) = (theme.highlight, theme.heading);
             let button = press(id, label, &theme).role(gpui::Role::MenuItem).justify_center().h(px(24.)).min_w(px(width)).px(px(5.)).rounded(px(6.));
-            button.hover(move |row| row.bg(wash).text_color(bold)).child(text).on_click(cx.listener(move |canvas, _, window, cx| canvas.run_item(item, window, cx)))
+            button.hover(move |row| row.bg(wash).text_color(bold)).child(text).on_click(cx.listener(move |canvas, _, window, cx| canvas.run_item(card, item, window, cx)))
         };
         let percent = format!("{:.0}%", self.cards[card].live().text_scale * 100.);
         let sizes = div()
@@ -196,7 +195,7 @@ impl Canvas {
             for (item, picture, label) in group {
                 let (wash, color) = if item == Item::Delete { (theme.warn.opacity(0.12), theme.warn) } else { (theme.highlight, theme.heading) };
                 let row = press(label, label, &theme).role(gpui::Role::MenuItem).gap(px(9.)).h(px(36.)).px(px(10.)).rounded(px(8.)).hover(move |row| row.bg(wash).text_color(color));
-                panel = panel.child(row.child(icon(picture, 16., theme.dim)).child(label).on_click(cx.listener(move |canvas, _, window, cx| canvas.run_item(item, window, cx))));
+                panel = panel.child(row.child(icon(picture, 16., theme.dim)).child(label).on_click(cx.listener(move |canvas, _, window, cx| canvas.run_item(card, item, window, cx))));
             }
         }
         let place = anchored().attach(menu.button, Anchor::BottomRight).anchor(Anchor::TopRight).offset(point(px(0.), px(8.))).snap_to_window_with_margin(px(12.));

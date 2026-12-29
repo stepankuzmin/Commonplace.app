@@ -11,7 +11,7 @@ use super::{
     setup::After,
     taskbar::{button, icon},
 };
-use crate::{book::Book, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
+use crate::{window, book::Book, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
 pub(super) use rail::ago;
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
@@ -31,12 +31,7 @@ const OPENING: &str = "opening-book";
 pub(super) const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub(super) fn keys() -> Vec<KeyBinding> {
-    let mut keys = rail::keys();
-    for context in [Some("Canvas"), Some("Reader")] {
-        keys.push(KeyBinding::new("n", NewDocument, context));
-        keys.push(KeyBinding::new("s", ToggleRail, context));
-    }
-    keys
+    rail::keys()
 }
 
 /// The menus of the taskbar.
@@ -51,6 +46,13 @@ pub(super) enum Menu {
 enum Status {
     Busy(String),
     Failed(String),
+}
+
+impl Library {
+    /// Whether the dialog that starts a book is open.
+    pub(super) fn has_entry(&self) -> bool {
+        self.entry.is_some()
+    }
 }
 
 #[derive(Default)]
@@ -174,8 +176,11 @@ impl Canvas {
         self.load("Opening the file…", false, move |store, say| ingest::open(store, &path, say), window, cx);
     }
 
-    fn open_from_library(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.book.as_ref().is_none_or(|book| book.id != id) {
+    pub(super) fn open_from_library(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Two windows with one book would overwrite each other's changes.
+        if let Some(other) = window::showing(id, cx) {
+            let _ = other.update(cx, |_, window, _| window.activate_window());
+        } else if !self.has_book(id) {
             let id = id.to_string();
             self.load("Opening…", true, move |store, _| open_saved(store, &id), window, cx);
         }
@@ -198,7 +203,7 @@ impl Canvas {
     }
 
     /// Empties the canvas, for example after the open book was deleted.
-    fn show_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
         self.put_away(cx);
         self.cards.clear();
@@ -226,12 +231,12 @@ impl Canvas {
     pub(super) fn library_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
         let theme = *cx.global::<Theme>();
         let is_open = self.library.rail.is_open;
-        let list = button("rail", "Books · S", &theme)
+        let list = button("rail", "Books · ⌘/", &theme)
             .aria_expanded(is_open)
             .when(is_open, |button| button.bg(theme.highlight_strong))
             .child(icon("rail", &theme))
             .on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_rail(window, cx)));
-        let new = button("new", "New Book · N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)));
+        let new = button("new", "New Book · ⌘N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)));
         [list.into_any_element(), new.into_any_element()]
     }
 

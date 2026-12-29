@@ -18,7 +18,7 @@ use gpui::{
 use serde_json::json;
 use std::{sync::Arc, time::Instant};
 
-actions!(note, [Close, Edit, Place, Delete]);
+actions!(note, [Close, Edit, Ask, Place, Delete]);
 
 pub(super) fn keys() -> Vec<KeyBinding> {
     const NOTE: Option<&str> = Some("Note");
@@ -26,7 +26,8 @@ pub(super) fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Close, NOTE),
         KeyBinding::new("enter", Edit, NOTE),
         KeyBinding::new("f2", Edit, NOTE),
-        KeyBinding::new("cmd-enter", Place, NOTE),
+        KeyBinding::new("cmd-enter", Ask, NOTE),
+        KeyBinding::new("cmd-shift-enter", Place, NOTE),
         KeyBinding::new("backspace", Delete, NOTE),
         KeyBinding::new("delete", Delete, NOTE),
     ]
@@ -114,9 +115,12 @@ impl Canvas {
     fn note_event(&mut self, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
         let Some(note) = self.note.as_ref().and_then(|open| self.index_of(&open.note)) else { return };
         match event {
-            composer::Event::Note { text, .. } => {
+            composer::Event::Note { text, is_placed } => {
                 self.write_note(note, text, cx);
                 self.end_edit(window, cx);
+                if *is_placed {
+                    self.place_note(note, window, cx);
+                }
             }
             composer::Event::Ask(text) => {
                 self.write_note(note, text, cx);
@@ -220,6 +224,7 @@ impl Canvas {
         let opened_at = open.opened_at;
         let place = self.place_of_note(note, open.is_at_dot);
         let is_shown = place.is_some();
+        let can_ask = self.book.as_ref().is_some_and(|book| book.can_become_question(&open.note));
         let panel = popover(&theme)
             .id("note")
             .role(gpui::Role::Dialog)
@@ -228,10 +233,15 @@ impl Canvas {
             .track_focus(&open.focus)
             .on_action(cx.listener(|canvas, _: &Close, window, cx| canvas.close_note(false, window, cx)))
             .on_action(cx.listener(|canvas, _: &Edit, window, cx| canvas.edit_note(window, cx)))
+            .when(can_ask, |panel| panel.on_action(cx.listener(move |canvas, _: &Ask, window, cx| canvas.ask_note(note, window, cx))))
             .on_action(cx.listener(move |canvas, _: &Place, window, cx| canvas.place_note(note, window, cx)))
             .on_action(cx.listener(move |canvas, _: &Delete, window, cx| canvas.delete_note(note, window, cx)))
             // The press may be on the dot of this note, which opens it again.
-            .on_mouse_down_out(cx.listener(move |_, _, window, cx| {
+            .on_mouse_down_out(cx.listener(move |canvas, _, window, cx| {
+                // A panel over the window can still have a command for this note.
+                if canvas.palette.is_some() || canvas.shortcuts.is_some() {
+                    return;
+                }
                 cx.defer_in(window, move |canvas, window, cx| {
                     if canvas.note.as_ref().is_some_and(|open| open.opened_at == opened_at) {
                         canvas.close_note(true, window, cx);
@@ -314,9 +324,9 @@ impl Canvas {
             )
             .child(div().flex_1())
             .when(can_ask, |row| {
-                row.child(verb("ask-note", "Ask").on_click(cx.listener(move |canvas, _, window, cx| canvas.ask_note(note, window, cx)))).child(div().w(px(1.)).h(px(16.)).bg(theme.border))
+                row.child(verb("ask-note", "Ask").child(controls::key_hint("⌘↵", theme)).on_click(cx.listener(move |canvas, _, window, cx| canvas.ask_note(note, window, cx)))).child(div().w(px(1.)).h(px(16.)).bg(theme.border))
             })
-            .child(verb("place-note", "Place on canvas").child(controls::key_hint("⌘↵", theme)).on_click(cx.listener(move |canvas, _, window, cx| canvas.place_note(note, window, cx))))
+            .child(verb("place-note", "Place on canvas").child(controls::key_hint("⇧⌘↵", theme)).on_click(cx.listener(move |canvas, _, window, cx| canvas.place_note(note, window, cx))))
             .into_any_element()
     }
 

@@ -48,7 +48,7 @@ impl Canvas {
                 .child(button("zoom-out", "Zoom out", &theme).child(icon("zoom-out", &theme)).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 0.87, cx))))
                 .child(button("zoom", "Zoom to 100%", &theme).w(px(44.)).child(zoom).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 1. / canvas.camera.scale, cx))))
                 .child(button("zoom-in", "Zoom in", &theme).child(icon("zoom-in", &theme)).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 1.15, cx))))
-                .child(button("tidy", "Tidy up layout · T", &theme).child(icon("tidy", &theme)).on_click(cx.listener(|canvas, event: &gpui::ClickEvent, _, cx| canvas.tidy(event.is_keyboard(), cx))))
+                .child(button("tidy", "Tidy up layout · ⇧⌘T", &theme).child(icon("tidy", &theme)).on_click(cx.listener(|canvas, event: &gpui::ClickEvent, _, cx| canvas.tidy(event.is_keyboard(), cx))))
         };
         let back = self.reader.is_shown.then(|| {
             pill(&theme).child(button("back", "Back to canvas · Esc", &theme).px(px(4.)).child(icon("contract", &theme)).child("Back to canvas").on_click(cx.listener(|canvas, event: &gpui::ClickEvent, window, cx| {

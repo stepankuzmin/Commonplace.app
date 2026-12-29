@@ -284,7 +284,7 @@ fn the_keyboard_reaches_the_button_that_loads_pictures(cx: &mut TestAppContext) 
     canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.focus, cx));
     cx.run_until_parked();
     // The card, its three buttons, and then the button above the text.
-    cx.simulate_keystrokes("tab tab tab tab tab enter");
+    cx.simulate_keystrokes("ctrl-tab ctrl-tab ctrl-tab ctrl-tab ctrl-tab enter");
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     cx.run_until_parked();
     assert!(!has_banner(&canvas, cx));

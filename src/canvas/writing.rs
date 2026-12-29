@@ -3,7 +3,7 @@
 use super::{
     BUTTONS, Canvas,
     camera::Rect,
-    card::{self, EM, FOOT, HEAD, RADIUS, text_width},
+    card::{self, CHILD_SIZE, EM, FOOT, HEAD, RADIUS, text_width},
     reader::{BAR, strip_place},
     fold,
     versions::Scope,
@@ -23,6 +23,8 @@ use std::time::Duration;
 /// A new note is this wide. It grows with its text, but not without end.
 const NEW: (f32, f32) = (300., 180.);
 const TALLEST: f32 = 460.;
+/// Below this zoom, nobody could read what they type in a new branch.
+const READABLE: f32 = 0.6;
 
 /// The space around the words in a field, with its line.
 const INSET: (f32, f32) = (17., 15.);
@@ -51,6 +53,8 @@ impl What {
 
 pub(super) struct Writing {
     what: What,
+    /// The card that a new one branches from.
+    parent: Option<String>,
     field: Entity<Composer>,
     /// Files that were saved for pictures in the text.
     saved: Vec<String>,
@@ -69,6 +73,30 @@ impl Canvas {
     pub(super) fn start_note_in_the_middle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ((x, y), scale) = (self.clear_area().center(), self.camera.scale);
         self.start_note(gpui::point(px(x - NEW.0 * scale / 2.), px(y - NEW.1 * scale / 2.)), window, cx);
+    }
+
+    /// Starts a new card that branches from another, with the keyboard in it.
+    pub(super) fn start_branch(&mut self, parent: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.camera.scale < READABLE {
+            self.zoom(self.area.center(), 1. / self.camera.scale, cx);
+        }
+        let (x, y) = self.place_child(parent, true);
+        let place = (x as f32, y as f32);
+        self.bring_into_view(Rect { x: place.0, y: place.1, w: CHILD_SIZE.0, h: NEW.1 }, cx);
+        self.write(What::New(place), "", 15, true, Pictures::Ignored, window, cx);
+        self.writing.as_mut().expect("it is open").parent = Some(self.cards[parent].id.clone());
+    }
+
+    /// Tab on a card starts a branch. On a button it goes to the next one.
+    pub(super) fn branch_or_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_selected(Self::start_branch, window, cx);
+    }
+
+    /// Where a new branch comes from, and where it is written.
+    pub(super) fn branch_in_writing(&self) -> Option<(Rect, Rect)> {
+        let writing = self.writing.as_ref()?;
+        let (Some(parent), What::New((x, y))) = (self.index_of(writing.parent.as_ref()?), &writing.what) else { return None };
+        Some((self.cards[parent].frame(), Rect { x: *x, y: *y, w: CHILD_SIZE.0, h: NEW.1 }))
     }
 
     /// Changes a note on its card.
@@ -141,7 +169,7 @@ impl Canvas {
         let field = cx.new(|cx| Composer::with_words(text, rows, purpose, pictures, window, cx));
         window.focus(&field.focus_handle(cx), cx);
         let events = cx.subscribe_in(&field, window, |canvas, field, event, window, cx| canvas.writing_event(field.clone(), event, window, cx));
-        self.writing = Some(Writing { what, field, saved: vec![], _events: events });
+        self.writing = Some(Writing { what, parent: None, field, saved: vec![], _events: events });
         cx.notify();
     }
 
@@ -231,6 +259,18 @@ impl Canvas {
             }
             return;
         }
+        if let Some(parent) = &writing.parent {
+            let (parent, has_keyboard) = (self.index_of(parent), writing.field.focus_handle(cx).contains_focused(window, cx));
+            self.end_writing(window, cx);
+            let Some(parent) = parent else { return };
+            let count = self.cards.len();
+            if asks && !self.cards[parent].is_busy() { self.ask(parent, None, text, None, window, cx) } else { self.add_note(parent, None, text, true, cx) }
+            // The new card is selected, so that the next key goes on from it.
+            if has_keyboard && self.cards.len() > count {
+                self.reach(count, window, cx);
+            }
+            return;
+        }
         let What::New((x, y)) = writing.what else { return };
         let composer = writing.field.read(cx);
         let (pictures, height) = (composer.pictures.clone(), f32::from(composer.height) / composer.scale + HEAD);
@@ -307,7 +347,7 @@ impl Canvas {
         }
         let theme = *cx.global::<Theme>();
         let (camera, area, letters, (edge, line), question) = match &writing.what {
-            What::New((x, y)) => (self.camera, Rect { x: *x, y: *y, w: NEW.0, h: 0. }, 1., (theme.note_border, px(self.camera.scale.max(0.5))), None),
+            What::New((x, y)) => (self.camera, Rect { x: *x, y: *y, w: if writing.parent.is_some() { CHILD_SIZE.0 } else { NEW.0 }, h: 0. }, 1., (theme.note_border, px(self.camera.scale.max(0.5))), None),
             What::Note(id) | What::Answer(id) | What::Question(id) => {
                 let card = self.index_of(id)?;
                 let (camera, live) = (self.camera_of(card), self.cards[card].live());
@@ -316,6 +356,7 @@ impl Canvas {
         };
         let scale = camera.scale;
         let can_ask = self.book.as_ref().is_some_and(|book| book.nodes.is_empty() || book.node(&book.root_id).is_some_and(|root| !root.is_pending));
+        let can_ask = writing.parent.as_ref().map_or(can_ask, |parent| self.index_of(parent).is_some_and(|parent| !self.cards[parent].is_busy()));
         let is_new = writing.what.card().is_none();
         // The field ends on the same pixels as the card that is painted behind it.
         let frame = camera.place_rect(area);

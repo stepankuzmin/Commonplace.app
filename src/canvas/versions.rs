@@ -156,7 +156,7 @@ impl Canvas {
     /// Follows the passages after a text has changed, and asks what waited for it.
     pub(super) fn text_changed(&mut self, id: &str, cx: &mut Context<Self>) {
         // A branch that can still come back was not there when the text changed.
-        self.with_removed(|book| book.iter_mut().for_each(|book| book.unsettle_again(id)));
+        self.with_removed(|book| book.unsettle_again(id));
         self.go_on(cx);
     }
 
@@ -164,7 +164,7 @@ impl Canvas {
     pub(super) fn go_on(&mut self, cx: &mut Context<Self>) {
         self.ask_ready(cx);
         let mut searches = vec![];
-        self.with_removed(|book| searches = book.as_ref().map(Search::all).unwrap_or_default());
+        self.with_removed(|book| searches = Search::all(book));
         let Some(book) = self.book.as_ref().map(|book| book.id.clone()).filter(|_| !searches.is_empty()) else { return };
         let work = cx.background_spawn(async move { searches.into_iter().map(Search::run).collect::<Vec<Found>>() });
         cx.spawn(async move |canvas, cx| {
@@ -182,7 +182,7 @@ impl Canvas {
         if self.book.as_ref().is_none_or(|open| open.id != book) {
             return false;
         }
-        self.with_removed(|book| book.iter_mut().for_each(|book| found.iter().for_each(|found| found.apply(book))));
+        self.with_removed(|book| found.iter().for_each(|found| found.apply(book)));
         for found in found {
             if let Some(card) = self.index_of(&found.node.id).filter(|_| !self.layouts.contains_key(&found.node.id)) {
                 self.find_anchors_in(card);

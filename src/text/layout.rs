@@ -234,8 +234,8 @@ pub const PAPER: f32 = 9.;
 static HAS_PAPER: AtomicBool = AtomicBool::new(false);
 
 /// Says which theme the texts are laid out for. Returns whether that changes texts with images.
-pub fn set_dark(is_dark: bool) -> bool {
-    HAS_PAPER.swap(is_dark, Ordering::Relaxed) != is_dark
+pub fn set_dark(is_dark: bool) {
+    HAS_PAPER.store(is_dark, Ordering::Relaxed);
 }
 
 /// The size of an image with the paper around it. It is no wider than its line.

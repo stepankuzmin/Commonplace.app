@@ -2,7 +2,11 @@
 
 mod active;
 mod arrange;
+mod keyboard;
+mod omnibox;
+mod shortcuts;
 mod versions;
+mod windows;
 mod zoom;
 
 use super::*;
@@ -157,7 +161,7 @@ fn a_note_beside_its_text_is_changed_and_gets_a_place(cx: &mut TestAppContext) {
     cx.simulate_input("!");
     cx.simulate_keystrokes("enter");
     assert_eq!(markdown(&canvas, cx), "Words of docked!");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("cmd-shift-enter");
     canvas.read_with(cx, |canvas, _| {
         let index = canvas.index_of("docked").unwrap();
         assert!(!canvas.cards[index].is_docked && canvas.order.contains(&index) && canvas.note.is_none());
@@ -223,7 +227,7 @@ fn an_agent_answers_a_branch_that_is_removed_and_comes_back(cx: &mut TestAppCont
     let (connection, heard) = connection(1);
     let send = |id: u64, name: &str, args: Value, cx: &mut VisualTestContext| {
         let message = Message::Call { id, name: name.into(), args };
-        canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
+        TestAppContext::update(cx, |cx| agent::receive(Event { connection: connection.clone(), message }, cx));
         cx.run_until_parked();
     };
     let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
@@ -348,7 +352,7 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     let (connection, heard) = connection(1);
     let mut number = 0;
     let send = |message: Message, cx: &mut VisualTestContext| {
-        canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
+        TestAppContext::update(cx, |cx| agent::receive(Event { connection: connection.clone(), message }, cx));
         cx.run_until_parked();
     };
     let mut call = |name: &str, args: Value| {
@@ -417,7 +421,7 @@ fn a_pdf_waits_for_the_text_of_an_agent_and_shows_its_pages_again(cx: &mut TestA
     let book = crate::ingest::open(&store, &file, &|_| {}).unwrap();
     let (connection, _heard) = connection(1);
     let send = |message: Message, cx: &mut VisualTestContext| {
-        canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
+        TestAppContext::update(cx, |cx| agent::receive(Event { connection: connection.clone(), message }, cx));
         cx.run_until_parked();
     };
     let shown = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| (canvas.cards[0].is_pdf, canvas.cards[0].is_converting, canvas.text_version_words(0)));
@@ -449,17 +453,17 @@ fn every_line_of_the_menu_bar_does_something(cx: &mut TestAppContext) {
         })
     };
     canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.focus, cx));
-    // These belong to a field in which someone writes.
-    assert_eq!(gray(cx), ["Redo", "Cut", "Paste"]);
+    // These belong to a field in which someone writes, and nothing was removed that could come back.
+    assert_eq!(gray(cx), ["Undo", "Redo", "Cut", "Paste"]);
     cx.dispatch_action(commands::ReadOrReturn);
     assert!(canvas.read_with(cx, |canvas, _| canvas.reader.is_shown));
-    assert_eq!(gray(cx), ["Redo", "Cut", "Paste", "Actual Size", "Zoom In", "Zoom Out"]);
+    assert_eq!(gray(cx), ["Undo", "Redo", "Cut", "Paste", "Actual Size", "Zoom In", "Zoom Out", "Tidy Up"]);
     cx.dispatch_action(commands::ReadOrReturn);
     let scale = canvas.read_with(cx, |canvas, _| canvas.camera.scale);
     cx.dispatch_action(commands::ZoomIn);
     cx.dispatch_action(commands::CopyDocument);
     cx.dispatch_action(library::ToggleRail);
-    cx.dispatch_action(palette::Toggle);
+    cx.dispatch_action(palette::Find);
     canvas.read_with(cx, |canvas, _| assert!(canvas.camera.scale > scale && canvas.library.width() > 0. && canvas.palette.is_some()));
     assert!(cx.read_from_clipboard().unwrap().text().unwrap().starts_with("# "));
 }
@@ -474,7 +478,7 @@ fn items_of_the_view_menu_say_what_they_will_do(cx: &mut TestAppContext) {
         let menus = cx.update(|_, cx| cx.get_menus()).expect("there are menus");
         let view = menus.into_iter().find(|menu| menu.name == "View").expect("there is a View menu");
         let names: Vec<String> = view.items.into_iter().filter_map(|item| if let OwnedMenuItem::Action { name, .. } = item { Some(name) } else { None }).collect();
-        [names[0].clone(), names[1].clone(), names[6].clone()]
+        [names[1].clone(), names[2].clone(), names[7].clone()]
     };
     assert_eq!(said(cx), ["Show Books", "Open in Reader", "Use Dark Appearance"]);
     cx.simulate_keystrokes("ctrl-cmd-s cmd-shift-l");

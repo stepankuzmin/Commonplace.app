@@ -11,8 +11,8 @@ A list at the left shows every saved book, the one that changed last first. A pe
 
 ## How to get to it (user POV)
 
-- Choose `Books · S` at the top left.
-- Press `s` on the canvas, in the reader or in the list, or Control-Command-S.
+- Choose `Books · ⌘/` at the top left.
+- Press Command-Slash or Control-Command-S anywhere.
 - Choose `Show Books` or `Hide Books` in the `View` menu.
 
 ## Driving it with verify
@@ -21,8 +21,8 @@ Preconditions:
 
 - The baseline launch, and a second document made with the paste recipe in [start-book.md](./start-book.md).
 
-- **Open the list.** Run `u press "Books · S"`. A group `Books` has a button for each document and one named `Delete` and the title.
-- **Keyboard.** Run `u key s` twice. The list closes and opens again. `u key ctrl-cmd-s` does the same.
+- **Open the list.** Run `u press "Books · ⌘/"`. A group `Books` has a button for each document and one named `Delete` and the title.
+- **Keyboard.** Run `u key cmd-/` twice. The list closes and opens again. `u key ctrl-cmd-s` does the same.
 - **Another document.** Run `u press tour`. The card on the canvas is `tour`.
 - **Delete.** Run `u press "Delete Pasted title"`. The row is gone, and a message `Deleted “Pasted title”` has a button `Undo`. The files are in `build/verify/NAME/data/removed`.
 - **Undo.** Run `u press Undo`. The row is there again.

@@ -55,7 +55,7 @@ The next steps start from a book that begins with a question. Run `u key n`, `u 
 ## Gotchas
 
 - `Ask or note about this document` is there once for each card. Take the number of the card in `u tree` for the second argument of `press`.
-- New cards can be outside the window. `u key cmd-k`, `u type "Zoom to fit"` and `u key enter` show all of them.
+- New cards can be outside the window. `u key cmd-f`, `u type "Zoom to fit"` and `u key enter` show all of them.
 - Enter alone saves a note instead of asking.
 - `Rewrite` takes the cards below away with the old version. They come back with it. `Rewrite branch` and a change by hand leave them there.
 - A first try that is stopped keeps the text that had arrived. Later tries that are stopped show the answer from before.

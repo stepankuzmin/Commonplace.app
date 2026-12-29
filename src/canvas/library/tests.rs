@@ -26,7 +26,7 @@ fn library(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) 
     }
     canvas.update_in(cx, |canvas, window, cx| canvas.open_from_library("newer", window, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("s");
+    cx.simulate_keystrokes("cmd-/");
     cx.run_until_parked();
     (canvas, cx)
 }
@@ -69,7 +69,7 @@ fn pasted_text_and_files_open_as_new_books_and_problems_stay_in_the_dialog(cx: &
 #[gpui::test]
 fn nobody_starts_a_book_before_somebody_can_answer(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    cx.simulate_keystrokes("n");
+    cx.simulate_keystrokes("cmd-n");
     cx.run_until_parked();
     canvas.read_with(cx, |canvas, _| assert!(canvas.library.entry.is_none() && canvas.setup.is_open()));
     cx.simulate_keystrokes("escape");

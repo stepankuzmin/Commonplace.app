@@ -11,7 +11,7 @@ fn show_all_cards(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
 fn reduced_motion_opens_the_reader_without_a_flight(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    cx.simulate_keystrokes("space");
+    cx.simulate_keystrokes("enter");
     canvas.read_with(cx, |canvas, _| {
         assert!(canvas.reader.is_shown);
         assert!(canvas.reader.flight.is_none());
@@ -63,28 +63,28 @@ fn a_pinned_card_keeps_its_window_and_returns_to_its_place(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn tab_goes_from_card_to_card_and_enter_presses_what_it_reached(cx: &mut TestAppContext) {
+fn control_tab_goes_from_card_to_card_and_enter_presses_what_it_reached(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     show_all_cards(&canvas, cx);
     let keyed = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| (0..canvas.cards.len()).find(|card| canvas.is_keyed(*card)).map(|card| canvas.cards[card].id.clone()));
     canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.focus, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("ctrl-tab");
     assert_eq!(keyed(cx).as_deref(), Some("answer"), "it starts where the person was last");
-    cx.simulate_keystrokes("tab enter");
+    cx.simulate_keystrokes("ctrl-tab enter");
     // A button is pressed when the key comes up.
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     canvas.read_with(cx, |canvas, _| assert!(canvas.book.as_ref().unwrap().nodes["answer"].collapsed, "the first button folds the card"));
     for _ in 0..12 {
-        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("ctrl-tab");
         if keyed(cx).as_deref() == Some("placed") {
             break;
         }
     }
     assert_eq!(keyed(cx).as_deref(), Some("placed"));
-    cx.simulate_keystrokes("shift-tab");
+    cx.simulate_keystrokes("ctrl-shift-tab");
     assert_eq!(keyed(cx).as_deref(), Some("answer"));
-    cx.simulate_keystrokes("escape space");
+    cx.simulate_keystrokes("escape enter");
     canvas.read_with(cx, |canvas, _| assert!(canvas.reader.is_shown && canvas.keyed.is_none()));
 }
 
@@ -98,8 +98,8 @@ fn the_keys_work_after_a_click_on_a_button_at_the_top(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     click("zoom-in", cx);
-    cx.simulate_keystrokes("s");
-    canvas.read_with(cx, |canvas, cx| assert!(canvas.shown(cx).has_books, "s opens the list of books"));
+    cx.simulate_keystrokes("cmd-/");
+    canvas.read_with(cx, |canvas, cx| assert!(canvas.shown(cx).has_books, "Command-Slash opens the list of books"));
     for button in ["larger", "smaller", "theme"] {
         canvas.update_in(cx, |canvas, window, cx| {
             let first = canvas.book.as_ref().unwrap().root_id.clone();
@@ -117,7 +117,7 @@ fn the_keys_work_after_a_click_on_a_button_at_the_top(cx: &mut TestAppContext) {
 fn the_search_unfolds_a_card_and_starts_a_note(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, _, cx| canvas.fold(canvas.index_of("answer").unwrap(), fold::Scope::Card, cx));
-    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_keystrokes("cmd-f");
     cx.simulate_input("words of ans");
     cx.simulate_keystrokes("down up enter");
     canvas.read_with(cx, |canvas, _| {
@@ -125,7 +125,7 @@ fn the_search_unfolds_a_card_and_starts_a_note(cx: &mut TestAppContext) {
         assert!(canvas.glide.is_none(), "the keyboard is there at once");
         assert_eq!(canvas.flash.unwrap().0, canvas.index_of("answer").unwrap());
     });
-    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_keystrokes("cmd-f");
     cx.simulate_input("new no");
     cx.simulate_keystrokes("enter");
     cx.simulate_input("Hello");
@@ -249,7 +249,7 @@ fn the_other_button_folds_the_branch_and_the_search_opens_a_docked_note(cx: &mut
     cx.simulate_mouse_down(button, gpui::MouseButton::Right, Modifiers::none());
     assert_eq!(folded(cx), 0);
 
-    cx.simulate_keystrokes("cmd-k");
+    cx.simulate_keystrokes("cmd-f");
     cx.simulate_input("docked");
     let row = canvas.read_with(cx, |canvas, _| point(canvas.area.center().x, canvas.area.size.height * 0.13 + px(75.)));
     cx.simulate_mouse_move(row, None, Modifiers::none());
@@ -302,7 +302,7 @@ fn the_keyboard_opens_a_note_from_its_dot(cx: &mut TestAppContext) {
     canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.focus, cx));
     cx.run_until_parked();
     // The card, its three buttons, and then the dot.
-    cx.simulate_keystrokes("tab tab tab tab tab enter");
+    cx.simulate_keystrokes("ctrl-tab ctrl-tab ctrl-tab ctrl-tab ctrl-tab enter");
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     canvas.read_with(cx, |canvas, _| assert!(canvas.note.is_some(), "the note is open"));
 }

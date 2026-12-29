@@ -337,7 +337,7 @@ impl Composer {
 
     fn note(&mut self, is_placed: bool, cx: &mut Context<Self>) {
         let text = self.draft(cx);
-        if self.can_note && self.has_content(cx) && !self.is_busy() && !(self.purpose != Purpose::New && is_placed) {
+        if self.can_note && self.has_content(cx) && !self.is_busy() && !(is_placed && matches!(self.purpose, Purpose::Answer | Purpose::Question)) {
             cx.emit(Event::Note { text, is_placed });
         }
     }

@@ -30,6 +30,7 @@ const FIRST_FRAME: Duration = Duration::from_millis(100);
 const SECOND_FRAME: Duration = Duration::from_millis(20);
 /// The preference with the place of the window.
 const PLACE: &str = "window";
+const STEP: Pixels = px(28.);
 
 /// What the window shows.
 pub enum Source {
@@ -37,6 +38,8 @@ pub enum Source {
     Last,
     /// A file from elsewhere. The app works on its own copy.
     File(PathBuf),
+    /// Nothing. The person chooses or creates a book there.
+    Empty,
 }
 
 /// What stays when there is no window.
@@ -76,7 +79,9 @@ pub fn prepare(store: Store, cx: &mut App) {
     .detach();
     cx.on_app_quit(|cx| {
         // Quitting from the Dock or a logout closes no window, so both ways save.
-        let _ = front(cx).map(|window| window.update(cx, |canvas, window, cx| canvas.close(window, cx)));
+        for window in all(cx) {
+            let _ = window.update(cx, |canvas, window, cx| canvas.close(window, cx));
+        }
         crate::canvas::agent::leave(cx);
         cx.global::<Desk>().saver.flush();
         keep_place(cx);
@@ -90,9 +95,27 @@ pub fn save(book: Book, cx: &App) {
     cx.global::<Desk>().saver.save(book, false);
 }
 
-/// The window, if there is one.
+pub fn all(cx: &App) -> Vec<WindowHandle<Canvas>> {
+    cx.windows().into_iter().filter_map(|window| window.downcast::<Canvas>()).collect()
+}
+
+/// The window that the person works in, or else any one.
 pub fn front(cx: &App) -> Option<WindowHandle<Canvas>> {
-    cx.windows().into_iter().find_map(|window| window.downcast::<Canvas>())
+    let windows = all(cx);
+    let active = cx.active_window().filter(|active| windows.iter().any(|window| window.window_id() == active.window_id()));
+    active.and_then(|window| window.downcast::<Canvas>()).or_else(|| windows.first().copied())
+}
+
+/// The window that shows a book. A window that is being changed now is not found.
+pub fn showing(book: &str, cx: &App) -> Option<WindowHandle<Canvas>> {
+    all(cx).into_iter().find(|window| window.read(cx).is_ok_and(|canvas| canvas.has_book(book)))
+}
+
+/// Does the same in every other window, such as after a setting has changed.
+pub fn in_others(window: &Window, cx: &mut App, act: impl Fn(&mut Canvas, &mut Window, &mut Context<Canvas>)) {
+    for other in all(cx).into_iter().filter(|other| other.window_id() != window.window_handle().window_id()) {
+        let _ = other.update(cx, &act);
+    }
 }
 
 /// Shows something in the window, or in a new one.
@@ -106,7 +129,7 @@ pub fn show(source: Source, cx: &mut App) {
     });
 }
 
-/// Opens the window. There is only one, so it returns none while another is opening.
+/// Opens a window. One opens at a time, so it returns none while another is opening.
 pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> {
     let desk = cx.global_mut::<Desk>();
     if desk.is_opening {
@@ -119,6 +142,7 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
     let (store, saver, place) = (desk.store.clone(), desk.saver.clone(), desk.place.clone());
     let saved = store.preferences().get(PLACE).and_then(|place| serde_json::from_str(place.as_str()?).ok());
     let options = options(saved.unwrap_or_default(), cx);
+    let is_empty = matches!(source, Source::Empty);
     // Reading starts before the window opens, so that the first frame already shows the document.
     let reading = start_reading(source, &store, cx);
     let opening = cx.open_window(options, move |window, cx| {
@@ -133,7 +157,12 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
                 Err(rest) => canvas.update(cx, |_, cx| show_later(rest, window, cx)),
             }
         }
+        if is_empty {
+            canvas.update(cx, |canvas, cx| canvas.show_books(window, cx));
+        }
         canvas.update(cx, |_, cx| {
+            // The menu bar follows the window that the person works in.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();
             let own_place = place.clone();
             cx.observe_window_bounds(window, move |_, window, cx| note_place(&own_place, window, cx)).detach();
             note_place(&place, window, cx);
@@ -204,8 +233,11 @@ fn options(place: Value, cx: &App) -> WindowOptions {
     let display = cx.displays().into_iter().find(|display| display.uuid().is_ok_and(|id| id.to_string() == place["display"]));
     let saved = display.and_then(|display| Some((fit(&place, display.bounds().size)?, display.id())));
     let bounds = saved.map_or_else(|| Bounds::centered(None, usual, cx), |(bounds, _)| bounds);
+    // A second window stands a little lower than the first, so that both can be seen.
+    let has_window = !all(cx).is_empty();
+    let bounds = if has_window { bounds + point(STEP, STEP) } else { bounds };
     WindowOptions {
-        window_bounds: Some(if place["full"] == true { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
+        window_bounds: Some(if place["full"] == true && !has_window { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
         display_id: saved.map(|(_, id)| id),
         titlebar: Some(TitlebarOptions { title: Some("Commonplace".into()), ..Default::default() }),
         window_min_size: Some(size(px(640.), px(420.))),
@@ -221,6 +253,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
     let last = match &source {
         Source::Last => Some(library::first(&store)?),
         Source::File(_) => None,
+        Source::Empty => return None,
     };
     if last.as_ref().is_some_and(|id| library::has_ended_app(&store, id)) {
         return Some(Task::ready(Err(anyhow::anyhow!("Commonplace ended while it opened the last document, so it started without it. You can open it again from the list."))));

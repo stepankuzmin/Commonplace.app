@@ -123,7 +123,7 @@ impl Canvas {
             .on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)))
             .child(controls::icon("plus", 14., theme.dim))
             .child("New Book")
-            .child(controls::key_hint("N", theme));
+            .child(controls::key_hint("⌘N", theme));
         let words = if is_ready { "Model settings" } else { "Choose who answers" };
         let setup = press("start-setup", words, theme)
             .px(px(16.))

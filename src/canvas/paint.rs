@@ -166,7 +166,7 @@ impl Canvas {
     }
 
     fn paint_edges(&self, theme: &Theme, window: &mut Window) {
-        let (visible, scale) = (self.visible(), self.camera.scale);
+        let visible = self.visible();
         for &child in &self.order {
             let Some(parent) = self.parents[child] else { continue };
             let (from, to) = (self.cards[parent].frame(), self.cards[child].frame());
@@ -176,19 +176,27 @@ impl Canvas {
             }
             let mark = self.cards[child].anchor.as_ref().and_then(|anchor| self.cards[parent].mark(&anchor.range));
             let edge = edges::route(&from, &to, mark, self.cards[child].is_followup);
-            let glow = self.edge_glow(child);
-            let place = |(x, y): (f32, f32)| self.place(x, y);
-            let mut path = PathBuilder::stroke(px((1.5 * scale).max(0.4)));
-            path.move_to(place(edge.start));
-            path.cubic_bezier_to(place(edge.end), place(edge.start_control), place(edge.end_control));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, between(theme.edge, theme.edge_active, glow));
-            }
-            let radius = px(3. * scale);
-            let color = between(if edge.is_anchored { theme.edge_anchor } else { theme.edge }, theme.edge_dot_active, glow);
-            let dot = bounds(place(edge.start) - point(radius, radius), size(radius * 2., radius * 2.));
-            window.paint_quad(quad(dot, radius, color, px(0.), color, BorderStyle::Solid));
+            self.paint_edge(&edge, self.edge_glow(child), theme, window);
         }
+        // A branch is joined while it is written.
+        if let Some((from, to)) = self.branch_in_writing() {
+            self.paint_edge(&edges::route(&from, &to, None, true), 1., theme, window);
+        }
+    }
+
+    fn paint_edge(&self, edge: &edges::Edge, glow: f32, theme: &Theme, window: &mut Window) {
+        let scale = self.camera.scale;
+        let place = |(x, y): (f32, f32)| self.place(x, y);
+        let mut path = PathBuilder::stroke(px((1.5 * scale).max(0.4)));
+        path.move_to(place(edge.start));
+        path.cubic_bezier_to(place(edge.end), place(edge.start_control), place(edge.end_control));
+        if let Ok(path) = path.build() {
+            window.paint_path(path, between(theme.edge, theme.edge_active, glow));
+        }
+        let radius = px(3. * scale);
+        let color = between(if edge.is_anchored { theme.edge_anchor } else { theme.edge }, theme.edge_dot_active, glow);
+        let dot = bounds(place(edge.start) - point(radius, radius), size(radius * 2., radius * 2.));
+        window.paint_quad(quad(dot, radius, color, px(0.), color, BorderStyle::Solid));
     }
 
     fn paint_cards(&mut self, theme: &Theme, window: &mut Window, cx: &mut App) {

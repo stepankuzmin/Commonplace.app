@@ -36,6 +36,7 @@ pub mod save;
 mod tail;
 mod setup;
 mod share;
+mod shortcuts;
 mod taskbar;
 mod tidy;
 mod toast;
@@ -60,6 +61,7 @@ use gpui::{
     PinchEvent, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Task, TouchPhase, Window, div, prelude::FluentBuilder, px,
 };
 pub use keys::keys;
+use palette::Lead;
 use view::TextView;
 use serde_json::{Map, Value, json};
 use std::{
@@ -229,6 +231,7 @@ pub struct Canvas {
     /// The branch that can be brought back.
     removal: Option<remove::Removal>,
     palette: Option<palette::Palette>,
+    shortcuts: Option<shortcuts::Shortcuts>,
     /// The title of the banner about the agent that the person has closed.
     closed_banner: Option<&'static str>,
     reader: reader::Reader,
@@ -305,6 +308,7 @@ impl Canvas {
             conversions: HashMap::new(),
             removal: None,
             palette: None,
+            shortcuts: None,
             closed_banner: None,
             reader: reader::Reader::new(),
             tabs: Default::default(),
@@ -444,7 +448,11 @@ impl Canvas {
         // An agent goes on with it, and it comes back with the next window.
         self.put_away(cx);
         self.saver.flush();
-        self.store.forget_removed();
+        self.forget_deleted_books(cx);
+    }
+
+    pub fn has_book(&self, id: &str) -> bool {
+        self.book.as_ref().is_some_and(|book| book.id == id)
     }
 
     fn view_state(&self) -> Value {
@@ -696,6 +704,9 @@ impl Canvas {
     fn press_card(&mut self, card: usize, part: Part, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (x, y) = self.camera_of(card).to_canvas(event.position.x.into(), event.position.y.into());
         self.active = Some(self.cards[card].id.clone());
+        if !self.is_keyed(card) {
+            self.keyed = None;
+        }
         self.raise(card);
         self.engage(card, cx);
         match part {
@@ -1010,17 +1021,6 @@ impl Canvas {
         }
     }
 
-    fn help(&mut self, cx: &mut Context<Self>) {
-        self.show_toast(
-            if self.reader.is_shown {
-                "j / k walk the highlights · ↵ open · ← / → move along the trail · f read alone · esc close · ⌘K search"
-            } else {
-                "space open the current card · t tidy · ⌘K search and commands"
-            },
-            cx,
-        );
-    }
-
     fn cursor(&self, position: Point<Pixels>) -> CursorStyle {
         match (&self.drag, self.hit(position)) {
             (Drag::Pan { .. } | Drag::Cards { .. } | Drag::Window { .. }, _) => CursorStyle::ClosedHand,
@@ -1180,7 +1180,8 @@ impl Render for Canvas {
             .bg(cx.global::<Theme>().background)
             .on_action(cx.listener(|canvas, _: &keys::NextStop, window, cx| canvas.step_stop(false, window, cx)))
             .on_action(cx.listener(|canvas, _: &keys::LastStop, window, cx| canvas.step_stop(true, window, cx)))
-            .on_action(cx.listener(|canvas, _: &palette::Toggle, window, cx| canvas.toggle_palette(window, cx)))
+            .on_action(cx.listener(|canvas, _: &palette::Find, window, cx| canvas.toggle_palette(Lead::Documents, window, cx)))
+            .on_action(cx.listener(|canvas, _: &palette::Commands, window, cx| canvas.toggle_palette(Lead::Commands, window, cx)))
             .child(keys)
             .when(shows_canvas, |view| view.child(div().absolute().size_full().child(paint::Surface(cx.entity()))))
             .children(canvas_content)
@@ -1207,10 +1208,11 @@ impl Render for Canvas {
             .children(self.open_menu(cx))
             .children(self.setup.sheet())
             .children(self.toasts(cx))
-            .children(self.palette(cx))
             .children(self.agent_banner(cx))
             .children(lightbox)
             .children(popup_above)
+            .children(self.palette(cx))
+            .children(self.shortcuts(cx))
     }
 }
 

@@ -5,7 +5,7 @@ use crate::{controls, theme::Theme};
 use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px};
 use std::{rc::Rc, time::Duration};
 
-type Action = Rc<dyn Fn(&mut Canvas, &mut Window, &mut Context<Canvas>)>;
+pub(super) type Action = Rc<dyn Fn(&mut Canvas, &mut Window, &mut Context<Canvas>)>;
 
 pub(super) struct Toast {
     message: SharedString,

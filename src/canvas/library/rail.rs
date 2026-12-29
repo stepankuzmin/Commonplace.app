@@ -5,9 +5,10 @@ use crate::{
     controls::{self, press},
     store::Summary,
     theme::Theme,
+    window,
 };
 use gpui::{
-    AnyElement, AppContext, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
+    AnyElement, App, AppContext, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder, px, uniform_list,
 };
 use jiff::Timestamp;
@@ -22,6 +23,8 @@ pub(super) fn keys() -> Vec<KeyBinding> {
 #[derive(Default)]
 pub(super) struct Rail {
     pub is_open: bool,
+    /// It came with its window, so it does not move in by itself.
+    is_at_once: bool,
     /// None until the list was read once.
     rows: Option<Vec<Summary>>,
     focus: Option<FocusHandle>,
@@ -55,23 +58,25 @@ impl Canvas {
         cx.notify();
     }
 
-    fn close_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.library.rail.is_open = false;
-        window.focus(&self.focus, cx);
-        cx.notify();
+    /// Opens the list in a window that starts without a book.
+    pub fn show_books(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.library.rail.is_open {
+            self.toggle_rail(window, cx);
+            self.library.rail.is_at_once = true;
+        }
     }
 
-    /// The letters that work on the canvas work here too.
-    fn rail_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
-            return;
+    /// The files of deleted books go away, unless another window can still bring one back.
+    pub(in crate::canvas) fn forget_deleted_books(&self, cx: &App) {
+        if crate::window::all(cx).len() <= 1 {
+            self.store.forget_removed();
         }
-        match event.keystroke.key.as_str() {
-            "s" => self.toggle_rail(window, cx),
-            "n" => self.new_document(window, cx),
-            _ => return,
-        }
-        cx.stop_propagation();
+    }
+
+    fn close_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.library.rail.is_open, self.library.rail.is_at_once) = (false, false);
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// Reads the list again when it can be seen.
@@ -96,7 +101,10 @@ impl Canvas {
     }
 
     /// Deletes a book at once and keeps its files until nobody can want it back.
-    pub(super) fn delete_book(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::canvas) fn delete_book(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(other) = window::showing(id, cx) {
+            let _ = other.update(cx, |canvas, window, cx| canvas.show_nothing(window, cx));
+        }
         self.end_for_deleted(id, cx);
         let is_current = self.book.as_ref().is_some_and(|book| book.id == id);
         if is_current {
@@ -104,7 +112,7 @@ impl Canvas {
         }
         self.saver.flush();
         // The toast of the last one ends here, and with it the way back.
-        self.store.forget_removed();
+        self.forget_deleted_books(cx);
         if let Err(error) = self.store.set_aside(id) {
             return self.file_error(error, cx);
         }
@@ -121,7 +129,8 @@ impl Canvas {
             }
             canvas.refresh_rail(cx);
         }, cx);
-        let next = self.library.rail.rows.iter().flatten().next().map(|row| row.id.clone());
+        window::in_others(window, cx, |canvas, _, cx| canvas.refresh_rail(cx));
+        let next = self.library.rail.rows.iter().flatten().find(|row| window::showing(&row.id, cx).is_none()).map(|row| row.id.clone());
         if let Some(next) = next.filter(|_| is_current) {
             self.open_from_library(&next, window, cx);
         }
@@ -195,7 +204,7 @@ impl Canvas {
             .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_rail(window, cx)))
             .on_action(move |_: &controls::Next, window, cx| controls::step_focus(&next, false, window, cx))
             .on_action(move |_: &controls::Last, window, cx| controls::step_focus(&last, true, window, cx))
-            .on_key_down(cx.listener(Self::rail_key))
+            .on_key_down(cx.listener(Self::type_to_search))
             .size_full()
             .flex()
             .flex_col()
@@ -205,7 +214,7 @@ impl Canvas {
             .when(is_empty, |body| body.child(div().px(px(16.)).py(px(7.)).text_size(px(12.)).text_color(theme.faint).child("No books yet.")))
             .child(list.track_scroll(&rail.list).flex_1().min_h_0().px(px(8.)).pb(px(12.)));
         let place = div().w(px(WIDTH)).h_full().child(body);
-        Some(div().absolute().top(px(68.)).bottom(px(14.)).left(px(14.)).child(controls::enter("rail-in", place, px(8.), cx)).into_any_element())
+        Some(div().absolute().top(px(68.)).bottom(px(14.)).left(px(14.)).child(if self.library.rail.is_at_once { place.into_any_element() } else { controls::enter("rail-in", place, px(8.), cx) }).into_any_element())
     }
 }
 

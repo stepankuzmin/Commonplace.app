@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{App, Context, Div, InteractiveElement, KeyBinding, Window, actions, point, prelude::FluentBuilder};
 
-actions!(commands, [Settings, CopyDocument, CopyTrail, Save, SaveAs, ZoomIn, ZoomOut, ActualSize, ToggleTheme, ReadOrReturn]);
+actions!(commands, [Settings, CopyDocument, CopyTrail, Save, SaveAs, ZoomIn, ZoomOut, ActualSize, ToggleTheme, ReadOrReturn, NewNote, ZoomToFit, Tidy, Alone, NextMark, LastMark, Source, StopAnswer, Help]);
 
 pub(super) fn keys() -> Vec<KeyBinding> {
     vec![
@@ -17,12 +17,22 @@ pub(super) fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-o", library::OpenFile, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-shift-s", SaveAs, None),
-        KeyBinding::new("ctrl-cmd-s", library::ToggleRail, None),
         // The menu bar shows the first key of a command.
+        KeyBinding::new("cmd-/", library::ToggleRail, None),
+        KeyBinding::new("ctrl-cmd-s", library::ToggleRail, None),
         KeyBinding::new("cmd-+", ZoomIn, None),
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ActualSize, None),
+        KeyBinding::new("cmd-*", ZoomToFit, None),
+        KeyBinding::new("cmd-shift-t", Tidy, None),
+        KeyBinding::new("cmd-d", Alone, None),
+        KeyBinding::new("cmd-g", NextMark, None),
+        KeyBinding::new("cmd-shift-g", LastMark, None),
+        KeyBinding::new("cmd-l", Source, None),
+        KeyBinding::new("cmd-.", StopAnswer, None),
+        // A field has its own meaning for this key.
+        KeyBinding::new("cmd-.", StopAnswer, Some("Input")),
         KeyBinding::new("cmd-shift-c", CopyDocument, None),
         KeyBinding::new("cmd-shift-l", ToggleTheme, None),
     ]
@@ -46,6 +56,15 @@ impl Canvas {
         self.zoom(middle, factor, cx);
     }
 
+    /// Stops the answer on the selected card, or else the one that was asked for last.
+    fn stop_last_answer(&self) {
+        let selected = self.selected_card().filter(|card| self.running.contains_key(&self.cards[*card].id));
+        let card = selected.or_else(|| (0..self.cards.len()).rev().find(|card| self.running.contains_key(&self.cards[*card].id)));
+        if let Some(running) = card.and_then(|card| self.running.get(&self.cards[card].id)) {
+            running.stop();
+        }
+    }
+
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         keep_place(cx);
         self.close(window, cx);
@@ -55,22 +74,38 @@ impl Canvas {
     /// Commands that need a document are not there without one, so that their menu items are gray.
     pub(super) fn commands(&self, view: Div, cx: &mut Context<Self>) -> Div {
         view.on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.toggle_settings(window, cx)))
+            .on_action(cx.listener(|canvas, _: &Help, window, cx| canvas.toggle_shortcuts(window, cx)))
             .on_action(cx.listener(|canvas, _: &ToggleTheme, window: &mut Window, cx| canvas.toggle_theme(window, cx)))
             .on_action(cx.listener(|canvas, _: &CloseWindow, window, cx| canvas.close_window(window, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
             .when(self.book.is_some(), |view| {
-                view.on_action(cx.listener(|canvas, _: &CopyDocument, _, cx| canvas.copy_current(false, cx)))
-                    .on_action(cx.listener(|canvas, _: &CopyTrail, _, cx| canvas.copy_current(true, cx)))
+                view.on_action(cx.listener(|canvas, _: &CopyDocument, _, cx| canvas.copy_at_hand(false, cx)))
+                    .on_action(cx.listener(|canvas, _: &CopyTrail, _, cx| canvas.copy_at_hand(true, cx)))
                     .on_action(cx.listener(|canvas, _: &Save, window, cx| canvas.save_book(window, cx)))
                     .on_action(cx.listener(|canvas, _: &SaveAs, window, cx| canvas.save_book_as(window, cx)))
                     .on_action(cx.listener(|canvas, _: &ReadOrReturn, window, cx| {
+                        if canvas.reader.is_shown { canvas.close_reader(window, cx) } else { canvas.read_card_at_hand(window, cx) }
+                    }))
+            })
+            .when(!self.running.is_empty(), |view| view.on_action(cx.listener(|canvas, _: &StopAnswer, _, _| canvas.stop_last_answer())))
+            .when(self.reader.is_shown, |view| {
+                view.on_action(cx.listener(|canvas, _: &Alone, window, cx| canvas.toggle_alone(canvas.reader.index_of(&canvas.current).unwrap_or(0), window, cx)))
+                    .on_action(cx.listener(|canvas, _: &NextMark, _, cx| canvas.step_mark(1, cx)))
+                    .on_action(cx.listener(|canvas, _: &LastMark, _, cx| canvas.step_mark(-1, cx)))
+                    .on_action(cx.listener(|canvas, _: &Source, window, cx| {
                         let id = canvas.current.clone();
-                        if canvas.reader.is_shown { canvas.close_reader(window, cx) } else { canvas.open_in_reader(&id, window, cx) }
+                        let has_source = canvas.index_of(&id).is_some_and(|card| canvas.cards[card].parent.is_some());
+                        if has_source { canvas.jump_to_source(&id, true, window, cx) } else { canvas.close_reader(window, cx) }
                     }))
             })
             .when(!self.reader.is_shown, |view| {
-                view.on_action(cx.listener(|canvas, _: &ZoomIn, _, cx| canvas.zoom_middle(1.15, cx)))
+                view.when(self.book.is_some(), |view| {
+                    view.on_action(cx.listener(|canvas, _: &NewNote, window, cx| canvas.start_note_in_the_middle(window, cx)))
+                        .on_action(cx.listener(|canvas, _: &ZoomToFit, _, cx| canvas.show_all(true, cx)))
+                        .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(true, cx)))
+                })
+                .on_action(cx.listener(|canvas, _: &ZoomIn, _, cx| canvas.zoom_middle(1.15, cx)))
                     .on_action(cx.listener(|canvas, _: &ZoomOut, _, cx| canvas.zoom_middle(0.87, cx)))
                     .on_action(cx.listener(|canvas, _: &ActualSize, _, cx| canvas.zoom_middle(1. / canvas.camera.scale, cx)))
             })
