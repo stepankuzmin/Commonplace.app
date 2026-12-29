@@ -15,6 +15,9 @@ macro_rules! icons {
 icons!(
     "area-select",
     "check",
+    "claude",
+    "codex",
+    "custom",
     "chevron",
     "close",
     "collapse",
@@ -36,6 +39,8 @@ icons!(
     "mark",
     "more",
     "new",
+    "ollama",
+    "openrouter",
     "paste",
     "pin",
     "pin-active",

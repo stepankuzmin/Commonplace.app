@@ -118,6 +118,7 @@ pub struct Card {
     pub max_h: f32,
     pub text_scale: f64,
     pub is_root: bool,
+    pub title_mark: Option<(&'static str, String)>,
     pub is_note: bool,
     pub is_docked: bool,
     pub is_collapsed: bool,
@@ -204,6 +205,14 @@ impl Card {
         let document = if is_pdf { Arc::default() } else { Arc::new(markdown::parse_node(node)) };
         let mut card = Card::sized(node, document, (w, max_h), node.font_scale, system);
         (card.is_root, card.is_pdf) = (is_root, is_pdf);
+        let source = node.extension("answer");
+        if let Some(choice) = crate::settings::CHOICES.into_iter().find(|choice| source["provider"] == choice.key())
+            && let Some(model) = source["model"].as_str().filter(|name| !name.is_empty())
+        {
+            card.title_mark = Some((choice.key(), model.to_owned()));
+        } else if is_root {
+            card.title_mark = Some(("mark", "Where this book begins".into()));
+        }
         card.set_title(&node.title, system);
         card.pin = Pin::read(node, &card, system).map(Box::new);
         card
@@ -227,6 +236,7 @@ impl Card {
             max_h,
             text_scale,
             is_root: false,
+            title_mark: None,
             is_note: node.is_note(),
             is_docked: node.is_docked(),
             is_collapsed: node.collapsed,
@@ -252,9 +262,9 @@ impl Card {
         self.title = title_layout(title, width, system);
     }
 
-    /// Where the title starts. The first document has the mark ※ before it, and a window its pin.
+    /// Where the title starts. Leave room for the icon and the pin.
     pub fn title_left(&self) -> f32 {
-        13. + if self.is_root { 21. } else { 0. } + if self.is_window { 23. } else { 0. }
+        13. + if self.title_mark.is_some() { 21. } else { 0. } + if self.is_window { 23. } else { 0. }
     }
 
     /// The buttons in the head from right to left: what each does, its icon and where it starts, counted from the right edge.

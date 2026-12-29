@@ -192,7 +192,7 @@ fn a_question_is_asked_again_without_the_pictures_that_failed(cx: &mut TestAppCo
         canvas.receive("q", Part::End(Err(Failure::new(Kind::Provider, "Too large."))), cx);
         assert!(matches!(canvas.cards[4].tail, card::Tail::Writing(_)), "it is asked again");
         canvas.receive("q", Part::Text("Fine.".into()), cx);
-        canvas.receive("q", Part::End(Ok(())), cx);
+        canvas.receive("q", Part::End(Ok("test-model".into())), cx);
         assert_eq!(canvas.book.as_ref().unwrap().node("q").unwrap().markdown, "Fine.");
         assert!(canvas.toasts.iter().any(|toast| toast.says("Answered without the pasted image(s) — the request was too large for this model.")));
     });
@@ -208,7 +208,7 @@ fn an_answer_goes_on_while_its_branch_is_removed(cx: &mut TestAppContext) {
         canvas.receive(&id, Part::Text("First. ".into()), cx);
         canvas.remove_branch(canvas.index_of("answer").unwrap(), window, cx);
         canvas.receive(&id, Part::Text("Second.".into()), cx);
-        canvas.receive(&id, Part::End(Ok(())), cx);
+        canvas.receive(&id, Part::End(Ok("test-model".into())), cx);
         canvas.undo(window, cx);
         let node = canvas.book.as_ref().unwrap().node(&id).unwrap();
         assert_eq!((node.markdown.as_str(), node.is_pending), ("First. Second.", false));
@@ -628,4 +628,29 @@ fn styled_markdown_is_written_selected_and_undone_like_plain_text(cx: &mut TestA
     cx.simulate_keystrokes("enter");
     let text = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().node("placed").unwrap().markdown.clone());
     assert_eq!(text, "# **x** **bold** [link](https://a.example)!");
+}
+
+#[gpui::test]
+fn an_answer_keeps_its_provider_when_settings_change_mid_request(cx: &mut TestAppContext) {
+    use crate::{ai::Part, settings::{choose, Choice}};
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        assert_eq!(canvas.cards[0].title_mark.as_ref().unwrap().0, "mark");
+        assert!(canvas.cards[1].title_mark.is_none());
+        for choice in crate::settings::CHOICES {
+            choose(&canvas.store, choice).unwrap();
+            canvas.ask(0, None, "Why?", None, window, cx);
+            let id = canvas.cards.last().unwrap().id.clone();
+            choose(&canvas.store, Choice::Custom).unwrap();
+            canvas.receive(&id, Part::Text("Because.".into()), cx);
+            canvas.receive(&id, Part::End(Ok("resolved-model".into())), cx);
+            let expected = Some((choice.key(), "resolved-model".to_owned()));
+            let card = canvas.cards.last().unwrap();
+            assert_eq!(card.title_mark, expected);
+            assert_eq!(card.title_left(), canvas.cards[0].title_left());
+            let book = canvas.book.as_ref().unwrap();
+            let restored = card::read_cards(book, cx.text_system());
+            assert_eq!(restored.iter().find(|card| card.id == id).unwrap().title_mark, expected);
+        }
+    });
 }

@@ -24,6 +24,7 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 /// An answer that is arriving.
 pub(super) struct Running {
     stop: Stop,
+    provider: settings::Choice,
     run: Run,
     title: Option<String>,
     text: String,
@@ -229,8 +230,9 @@ impl Canvas {
         });
         let (sender, mut parts) = futures::channel::mpsc::unbounded();
         let store = self.store.clone();
+        let provider = settings::chosen(&store);
         // Tests of the canvas never ask anyone. They hand in the parts of the answer themselves.
-        let stop = if cfg!(test) { Stop::default() } else { ai::ask(move || settings::provider(&store), messages, temperature, fallback, move |part| drop(sender.unbounded_send(part))) };
+        let stop = if cfg!(test) { Stop::default() } else { ai::ask(move || settings::provider(&store, provider), messages, temperature, fallback, move |part| drop(sender.unbounded_send(part))) };
         let own_id = id.to_string();
         let receiving = cx.spawn(async move |canvas, cx| {
             while let Some(part) = parts.next().await {
@@ -239,7 +241,7 @@ impl Canvas {
                 }
             }
         });
-        self.running.insert(id.to_string(), Running { stop, run: Run { id: ids::uuid(), step: 0 }, title: None, text: String::new(), has_images, lost_images, _parts: receiving });
+        self.running.insert(id.to_string(), Running { stop, provider, run: Run { id: ids::uuid(), step: 0 }, title: None, text: String::new(), has_images, lost_images, _parts: receiving });
         cx.notify();
     }
 
@@ -297,7 +299,7 @@ impl Canvas {
                 }
                 self.help_after(id, failure, cx);
             }
-            Part::End(Ok(())) => {
+            Part::End(Ok(model)) => {
                 let running = self.running.remove(id).expect("it is running");
                 self.conversions.remove(id);
                 let lost_images = running.lost_images;
@@ -307,6 +309,8 @@ impl Canvas {
                 }
                 let title = if is_root { first_heading(&running.text).or(running.title) } else { running.title };
                 book.answer(id, title.as_deref(), Some(&running.text), None);
+                let provider = running.provider.key();
+                book.set_extension(id, "answer", json!({ "provider": provider, "model": model }));
                 let title = book.node(id).map(|node| node.title.clone()).unwrap_or_default();
                 if is_root {
                     book.title = title.clone();
@@ -315,6 +319,7 @@ impl Canvas {
                 if let Some(index) = self.index_of(id) {
                     self.cards[index].change(|card| {
                         card.is_pending = false;
+                        card.title_mark = Some((provider, model.clone()));
                         card.set_title(&title, &system);
                     });
                 }

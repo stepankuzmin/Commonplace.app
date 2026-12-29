@@ -196,10 +196,10 @@ impl Canvas {
             let hint = div().id("head").absolute().left(px(0.)).top(px(0.)).w(area.size.width).h(head(0., 0.).size.height).tooltip(tip(if self.is_active(index) { "Drag to move card · Shift-drag to move branch" } else { "Click, then drag to move card" }));
             let words = Bounds { size: size(px((card.title.lines.first().map_or(0., |line| line.width)) * camera.scale), head(left, over_buttons).size.height), ..head(left, over_buttons) };
             element = element.child(hint).child(over("name", Role::Label, words).tooltip(tip(title)));
-            if card.is_root {
-                let mark = inside(Rect { x: card.x + left - 21., y: card.y + (HEAD - 14.) / 2., w: 14., h: 14. });
-                element = element.child(over("mark", Role::Label, mark).tooltip(tip("Where this book begins")));
-            }
+        }
+        if let Some((_, label)) = &card.title_mark {
+            let mark = inside(Rect { x: card.x + card.title_left() - 21., y: card.y + (HEAD - 14.) / 2., w: 14., h: 14. });
+            element = element.child(over("mark", Role::Label, mark).aria_label(label.clone()).tooltip(tip(label.clone())));
         }
         // Buttons read from left to right.
         let mut buttons: Vec<_> = card.buttons().collect();
