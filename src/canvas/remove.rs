@@ -174,6 +174,7 @@ impl Canvas {
             ids.iter().for_each(|id| book.set_draft(id, None));
         }
         self.tell_agent_removed(&ids, cx);
+        self.save_soon(false, cx);
     }
 
     /// A file that cannot be deleted only takes up space.

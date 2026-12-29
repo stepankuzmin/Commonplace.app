@@ -925,6 +925,15 @@ fn the_changed_words_of_a_question_go_away_with_its_card(cx: &mut TestAppContext
     canvas.update_in(cx, |canvas, window, cx| canvas.undo_removal(window, cx));
     assert_eq!(draft(&canvas, cx).as_deref(), Some("Changed words"));
     canvas.update_in(cx, remove);
-    canvas.update(cx, |canvas, cx| canvas.finish_removal(cx));
-    assert_eq!(draft(&canvas, cx), None);
+    let has_saved_draft = |canvas: &Entity<Canvas>, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| {
+        canvas.saver.flush();
+        canvas.store.load(&canvas.book.as_ref().unwrap().id).unwrap().unwrap().draft("d").is_some()
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(has_saved_draft(&canvas, cx), "the card can still come back");
+    // Nobody presses Undo.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!((draft(&canvas, cx), has_saved_draft(&canvas, cx)), (None, false));
 }
