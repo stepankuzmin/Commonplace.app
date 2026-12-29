@@ -350,3 +350,27 @@ fn an_answer_clears_only_the_words_that_were_sent() {
     book.answer("a", None, Some("Yes."), None);
     assert_eq!(book.draft("a"), Some("Later?"));
 }
+
+#[test]
+fn a_version_keeps_the_drafts_of_the_cards_below_it() {
+    let mut book = example();
+    assert!(book.edit_answer("a", "By hand.", "2"));
+    book.set_draft("b", Some("New b?"));
+    book.show_version("a", 0).unwrap();
+    assert_eq!(book.draft("b"), None, "it was written below the newer version");
+    book.set_draft("c", Some("Old c?"));
+    let mut book = json_canvas::read(json_canvas::write(&book, &book.updated_at)).unwrap();
+    // The cards below go away with the version before, and come back when there is no new answer.
+    book.ask_again("a", false);
+    assert_eq!((book.begin_ready("3"), book.draft("c")), (vec!["a".to_string()], None));
+    book.give_up_version("a");
+    assert_eq!(book.draft("c"), Some("Old c?"));
+
+    book.show_version("a", 1).unwrap();
+    assert_eq!((book.draft("b"), book.draft("c")), (Some("New b?"), None));
+    // With its branch the cards stay, and so do their drafts.
+    assert!(book.edit_answer("a", "By hand again.", "4"));
+    assert_eq!(book.draft("b"), Some("New b?"));
+    book.show_version("a", 0).unwrap();
+    assert_eq!((book.draft("b"), book.draft("c")), (None, Some("Old c?")));
+}

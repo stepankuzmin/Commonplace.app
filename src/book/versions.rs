@@ -15,9 +15,10 @@ use std::{
 pub struct Version {
     /// The question and its answer. Its own history is empty.
     pub node: Arc<Node>,
-    draft: Option<String>,
     /// What stood below it, in the order of the book.
     pub branch: Vec<Arc<Node>>,
+    /// Changed words of these questions that were not sent, by the id of each.
+    drafts: IndexMap<String, String>,
 }
 
 /// The other versions of a node, from the oldest to the newest.
@@ -415,8 +416,13 @@ impl Book {
         begun
     }
 
+    /// Takes the drafts of these questions away, to keep them with a version.
+    fn take_drafts(&mut self, ids: &[String]) -> IndexMap<String, String> {
+        ids.iter().filter_map(|id| self.drafts.shift_remove_entry(id)).collect()
+    }
+
     /// Puts the node as it is now among its versions. The copy on the canvas becomes the newest one, with or without the cards below it.
-    fn keep_version(&mut self, id: &str, keeps_branch: bool, draft: Option<String>) {
+    fn keep_version(&mut self, id: &str, keeps_branch: bool, drafts: IndexMap<String, String>) {
         let below = self.below(id);
         let branch: Vec<Arc<Node>> = self.nodes.values().filter(|node| below.contains(&node.id)).cloned().collect();
         if !keeps_branch {
@@ -426,7 +432,7 @@ impl Book {
         let Some(node) = self.node_mut(id) else { return };
         let mut history = std::mem::take(&mut node.history);
         let from = history.at.min(history.others.len());
-        history.others.insert(from, Arc::new(Version { node: Arc::new(node.clone()), draft, branch }));
+        history.others.insert(from, Arc::new(Version { node: Arc::new(node.clone()), branch, drafts }));
         node.history = History { at: history.others.len(), from, others: history.others };
     }
 
@@ -437,8 +443,9 @@ impl Book {
             // Nothing is lost when a question without an answer is asked again.
             self.asking.shift_remove(id);
         } else {
-            // The draft goes with the request until the answer arrives.
-            self.keep_version(id, branch, None);
+            // Its own draft goes with the request until the answer arrives.
+            let drafts = if branch { IndexMap::new() } else { self.take_drafts(&self.below(id)) };
+            self.keep_version(id, branch, drafts);
             self.asking.insert(id.to_string(), Asking { state: State::Running, branch });
         }
         let parent = self.nodes[id].parent_id.clone();
@@ -484,6 +491,7 @@ impl Book {
         }
         if !branch {
             self.add_branch(shifted(&version.branch, by));
+            self.drafts.extend(version.drafts.clone());
         }
         self.asking.insert(id.to_string(), Asking { state: State::Failed, branch });
     }
@@ -523,9 +531,9 @@ impl Book {
         ensure!(chosen.branch.iter().all(|node| below.contains(&node.id) || !self.nodes.contains_key(&node.id)), "A card of this version is already elsewhere on the canvas.");
         let has_name_of_book = id == self.root_id && self.title == node.title;
         self.forget_asking(below.iter().chain([&id.to_string()]));
-        let draft = self.drafts.shift_remove(id);
-        self.keep_version(id, false, draft);
-        self.set_draft(id, chosen.draft.as_deref());
+        let drafts = self.take_drafts(&[&[id.to_string()], below.as_slice()].concat());
+        self.keep_version(id, false, drafts);
+        self.drafts.extend(chosen.drafts.clone());
         let node = self.node_mut(id).expect("it was just there");
         let mut history = std::mem::take(&mut node.history);
         history.others.remove(version);
@@ -556,8 +564,8 @@ impl Book {
         if !is_new {
             return false;
         }
-        let draft = self.drafts.shift_remove(id);
-        self.keep_version(id, true, draft);
+        let drafts = self.take_drafts(&[id.to_string()]);
+        self.keep_version(id, true, drafts);
         self.asking.shift_remove(id);
         let node = self.node_mut(id).expect("it was just there");
         node.markdown = blocks::with_ids(markdown.trim());
@@ -574,6 +582,14 @@ impl Book {
 pub(super) const VERSIONS: &str = "ask_versions";
 pub(super) const ARCHIVE: &str = "ask_archive";
 
+fn words(words: &IndexMap<String, String>) -> Map<String, Value> {
+    words.iter().map(|(key, words)| (key.clone(), words.clone().into())).collect()
+}
+
+pub(super) fn read_words(value: &Value) -> IndexMap<String, String> {
+    value.as_object().into_iter().flatten().filter_map(|(key, words)| Some((key.clone(), words.as_str()?.to_owned()))).collect()
+}
+
 /// The nodes of all versions, each written once. A version names them by their place.
 #[derive(Default)]
 pub(super) struct Archive {
@@ -587,7 +603,7 @@ impl Archive {
         if history.others.is_empty() {
             return None;
         }
-        let others: Vec<Value> = history.others.iter().map(|version| json!({ "node": self.place(book, &version.node), "draft": version.draft, "branch": version.branch.iter().map(|node| self.place(book, node)).collect::<Vec<_>>() })).collect();
+        let others: Vec<Value> = history.others.iter().map(|version| json!({ "node": self.place(book, &version.node), "branch": version.branch.iter().map(|node| self.place(book, node)).collect::<Vec<_>>(), "drafts": words(&version.drafts) })).collect();
         Some(json!({ "at": history.at, "from": history.from, "others": others }))
     }
 
@@ -615,7 +631,6 @@ impl Archive {
             State::Failed => "failed",
         };
         let asking: Map<String, Value> = book.asking.iter().map(|(id, asking)| (id.clone(), json!({ "state": name(asking.state), "branch": asking.branch }))).collect();
-        let words = |words: &IndexMap<String, String>| words.iter().map(|(key, words)| (key.clone(), words.clone().into())).collect::<Map<String, Value>>();
         let (drafts, unsent) = (words(&book.drafts), words(&book.unsent));
         let unsettled: Map<String, Value> = book.unsettled.iter().map(|(id, unsettled)| (id.clone(), json!({ "anchor": unsettled.anchor, "version": unsettled.version }))).collect();
         Some(json!({ "nodes": self.nodes, "edges": json_canvas::hidden_edges(book), "asking": asking, "drafts": drafts, "unsent": unsent, "unsettled": unsettled }))
@@ -627,7 +642,7 @@ pub(super) fn read_history(value: &Value, nodes: &[Arc<Node>]) -> Result<History
     let node = |place: &Value| place.as_u64().and_then(|place| nodes.get(place as usize)).cloned();
     let others = value["others"].as_array().into_iter().flatten().map(|version| {
         let branch = version["branch"].as_array()?.iter().map(node).collect::<Option<Vec<_>>>()?;
-        Some(Arc::new(Version { node: node(&version["node"])?, draft: version["draft"].as_str().map(str::to_string), branch }))
+        Some(Arc::new(Version { node: node(&version["node"])?, branch, drafts: read_words(&version["drafts"]) }))
     });
     let others = others.collect::<Option<Vec<_>>>();
     let place = |name: &str| value[name].as_u64().map(|place| place as usize);
