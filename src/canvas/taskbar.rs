@@ -11,6 +11,7 @@ pub(super) fn pill(theme: &Theme) -> Div {
 pub(super) fn button(id: &'static str, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let (label, hover, bold) = (label.into(), theme.text.opacity(0.08), theme.heading);
     controls::press(id, label.clone(), theme)
+        .debug_selector(|| id.into())
         .justify_center()
         .gap(px(6.))
         .h(px(24.))
@@ -64,7 +65,7 @@ impl Canvas {
             .children(share)
             .child(button("theme", "Toggle theme", &theme).child(icon("theme", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_theme(window, cx))))
             .child(button("settings", "Settings", &theme).child(icon("settings", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_settings(window, cx))));
-        div()
+        let bar = div()
             .absolute()
             .top(px(14.))
             .left(px(14.))
@@ -77,8 +78,9 @@ impl Canvas {
             .text_color(theme.dim)
             .child(tools)
             .child(self.pdf_bar_room(cx))
-            .child(div().flex().gap(px(8.)).children(back).child(session).children(self.done_button(cx)))
-            .into_any_element()
+            .child(div().flex().gap(px(8.)).children(back).child(session).children(self.done_button(cx)));
+        // A click gives the keyboard to the button, and the keys go on working from there.
+        self.with_keys(bar, "Stop", cx).into_any_element()
     }
 
     /// Changes the size of the current document's text, on its card too.

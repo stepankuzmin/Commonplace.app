@@ -42,7 +42,7 @@ Each file starts with a title and one paragraph about what the person sees. Then
 1. `Sub-features` lists short IDs with one line for each behavior.
 2. `How to get to it (user POV)` lists every entry point.
 3. `Driving it with verify` starts with `Preconditions:` and pairs each action with its command and what can be seen afterwards.
-4. `Gotchas` lists traps, and the entry points that nobody has driven yet.
+4. `Gotchas` lists bugs that are not fixed, each starting with `Bug:`, then traps, and the entry points that nobody has driven yet.
 
 Keep how the code works out of the map.
 

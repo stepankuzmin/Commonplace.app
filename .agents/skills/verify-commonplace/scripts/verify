@@ -12,6 +12,8 @@ command=$1 name=$2
 shift 2
 run=$repo/build/verify/$name
 data=$run/data evidence=$run/evidence
+# The app gets its data folder through this short link. macOS allows 103 characters for the path of a socket, and the path of a worktree is longer.
+link=/tmp/commonplace-$(cksum <<<"$run" | cut -d' ' -f1)
 
 # Prints a process id that was written down, if that process is still the one that was started.
 running() {
@@ -23,6 +25,7 @@ app() { running app "$binary"; }
 launch() {
   if app >/dev/null; then fail "$name is running already. Stop it first or take another name."; fi
   mkdir -p "$data" "$evidence"
+  ln -sfn "$data" "$link"
   # Two builds at once would write the same app.
   (cd "$repo" && lockf -k build/verify/.lock make bench-app) >"$run/build.log" 2>&1 || { tail -30 "$run/build.log" >&2; fail "The app could not be built."; }
   if [[ ! -x $run/ui || $skill/scripts/ui.swift -nt $run/ui ]]; then swiftc -O "$skill/scripts/ui.swift" -o "$run/ui"; fi
@@ -44,7 +47,7 @@ launch() {
   fi
   # An empty script keeps the window drawing while other windows cover it.
   : >"$run/no-script"
-  COMMONPLACE_APP_DIR=$data COMMONPLACE_AGENT_DIR=$repo/tests/stubs COMMONPLACE_BENCH_OPENROUTER=$address COMMONPLACE_BENCH_SCRIPT=$run/no-script \
+  COMMONPLACE_APP_DIR=$link COMMONPLACE_AGENT_DIR=$repo/tests/stubs COMMONPLACE_BENCH_OPENROUTER=$address COMMONPLACE_BENCH_SCRIPT=$run/no-script \
     nohup "$binary" "$@" >"$run/app.log" 2>&1 &
   echo $! >"$run/app.pid"
   # macOS checks a new build before its first start, which takes some seconds.
@@ -60,18 +63,18 @@ doctor() {
   pid=$(app) || fail "$name is not running. See $run/app.log"
   newer=$(find "$repo/src" "$repo/assets" "$repo/Cargo.toml" "$repo/Cargo.lock" -newer "$binary" -type f | head -1)
   [[ -z $newer ]] || fail "The build is older than $newer. Stop $name and launch it again."
-  lsof -a -p "$pid" -U 2>/dev/null | grep -qF "$data/mcp/app.sock" || fail "Process $pid does not use $data. Do not touch it."
+  lsof -a -p "$pid" -U 2>/dev/null | grep -qF "$link/mcp/app.sock" || fail "Process $pid does not use $data. Do not touch it."
   running provider "$skill/scripts/provider.mjs" >/dev/null || fail "The stand-in provider is not running."
   curl -sf "$(cat "$run/address")/models" >/dev/null || fail "The stand-in provider does not answer."
   "$run/ui" "$pid" tree | grep -q '"Settings"' || fail "The window of $name shows no buttons."
   echo "$name is ready: process $pid, data in $data, evidence in $evidence"
 }
 
-# Ends the app as a person does, so that it saves. The data stays for the next launch.
+# Ends the app with Command-Q, so that it saves. It does not save when a signal ends it. The data stays for the next launch.
 quit() {
   local pid
   if pid=$(app); then
-    kill "$pid"
+    "$run/ui" "$pid" key cmd-q || true
     for _ in {1..50}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
     if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid"; fi
   fi
@@ -81,7 +84,8 @@ quit() {
 stop() {
   quit
   # Keys that were typed into the settings of this copy.
-  while security delete-generic-password -s "Commonplace $data" >/dev/null 2>&1; do :; done
+  while security delete-generic-password -s "Commonplace $link" >/dev/null 2>&1; do :; done
+  rm -f "$link"
   find "$run" -mindepth 1 -maxdepth 1 ! -name evidence -exec rm -rf {} +
   echo "$name is gone. The evidence is in $evidence"
 }
@@ -92,7 +96,7 @@ case $command in
   ui)
     pid=$(app) || fail "$name is not running."
     cd "$evidence" && exec "$run/ui" "$pid" "$@" ;;
-  agent) COMMONPLACE_APP_DIR=$data exec node "$skill/scripts/agent.mjs" "$binary" "$evidence/agent.jsonl" ;;
+  agent) COMMONPLACE_APP_DIR=$link exec node "$skill/scripts/agent.mjs" "$binary" "$evidence/agent.jsonl" ;;
   quit) quit ;;
   stop) stop ;;
   *) fail "There is no command called $command." ;;

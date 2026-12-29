@@ -25,6 +25,7 @@ Preconditions:
 
 - **Dialog.** Run `u press "New Book · N"`. A window `Start a book` offers `Ask a question`, `Open a document`, `Paste text or Markdown` and `Open a link`.
 - **Keyboard.** Close it with `u key escape` and run `u key n`. The same dialog appears.
+- **Click beside.** Run `u click 60 400`. The dialog is gone. Open it again with `u key cmd-n`.
 - **Ask.** Run `u press "Ask a question"`, `u type "What is a fjord?"` and `u key enter`. Then `u wait "stand-in answered"`. The only card is `What is a fjord?`.
 - **Paste.** Run `u key n`, `u press "Paste text or Markdown"`, `u type "# Pasted title"` and `u key cmd-enter`. The only card is `Pasted title`.
 - **Refused link.** Run `u key n`, `u press "Open a link"`, `u type "http://192.168.0.1/x"` and `u key enter`. `u read` shows `Addresses in the local network cannot be opened.`
