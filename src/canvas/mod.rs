@@ -1141,6 +1141,7 @@ impl Render for Canvas {
             window.request_animation_frame();
         }
         self.close_moved_note(window, cx);
+        self.make_room_for_question(cx);
         self.load_attached(cx);
         self.reader.field_height = self.reader.composer.as_ref().map_or(80., |(composer, _)| f32::from(composer.read(cx).height).max(72.));
         self.prepare_pdfs(window, cx);

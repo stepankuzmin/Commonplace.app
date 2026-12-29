@@ -3,18 +3,20 @@
 use super::{
     BUTTONS, Canvas,
     camera::Rect,
-    card::{EM, HEAD},
+    card::{self, EM, FOOT, HEAD, RADIUS, text_width},
     reader::{BAR, strip_place},
+    fold,
     versions::Scope,
 };
 use crate::{
-    composer::{self, Composer, Pictures, Purpose},
+    composer::{self, Composer, Pictures, Place, Purpose, QUESTION},
     book::{Ask, New, assets, ids},
     pictures::Picture,
+    text::markdown::PLAIN_LINE,
     theme::Theme,
 };
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, px,
+    AnyElement, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, px,
 };
 use std::time::Duration;
 
@@ -24,8 +26,7 @@ const TALLEST: f32 = 460.;
 
 /// The space around the words in a field, with its line.
 const INSET: (f32, f32) = (17., 15.);
-/// The height of the buttons in a field, and of a line in it.
-const FOOT: f32 = 40.;
+/// The height of a line in a field.
 const LINE: f32 = 24.;
 
 /// What is written, and where.
@@ -90,7 +91,35 @@ impl Canvas {
     /// Changes a question where it stands.
     pub(super) fn write_question(&mut self, id: String, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.selection = None;
-        self.write(What::Question(id), text, 10, true, Pictures::Ignored, window, cx);
+        let mut rows = 10;
+        if let Some(card) = self.index_of(&id).filter(|_| !self.reader.is_shown) {
+            if self.cards[card].is_collapsed {
+                self.fold(card, fold::Scope::Card, cx);
+            }
+            // All of the question is in sight, however low the card is.
+            let live = self.cards[card].live_mut();
+            live.scroll = 0.;
+            rows = ((live.max_h - HEAD - FOOT - 2. * card::INSET.2) / (QUESTION * PLAIN_LINE)).clamp(1., 10.) as usize;
+        }
+        self.write(What::Question(id), text, rows, true, Pictures::Ignored, window, cx);
+    }
+
+    /// Gives the question that is changed on its card as much room as its words need. The answer moves down.
+    pub(super) fn make_room_for_question(&mut self, cx: &mut Context<Self>) {
+        let writing = self.writing.as_ref().filter(|_| !self.reader.is_shown).and_then(|writing| match &writing.what {
+            What::Question(id) => Some((self.index_of(id)?, f32::from(writing.field.read(cx).height) / writing.field.read(cx).scale)),
+            _ => None,
+        });
+        for (index, card) in self.cards.iter_mut().enumerate() {
+            let card = card.live_mut();
+            let height = writing.filter(|(on, _)| *on == index).map(|(_, height)| {
+                // Before the field was shown, the words are as tall as they were.
+                if height > 0. { height } else { card.question.as_ref().map_or(QUESTION * PLAIN_LINE, |question| question.height) }
+            });
+            if std::mem::replace(&mut card.writing, height) != height {
+                card.scroll_by(0.);
+            }
+        }
     }
 
     /// Keeps the words of a question that someone still writes when the book goes away.
@@ -261,7 +290,7 @@ impl Canvas {
         let is_answer = matches!(writing.what, What::Answer(_));
         let top = strip_place(shown, &view).filter(|_| !is_answer).map_or(view.origin.y, |(strip, _)| strip.top());
         let letters = if is_answer { shown.em / EM } else { 1. };
-        writing.field.update(cx, |field, _| (field.scale, field.letters, field.least) = (1., letters, 0.));
+        writing.field.update(cx, |field, _| (field.scale, field.letters, field.least, field.place) = (1., letters, 0., Place::Alone));
         // It never reaches over the bar or below the window, however far the text is scrolled.
         let (first, last) = (view.clip.top() + px(BAR), view.clip.bottom() - writing.field.read(cx).height - px(INSET.1));
         let field = div().absolute().left(view.origin.x - px(INSET.0)).top((top - px(INSET.1)).min(last).max(first)).w(px(shown.layout_width() + 2. * INSET.0));
@@ -275,42 +304,60 @@ impl Canvas {
             return self.writing_in_pane(writing, cx);
         }
         let theme = *cx.global::<Theme>();
-        let (camera, area, letters) = match &writing.what {
-            What::New((x, y)) => (self.camera, Rect { x: *x, y: *y, w: NEW.0, h: 0. }, 1.),
+        let (camera, area, letters, (edge, line), question) = match &writing.what {
+            What::New((x, y)) => (self.camera, Rect { x: *x, y: *y, w: NEW.0, h: 0. }, 1., (theme.note_border, px(self.camera.scale.max(0.5))), None),
             What::Note(id) | What::Answer(id) | What::Question(id) => {
                 let card = self.index_of(id)?;
-                (self.camera_of(card), self.cards[card].live().frame(), self.cards[card].live().text_scale as f32)
+                let (camera, live) = (self.camera_of(card), self.cards[card].live());
+                (camera, live.frame(), live.text_scale as f32, self.edge_of(card, live, camera.scale, &theme), live.writing.map(|_| live.question_origin()))
             }
         };
         let scale = camera.scale;
         let can_ask = self.book.as_ref().is_some_and(|book| book.nodes.is_empty() || book.node(&book.root_id).is_some_and(|root| !root.is_pending));
-        let (is_new, is_question) = (writing.what.card().is_none(), matches!(writing.what, What::Question(_)));
+        let is_new = writing.what.card().is_none();
+        // The field ends on the same pixels as the card that is painted behind it.
+        let frame = camera.place_rect(area);
+        let frame = Bounds::from_corners(window.pixel_snap_point(frame.origin), window.pixel_snap_point(frame.bottom_right()));
+        let below = window.pixel_snap(camera.place(area.x, area.y + HEAD).y);
+        let room = f32::from(frame.bottom() - below) / scale;
+        let radius = px(RADIUS * scale);
+        let place = match question {
+            Some((x, y)) => Place::Question { left: camera.place(x, y).x - frame.left() - line, top: camera.place(x, y).y - below, width: px((text_width(area.w) - card::BAR) * scale), radius: radius - line },
+            None => Place::Card { edge, line, radius },
+        };
         writing.field.update(cx, |field, cx| {
+            field.place = place;
             field.scale = scale;
             field.letters = letters;
-            // A question leaves its answer in sight.
-            field.least = if is_new { 80. } else if is_question { 0. } else { area.h - HEAD };
+            field.least = if is_new { 80. } else { room };
             // A question on the canvas is about the whole book, so the first document has to be there. In an empty book the question starts it.
             field.set_can_ask(!is_new || can_ask, window, cx);
         });
-        let at = camera.place(area.x, area.y);
         let head = div()
             .h(px(HEAD * scale))
             .px(px(13. * scale))
             .flex()
             .items_center()
             .bg(theme.note_head)
-            .border(px(scale.max(0.5)))
-            .border_color(theme.note_border)
-            .rounded_t(px(10. * scale))
+            .border(line)
+            .border_color(edge)
+            .rounded_t(px(RADIUS * scale))
             .font_family(".SystemUIFont")
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(11.5 * scale))
             .text_color(theme.heading)
             .child("Note");
-        let place = div().absolute().left(at.x).w(px(area.w * scale));
-        let place = if is_new { place.top(at.y).shadow_md().rounded(px(10. * scale)).child(head) } else { place.top(at.y + px((HEAD - 1.) * scale)) };
-        Some(place.occlude().child(writing.field.clone()).into_any_element()).filter(|_| scale >= BUTTONS / 2.)
+        let field = writing.field.clone();
+        let place = div().absolute().left(frame.left()).w(frame.size.width);
+        let place = if question.is_some() {
+            // Between its words and its buttons the card can be used, and the edge of the card stays free.
+            place.left(frame.left() + line).w(frame.size.width - line * 2.).top(below).h(frame.bottom() - below - line).child(field)
+        } else if is_new {
+            place.top(frame.top()).shadow_md().rounded(radius).occlude().child(head).child(field)
+        } else {
+            place.top(below).occlude().child(field)
+        };
+        Some(place.into_any_element()).filter(|_| scale >= BUTTONS / 2.)
     }
 }
 

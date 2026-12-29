@@ -429,6 +429,41 @@ fn a_question_goes_out_again_without_the_pictures_that_were_refused(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_answer_makes_room_for_the_question_that_is_changed_above_it(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let place = |cx: &VisualTestContext| {
+        canvas.read_with(cx, |canvas, _| {
+            let card = &canvas.cards[canvas.index_of("a").unwrap()];
+            (card.question_origin(), card.text_origin().1, card.height())
+        })
+    };
+    let (question, answer, height) = place(cx);
+    // A card that is folded opens.
+    canvas.update_in(cx, |canvas, window, cx| {
+        let card = canvas.index_of("a").unwrap();
+        canvas.fold(card, crate::canvas::fold::Scope::Card, cx);
+        canvas.edit_question(card, window, cx);
+    });
+    cx.run_until_parked();
+    let field = canvas.read_with(cx, |canvas, _| canvas.writing_in().unwrap());
+    let mut write = |lines: usize| {
+        field.update_in(cx, |field, window, cx| field.set_draft(&vec!["line"; lines].join("\n"), window, cx));
+        cx.run_until_parked();
+        canvas.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        place(cx)
+    };
+    let (one, four) = (write(1), write(4));
+    assert_eq!((one.0, four.0), (question, question), "the question stays where it is");
+    assert!((one.1 - answer).abs() < 1., "one line needs no more room: {} and {answer}", one.1);
+    assert!(four.1 > one.1 + 50. && four.2 > one.2 + 50. && one.2 > height, "the answer and the edge move down: {one:?}, {four:?}");
+    assert_eq!(write(1), one);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(place(cx), (question, answer, height));
+}
+
+#[gpui::test]
 fn two_clicks_change_a_question_where_it_stands(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     let question = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().node("a").unwrap().origin["question"].clone());

@@ -225,6 +225,8 @@ pub const BODY: Style = Style {
     is_hidden: false,
 };
 const BODY_LINE: f32 = 1.72;
+/// The height of a line in a paragraph that is no document, such as a question on its card.
+pub const PLAIN_LINE: f32 = 1.55;
 const CODE_SIZE: f32 = 0.82;
 const LIST_INDENT: f32 = 1.35;
 const QUOTE_INDENT: f32 = 1.14;

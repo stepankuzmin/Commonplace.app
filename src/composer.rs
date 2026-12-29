@@ -7,13 +7,13 @@ use crate::{
     settings::questions::{Questions, THUMBS},
     text::{
         layout::font_for,
-        markdown::{Face, Weight},
+        markdown::{PLAIN_LINE, Face, Weight},
         source::{Look, Part, looks},
     },
     theme::Theme,
 };
 use gpui::{
-    Div, ExternalPaths, ObjectFit, StyledImage, img, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
+    Div, ExternalPaths, ObjectFit, StyledImage, img, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, Styled, Subscription, Window, actions, canvas, div, prelude::FluentBuilder, px,
 };
 use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, Paste, TextDecoration, Textarea, TextareaState};
@@ -84,6 +84,20 @@ impl Purpose {
     }
 }
 
+/// The size of the letters of a question on its card.
+pub const QUESTION: f32 = 12.;
+
+/// Where a field stands.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Place {
+    /// By itself, with an edge of its own.
+    Alone,
+    /// Under the head of a card, instead of all that is there. It continues the edge of the card.
+    Card { edge: Hsla, line: Pixels, radius: Pixels },
+    /// In the text of a card. The words are where the question stands, the buttons are at the lower edge, and between them the card is free.
+    Question { left: Pixels, top: Pixels, width: Pixels, radius: Pixels },
+}
+
 pub struct Composer {
     text: Entity<TextareaState>,
     /// Whether the text was styled for the dark theme. None after the text has changed.
@@ -100,6 +114,7 @@ pub struct Composer {
     purpose: Purpose,
     /// The least height, in the units of the canvas. A note that is written on its card covers the card and has its paper.
     pub least: f32,
+    pub place: Place,
     /// How much larger the text of a note is than usual.
     pub letters: f32,
     takes: Pictures,
@@ -108,7 +123,7 @@ pub struct Composer {
     waiting: usize,
     /// Whether scrolling over it moves the document below it.
     pub passes_scroll: bool,
-    /// How tall it was when it was last shown.
+    /// How tall it was when it was last shown. Of a question on its card, only the words count.
     pub height: Pixels,
     _events: Subscription,
 }
@@ -160,7 +175,7 @@ impl Composer {
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, styled: None, scale: 1., can_ask: true, hint: HINT, selection: false, can_note: true, purpose, least: 0., letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, passes_scroll: false, height: px(0.), _events: events }
+        Self { text, styled: None, scale: 1., can_ask: true, hint: HINT, selection: false, can_note: true, purpose, least: 0., place: Place::Alone, letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, passes_scroll: false, height: px(0.), _events: events }
     }
 
     /// A field that holds the words of a note, an answer or a question.
@@ -409,9 +424,15 @@ impl Render for Composer {
         let has_draft = self.has_content(cx) || self.is_busy();
         let is_focused = self.focus_handle(cx).contains_focused(window, cx);
         self.text.update(cx, |text, _| {
-            text.set_editor_style(InputEditorStyle { foreground: theme.text, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() })
+            text.set_editor_style(InputEditorStyle { foreground: if matches!(self.place, Place::Question { .. }) { theme.dim } else { theme.text }, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() })
         });
-        let buttons = div().flex().gap(px(2. * scale)).p(px(5. * scale)).border_t(px(scale)).border_color(theme.border).bg(theme.text.opacity(0.025));
+        let (edge, line, radius) = match self.place {
+            Place::Alone => (if is_focused { theme.focus } else { theme.border }, px(scale), px(12. * scale)),
+            Place::Card { edge, line, radius } => (edge, line, radius),
+            Place::Question { radius, .. } => (theme.border, px(0.), radius),
+        };
+        // Clipping leaves the corners square, so the buttons have round ones that fit inside the edge.
+        let buttons = div().rounded_b((radius - line).max(px(0.))).flex().gap(px(2. * scale)).p(px(5. * scale)).border_t(px(scale)).border_color(theme.border).bg(theme.text.opacity(0.025));
         let is_new = self.purpose == Purpose::New;
         let buttons = if self.purpose == Purpose::Question {
             buttons.child(self.button("ask", "Regenerate", "⌘↵", self.can_ask, &theme).flex_1().tooltip(tip("Ask again (Command+Enter)")).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx))))
@@ -442,10 +463,9 @@ impl Render for Composer {
         } else {
             text.px(px(14. * scale)).py(px(11. * scale)).text_size(px(13. * scale)).line_height(px(19.5 * scale))
         };
-        div()
+        let field = div()
             .relative()
             .w_full()
-            .map(|field| if self.passes_scroll { field.block_mouse_except_scroll() } else { field.occlude() })
             .key_context(if self.selection { "Composer Passage" } else { "Composer" })
             .on_action(cx.listener(|composer, _: &PlaceNote, _, cx| composer.note(true, cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(Event::Close)))
@@ -464,18 +484,49 @@ impl Render for Composer {
             .on_action(cx.listener(|composer, _: &Third, _, cx| composer.number(2, cx)))
             .on_action(cx.listener(|composer, _: &ThumbsUp, _, cx| composer.react("up", cx)))
             .on_action(cx.listener(|composer, _: &ThumbsDown, _, cx| composer.react("down", cx)))
+            .font_family(SharedString::from(".SystemUIFont"));
+        let measure = canvas(
+            move |area, window, cx| {
+                // What stands around the field depends on its height, so a new one needs another frame.
+                if this.update(cx, |composer, _| std::mem::replace(&mut composer.height, area.size.height)) != area.size.height {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        if let Place::Question { left, top, width, .. } = self.place {
+            // The letters are the ones in which the card shows the question, with its first mark.
+            let words = div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(width)
+                .block_mouse_except_scroll()
+                .flex()
+                .font(font_for(Face::Doc, Weight::Regular, true))
+                .text_size(px(QUESTION * scale))
+                .line_height(px(QUESTION * PLAIN_LINE * scale))
+                .text_color(theme.dim)
+                .child("“")
+                .child(div().flex_1().min_w_0().child(Textarea::new(&self.text)))
+                .child(measure);
+            return field.h_full().overflow_hidden().child(words).child(div().absolute().bottom_0().w_full().occlude().bg(theme.card).rounded_b(radius).child(buttons));
+        }
+        field
+            .map(|field| if self.passes_scroll { field.block_mouse_except_scroll() } else { field.occlude() })
             .bg(if self.purpose == Purpose::Answer { theme.card } else if self.least > 0. { theme.note } else { theme.bar })
-            .border(px(scale))
-            .border_color(if self.least > 0. && self.purpose != Purpose::Answer { theme.note_border } else if is_focused { theme.focus } else { theme.border })
-            .rounded(px(12. * scale))
+            .border(line)
+            .border_color(edge)
+            .map(|field| if self.place == Place::Alone { field.rounded(radius) } else { field.border_t(px(0.)).rounded_b(radius) })
             .overflow_hidden()
-            .font_family(SharedString::from(".SystemUIFont"))
             .min_h(px(self.least * scale))
             .flex()
             .flex_col()
             .child(text)
             .children(self.strip(&theme, cx))
             .when(has_buttons, |field| field.child(buttons))
-            .child(canvas(move |area, _, cx| this.update(cx, |composer, _| composer.height = area.size.height), |_, _, _, _| {}).absolute().size_full())
+            .child(measure)
     }
 }

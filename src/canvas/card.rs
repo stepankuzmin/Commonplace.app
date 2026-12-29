@@ -4,11 +4,12 @@ use super::{Part, attached::ROW, camera::Rect, pdf::Marks, pins::Pin};
 use crate::{
     book::{Book, Node, assets, versions::{Asking, State}},
     pdf::Source,
+    composer::QUESTION,
     settings::questions::asked,
     text::{
         figure::Sizes,
         layout::{Room, TextLayout, lay_out},
-        markdown::{self, BODY, Block, Document, Face, Ink, Kind, Style, Weight},
+        markdown::{self, BODY, PLAIN_LINE, Block, Document, Face, Ink, Kind, Style, Weight},
     },
 };
 use gpui::WindowTextSystem;
@@ -25,9 +26,15 @@ use std::{
 /// The size of a document's text on the canvas.
 pub const EM: f32 = 14.;
 pub const HEAD: f32 = 35.;
+/// How round the corners of a card are.
+pub(super) const RADIUS: f32 = 10.;
 /// The empty space around the text: left, right, and above and below.
 pub const INSET: (f32, f32, f32) = (17., 13., 14.);
 pub(super) const COLLAPSED: f32 = 36.;
+/// The height of the buttons at the lower edge while something on the card is changed.
+pub(super) const FOOT: f32 = 40.;
+/// How far the words of a question stand from the start of its bar.
+pub(super) const BAR: f32 = 11.;
 /// How far the edge of each other version stands out.
 pub(super) const EDGE: f32 = 7.;
 pub use crate::book::{CHILD_SIZE, ROOT_SIZE};
@@ -117,6 +124,8 @@ pub struct Card {
     pub title: Arc<TextLayout>,
     /// The question, which stands above the answer.
     pub question: Option<Arc<TextLayout>>,
+    /// How tall the question is while a person changes it on the card. Then buttons stand at the lower edge.
+    pub writing: Option<f32>,
     /// The files of the pictures below the question.
     pub attached: Vec<String>,
     pub tail: Tail,
@@ -166,7 +175,7 @@ pub struct Card {
 
 /// Words of the app itself, in one paragraph.
 pub fn plain(document: Document, em: f32, width: f32, system: &WindowTextSystem) -> TextLayout {
-    let block = Block { range: 0..document.text.len(), figures: 0..0, kind: Kind::Text, above: 0., left: 0., line: 1.55, marker: None, is_upper: false };
+    let block = Block { range: 0..document.text.len(), figures: 0..0, kind: Kind::Text, above: 0., left: 0., line: PLAIN_LINE, marker: None, is_upper: false };
     lay_out(Arc::new(Document { blocks: vec![block], ..document }), Room::plain(width, em), system)
 }
 
@@ -193,7 +202,7 @@ fn question_layout(node: &Node, width: f32, system: &WindowTextSystem) -> Option
         Some(question) => format!("“{question}”"),
         None => words_for_pictures(node)?.to_string(),
     };
-    Some(Arc::new(plain(in_style(question, Style { italic: true, ink: Ink::Dim, ..BODY }), 12., width - 11., system)))
+    Some(Arc::new(plain(in_style(question, Style { italic: true, ink: Ink::Dim, ..BODY }), QUESTION, width - BAR, system)))
 }
 
 pub fn title_layout(title: &str, width: f32, system: &WindowTextSystem) -> Arc<TextLayout> {
@@ -242,6 +251,7 @@ impl Card {
             parent: node.parent_id.clone(),
             title: Arc::default(),
             question: question_layout(node, text_width(w), system),
+            writing: None,
             attached: attached(node),
             tail: if node.is_pending { unanswered("This question has no answer yet.", w, system) } else { Tail::None },
             shifts: vec![0.; layout.wides.len()],
@@ -441,12 +451,21 @@ impl Card {
         if self.is_root || self.is_window || self.is_pdf || (self.is_note && self.parent.is_none()) {
             return self.max_h;
         }
-        (HEAD + self.bar() + 1. + self.content_height() + 2. * INSET.2).min(self.max_h)
+        (HEAD + self.bar() + 1. + self.content_height() + 2. * INSET.2 + self.foot()).min(self.max_h)
+    }
+
+    /// How tall the question is, if it is on the card.
+    pub fn question_height(&self) -> Option<f32> {
+        self.writing.or(self.question.as_ref().map(|question| question.height))
+    }
+
+    fn foot(&self) -> f32 {
+        if self.writing.is_some() { FOOT } else { 0. }
     }
 
     /// The height of the question above the text.
     fn above(&self) -> f32 {
-        self.question.as_ref().map_or(0., |question| question.height + GAP) + if self.attached.is_empty() { 0. } else { ROW }
+        self.question_height().map_or(0., |height| height + GAP) + if self.attached.is_empty() { 0. } else { ROW }
     }
 
     /// The words of the document for the search. A card that shows the pages of a PDF does not have them.
@@ -484,14 +503,14 @@ impl Card {
     pub fn is_on_question(&self, x: f32, y: f32) -> bool {
         let Some(question) = &self.question else { return false };
         let (left, top) = self.question_origin();
-        Rect { x: left - 11., y: top, w: text_width(self.w), h: question.height }.contains(x, y)
+        Rect { x: left - BAR, y: top, w: text_width(self.w), h: question.height }.contains(x, y)
     }
 
     /// The part of the card that shows its text, on the canvas.
     pub fn body(&self) -> Rect {
         let frame = self.frame();
         let top = HEAD + self.bar();
-        Rect { x: frame.x + 1., y: frame.y + top, w: frame.w - 2., h: (frame.h - top - 1.).max(0.) }
+        Rect { x: frame.x + 1., y: frame.y + top, w: frame.w - 2., h: (frame.h - top - 1. - self.foot()).max(0.) }
     }
 
     /// The most the text can scroll down.
@@ -508,7 +527,7 @@ impl Card {
     /// Where the question starts on the canvas, after its bar.
     pub fn question_origin(&self) -> (f32, f32) {
         let (x, y) = self.text_origin();
-        (x + 11., y - self.above())
+        (x + BAR, y - self.above())
     }
 
     /// Where the text starts on the canvas.
