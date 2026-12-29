@@ -131,7 +131,10 @@ impl Canvas {
         cx.spawn(async move |canvas, cx| {
             let result = work.await;
             let _ = canvas.update(cx, |canvas, cx| match result {
-                Ok(path) => canvas.show_toast_with(format!("Saved {}.", name_of(&path)), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx),
+                Ok(path) => {
+                    canvas.look_for_recent(cx);
+                    canvas.show_toast_with(format!("Saved {}.", name_of(&path)), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx);
+                }
                 Err(error) => canvas.show_toast(format!("Couldn't save the file. {error:#}"), cx),
             });
         })

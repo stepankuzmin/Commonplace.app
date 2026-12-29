@@ -377,6 +377,7 @@ impl Canvas {
         let (state, opened) = (book.view_state.clone(), book.id.clone());
         self.book = Some(book);
         self.show_latest(changed, cx);
+        self.look_for_recent(cx);
         self.undo_unfinished_texts(cx);
         self.restore_reader(&state, window, cx);
         // The book may have been left while its passages were looked for, or while its agent was between two questions.

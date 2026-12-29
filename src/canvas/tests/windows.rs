@@ -69,6 +69,12 @@ fn a_file_is_changed_in_its_place_and_open_only_once(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(std::fs::read_to_string(&path).unwrap().contains("Wet"));
+    // It is in the command palette of every window.
+    TestAppContext::update(cx, crate::menu_bar::install);
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("river");
+    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.found_commands()), ["Open river.canvas"]);
+    cx.simulate_keystrokes("escape");
     // Another window does not open it a second time.
     let second = another(&canvas, None, cx);
     assert_eq!((store.book_at(&path).as_ref(), store.open_file(&path).unwrap().id.as_str()), (Some(&id), id.as_str()));

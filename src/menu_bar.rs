@@ -13,9 +13,14 @@ use gpui::{Action, App, Context, Entity, KeyBinding, Menu, MenuItem, OsAction, S
 use gpui_base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
-use std::{cell::Cell, rc::Rc};
+use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 
 actions!(app, [About, Quit, Hide, HideOthers, ShowAll, CloseWindow, Minimize, Zoom, Project, NewWindow]);
+
+/// Opens one of the files that were opened last.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = app, no_json)]
+pub struct OpenRecent(PathBuf);
 
 /// The original project, from which this app is rebuilt.
 pub const PROJECT: &str = "https://github.com/shlokkhemani/rabbithole";
@@ -41,6 +46,10 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &NewWindow, cx| window::open(Source::Empty, cx).detach());
+    cx.on_action(|recent: &OpenRecent, cx| {
+        let file = recent.0.clone();
+        cx.defer(|cx| window::show(Source::File(file), cx));
+    });
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     // Without a window, these open one first. With a window, the canvas gets them.
     reopen::<NewDocument>(cx, |canvas, window, cx| canvas.new_document(window, cx));
@@ -48,8 +57,8 @@ pub fn install(cx: &mut App) {
     reopen::<Settings>(cx, |canvas, window, cx| canvas.toggle_settings(window, cx));
     // Some items say what they will do, so their words follow the window.
     let shown = front(cx).map_or(Shown::default(), |canvas| canvas.read(cx).shown(cx));
-    cx.set_menus(menus(shown));
-    let last = Rc::new(Cell::new(shown));
+    cx.set_menus(menus(&shown));
+    let last = Rc::new(RefCell::new(shown));
     for canvas in window::all(cx).into_iter().filter_map(|window| window.entity(cx).ok()).collect::<Vec<_>>() {
         follow(&canvas, last.clone(), cx);
     }
@@ -61,18 +70,18 @@ fn front(cx: &App) -> Option<Entity<Canvas>> {
 }
 
 /// `last` is what the menu bar says now, for all windows.
-fn follow(canvas: &Entity<Canvas>, last: Rc<Cell<Shown>>, cx: &mut App) {
+fn follow(canvas: &Entity<Canvas>, last: Rc<RefCell<Shown>>, cx: &mut App) {
     cx.observe(canvas, move |canvas, cx| {
         let shown = canvas.read(cx).shown(cx);
-        if front(cx) == Some(canvas) && last.get() != shown {
-            last.set(shown);
-            cx.set_menus(menus(shown));
+        if front(cx) == Some(canvas) && *last.borrow() != shown {
+            cx.set_menus(menus(&shown));
+            last.replace(shown);
         }
     })
     .detach();
 }
 
-pub fn menus(shown: Shown) -> [Menu; 6] {
+pub fn menus(shown: &Shown) -> [Menu; 6] {
     [
         Menu::new("Commonplace").items([
             MenuItem::action("About Commonplace", About),
@@ -91,6 +100,7 @@ pub fn menus(shown: Shown) -> [Menu; 6] {
             MenuItem::action("New Book…", NewDocument),
             MenuItem::action("New Window", NewWindow),
             MenuItem::action("Open…", OpenFile),
+            MenuItem::submenu(Menu::new("Open Recent").items(recent(&shown.recent))),
             MenuItem::separator(),
             MenuItem::action("Close", CloseWindow),
             MenuItem::action("Save", Save),
@@ -127,6 +137,26 @@ pub fn menus(shown: Shown) -> [Menu; 6] {
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
         Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", Help), MenuItem::action("The Original on GitHub", Project)]),
     ]
+}
+
+/// Files with one name also say in which folder they are.
+fn recent(files: &[PathBuf]) -> Vec<MenuItem> {
+    let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let item = |path: &PathBuf| {
+        let own = name(path);
+        let is_alone = files.iter().filter(|other| name(other) == own).count() == 1;
+        MenuItem::action(if is_alone { own } else { format!("{own} — {}", name(path.parent().unwrap_or(path))) }, OpenRecent(path.clone()))
+    };
+    files.iter().map(item).collect()
+}
+
+#[test]
+fn recent_files_with_one_name_say_where_they_are() {
+    let names = |files: &[&str]| -> Vec<String> {
+        let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+        recent(&files).into_iter().filter_map(|item| if let MenuItem::Action { name, .. } = item { Some(name.to_string()) } else { None }).collect()
+    };
+    assert_eq!(names(&["/a/river.canvas", "/b/river.canvas", "/b/sea.canvas"]), ["river.canvas — a", "river.canvas — b", "sea.canvas"]);
 }
 
 fn reopen<A: Action>(cx: &mut App, act: fn(&mut Canvas, &mut Window, &mut Context<Canvas>)) {

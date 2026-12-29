@@ -6,7 +6,8 @@ use crate::{
     theme::Theme,
     window::keep_place,
 };
-use gpui::{App, Context, Div, InteractiveElement, KeyBinding, Window, actions, point, prelude::FluentBuilder};
+use gpui::{App, AppContext, Context, Div, Global, InteractiveElement, KeyBinding, Window, actions, point, prelude::FluentBuilder};
+use std::{path::PathBuf, rc::Rc};
 
 actions!(commands, [Settings, CopyDocument, CopyTrail, Save, SaveAs, ZoomIn, ZoomOut, ActualSize, ToggleTheme, ReadOrReturn, NewNote, ZoomToFit, Tidy, Alone, NextMark, LastMark, Source, StopAnswer, Help]);
 
@@ -38,17 +39,38 @@ pub(super) fn keys() -> Vec<KeyBinding> {
     ]
 }
 
-/// What the words of some menu items depend on.
-#[derive(Clone, Copy, Default, PartialEq)]
+/// The files that were opened last. The menu bar and the command palette offer them.
+#[derive(Clone, Default)]
+pub struct Recent(pub Rc<[PathBuf]>);
+
+impl Global for Recent {}
+
+/// What the menu bar depends on.
+#[derive(Clone, Default, PartialEq)]
 pub struct Shown {
     pub has_books: bool,
     pub has_reader: bool,
     pub is_dark: bool,
+    pub recent: Rc<[PathBuf]>,
 }
 
 impl Canvas {
     pub fn shown(&self, cx: &App) -> Shown {
-        Shown { has_books: self.library.width() > 0., has_reader: self.reader.is_shown, is_dark: cx.global::<Theme>().is_dark }
+        Shown { has_books: self.library.width() > 0., has_reader: self.reader.is_shown, is_dark: cx.global::<Theme>().is_dark, recent: cx.try_global::<Recent>().cloned().unwrap_or_default().0 }
+    }
+
+    /// Looks up the files that were opened last, after one was opened or saved.
+    pub(super) fn look_for_recent(&self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let look = cx.background_spawn(async move { store.recent() });
+        cx.spawn(async move |canvas, cx| {
+            let recent = look.await;
+            let _ = canvas.update(cx, |_, cx| {
+                cx.set_global(Recent(recent.into()));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn zoom_middle(&mut self, factor: f32, cx: &mut Context<Self>) {

@@ -177,14 +177,17 @@ impl Canvas {
         if let Some(card) = self.selected_card().filter(|_| !is_behind) {
             commands.extend(self.commands_of_card(card, cx));
         }
-        let mut menus: Vec<_> = menu_bar::menus(self.shown(cx)).into_iter().collect();
+        let mut menus: Vec<_> = menu_bar::menus(&self.shown(cx)).into_iter().collect();
         // The menu with the name of the app has what is needed least.
         menus.rotate_left(1);
         for item in menus.into_iter().flat_map(|menu| menu.items) {
-            if let MenuItem::Action { name, action, .. } = item
-                && !action.partial_eq(&Commands)
-            {
-                commands.extend(of_action(name, action));
+            match item {
+                MenuItem::Action { name, action, .. } if !action.partial_eq(&Commands) => commands.extend(of_action(name, action)),
+                MenuItem::Submenu(menu) => {
+                    let items = menu.items.into_iter().filter_map(|item| if let MenuItem::Action { name, action, .. } = item { Some((name, action)) } else { None });
+                    commands.extend(items.filter_map(|(name, action)| of_action(format!("Open {name}").into(), action)));
+                }
+                _ => {}
             }
         }
         commands

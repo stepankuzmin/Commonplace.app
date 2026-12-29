@@ -84,7 +84,16 @@ struct Home {
     stamp: Option<String>,
     /// Whether the app has changes that are not in the file.
     is_behind: bool,
+    /// When the person opened it last, in nanoseconds since 1970.
+    opened_at: u64,
 }
+
+fn now() -> u64 {
+    UNIX_EPOCH.elapsed().map_or(0, |time| time.as_nanos() as u64)
+}
+
+/// How many files `Open Recent` has.
+const MOST_RECENT: usize = 10;
 
 fn remove(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
@@ -200,7 +209,7 @@ impl Store {
         let mut book = book.clone();
         book.updated_at = updated_at.clone();
         replace(&home.path, portable::export(&book, &self.files(&book.id)?).as_bytes())?;
-        self.write_home(&book.id, &Home { stamp: stamp(&home.path), path: home.path, is_behind: false })
+        self.write_home(&book.id, &Home { stamp: stamp(&home.path), path: home.path, is_behind: false, ..home })
     }
 
     /// Opens a `.canvas` file of the person. From now on, changes to the book go to this file.
@@ -215,6 +224,9 @@ impl Store {
                 if home.is_behind {
                     self.save_file(&book, &book.updated_at)?;
                 }
+                if let Some(home) = self.home(&id)? {
+                    self.write_home(&id, &Home { opened_at: now(), ..home })?;
+                }
                 return Ok(book);
             }
             // Another app changed the file. What only the app has stays, in a book without a file.
@@ -223,7 +235,7 @@ impl Store {
         // Taken before the file is read, so that a change in between is noticed.
         let stamp = stamp(&path);
         let book = self.import(&String::from_utf8_lossy(&fs::read(&path)?))?;
-        self.write_home(&book.id, &Home { path, stamp, is_behind: false })?;
+        self.write_home(&book.id, &Home { path, stamp, is_behind: false, opened_at: now() })?;
         Ok(book)
     }
 
@@ -236,7 +248,7 @@ impl Store {
         if let Some(other) = self.book_at(&path).filter(|other| *other != book.id) {
             remove(&self.home_file(&other)?)?;
         }
-        self.write_home(&book.id, &Home { stamp: stamp(&path), path, is_behind: false })
+        self.write_home(&book.id, &Home { stamp: stamp(&path), path, is_behind: false, opened_at: now() })
     }
 
     /// The file that a book belongs to. A new book has none.
@@ -247,9 +259,19 @@ impl Store {
     /// The book of a file that was opened before.
     pub fn book_at(&self, path: &Path) -> Option<String> {
         let path = path.canonicalize().ok()?;
-        let names = fs::read_dir(self.folder.join("homes")).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok());
-        let mut ids = names.filter_map(|name| Some(name.strip_suffix(".json")?.to_string()));
-        ids.find(|id| self.home(id).ok().flatten().is_some_and(|home| home.path == path) && self.exists(id))
+        self.homes().into_iter().find(|(id, home)| home.path == path && self.exists(id)).map(|(id, _)| id)
+    }
+
+    /// The files that were opened last, the last one first.
+    pub fn recent(&self) -> Vec<PathBuf> {
+        let mut homes = self.homes();
+        homes.sort_by_key(|(_, home)| std::cmp::Reverse(home.opened_at));
+        homes.into_iter().map(|(_, home)| home.path).filter(|path| path.exists()).take(MOST_RECENT).collect()
+    }
+
+    fn homes(&self) -> Vec<(String, Home)> {
+        let names = fs::read_dir(self.folder.join("homes")).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+        names.filter_map(|name| name.strip_suffix(".json").map(str::to_string)).filter_map(|id| self.home(&id).ok().flatten().map(|home| (id, home))).collect()
     }
 
     fn home_file(&self, id: &str) -> Result<PathBuf> {
@@ -259,12 +281,12 @@ impl Store {
     fn home(&self, id: &str) -> Result<Option<Home>> {
         let saved = fs::read(self.home_file(id)?).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let text = |saved: &Value, name: &str| saved[name].as_str().map(str::to_string);
-        Ok(saved.and_then(|saved| Some(Home { path: text(&saved, "path")?.into(), stamp: text(&saved, "stamp"), is_behind: saved["is_behind"] == true })))
+        Ok(saved.and_then(|saved| Some(Home { path: text(&saved, "path")?.into(), stamp: text(&saved, "stamp"), is_behind: saved["is_behind"] == true, opened_at: saved["opened_at"].as_u64().unwrap_or_default() })))
     }
 
     fn write_home(&self, id: &str, home: &Home) -> Result<()> {
         let path = home.path.to_str().context("The name of the file has letters that cannot be saved.")?;
-        write(&self.home_file(id)?, json!({ "path": path, "stamp": home.stamp, "is_behind": home.is_behind }).to_string().as_bytes())
+        write(&self.home_file(id)?, json!({ "path": path, "stamp": home.stamp, "is_behind": home.is_behind, "opened_at": home.opened_at }).to_string().as_bytes())
     }
 
     fn save_copy(&self, book: &Book, updated_at: &Value) -> Result<()> {
@@ -641,6 +663,25 @@ mod tests {
         assert_eq!((store.file_of(&book.id), store.book_at(&second)), (None, Some(other.id)));
         // A place that cannot be written changes nothing.
         assert!(saver.save_to(book.clone(), "/dev/null/a.canvas".into()).is_err() && store.file_of(&book.id).is_none());
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn the_file_that_was_opened_last_comes_first() {
+        let store = temporary();
+        let place = |name: &str| store.folder().canonicalize().unwrap().join("Documents").join(name);
+        file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let mut names: Vec<String> = (0..12).map(|at| format!("{at}.canvas")).collect();
+        for name in &names {
+            fs::copy(place("river.canvas"), place(name)).unwrap();
+            store.open_file(&place(name)).unwrap();
+        }
+        store.open_file(&place("5.canvas")).unwrap();
+        fs::remove_file(place("11.canvas")).unwrap();
+        names.retain(|name| !["5.canvas", "11.canvas"].contains(&name.as_str()));
+        names.push("5.canvas".into());
+        let expected: Vec<PathBuf> = names.iter().rev().take(10).map(|name| place(name)).collect();
+        assert_eq!(store.recent(), expected);
         fs::remove_dir_all(store.folder()).unwrap();
     }
 
