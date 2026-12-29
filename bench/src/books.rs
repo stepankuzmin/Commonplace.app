@@ -41,10 +41,16 @@ impl Size {
 pub fn store(size: Size, camera: Option<(f64, f64, f64)>, provider: &str, folder: &Path) -> Result<PathBuf> {
     let store = folder.join(format!("store-{}", size.name()));
     let _ = std::fs::remove_dir_all(&store);
-    std::fs::create_dir_all(store.join("books"))?;
+    ["books/homes", "books/views"].iter().try_for_each(|part| std::fs::create_dir_all(store.join(part)))?;
     let book = book(size, camera);
     let id = book["commonplace"]["id"].as_str().expect("the book has an id");
-    std::fs::write(store.join(format!("books/{id}.canvas")), book.to_string())?;
+    // A closed book is only a file of the person. The app knows where it is, how it was, and where the person was in it.
+    let file = store.canonicalize()?.join("own.canvas");
+    std::fs::write(&file, book.to_string())?;
+    let known = file.metadata()?;
+    let stamp = format!("{}-{}", known.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos(), known.len());
+    std::fs::write(store.join(format!("books/homes/{id}.json")), json!({ "path": file, "stamp": stamp, "is_behind": false, "opened_at": 1 }).to_string())?;
+    std::fs::write(store.join(format!("books/views/{id}.json")), json!({ "book_id": id, "view_state": book["commonplace"]["view_state"] }).to_string())?;
     std::fs::write(store.join("preferences.json"), json!({ "version": 1, "values": { "last-book": id, "provider": "custom", "custom-address": provider, "custom-model": "bench" } }).to_string())?;
     Ok(store)
 }
