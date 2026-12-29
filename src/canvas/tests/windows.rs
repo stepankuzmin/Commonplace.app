@@ -612,3 +612,25 @@ fn saving_without_edits_warns_when_the_file_is_gone(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.starts_with("Your last change is not saved yet. own.canvas was moved or deleted. Choose Save As"))));
 }
+
+#[gpui::test]
+fn a_form_from_the_last_run_comes_back_in_the_empty_window(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.book = None;
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+        canvas.paste_for_test("Half a thought", window, cx);
+        canvas.keep_entry(cx);
+        canvas.library = Default::default();
+    });
+    let looking = TestAppContext::update(cx, |cx| {
+        window::prepare(store.clone(), cx);
+        cx.spawn(async move |cx| window::open_drafts(&store, cx).await)
+    });
+    cx.run_until_parked();
+    drop(looking);
+    assert_eq!(cx.update(|_, cx| window::all(cx).len()), 1);
+    assert!(canvas.read_with(cx, |canvas, cx| canvas.has_entry_text(cx)));
+}

@@ -285,6 +285,8 @@ fn words_added_after_submission_stay_when_the_person_keeps_writing(cx: &mut Test
     cx.run_until_parked();
     assert!(canvas.read_with(cx, |canvas, cx| canvas.has_entry_text(cx)));
     assert_eq!(title(&canvas, cx).as_deref(), Some("Root"));
+    canvas.read_with(cx, |canvas, _| canvas.saver.flush());
+    assert_eq!(store_of(&canvas, cx).drafts(), Vec::<String>::new(), "the book that was not wanted does not come back at the next start");
 }
 
 #[gpui::test]

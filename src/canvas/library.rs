@@ -179,6 +179,10 @@ impl Canvas {
                 if !answer.await {
                     let _ = canvas.update(cx, |canvas, cx| {
                         note_opened(&canvas.store, &book.id);
+                        // A book that was just made has no other place, so it would come back at the next start.
+                        if from != Origin::Library && canvas.store.file_of(&book.id).is_none() {
+                            canvas.saver.delete(&book.id);
+                        }
                         canvas.library.end();
                         cx.notify();
                     });

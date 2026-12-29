@@ -191,7 +191,11 @@ pub async fn open_drafts(store: &Store, cx: &mut AsyncApp) {
     // Bring unfinished forms to the front, once per start.
     let forms = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Desk>().forms));
     for path in forms {
-        cx.update(|cx| open(Source::Form(path), cx)).await;
+        let empty = cx.update(|cx| front(cx).filter(|window| window.read(cx).is_ok_and(|canvas| canvas.is_empty_for_opening())));
+        match empty {
+            Some(window) => drop(window.update(cx, |canvas, window, cx| canvas.restore_entry(path, window, cx))),
+            None => drop(cx.update(|cx| open(Source::Form(path), cx)).await),
+        }
     }
 }
 
