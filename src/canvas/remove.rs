@@ -171,7 +171,7 @@ impl Canvas {
         let ids: Vec<String> = removal.nodes.into_iter().map(|(_, node)| node.id.clone()).collect();
         if let Some(book) = &mut self.book {
             book.forget_gone(&ids);
-            ids.iter().for_each(|id| book.set_draft(id, None));
+            book.forget_words(&ids);
         }
         self.tell_agent_removed(&ids, cx);
         self.save_soon(false, cx);

@@ -122,11 +122,11 @@ impl Canvas {
         }
     }
 
-    /// Keeps the words in a field that is still open, without the pictures that are not ready.
-    pub(super) fn keep_unfinished(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(field) = self.writing_in().filter(|field| field.read(cx).has_content(cx)) {
-            let text = field.read(cx).draft(cx);
-            self.keep_writing(&text, false, window, cx);
+    /// Waits for the pictures in the open field.
+    pub(super) fn finish_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = self.writing_in() else { return };
+        for picture in field.update(cx, |field, _| field.finish_pictures()) {
+            self.writing_event(field.clone(), &composer::Event::Picture(picture), window, cx);
         }
     }
 
@@ -176,7 +176,7 @@ impl Canvas {
                 }
             }
             composer::Event::Say(message) => self.show_toast(*message, cx),
-            composer::Event::Quick(..) | composer::Event::Reaction(_) => {}
+            composer::Event::Typed | composer::Event::Quick(..) | composer::Event::Reaction(_) => {}
         }
     }
 

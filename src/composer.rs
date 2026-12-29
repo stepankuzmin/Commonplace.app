@@ -17,7 +17,7 @@ use gpui::{
     StatefulInteractiveElement, StrikethroughStyle, Styled, Subscription, Window, actions, canvas, div, prelude::FluentBuilder, px,
 };
 use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, Paste, TextDecoration, Textarea, TextareaState};
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 actions!(composer, [Bold, Italic, PlaceNote, Close, First, Second, Third, ThumbsUp, ThumbsDown]);
 
@@ -46,6 +46,8 @@ pub enum Event {
     Quick(&'static str, String),
     Reaction(&'static str),
     Close,
+    /// The person changed the words.
+    Typed,
     /// The keyboard went elsewhere.
     Left,
     /// A picture was put into a text that shows its pictures.
@@ -119,8 +121,8 @@ pub struct Composer {
     pub letters: f32,
     takes: Pictures,
     pub pictures: Vec<Picture>,
-    /// How many pictures are still being made ready.
-    waiting: usize,
+    /// The pictures that are still being made ready.
+    waiting: Vec<Arc<Raw>>,
     /// Whether scrolling over it moves the document below it.
     pub passes_scroll: bool,
     /// How tall it was when it was last shown. Of a question on its card, only the words count.
@@ -170,20 +172,20 @@ impl Composer {
             InputEvent::PressEnter { .. } => composer.note(false, cx),
             InputEvent::Change => {
                 composer.styled = None;
+                cx.emit(Event::Typed);
                 cx.notify();
             }
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, styled: None, scale: 1., can_ask: true, hint: HINT, selection: false, can_note: true, purpose, least: 0., place: Place::Alone, letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: 0, passes_scroll: false, height: px(0.), _events: events }
+        Self { text, styled: None, scale: 1., can_ask: true, hint: HINT, selection: false, can_note: true, purpose, least: 0., place: Place::Alone, letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: vec![], passes_scroll: false, height: px(0.), _events: events }
     }
 
     /// A field that holds the words of a note, an answer or a question.
     pub fn with_words(text: &str, rows: usize, purpose: Purpose, takes: Pictures, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut composer = Composer::with_purpose(purpose, rows, window, cx);
         composer.takes = takes;
-        composer.set_draft(text, window, cx);
-        composer.text.update(cx, |field, cx| field.set_selected_range(text.len()..text.len(), cx));
+        composer.go_on_with(text, window, cx);
         composer
     }
 
@@ -193,7 +195,7 @@ impl Composer {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.waiting > 0
+        !self.waiting.is_empty()
     }
 
     /// Puts something at the caret as a paragraph of its own.
@@ -208,17 +210,21 @@ impl Composer {
 
     /// Makes pictures ready on another thread.
     fn take_pictures(&mut self, raw: Vec<Raw>, cx: &mut Context<Self>) {
-        let room = MOST_ATTACHMENTS.saturating_sub(self.pictures.len() + self.waiting);
+        let room = MOST_ATTACHMENTS.saturating_sub(self.pictures.len() + self.waiting.len());
         if raw.len() > room {
             cx.emit(Event::Say(pictures::TOO_MANY));
         }
         for raw in raw.into_iter().take(room) {
-            self.waiting += 1;
-            let work = cx.background_spawn(async move { pictures::prepare(raw) });
+            let raw = Arc::new(raw);
+            self.waiting.push(raw.clone());
+            let own = raw.clone();
+            let work = cx.background_spawn(async move { pictures::prepare(&own) });
             cx.spawn(async move |composer, cx| {
                 let picture = work.await;
                 let _ = composer.update(cx, |composer, cx| {
-                    composer.waiting -= 1;
+                    // The field may have been in a hurry and have it already.
+                    let Some(at) = composer.waiting.iter().position(|waiting| Arc::ptr_eq(waiting, &raw)) else { return };
+                    composer.waiting.remove(at);
                     match picture {
                         Ok(picture) if composer.takes == Pictures::InText => cx.emit(Event::Picture(picture)),
                         Ok(picture) => composer.pictures.push(picture),
@@ -231,6 +237,17 @@ impl Composer {
             .detach();
         }
         cx.notify();
+    }
+
+    /// Makes the pictures ready that are not, and returns when that is done. It is slow, and only for a field that goes away now.
+    /// Returns the pictures that belong into the text.
+    pub fn finish_pictures(&mut self) -> Vec<Picture> {
+        let ready: Vec<Picture> = std::mem::take(&mut self.waiting).iter().filter_map(|raw| pictures::prepare(raw).ok()).collect();
+        if self.takes == Pictures::InText {
+            return ready;
+        }
+        self.pictures.extend(ready);
+        vec![]
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -284,6 +301,12 @@ impl Composer {
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_draft("", window, cx);
+    }
+
+    /// Shows words that were not sent the last time.
+    pub fn go_on_with(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_draft(text, window, cx);
+        self.text.update(cx, |field, cx| field.set_selected_range(text.len()..text.len(), cx));
     }
 
     pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {

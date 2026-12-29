@@ -155,6 +155,8 @@ pub struct Book {
     asking: IndexMap<String, versions::Asking>,
     /// Changed words of questions that have no answer to them yet.
     drafts: IndexMap<String, String>,
+    /// The words in fields that were not sent yet, by the key of each field.
+    unsent: IndexMap<String, String>,
     /// The passages that have to be found again after the text around them has changed, by the cards that are about them.
     unsettled: IndexMap<String, versions::Unsettled>,
     /// The latest attempt for each answer that is arriving, and the attempts it replaced.
@@ -164,7 +166,7 @@ pub struct Book {
 impl PartialEq for Book {
     fn eq(&self, other: &Book) -> bool {
         let is_same_text = self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.nodes == other.nodes;
-        is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsettled == other.unsettled
+        is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsent == other.unsent && self.unsettled == other.unsettled
     }
 }
 
@@ -217,6 +219,7 @@ impl Book {
             json_canvas: Default::default(),
             asking: IndexMap::new(),
             drafts: IndexMap::new(),
+            unsent: IndexMap::new(),
             unsettled: IndexMap::new(),
             runs: HashMap::new(),
         }

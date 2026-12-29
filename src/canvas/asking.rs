@@ -7,6 +7,7 @@ use super::{
     wake::AWAKE,
 };
 use crate::{
+    book::versions::Field,
     composer::{self, Composer, HINT},
     controls::tip,
     theme::Theme,
@@ -90,7 +91,11 @@ impl Canvas {
         }
         let card = self.cards[card].id.clone();
         let composer = new_field(window, cx);
-        composer.update(cx, |composer, _| composer.can_note = !matches!(passage, Passage::Block { .. }));
+        let unsent = self.book.as_ref().map(|book| book.unsent(Field::Passage(&card)).to_string()).unwrap_or_default();
+        composer.update(cx, |composer, cx| {
+            composer.can_note = !matches!(passage, Passage::Block { .. });
+            composer.go_on_with(&unsent, window, cx);
+        });
         window.focus(&composer.focus_handle(cx), cx);
         let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.popup_event(event, window, cx));
         self.popup = Some(Popup { composer, card, passage, _events: events });
@@ -114,7 +119,12 @@ impl Canvas {
         if matches!(event, composer::Event::Left) {
             return;
         }
+        if matches!(event, composer::Event::Typed) {
+            let Some((card, words)) = self.popup.as_ref().map(|popup| (popup.card.clone(), popup.composer.read(cx).draft(cx))) else { return };
+            return self.keep_unsent(Field::Passage(&card), &words, cx);
+        }
         let Some(popup) = self.popup.take() else { return };
+        self.keep_unsent(Field::Passage(&popup.card), "", cx);
         window.focus(&self.focus, cx);
         cx.notify();
         if matches!(event, composer::Event::Close) {
@@ -146,15 +156,39 @@ impl Canvas {
     pub(super) fn reader_event(&mut self, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             composer::Event::Left => {}
+            composer::Event::Typed => {
+                let words = self.reader.composer.as_ref().map(|(composer, _)| composer.read(cx).draft(cx)).unwrap_or_default();
+                self.keep_unsent(Field::Reader, &words, cx);
+            }
             composer::Event::Close => window.focus(&self.focus, cx),
             _ => {
                 if let Some((composer, _)) = &self.reader.composer {
                     composer.update(cx, |composer, cx| composer.clear(window, cx));
                 }
                 window.focus(&self.focus, cx);
+                self.keep_unsent(Field::Reader, "", cx);
                 let id = self.current.clone();
                 self.commit(&id, None, event, window, cx);
             }
+        }
+    }
+
+    /// Keeps the words in a field with the book, so that they are there again when the field is.
+    fn keep_unsent(&mut self, field: Field, words: &str, cx: &mut Context<Self>) {
+        if self.book.as_mut().is_some_and(|book| book.set_unsent(field, words)) {
+            self.save_soon(false, cx);
+        }
+    }
+
+    /// Shows the words that were not sent when the book was open the last time. Those about selected words come back with the next selection on their card.
+    pub(super) fn show_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(book) = &self.book else { return };
+        if let Some((composer, _)) = &self.reader.composer {
+            composer.update(cx, |composer, cx| composer.go_on_with(book.unsent(Field::Reader), window, cx));
+        }
+        let below: Vec<String> = self.cards.iter().filter(|card| !book.unsent(Field::Below(&card.id)).is_empty()).map(|card| card.id.clone()).collect();
+        for id in below {
+            self.drawer(&id, window, cx).is_open = true;
         }
     }
 
@@ -166,14 +200,23 @@ impl Canvas {
     pub(super) fn open_drawer(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.engage(card, cx);
         let id = self.cards[card].id.clone();
-        let drawer = self.drawers.entry(id.clone()).or_insert_with(|| {
-            let composer = cx.new(|cx| Composer::new(4, window, cx));
-            let events = cx.subscribe_in(&composer, window, move |canvas: &mut Canvas, _, event, window, cx| canvas.drawer_event(&id, event, window, cx));
-            Drawer { composer, is_open: true, _events: events }
-        });
+        let drawer = self.drawer(&id, window, cx);
         drawer.is_open = true;
-        window.focus(&drawer.composer.focus_handle(cx), cx);
+        let focus = drawer.composer.focus_handle(cx);
+        window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// The field below a card, with the words that were not sent yet.
+    fn drawer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> &mut Drawer {
+        let unsent = self.book.as_ref().map_or("", |book| book.unsent(Field::Below(id)));
+        self.drawers.entry(id.to_string()).or_insert_with(|| {
+            let composer = cx.new(|cx| Composer::new(4, window, cx));
+            composer.update(cx, |composer, cx| composer.go_on_with(unsent, window, cx));
+            let id = id.to_string();
+            let events = cx.subscribe_in(&composer, window, move |canvas: &mut Canvas, _, event, window, cx| canvas.drawer_event(&id, event, window, cx));
+            Drawer { composer, is_open: false, _events: events }
+        })
     }
 
     fn drawer_event(&mut self, id: &str, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
@@ -181,6 +224,10 @@ impl Canvas {
         let Some(drawer) = self.drawers.get_mut(id) else { return };
         cx.notify();
         match event {
+            composer::Event::Typed => {
+                let words = drawer.composer.read(cx).draft(cx);
+                self.keep_unsent(Field::Below(id), &words, cx);
+            }
             composer::Event::Left => drawer.is_open = is_hovered || !drawer.composer.read(cx).draft(cx).is_empty(),
             composer::Event::Close => {
                 drawer.is_open = false;
@@ -190,6 +237,7 @@ impl Canvas {
                 drawer.is_open = false;
                 drawer.composer.update(cx, |composer, cx| composer.clear(window, cx));
                 window.focus(&self.focus, cx);
+                self.keep_unsent(Field::Below(id), "", cx);
                 self.commit(id, None, event, window, cx);
             }
         }

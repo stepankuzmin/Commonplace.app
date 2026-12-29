@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     ai::{Failure, Kind, Part as Answer},
-    book::{Ask, versions::State},
+    book::{Ask, versions::{Field, State}},
     canvas::versions::Scope,
 };
 use gpui::{MouseButton, Pixels, Point};
@@ -1019,4 +1019,69 @@ fn the_changed_words_of_a_question_go_away_with_its_card(cx: &mut TestAppContext
     cx.executor().advance_clock(Duration::from_secs(60));
     cx.run_until_parked();
     assert_eq!((draft(&canvas, cx), has_saved_draft(&canvas, cx)), (None, false));
+}
+
+#[gpui::test]
+fn words_that_were_not_sent_are_there_when_the_book_opens_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (canvas, cx) = open_book(tree(), cx);
+    let store = store_of(&canvas, cx);
+    let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("a").unwrap(), window, cx));
+    cx.simulate_input("Below");
+    let select = |canvas: &mut Canvas, range, window: &mut Window, cx: &mut Context<Canvas>| canvas.show_popup(canvas.index_of("a").unwrap(), asking::Passage::Text(range), window, cx);
+    canvas.update_in(cx, |canvas, window, cx| select(canvas, 0..3, window, cx));
+    cx.simulate_input("Passage");
+    // Another field takes the place of this one.
+    canvas.update_in(cx, |canvas, window, cx| select(canvas, 4..11, window, cx));
+    cx.simulate_input(" two");
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader("a", window, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.reader.composer.as_ref().unwrap().0.focus_handle(cx), cx));
+    cx.simulate_input("Reader");
+    canvas.update_in(cx, |canvas, window, cx| canvas.close(window, cx));
+
+    let book = library::open_saved(&store, &id).unwrap();
+    let is_empty = |book: &Book| [Field::Below("a"), Field::Passage("a"), Field::Reader].iter().all(|field| book.unsent(*field).is_empty());
+    assert_eq!((book.unsent(Field::Below("a")), book.unsent(Field::Passage("a")), book.unsent(Field::Reader)), ("Below", "Passage two", "Reader"));
+    canvas.update_in(cx, |canvas, window, cx| {
+        let cards = card::read_cards(&book, cx.text_system());
+        canvas.show(book, cards, window, cx);
+        assert_eq!(canvas.reader.composer.as_ref().unwrap().0.read(cx).draft(cx), "Reader");
+        assert!(canvas.has_draft("a", cx) && canvas.below_card(canvas.index_of("a").unwrap(), cx).unwrap().w > asking::HANDLE.0, "the field is open");
+        canvas.close_reader(window, cx);
+        select(canvas, 0..3, window, cx);
+    });
+    // What is sent or left with Escape is not kept.
+    cx.simulate_keystrokes("escape");
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("a").unwrap(), window, cx));
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("enter");
+    canvas.update_in(cx, |canvas, window, cx| {
+        assert!(canvas.book.as_ref().unwrap().nodes.values().any(|node| node.markdown == "Below!"));
+        canvas.reader_event(&crate::composer::Event::Note { text: "Reader".into(), is_placed: false }, window, cx);
+        assert!(is_empty(canvas.book.as_ref().unwrap()));
+    });
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[gpui::test]
+fn a_picture_that_is_not_ready_is_kept_when_the_book_goes_away(cx: &mut TestAppContext) {
+    let mut bytes = vec![];
+    image::DynamicImage::new_rgba8(8, 8).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+    let paste = |_: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| {
+        let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.clone());
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&picture));
+        window.dispatch_action(Box::new(gpui_base::input::Paste), cx);
+        // The paste comes before this, and the picture is ready only later.
+        cx.defer_in(window, |canvas, window, cx| {
+            assert!(canvas.writing_in().unwrap().read(cx).is_busy());
+            canvas.close(window, cx);
+        });
+    };
+    let book = write_and_go(paste, |canvas, window, cx| canvas.write_answer("c".into(), "Old words.", window, cx), cx);
+    let markdown = &book.node("c").unwrap().markdown;
+    assert!(markdown.starts_with("Old words. MORE") && markdown.contains("](asset:"), "{markdown}");
+    let book = write_and_go(paste, |canvas, window, cx| canvas.start_note(point(px(20.), px(700.)), window, cx), cx);
+    assert!(book.nodes.values().any(|node| node.markdown.starts_with("MORE") && node.markdown.contains("](asset:")));
 }

@@ -389,6 +389,7 @@ impl Canvas {
         composer.update(cx, |composer, _| composer.passes_scroll = true);
         let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.reader_event(event, window, cx));
         self.reader.composer = Some((composer, events));
+        self.show_unsent(window, cx);
         // The first sideways title takes 22 ms, because AppKit prepares its fonts. Later ones take 0.1 ms.
         // The thumbs are here because their font takes 7 ms, which made the frame that opens the first question late.
         let fonts = cx.background_spawn(async move {

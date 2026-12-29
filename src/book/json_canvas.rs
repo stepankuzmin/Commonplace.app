@@ -90,10 +90,11 @@ pub fn read(file: Value) -> Result<Book> {
     // An answer that was running gives way to the version before it, so without one there is nothing to go back to.
     let can_go_back = |id: &str| nodes.get(id).is_some_and(|node: &Arc<Node>| !node.history.others.is_empty());
     let asking = entries("asking").filter_map(|(id, asking)| Some((id.clone(), versions::read_asking(asking)?))).filter(|(id, asking)| asking.state != versions::State::Running || can_go_back(id)).collect();
-    let drafts = entries("drafts").filter_map(|(id, draft)| Some((id.clone(), draft.as_str()?.to_owned()))).collect();
+    let words = |name: &str| entries(name).filter_map(|(key, words)| Some((key.clone(), words.as_str()?.to_owned()))).collect();
+    let (drafts, unsent) = (words("drafts"), words("unsent"));
     let unsettled = entries("unsettled").map(|(id, unsettled)| (id.clone(), versions::read_unsettled(unsettled))).collect();
     let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });
-    Ok(Book { id, title, root_id, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsettled, runs: HashMap::new() })
+    Ok(Book { id, title, root_id, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new() })
 }
 
 /// Takes the versions out of the nodes that keep them. Returns the rest of what the first document keeps about versions.

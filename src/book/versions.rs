@@ -3,6 +3,7 @@
 
 use super::{Book, LENSES, Node, anchor, assets, blocks, json_canvas, shorten};
 use anyhow::{Result, ensure};
+use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -31,6 +32,27 @@ pub struct History {
 impl History {
     pub fn count(&self) -> usize {
         self.others.len() + 1
+    }
+}
+
+/// A field for something new.
+#[derive(Clone, Copy)]
+pub enum Field<'a> {
+    /// Below this card.
+    Below(&'a str),
+    /// At words that are selected in this card.
+    Passage(&'a str),
+    /// At the end of a document in the reader.
+    Reader,
+}
+
+impl Field<'_> {
+    fn key(self) -> String {
+        match self {
+            Field::Below(id) => format!("below {id}"),
+            Field::Passage(id) => format!("passage {id}"),
+            Field::Reader => "reader".into(),
+        }
     }
 }
 
@@ -252,6 +274,32 @@ impl Book {
         match draft {
             Some(draft) => drop(self.drafts.insert(id.to_string(), draft.to_string())),
             None => drop(self.drafts.shift_remove(id)),
+        }
+    }
+
+    /// The words in a field that were not sent yet.
+    pub fn unsent(&self, field: Field) -> &str {
+        self.unsent.get(&field.key()).map_or("", String::as_str)
+    }
+
+    /// Keeps the words in a field until they are sent. Returns whether they are other ones.
+    pub fn set_unsent(&mut self, field: Field, words: &str) -> bool {
+        if self.unsent(field) == words {
+            return false;
+        }
+        match words {
+            "" => drop(self.unsent.shift_remove(&field.key())),
+            words => drop(self.unsent.insert(field.key(), words.to_string())),
+        }
+        true
+    }
+
+    /// Forgets what was written for cards that the person deleted.
+    pub fn forget_words(&mut self, ids: &[String]) {
+        for id in ids {
+            self.set_draft(id, None);
+            self.set_unsent(Field::Below(id), "");
+            self.set_unsent(Field::Passage(id), "");
         }
     }
 
@@ -553,7 +601,7 @@ impl Archive {
 
     /// Everything about versions that belongs to no single node.
     pub fn finish(self, book: &Book) -> Option<Value> {
-        if self.nodes.is_empty() && book.asking.is_empty() && book.drafts.is_empty() && book.unsettled.is_empty() {
+        if self.nodes.is_empty() && book.asking.is_empty() && book.drafts.is_empty() && book.unsent.is_empty() && book.unsettled.is_empty() {
             return None;
         }
         let name = |state| match state {
@@ -563,9 +611,10 @@ impl Archive {
             State::Failed => "failed",
         };
         let asking: Map<String, Value> = book.asking.iter().map(|(id, asking)| (id.clone(), json!({ "state": name(asking.state), "branch": asking.branch }))).collect();
-        let drafts: Map<String, Value> = book.drafts.iter().map(|(id, draft)| (id.clone(), draft.clone().into())).collect();
+        let words = |words: &IndexMap<String, String>| words.iter().map(|(key, words)| (key.clone(), words.clone().into())).collect::<Map<String, Value>>();
+        let (drafts, unsent) = (words(&book.drafts), words(&book.unsent));
         let unsettled: Map<String, Value> = book.unsettled.iter().map(|(id, unsettled)| (id.clone(), json!({ "anchor": unsettled.anchor, "version": unsettled.version }))).collect();
-        Some(json!({ "nodes": self.nodes, "edges": json_canvas::hidden_edges(book), "asking": asking, "drafts": drafts, "unsettled": unsettled }))
+        Some(json!({ "nodes": self.nodes, "edges": json_canvas::hidden_edges(book), "asking": asking, "drafts": drafts, "unsent": unsent, "unsettled": unsettled }))
     }
 }
 

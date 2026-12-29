@@ -133,9 +133,9 @@ impl Canvas {
 
     /// Takes over everything that someone still writes, because the book goes away now.
     pub(super) fn keep_all_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A field that still makes a picture ready would take it later, and then the book is gone.
+        self.finish_pictures(window, cx);
         self.keep_open_text(window, cx);
-        // A field that still makes a picture ready would wait for it, and there is no time left.
-        self.keep_unfinished(window, cx);
     }
 
     /// Takes over a title and a note that someone still writes, as a click beside them does.
