@@ -33,31 +33,79 @@ impl Way {
 
 pub(super) struct Entry {
     focus: FocusHandle,
+    /// Words kept while the person chooses another way.
+    words: gpui::SharedString,
+    /// A form brought back after logout stays on disk until it is closed.
+    saved: Option<std::path::PathBuf>,
     /// The way that the person has chosen, with its field.
     field: Option<(Way, Entity<TextareaState>, Subscription)>,
 }
 
 impl Canvas {
-    fn entry_with_text(&self, cx: &gpui::App) -> Option<&Entity<TextareaState>> {
-        let (_, field, _) = self.library.entry.as_ref()?.field.as_ref()?;
-        (!field.read(cx).value().is_empty()).then_some(field)
+    pub(super) fn entry_text(&self, cx: &gpui::App) -> gpui::SharedString {
+        let Some(entry) = &self.library.entry else { return gpui::SharedString::default() };
+        entry.field.as_ref().map_or_else(|| entry.words.clone(), |(_, field, _)| field.read(cx).value())
     }
 
     pub(in crate::canvas) fn has_entry_text(&self, cx: &gpui::App) -> bool {
-        self.entry_with_text(cx).is_some()
+        !self.entry_text(cx).is_empty()
+    }
+
+    pub(super) fn focus_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.has_entry() && self.setup.is_open() {
+            self.close_settings(window, cx);
+        }
+        let focus = match &self.library.entry {
+            Some(Entry { field: Some((_, field, _)), .. }) => field.focus_handle(cx),
+            Some(entry) => entry.focus.clone(),
+            None => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
+    }
+
+    /// Logout cannot ask whether to discard the form.
+    pub(in crate::canvas) fn keep_entry(&mut self, cx: &gpui::App) {
+        let text = self.entry_text(cx);
+        let Some(entry) = &mut self.library.entry else { return };
+        if text.is_empty() {
+            if let Some(path) = entry.saved.take() {
+                let _ = std::fs::remove_file(path);
+            }
+            return;
+        }
+        let way = match entry.field.as_ref().map(|field| field.0) {
+            Some(Way::Ask) => "ask",
+            Some(Way::Link) => "link",
+            Some(Way::Paste) => "paste",
+            None => "options",
+        };
+        let path = entry.saved.get_or_insert_with(|| self.store.folder().join("forms").join(crate::book::ids::uuid()).with_extension("form"));
+        if let Err(error) = crate::store::write(path, format!("{way}\n{text}").as_bytes()) {
+            eprintln!("The new book form could not be saved. {error:#}");
+        }
+    }
+
+    pub(crate) fn restore_entry(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(saved) = std::fs::read_to_string(&path) else { return };
+        let Some((way, text)) = saved.split_once('\n') else { return };
+        self.open_entry(window, cx);
+        let entry = self.library.entry.as_mut().unwrap();
+        entry.saved = Some(path);
+        entry.words = text.to_owned().into();
+        match way {
+            "ask" => self.choose_way(Way::Ask, window, cx),
+            "link" => self.choose_way(Way::Link, window, cx),
+            "paste" => self.choose_way(Way::Paste, window, cx),
+            _ => {}
+        }
     }
 
     pub(super) fn open_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.setup.is_open() {
-            self.close_settings(window, cx);
-        }
-        if let Some(field) = self.entry_with_text(cx) {
-            window.focus(&field.focus_handle(cx), cx);
-            return;
-        }
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        self.library.entry = Some(Entry { focus, field: None });
+        let words = self.entry_text(cx);
+        let entry = self.library.entry.get_or_insert_with(|| Entry { focus: cx.focus_handle(), field: None, words: Default::default(), saved: None });
+        entry.words = words;
+        entry.field = None;
+        self.focus_entry(window, cx);
         if self.library.loading.is_none() {
             self.library.status = None;
         }
@@ -65,7 +113,10 @@ impl Canvas {
     }
 
     pub(in crate::canvas) fn close_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.library.entry.take().is_some() {
+        if let Some(entry) = self.library.entry.take() {
+            if let Some(path) = entry.saved {
+                let _ = std::fs::remove_file(path);
+            }
             if matches!(self.library.status, Some(Status::Failed(_))) {
                 self.library.status = None;
             }
@@ -81,6 +132,10 @@ impl Canvas {
             Way::Link => (1, 3),
         };
         let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(rows.0, rows.1).submit_on_enter(way != Way::Paste).placeholder(way.words()[2]));
+        let text = self.entry_text(cx);
+        if !text.is_empty() {
+            field.update(cx, |field, cx| field.set_value(text, window, cx));
+        }
         let events = cx.subscribe_in(&field, window, move |canvas, _, event, window, cx| {
             if let InputEvent::PressEnter { shift: false, secondary } = event
                 && (way != Way::Paste || *secondary)
@@ -90,6 +145,7 @@ impl Canvas {
         });
         window.focus(&field.focus_handle(cx), cx);
         if let Some(entry) = &mut self.library.entry {
+            entry.words = Default::default();
             entry.field = Some((way, field, events));
         }
         self.library.status = None;
@@ -103,17 +159,18 @@ impl Canvas {
         field.update(cx, |field, cx| field.set_value(text.to_string(), window, cx));
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // One thing opens at a time.
         if self.library.is_busy() {
             return;
         }
         let Some(Entry { field: Some((way, field, _)), .. }) = &self.library.entry else { return };
-        let (way, text) = (*way, field.read(cx).value().to_string());
+        let (way, text) = (*way, field.read(cx).value());
+        let from = Origin::Entry(text.clone());
         match way {
-            Way::Ask => self.load("Starting book…", Origin::Entry, move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
-            Way::Link => self.load("Opening the page…", Origin::Entry, move |store, say| ingest::link::open(store, &text, say), window, cx),
-            Way::Paste => self.load("Reading the text…", Origin::Entry, move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
+            Way::Ask => self.load("Starting book…", from, move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
+            Way::Link => self.load("Opening the page…", from, move |store, say| ingest::link::open(store, &text, say), window, cx),
+            Way::Paste => self.load("Reading the text…", from, move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
         }
     }
 
@@ -244,4 +301,64 @@ impl Canvas {
             .child(area)
             .child(div().flex().justify_end().child(go))
     }
+}
+
+#[gpui::test]
+fn all_options_keeps_the_words_for_every_choice(cx: &mut gpui::TestAppContext) {
+    let (canvas, cx) = crate::canvas::tests::open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+        canvas.paste_for_test("One\nTwo", window, cx);
+        canvas.new_document(window, cx);
+        assert!(canvas.library.entry.as_ref().unwrap().field.is_some());
+        for way in [Way::Link, Way::Ask, Way::Paste] {
+            canvas.open_entry(window, cx);
+            assert!(canvas.library.entry.as_ref().unwrap().field.is_none());
+            assert!(canvas.has_entry_text(cx));
+            canvas.choose_way(way, window, cx);
+            assert_eq!(canvas.library.entry.as_ref().unwrap().field.as_ref().unwrap().1.read(cx).value().as_ref(), "One\nTwo");
+        }
+    });
+}
+
+#[gpui::test]
+fn deleting_the_old_book_keeps_a_link_that_cannot_open(cx: &mut gpui::TestAppContext) {
+    let (canvas, cx) = crate::canvas::tests::open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.open_entry(window, cx);
+        canvas.choose_way(Way::Link, window, cx);
+        let field = &canvas.library.entry.as_ref().unwrap().field.as_ref().unwrap().1;
+        field.update(cx, |field, cx| field.set_value("bad link".to_string(), window, cx));
+        canvas.submit(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, cx| {
+        assert!(canvas.book.is_none());
+        assert!(matches!(canvas.library.status, Some(Status::Failed(_))));
+        assert_eq!(canvas.entry_text(cx), "bad link");
+    });
+}
+
+#[gpui::test]
+fn a_restored_form_stays_on_disk_until_its_book_opens(cx: &mut gpui::TestAppContext) {
+    let (canvas, cx) = crate::canvas::tests::open(cx);
+    crate::canvas::tests::give_file(&canvas, cx);
+    let path = canvas.update_in(cx, |canvas, window, cx| {
+        canvas.open_entry(window, cx);
+        canvas.paste_for_test("# First\n\nSecond", window, cx);
+        canvas.keep_entry(cx);
+        let path = canvas.library.entry.take().unwrap().saved.unwrap();
+        canvas.restore_entry(path.clone(), window, cx);
+        assert!(path.exists());
+        assert_eq!(canvas.entry_text(cx), "# First\n\nSecond");
+        assert_eq!(canvas.library.entry.as_ref().unwrap().field.as_ref().unwrap().0, Way::Paste);
+        canvas.submit(window, cx);
+        path
+    });
+    cx.run_until_parked();
+    assert!(!path.exists());
+    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().title.clone()), "First");
 }

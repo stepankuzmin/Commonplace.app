@@ -52,6 +52,10 @@ pub(super) struct NotePanel {
 }
 
 impl NotePanel {
+    pub(super) fn is_editing(&self) -> bool {
+        self.field.is_some()
+    }
+
     pub(super) fn is_about(&self, note: &str) -> bool {
         self.note == note
     }

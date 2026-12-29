@@ -243,12 +243,20 @@ impl Store {
         file.map(|path| self.open_file(&path)).transpose()
     }
 
+    /// A closed book loses its working copy. Opening it again then reads the file.
+    pub(crate) fn is_current(&self, book: &Book) -> bool {
+        book.copy_stamp == self.document(&book.id).ok().and_then(|path| stamp(&path))
+    }
+
     fn load_copy(&self, id: &str) -> Result<Option<Book>> {
-        let bytes = match fs::read(self.document(id)?) {
+        let path = self.document(id)?;
+        let copy_stamp = stamp(&path);
+        let bytes = match fs::read(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             bytes => bytes?,
         };
         let mut book = json_canvas::read(serde_json::from_slice(&bytes)?)?;
+        book.copy_stamp = copy_stamp;
         book.id = id.to_owned();
         let view = fs::read(self.view(id)?).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         if let Some(view) = view.filter(|view| view["book_id"] == id) {
@@ -258,6 +266,13 @@ impl Store {
             book.read_loads(&loads);
         }
         Ok(Some(book))
+    }
+
+    /// A new book can change on disk before its first window is ready too.
+    pub(crate) fn save_new(&self, book: &mut Book) -> Result<()> {
+        self.save(book, &book.updated_at)?;
+        book.copy_stamp = stamp(&self.document(&book.id)?);
+        Ok(())
     }
 
     /// Saves a book in the folder of the app, and then in the file it belongs to.
@@ -477,6 +492,7 @@ impl Store {
         // A file from elsewhere must not ask anything when it opens.
         book.cancel_imported_requests();
         self.unpack(&book, &files)?;
+        book.copy_stamp = stamp(&self.document(&book.id)?);
         Ok(book)
     }
 

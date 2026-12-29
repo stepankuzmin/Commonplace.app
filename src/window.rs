@@ -46,6 +46,8 @@ pub enum Source {
     Book(String),
     /// An agent finished laying out the cards but now needs another window.
     Ready(Box<Contents>),
+    /// A new book that was still being typed at logout.
+    Form(PathBuf),
     /// Nothing. The person chooses or creates a book there.
     Empty,
 }
@@ -57,6 +59,9 @@ struct Desk {
     /// Where the window is now, and on which display.
     place: Rc<RefCell<Option<Value>>>,
     requests: mpsc::UnboundedSender<Request>,
+    forms: Vec<PathBuf>,
+    /// Only a marker left by the last run is a reason to skip a book.
+    skipped: Option<String>,
 }
 
 impl Global for Desk {}
@@ -99,7 +104,10 @@ pub fn prepare(store: Store, cx: &mut App) {
 
 fn prepare_windows(store: Store, saver: Saver, cx: &mut App) {
     let (requests, mut pending) = mpsc::unbounded();
-    cx.set_global(Desk { store, saver, place: Default::default(), requests });
+    let forms = std::fs::read_dir(store.folder().join("forms")).into_iter().flatten().flatten()
+        .map(|file| file.path()).filter(|path| path.extension().is_some_and(|ext| ext == "form") && path.is_file()).collect();
+    let skipped = store.preferences().get(library::OPENING).and_then(Value::as_str).map(str::to_owned);
+    cx.set_global(Desk { store, saver, place: Default::default(), requests, forms, skipped });
     cx.spawn(async move |cx| {
         while let Some((source, reply)) = pending.next().await {
             let opened = cx.update(|cx| open_one(source, cx)).await;
@@ -107,6 +115,13 @@ fn prepare_windows(store: Store, saver: Saver, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// A successful retry lets agents open the book again too.
+pub(crate) fn opened(id: &str, cx: &mut App) {
+    if cx.has_global::<Desk>() && cx.global::<Desk>().skipped.as_deref() == Some(id) {
+        cx.global_mut::<Desk>().skipped = None;
+    }
 }
 
 /// Saves a document that no window shows.
@@ -145,19 +160,14 @@ pub fn in_others(window: &Window, cx: &mut App, act: impl Fn(&mut Canvas, &mut W
 
 /// Ends the app after every window has said that its book may leave the screen.
 pub fn quit(cx: &mut App) {
-    let windows = all(cx);
     cx.spawn(async move |cx| {
-        for window in windows {
-            // A window that was closed in the meantime has nothing to say.
+        // While one window asks, another may open or have new words.
+        while let Some(window) = cx.update(|cx| all(cx).into_iter().find(|window| window.read(cx).is_ok_and(|canvas| canvas.needs_answer_to_leave(cx)))) {
             let settled = window.update(cx, |canvas, window, cx| {
-                if canvas.needs_answer_to_leave(cx) {
-                    window.activate_window();
-                }
+                window.activate_window();
                 canvas.let_go(window, cx)
             });
-            if let Ok(settled) = settled
-                && !settled.await
-            {
+            if let Ok(settled) = settled && !settled.await {
                 return;
             }
         }
@@ -170,13 +180,18 @@ pub fn quit(cx: &mut App) {
 pub async fn open_drafts(store: &Store, cx: &mut AsyncApp) {
     for id in store.drafts() {
         // The window that is there can offer it. Another empty one would say the same.
-        if library::has_ended_app(store, &id)
+        if cx.update(|cx| cx.global::<Desk>().skipped.as_ref() == Some(&id))
             && let Some(window) = cx.update(|cx| front(cx))
         {
             let _ = window.update(cx, |canvas, _, cx| if !canvas.has_book(&id) { canvas.offer_reopen(id, cx) });
         } else if cx.update(|cx| showing(&id, cx).is_none()) {
             cx.update(|cx| open(Source::Book(id), cx)).await;
         }
+    }
+    // Bring unfinished forms to the front, once per start.
+    let forms = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Desk>().forms));
+    for path in forms {
+        cx.update(|cx| open(Source::Form(path), cx)).await;
     }
 }
 
@@ -210,7 +225,7 @@ fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
     let id = match &source {
         Source::Book(id) => Some(id.clone()),
         Source::Ready(contents) => Some(contents.0.id.clone()),
-        Source::Last | Source::File(_) | Source::Empty => None,
+        Source::Last | Source::File(_) | Source::Form(_) | Source::Empty => None,
     };
     if let Some(window) = id.as_deref().and_then(|id| showing(id, cx)) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
@@ -220,13 +235,19 @@ fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
     let saved = store.preferences().get(PLACE).and_then(|place| serde_json::from_str(place.as_str()?).ok());
     let options = options(saved.unwrap_or_default(), cx);
     // Reading starts before the window opens, so that the first frame already shows the document.
+    let form = match &source {
+        Source::Form(path) => Some(path.clone()),
+        _ => None,
+    };
     let reading = start_reading(source, &store, cx);
     let opening = cx.open_window(options, move |window, cx| {
         let canvas = cx.new(|cx| Canvas::new(store, saver, cx));
         window.focus(&canvas.focus_handle(cx), cx);
         // GPUI tells VoiceOver where the focus is only if the window gets the keyboard after it was made.
         window.activate_window();
-        if let Some(Err(id)) = reading {
+        if let Some(path) = form {
+            canvas.update(cx, |canvas, cx| canvas.restore_entry(path, window, cx));
+        } else if let Some(Err(id)) = reading {
             canvas.update(cx, |canvas, cx| canvas.offer_reopen(id, cx));
         } else if let Some(Ok(reading)) = reading {
             // A long document may take longer. Then it appears when it is ready.
@@ -326,9 +347,9 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Result<Readi
         Source::Last => Some(library::first(&store)?),
         Source::Book(ref id) => Some(id.clone()),
         Source::File(_) => None,
-        Source::Empty => return None,
+        Source::Form(_) | Source::Empty => return None,
     };
-    if let Some(id) = &last && library::has_ended_app(&store, id) {
+    if let Some(id) = &last && cx.global::<Desk>().skipped.as_ref() == Some(id) {
         return Some(Err(id.clone()));
     }
     Some(Ok(cx.background_executor().spawn(async move {
@@ -347,8 +368,14 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Result<Readi
 fn show_contents(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>) {
     match result {
         Ok((book, cards)) => {
-            if !activate_book(&book.id, cx) {
+            if activate_book(&book.id, cx) {
+                return;
+            }
+            let store = &cx.global::<Desk>().store;
+            if store.is_current(&book) {
                 canvas.show(book, cards, window, cx);
+            } else if let Some(Ok(reading)) = start_reading(Source::Book(book.id), store, cx) {
+                show_later(reading, window, cx);
             }
         }
         Err(error) => canvas.file_error(error, cx),
@@ -433,7 +460,10 @@ mod tests {
         let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
         let book = Book::new("Title", "Text", None);
         store.save(&book, &book.updated_at).unwrap();
-        let start = |cx: &mut gpui::TestAppContext| cx.update(|cx| start_reading(Source::Last, &store, cx)).unwrap();
+        let start = |cx: &mut gpui::TestAppContext| cx.update(|cx| {
+            prepare_windows(store.clone(), Saver::new(store.clone(), |_| {}), cx);
+            start_reading(Source::Last, &store, cx)
+        }).unwrap();
         assert!(start(cx).unwrap().await.is_ok(), "the first start opens it");
         assert!(start(cx).err() == Some(book.id.clone()), "nothing said that it was shown");
         library::note_opened(&store, "another");
@@ -449,5 +479,20 @@ mod tests {
         assert_eq!(place(100, 50), Some(Bounds { origin: point(px(100.), px(50.)), size: size(px(900.), px(420.)) }));
         assert_eq!([place(1300, 50), place(-800, 50), place(100, 880), place(100, -40)], [None; 4]);
         assert_eq!(fit(&Value::Null, size(px(1440.), px(900.))), None);
+    }
+}
+
+#[gpui::test]
+async fn opening_the_same_book_twice_in_one_run_is_not_a_crash(cx: &mut gpui::TestAppContext) {
+    let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        prepare_windows(store.clone(), Saver::new(store.clone(), |_| {}), cx);
+    });
+    let book = Book::new("Title", "Text", None);
+    store.save(&book, &book.updated_at).unwrap();
+    for _ in 0..2 {
+        let read = cx.update(|cx| start_reading(Source::Book(book.id.clone()), &store, cx)).unwrap().unwrap();
+        assert!(read.await.is_ok());
     }
 }

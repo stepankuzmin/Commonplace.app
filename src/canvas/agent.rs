@@ -504,3 +504,17 @@ mod tests {
         assert!(title == "The agent has left" && text.ends_with("will be answered there."));
     }
 }
+
+#[gpui::test]
+fn an_agent_leaves_pending_edits_and_open_fields_alone(cx: &mut gpui::TestAppContext) {
+    let (canvas, cx) = super::tests::open(cx);
+    super::tests::give_file(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.save_soon(false, cx);
+        assert!(!canvas.free_for_agent(cx));
+        canvas.save();
+        assert!(canvas.free_for_agent(cx));
+        canvas.start_note_in_the_middle(window, cx);
+        assert!(!canvas.free_for_agent(cx));
+    });
+}

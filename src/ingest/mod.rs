@@ -72,7 +72,7 @@ pub fn decode(text: &str) -> Option<String> {
 
 pub fn save(store: &Store, mut book: Book) -> Result<Book> {
     portable::avoid_id(&mut book, |id| store.exists(id));
-    store.save(&book, &book.updated_at)?;
+    store.save_new(&mut book)?;
     Ok(book)
 }
 

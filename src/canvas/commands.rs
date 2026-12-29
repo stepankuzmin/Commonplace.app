@@ -98,7 +98,7 @@ impl Canvas {
 
     /// Commands that change or repeat a question. While words are written they wait, so that nothing that was typed gets lost.
     fn question_commands(&self, view: Div, cx: &mut Context<Self>) -> Div {
-        let Some(card) = self.selected_card().filter(|_| self.writing.is_none() && !self.is_behind()) else { return view };
+        let Some(card) = self.selected_card().filter(|_| self.writing.is_none()) else { return view };
         let is_ask = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(Node::is_ask);
         view.when(is_ask || self.can_edit_note(card), |view| view.on_action(cx.listener(|canvas, _: &EditQuestion, window, cx| canvas.on_selected(Self::edit_own_words, window, cx))))
             .when(self.has_answer(card), |view| view.on_action(cx.listener(|canvas, _: &EditAnswer, window, cx| canvas.on_selected(Self::edit_whole_answer, window, cx))))
@@ -145,7 +145,7 @@ impl Canvas {
 
     /// Commands that need a document are not there without one, so that their menu items are gray.
     pub(super) fn commands(&self, view: Div, cx: &mut Context<Self>) -> Div {
-        self.question_commands(view, cx)
+        let view = view
             .on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.toggle_settings(window, cx)))
             .on_action(cx.listener(|canvas, _: &Help, window, cx| canvas.toggle_shortcuts(window, cx)))
             .on_action(cx.listener(|canvas, _: &ToggleTheme, window: &mut Window, cx| canvas.toggle_theme(window, cx)))
@@ -157,11 +157,15 @@ impl Canvas {
                     .on_action(cx.listener(|canvas, _: &CopyTrail, _, cx| canvas.copy_at_hand(true, cx)))
                     .on_action(cx.listener(|canvas, _: &Save, window, cx| canvas.save_book(window, cx)))
                     .on_action(cx.listener(|canvas, _: &SaveAs, window, cx| canvas.save_book_as(window, cx)))
-                    .on_action(cx.listener(|canvas, _: &ReadOrReturn, window, cx| {
-                        if canvas.reader.is_shown { canvas.close_reader(window, cx) } else { canvas.read_card_at_hand(window, cx) }
-                    }))
             })
-            .when(self.cards.iter().any(|card| card.can_stop()), |view| view.on_action(cx.listener(|canvas, _: &StopAnswer, _, cx| canvas.stop_last_answer(cx))))
+            .when(self.cards.iter().any(|card| card.can_stop()), |view| view.on_action(cx.listener(|canvas, _: &StopAnswer, _, cx| canvas.stop_last_answer(cx))));
+        if self.is_behind() {
+            return view;
+        }
+        self.question_commands(view, cx)
+            .when(self.book.is_some(), |view| view.on_action(cx.listener(|canvas, _: &ReadOrReturn, window, cx| {
+                if canvas.reader.is_shown { canvas.close_reader(window, cx) } else { canvas.read_card_at_hand(window, cx) }
+            })))
             .when(self.reader.is_shown, |view| {
                 view.on_action(cx.listener(|canvas, _: &Alone, window, cx| canvas.toggle_alone(canvas.reader.index_of(&canvas.current).unwrap_or(0), window, cx)))
                     .on_action(cx.listener(|canvas, _: &NextMark, _, cx| canvas.step_mark(1, cx)))
@@ -173,7 +177,7 @@ impl Canvas {
                     }))
             })
             .when(!self.reader.is_shown, |view| {
-                view.when(self.book.is_some() && !self.is_behind(), |view| {
+                view.when(self.book.is_some(), |view| {
                     view.on_action(cx.listener(|canvas, _: &NewNote, window, cx| canvas.start_note_in_the_middle(window, cx)))
                         .on_action(cx.listener(|canvas, _: &ZoomToFit, _, cx| canvas.show_all(true, cx)))
                         .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(true, cx)))

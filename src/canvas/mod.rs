@@ -335,9 +335,6 @@ impl Canvas {
         if !self.keep_all_text(window, cx) {
             return false;
         }
-        self.close_entry(window, cx);
-        window.focus(&self.focus, cx);
-        self.library.end();
         self.drop_removal_toast();
         self.finish_removal(cx);
         self.stop_all_answers();
@@ -366,6 +363,10 @@ impl Canvas {
         if !self.leave(window, cx) {
             return;
         }
+        crate::window::opened(&book.id, cx);
+        self.library.end();
+        self.close_entry(window, cx);
+        window.focus(&self.focus, cx);
         if !self.has_book(&book.id) {
             self.release_book(cx);
         }
@@ -451,6 +452,7 @@ impl Canvas {
 
     /// Stops all answers and returns when everything is on disk.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_entry(cx);
         // Logout cannot wait for an open field. Save the rest of the book even if that field stays open.
         self.keep_all_text(window, cx);
         self.drop_toast(true);

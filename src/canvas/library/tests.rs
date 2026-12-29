@@ -142,13 +142,13 @@ fn a_document_that_is_shown_for_a_while_or_closed_opens_again_at_the_next_start(
     note_opening(&store, &id).unwrap();
     cx.executor().advance_clock(SETTLED / 2);
     cx.run_until_parked();
-    assert!(has_ended_app(&store, &id));
+    assert_eq!(store.preferences()[OPENING], id);
     cx.executor().advance_clock(SETTLED);
     cx.run_until_parked();
-    assert!(!has_ended_app(&store, &id));
+    assert!(!store.preferences().contains_key(OPENING));
     note_opening(&store, &id).unwrap();
     canvas.update_in(cx, |canvas, window, cx| canvas.close(window, cx));
-    assert!(!has_ended_app(&store, &id));
+    assert!(!store.preferences().contains_key(OPENING));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
@@ -233,4 +233,73 @@ fn a_first_answer_without_a_heading_keeps_the_title_from_the_model(cx: &mut Test
         assert_eq!(canvas.cards[0].title_mark, Some(("openrouter", "test-model".into())));
         assert_eq!((book.title.as_str(), book.nodes["q"].title.as_str()), ("A red fox", "A red fox"));
     });
+}
+
+#[gpui::test]
+fn a_change_after_reading_reaches_the_screen(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.load("Opening…", Origin::Library, |store, _| {
+            let mut book = ingest::save(store, Book::new("Before", "Text", None))?;
+            let read = open_saved(store, &book.id)?;
+            book.title = "After publication".into();
+            store.save(&book, &book.updated_at)?;
+            Ok(read)
+        }, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(title(&canvas, cx).as_deref(), Some("After publication"));
+}
+
+#[gpui::test]
+fn a_book_that_loses_its_file_while_another_opens_can_stay(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.load("Opening…", Origin::File, |store, _| {
+            std::fs::remove_file(store.folder().join("own.canvas"))?;
+            ingest::save(store, Book::new("Other", "Text", None))
+        }, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(title(&canvas, cx).as_deref(), Some("Root"));
+}
+
+#[gpui::test]
+fn words_added_after_submission_stay_when_the_person_keeps_writing(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.open_entry(window, cx);
+        canvas.paste_for_test("Original", window, cx);
+        canvas.submit(window, cx);
+        canvas.paste_for_test("Original and more", window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Keep Writing");
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, cx| canvas.has_entry_text(cx)));
+    assert_eq!(title(&canvas, cx).as_deref(), Some("Root"));
+}
+
+#[gpui::test]
+fn a_new_import_can_change_before_it_is_shown(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.load("Opening…", Origin::File, |store, _| {
+            let book = ingest::save(store, Book::new("Before", "Text", None))?;
+            let mut changed = book.clone();
+            changed.title = "After publication".into();
+            store.save(&changed, &changed.updated_at)?;
+            Ok(book)
+        }, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(title(&canvas, cx).as_deref(), Some("After publication"));
 }

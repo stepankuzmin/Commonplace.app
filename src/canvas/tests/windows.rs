@@ -491,3 +491,111 @@ fn words_typed_while_a_file_opens_still_need_an_answer(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert!(canvas.read_with(cx, |canvas, cx| canvas.has_entry_text(cx)));
 }
+
+#[gpui::test]
+fn quitting_checks_windows_opened_while_someone_answers(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    TestAppContext::update(cx, window::quit);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    let other = another(&canvas, None, cx);
+    cx.update(|_, cx| other.update(cx, |canvas, window, cx| {
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+        canvas.paste_for_test("Later", window, cx);
+    }).unwrap());
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+        canvas.paste_for_test("After answering", window, cx);
+    });
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Keep Writing");
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, cx| canvas.has_entry_text(cx)));
+}
+
+#[gpui::test]
+fn logout_brings_the_form_back_once_until_it_is_discarded(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+        canvas.paste_for_test("Remember me", window, cx);
+        canvas.close(window, cx);
+        window.remove_window();
+    });
+    TestAppContext::update(cx, |cx| window::prepare(store.clone(), cx));
+    let restore = |cx: &mut VisualTestContext| {
+        let store = store.clone();
+        TestAppContext::update(cx, |cx| cx.spawn(async move |cx| window::open_drafts(&store, cx).await).detach());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    };
+    restore(cx);
+    restore(cx);
+    TestAppContext::update(cx, |cx| {
+        assert_eq!(window::all(cx).len(), 1);
+        let other = window::front(cx).unwrap();
+        other.update(cx, |canvas, window, cx| {
+            assert!(canvas.has_entry_text(cx));
+            canvas.close_entry(window, cx);
+        }).unwrap();
+    });
+    TestAppContext::update(cx, |cx| window::prepare(store.clone(), cx));
+    restore(cx);
+    assert_eq!(TestAppContext::update(cx, |cx| window::all(cx).len()), 1);
+    assert!(!TestAppContext::update(cx, |cx| window::front(cx).unwrap().read(cx).unwrap().has_entry_text(cx)));
+}
+
+#[gpui::test]
+fn a_reader_behind_the_form_ignores_reader_commands(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.read_card_at_hand(window, cx);
+        assert!(canvas.reader.is_shown);
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(!window.is_action_available(&commands::ReadOrReturn, cx));
+        assert!(!window.is_action_available(&commands::Source, cx));
+        assert!(!window.is_action_available(&commands::Alone, cx));
+        assert!(!window.is_action_available(&commands::NextMark, cx));
+        assert!(!window.is_action_available(&commands::LastMark, cx));
+        assert!(window.is_action_available(&commands::SaveAs, cx));
+    });
+}
+
+#[gpui::test]
+fn a_window_opens_the_file_saved_after_the_cards_were_laid_out(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    let saver = Saver::new(store.clone(), |_| {});
+    let mut book = Book::new("Before", "Text", None);
+    saver.save_to(book.clone(), store.folder().join("another.canvas")).recv().unwrap().unwrap();
+    let read = store.load(&book.id).unwrap().unwrap();
+    let cards = cx.update(|_, cx| card::read_cards(&read, cx.text_system()));
+    book.title = "Newer".into();
+    store.save(&book, &book.updated_at).unwrap();
+    saver.release(&book.id);
+    assert!(saver.flush().is_none());
+    TestAppContext::update(cx, |cx| {
+        window::prepare(store, cx);
+        window::open(window::Source::Ready(Box::new((read, cards))), cx).detach();
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let other = window::showing(&book.id, cx).unwrap();
+        assert_eq!(other.read(cx).unwrap().book.as_ref().unwrap().title, "Newer");
+    });
+}

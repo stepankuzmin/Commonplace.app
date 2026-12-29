@@ -12,7 +12,8 @@ impl Canvas {
     }
 
     pub fn needs_answer_to_leave(&self, cx: &gpui::App) -> bool {
-        self.is_asking || self.has_entry_text(cx) || self.needs_answer()
+        self.is_asking || self.has_entry_text(cx) || self.saving.is_some() || self.writing.is_some()
+            || self.renaming.is_some() || self.note.as_ref().is_some_and(|note| note.is_editing()) || self.needs_answer()
     }
 
     /// Makes the open book safe. The answer is whether it may leave the screen now.

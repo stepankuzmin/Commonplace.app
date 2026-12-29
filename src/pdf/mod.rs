@@ -97,7 +97,7 @@ pub fn import_pdf(store: &Store, bytes: Vec<u8>, name: Name, base_url: Option<&s
     book.set_extension(&root, "pdf", document["extension"].take());
     book.id = id.unwrap_or(book.id);
     portable::avoid_id(&mut book, |id| store.exists(id));
-    let saved = store.put_asset(&book.id, &asset, &bytes).and_then(|_| store.save(&book, &book.updated_at));
+    let saved = store.put_asset(&book.id, &asset, &bytes).and_then(|_| store.save_new(&mut book));
     if let Err(error) = saved {
         let _ = store.delete(&book.id);
         return Err(error);

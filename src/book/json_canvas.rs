@@ -94,7 +94,7 @@ pub fn read(file: Value) -> Result<Book> {
     let (drafts, unsent) = (words("drafts"), words("unsent"));
     let unsettled = entries("unsettled").map(|(id, unsettled)| (id.clone(), versions::read_unsettled(unsettled))).collect();
     let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });
-    Ok(Book { id, title, root_id, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new() })
+    Ok(Book { id, title, root_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new() })
 }
 
 /// Takes the versions out of the nodes that keep them. Returns the rest of what the first document keeps about versions.
