@@ -22,14 +22,17 @@ Preconditions:
 - `$V launch NAME "$PWD/tests/fixtures/pdfs/links.pdf"`
 
 - **Pages.** `u read` shows `An address`, `The next page`, `Ask about an area`, `100%` and `Create text version`.
-- **Text.** Run `u click-words page 2` and `u wait "Thumbs up"`. The field `Ask or note` appears.
+- **Text.** Run `u click-words Here 2` and `u wait "Thumbs up"`. The field `Ask or note` appears.
 - **Area.** Press Escape, run `u click-words "Ask about an area"` and `u drag 430 230 700 420`. The same field appears. Run `u type "Region?"` and `u key cmd-enter`. The last question in `provider.jsonl` starts with `Selection region image: attached (page 1)` and ends with `[picture]`.
-- **Zoom.** Run `u key space`, `u wait "Zoom PDF in"` and `u press "Zoom PDF in"`. `u read` shows `125%`. `u press "Reset PDF zoom"` shows `100%`.
+- **Scroll.** Run `u key escape` until the card has no blue edge. `u scroll 640 450 0 -60` moves the whole card, and `u scroll 640 450 0 60` takes it back. Run `u click 640 450` and `u scroll 640 450 0 -300`. The pages move and the heading does not.
+- **Page link.** Run `u click-words "The next page"`. The pages move to the second one.
+- **Zoom.** Run `u key space`, `u wait "Zoom PDF in"` and `u press "Zoom PDF in"`. `u read` shows `125%`. `u press "Reset PDF zoom"` shows `100%`. `u scroll 640 400 0 40 ctrl` shows `149%`.
 - **Text version.** In a new launch, run `u click-words "Create text"` and `u wait "stand-in answered"`. The card shows text and no pages.
 
 ## Gotchas
 
+- `An address` is a link that opens the person's browser. Do not click it.
 - The bar on a card is not in `u tree`. Use `click-words` there, or `press` in the reader.
 - `Create text version` is only offered while no answer hangs on the PDF.
 - A text version of a short PDF is done in seconds. `tests/fixtures/pdfs/my_long-list.pdf` leaves more time for `Cancel`.
-- Not driven yet: `Cancel`, links inside a PDF, copying its text, and a PDF without text.
+- Not driven yet: `Cancel`, pinching, links to web pages, copying its text, and a PDF without text.

@@ -32,12 +32,15 @@ Preconditions:
 - **Placed at once.** Run `u click-words land 2`, `u wait "Thumbs up"`, `u type Placed` and `u key cmd-shift-enter`. A card `Note` shows `Placed`.
 - **Change a card.** Run `u click-words Placed 2`, `u key cmd-a`, `u type Edited` and `u key enter`. The card shows `Edited`.
 - **On the canvas.** Run `u key cmd-k`, `u type "New note"`, `u key enter`, `u type "Canvas thought"` and `u key enter`. A card `Note` shows `Canvas thought`.
-- **Turn into a question.** Open that card's menu with `u press "Card menu" N` and run `u press "Convert to Ask"`. The card becomes `Stand-in answer` with `“Canvas thought”` above the text.
+- **With a double-click.** Run `u click 150 600 2`, `u shot field.png`, `u type "Second thought"` and `u key enter`. A card `Note` at that place shows `Second thought`.
+- **Turn into a question.** Open the menu of the card `Canvas thought` with `u press "Card menu" N` and run `u press "Convert to Ask"`. The card becomes `Stand-in answer` with `“Canvas thought”` above the text.
+- **Delete.** Make another docked note `Dock` on `high`. Run `u press "Note: Dock"` and `u press "Delete note"`. The button is gone.
 - **React.** Run `u click-words sea 2`, `u wait "Thumbs up"` and `u key up`. The passage is a link `Note on this passage`. Run `u press "Note on this passage" N` and `u press "Remove reaction"`. The link is gone.
 
 ## Gotchas
 
 - `Remove reaction` disappears a moment after the pointer leaves. Press it right after the passage.
+- After a double-click on the canvas, take a picture before you type. It waits for the field, and letters typed earlier are shortcuts.
 - An empty note keeps the words it had.
 - `Convert to Ask` is only there for a note that can be a question.
-- Not driven yet: bold and italic, pasted pictures, `Delete note`, `Ask` in an open note, and double-clicking the empty canvas.
+- Not driven yet: bold and italic, pasted pictures, and `Ask` in an open note.

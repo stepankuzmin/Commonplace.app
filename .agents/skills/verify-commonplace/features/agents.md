@@ -15,7 +15,7 @@ Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens 
 - Connect the agent once with `claude mcp add` or `codex mcp add`, as the README says.
 - Ask the agent to open a document in Commonplace.
 - Ask on the canvas as in [ask.md](./ask.md).
-- Choose `End the session (the book stays saved)` at the top right.
+- Choose `Done` at the top right. Its label is `End the session (the book stays saved)`.
 
 ## Driving it with verify
 
@@ -25,7 +25,7 @@ Preconditions:
 
 - **Open.** Run `$V agent NAME > build/verify/NAME/evidence/agent.txt &` and `u wait glaciers`. The card is `From the agent`, and `End the session (the book stays saved)` is at the top right.
 - **Ask.** Run `u press "Ask or note about this document"`, `u type "How cold?"` and `u key cmd-enter`. Then `u wait "agent answered"`. A card `Agent answer` shows `“How cold?”`. `agent.txt` has `question: How cold?`, and `provider.jsonl` has no new question.
-- **End.** Run `u press "End the session (the book stays saved)"`. `agent.txt` ends with `"status":"session_closed"` and `"reason":"done"`, and the script ends by itself.
+- **End.** Run `u press "End the session (the book stays saved)"`. `agent.txt` ends with `"status":"session_closed"` and `"reason":"done"`, and the script ends by itself. `u read` shows `Session ended`.
 
 ## Gotchas
 

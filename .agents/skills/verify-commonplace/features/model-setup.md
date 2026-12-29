@@ -17,7 +17,7 @@ Before the first question a person chooses who answers: OpenRouter, Claude Code,
 - Choose `Set up AI` or `New Book` on the empty canvas.
 - Choose `Settings` at the top right, press Command-comma, or choose `Settings…` in the `Commonplace` menu. Then choose `Model`.
 - Choose `Open settings` in the search.
-- Choose the button on a card whose question could not be answered because of the provider.
+- Ask a question that the provider refuses because of the key. The settings open by themselves.
 
 ## Driving it with verify
 
@@ -27,7 +27,7 @@ Preconditions:
 
 - **First start.** Run `u press "Set up AI"`. A window named `Settings` shows the group `Where answers come from` with five providers.
 - **Wrong key.** Run `u click 700 396`, `u type sk-ant-wrong` and `u key enter`. `u read` shows that it looks like an Anthropic key.
-- **Good key.** In a new launch, enter `sk-or-v1-` followed by 26 letters in the same way. `u read` shows `Connected` and `Stand-in`, and `u tree` has `Remove the saved key`. `security find-generic-password -s "Commonplace $PWD/build/verify/NAME/data"` finds an entry for `openrouter`.
+- **Good key.** In a new launch, enter `sk-or-v1-` followed by 26 letters in the same way. `u read` shows `Connected` and `Stand-in`, and `u tree` has `Remove the saved key`. `security find-generic-password -s "Commonplace $(find /tmp/commonplace-* -lname "$PWD/build/verify/NAME/data")"` finds an entry for `openrouter`.
 - **Finish.** Run `u scroll 728 500 0 -100` and `u press "Finish setup"`. The window closes and the empty canvas says `Model settings` instead of `Set up AI`.
 - **Codex.** Run `u press Codex` with the settings open. `GPT Fake` and the choices `Low`, `Medium` and `X-High` appear.
 - **Custom endpoint.** Run `u scroll 728 500 0 -300` and `u press "Custom endpoint"`, and scroll again. Take the place of the field `https://api.example.com/v1` from `u tree`, click it, type the text of `build/verify/NAME/address` and press Enter. `u tree` has a button `stand-in` for the model. `Finish setup` works as above.
@@ -36,7 +36,7 @@ Preconditions:
 ## Gotchas
 
 - The list of providers scrolls. A press on one that is out of sight closes the settings.
-- An address or a key counts after Enter. Leaving the field saves it too, but not in a window in the background.
-- The key goes into the real Keychain, under a name with the data folder in it. `$V stop NAME` deletes it.
+- A key is checked and saved a moment after the last letter, also without Enter. An address counts after Enter. Leaving the field saves it too, but not in a window in the background.
+- The key goes into the real Keychain, under a name with the short link to the data folder in it. `$V stop NAME` deletes it.
 - `Ollama` asks the real server at `localhost:11434` if one runs. `Download model` would download gigabytes. Do not press it.
-- Not driven yet: Claude Code, Ollama, removing a key, the model for pages, and an endpoint that needs a key.
+- Not driven yet: a refused key while asking, Claude Code, Ollama, removing a key, the model for pages, and an endpoint that needs a key.

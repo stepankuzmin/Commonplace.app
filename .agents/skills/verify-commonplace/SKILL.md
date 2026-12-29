@@ -25,7 +25,7 @@ It builds the app with `make bench-app` (about 90 seconds the first time, second
 
 - The file is optional. It can be Markdown, a PDF, a JSON Canvas file (`.canvas`) or a Commonplace HTML snapshot. Without it, the last document of that copy opens.
 - `launch NAME --new` starts without a provider, as at the first start.
-- `quit NAME` ends the app and keeps its data. The next `launch NAME` shows what was saved.
+- `quit NAME` ends the app with Command-Q and keeps its data. The next `launch NAME` shows what was saved.
 
 The build has the `bench` feature, which adds measuring and lets a covered window draw. It has its own bundle identifier.
 
@@ -53,15 +53,15 @@ $V ui NAME COMMAND [ARGUMENT...]
 | `click-words WORDS [COUNT]` | Clicks the first place that shows the words. A count of 2 selects a word |
 | `select WORDS WORDS` | Drags from the first words to the second. On a card that is not active this moves the canvas, so click the card first |
 | `click X Y [COUNT]` | Clicks a place. `shift` instead of the count holds Shift |
-| `point X Y` | Moves the pointer of the app there, for things that appear under the pointer |
+| `right-click X Y` | Clicks a place with the right button |
 | `drag X Y X Y [shift]` | Drags |
-| `scroll X Y DX DY` | Scrolls with two fingers at a place. A negative DY shows what is further down |
-| `wheel X Y LINES` | Turns the wheel of a mouse at a place. A negative number shows what is further down, or zooms out |
+| `scroll X Y DX DY` | Scrolls with two fingers that touch the trackpad, move and leave it. A negative DY shows what is further down. `ctrl` at the end holds Control |
+| `wheel X Y LINES` | Turns the wheel of a mouse at a place. A negative number shows what is further down, or zooms out. `ctrl` at the end holds Control |
 | `key KEYS` | Presses a key, such as `cmd-enter`, `shift-/` or `escape` |
 | `type TEXT` | Types into what has the keyboard |
 | `menu MENU ITEM` | Chooses an item of the menu bar |
 | `copied COMMAND...` | Runs another command, prints what it copied and puts the person's clipboard back |
-| `shot FILE` | Saves a picture of the window in the evidence folder |
+| `shot FILE` | Waits until the window has not changed for half a second, then saves a picture of it in the evidence folder. `now` at the end takes it at once, for a window that keeps moving |
 
 Places are points from the top left corner of the content, below the title bar. Take them from `tree` or `read`, never from a pixel of a picture, which has twice as many.
 
@@ -70,7 +70,7 @@ Rules that every recipe follows:
 - Prefer `press` and `key`. Use `click-words` for words in a document. Use places only for dragging and scrolling.
 - After an action, `wait` for the text it leads to. Animations take up to a second.
 - `press` clicks the middle of the element. Scroll an element into view first. A press on one that is scrolled out hits what is in front of it, and in a dialog that closes the dialog.
-- Letters are shortcuts while no field has the keyboard. Check `tree` for the field before `type`.
+- Letters are shortcuts while no field has the keyboard. Check `tree` for the field before `type`. A field on the canvas needs a moment to open.
 
 What the stand-in provider does depends on the question: `SLOW` writes for a minute, `FAIL` is refused with HTTP 500, `PICTURE` answers with a picture from the web, and everything else gets the title `Stand-in answer` at once.
 
@@ -105,5 +105,6 @@ It ends the processes that `launch` started, by their process ids, deletes the d
 - The terminal app needs Accessibility and Screen Recording in System Settings > Privacy & Security. The error says which one is missing.
 - Never start `build/CommonplaceBench.app` directly or with `open`. Without the environment that `launch` sets, it uses the person's real documents.
 - The window is never the active one. What happens when a field loses the keyboard does not happen, so finish with Enter. Items of the menu bar that act on the canvas do nothing. Report both as not verified, and test the same action through its button or key.
+- macOS does not pass a pinch or a moving pointer to a window in the background. Pinching, and what appears or changes under the pointer, cannot be driven. Report both as not verified.
 - Links and `Get a key ↗` open the person's browser. Do not press them without permission.
 - Speed is not measured here. That is `make bench`.

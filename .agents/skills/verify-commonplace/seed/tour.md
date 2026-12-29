@@ -7,7 +7,7 @@ The delta is where it slows down. Read more at [the example page](https://exampl
 The flow is $Q = v A$.
 
 ```rust
-fn flow(speed: f64, area: f64) -> f64 { speed * area }
+fn flow(speed: f64, area: f64) -> f64 { speed * area } // The flow grows with the speed of the water and with the area that it fills, up to the banks
 ```
 
 ```mermaid

@@ -27,13 +27,13 @@ Preconditions:
 - **Theme.** Run `u press Appearance` and `u press Dark`. `u shot dark.png` is dark, and `preferences.json` in the data folder has `"theme":"dark"`.
 - **Reading size.** Run `u press "Increase reading size"`, close the settings and compare `u shot` with one from before.
 - **Auto-tidy.** Run `u press Canvas` and `u press Auto-tidy`. The box changes from 0 to 1, and `preferences.json` has `"auto-tidy":"on"`.
-- **Quick question.** Run `u press "Quick questions"` and `u press Explain`. Two fields hold its label and its instruction, with `Remove` and `Done` below. `u press Remove` takes it away, and a button `Bring Explain back` appears.
+- **Quick question.** Run `u press "Quick questions"` and `u press Explain`. Two fields hold its label and its instruction, with `Remove` and `Done` below. `u press Remove` takes it away, and a button `Bring Explain back` appears. Press it. `Explain` is there again.
 - **AI images.** Run `u press Images` and `u press "AI images"`. The box changes from 0 to 1.
-- **Close.** Run `u key escape`. After `quit` and `launch NAME` the choices are the same.
+- **Close.** Run `u key escape`. Open the settings again and run `u click 30 400` beside them. They close too. After `quit` and `launch NAME` the choices are the same.
 
 ## Gotchas
 
 - The shortest delay of auto-tidy is 30 seconds, and the current trail never folds. Work in another branch and wait longer than the delay.
 - The word `Canvas` names a tab and the canvas itself. `press` takes the tab.
 - `System` cannot be tested by changing the theme of the Mac without permission.
-- Not driven yet: a branch that folds by itself, bringing back and adding quick questions, and own questions for follow-ups.
+- Not driven yet: a branch that folds by itself, adding quick questions, and own questions for follow-ups.
