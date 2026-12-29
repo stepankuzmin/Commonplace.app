@@ -37,7 +37,7 @@ impl Canvas {
         let count = book.lineage(id).len();
         let message = match (trail, count) {
             (true, 1) => "Copied this document as Markdown".to_string(),
-            (true, _) => format!("Copied the trail — {count} documents"),
+            (true, _) => format!("Copied the trail with {count} documents"),
             (false, _) => format!("Copied “{}” as Markdown", shorten(book.node(id).map(|node| node.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Untitled"), 40)),
         };
         cx.write_to_clipboard(ClipboardItem::new_string(markdown(book, id, trail, cx.global::<Questions>())));

@@ -1010,9 +1010,9 @@ impl Canvas {
     fn help(&mut self, cx: &mut Context<Self>) {
         self.show_toast(
             if self.reader.is_shown {
-                "j / k — walk the highlights · ↵ open · ← / → move along the trail · f — read alone · esc — close · ⌘K search"
+                "j / k walk the highlights · ↵ open · ← / → move along the trail · f read alone · esc close · ⌘K search"
             } else {
-                "space — open the current card · t tidy · ⌘K search and commands"
+                "space open the current card · t tidy · ⌘K search and commands"
             },
             cx,
         );

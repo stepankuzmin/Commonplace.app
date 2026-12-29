@@ -34,7 +34,7 @@ impl Canvas {
             return None;
         }
         let theme = *cx.global::<Theme>();
-        let hint = if self.is_agent_away(cx) { "The agent is away — questions are saved and answered when it returns…" } else { crate::composer::HINT };
+        let hint = if self.is_agent_away(cx) { "The agent is away. It will answer your questions when it returns…" } else { crate::composer::HINT };
         if let Some((composer, _)) = &self.reader.composer {
             composer.update(cx, |composer, cx| composer.set_hint(hint, window, cx));
         }

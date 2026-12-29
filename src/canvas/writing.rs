@@ -209,7 +209,7 @@ impl Canvas {
         if saved.contains(&false) {
             let names: Vec<String> = pictures.iter().zip(saved).filter(|(_, is_saved)| *is_saved).map(|(picture, _)| picture.name.clone()).collect();
             self.delete_assets(&names);
-            self.show_toast("Couldn't save those images — try again.", cx);
+            self.show_toast("Couldn't save those images. Try again.", cx);
             return false;
         }
         true

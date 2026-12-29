@@ -176,12 +176,12 @@ impl Canvas {
     /// The words on the bar while the text is written.
     pub(in crate::canvas) fn text_version_words(&self, card: usize) -> Option<String> {
         if self.cards[card].is_converting && !self.pdfs.has_model_at(&self.cards[card].id) {
-            return Some(if self.pdfs.agent == Some(false) { "Creating text version" } else { "Saved — waiting for the agent" }.into());
+            return Some(if self.pdfs.agent == Some(false) { "Creating text version" } else { "Saved, waiting for the agent" }.into());
         }
         let Converting { page, pages, .. } = self.pdfs.converting.get(&self.cards[card].id)?;
         Some(match *page {
-            0 => format!("Creating text version — {pages} {}", if *pages == 1 { "page" } else { "pages" }),
-            page if page < *pages as u64 => format!("Creating text version — page {page} of {pages}"),
+            0 => format!("Creating text version, {pages} {}", if *pages == 1 { "page" } else { "pages" }),
+            page if page < *pages as u64 => format!("Creating text version, page {page} of {pages}"),
             _ => "Creating text version".into(),
         })
     }

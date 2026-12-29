@@ -9,8 +9,8 @@ pub fn mistake(key: &str) -> Option<&'static str> {
     let is_whole = key.strip_prefix("sk-or-v1-").is_some_and(|rest| rest.len() >= 24 && rest.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')));
     match key {
         _ if is_whole => None,
-        _ if key.starts_with("sk-ant-") => Some("That looks like an Anthropic key — use an OpenRouter key here."),
-        _ if key.starts_with("sk-") && !key.starts_with("sk-or-") => Some("That looks like an OpenAI key — use an OpenRouter key here."),
+        _ if key.starts_with("sk-ant-") => Some("That looks like an Anthropic key. Use an OpenRouter key here."),
+        _ if key.starts_with("sk-") && !key.starts_with("sk-or-") => Some("That looks like an OpenAI key. Use an OpenRouter key here."),
         _ if key.starts_with("sk-or-v1-") && key.len() < 30 => Some("That OpenRouter key looks truncated."),
         _ => Some("That OpenRouter key looks too short."),
     }

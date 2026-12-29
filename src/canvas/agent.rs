@@ -140,7 +140,7 @@ pub fn leave(cx: &mut App) {
 
 fn words(work: Work, away: Option<Away>, is_empty: bool) -> &'static str {
     match work {
-        _ if away.is_some() => "Saved — waiting for the agent",
+        _ if away.is_some() => "Saved, waiting for the agent",
         Work::Queued => "Waiting for the previous answer",
         Work::Drawing => "Drawing…",
         Work::Delegated => "Another agent is helping…",
@@ -314,7 +314,7 @@ impl Canvas {
                     card.change(|card| card.tail = Tail::Agent { words, since, is_away: away.is_some() });
                 }
                 None if card.is_converting => {
-                    let words = "Saved — waiting for the agent";
+                    let words = "Saved, waiting for the agent";
                     card.change(|card| card.tail = Tail::Agent { words, since: Instant::now(), is_away: true });
                 }
                 // The agent has left. Now the provider can answer, too.

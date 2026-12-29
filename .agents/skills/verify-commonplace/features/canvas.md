@@ -36,7 +36,7 @@ Preconditions:
 - **Show all.** Run `u key cmd-k`, `u type "Zoom to fit"` and `u key enter`. Every card is inside the window in `u shot`.
 - **Tidy.** Drag the note away, then run `u key t`. The note stands beside `tour` again.
 - **Keyboard.** Run `u key tab` twice and `u shot tab.png`. A blue frame is around the first button of the current card. `u tree` does not show this.
-- **Help.** Run `u key shift-/`. A message starts with `space — open the current card`.
+- **Help.** Run `u key shift-/`. A message starts with `space open the current card`.
 
 ## Gotchas
 
