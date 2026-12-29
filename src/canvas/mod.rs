@@ -358,6 +358,9 @@ impl Canvas {
         self.pins = self.order.iter().copied().filter(|i| cards[*i].pin.is_some()).collect();
         self.cards = cards;
         self.cards.iter_mut().for_each(|card| card.share_sizes(&self.content.pictures.sizes));
+        for card in self.cards.iter_mut().filter(|card| card.document.is_rough || !card.document.figures.is_empty()) {
+            card.opened_with = book.nodes.get(&card.id).cloned();
+        }
         self.link_cards();
         let view = &book.view_state["view"];
         let part = |name: &str| view[name].as_f64().map(|part| part as f32);
@@ -1143,6 +1146,7 @@ impl Render for Canvas {
         }
         self.close_moved_note(window, cx);
         self.make_room_for_question(cx);
+        self.keep_gaps(cx);
         self.load_attached(cx);
         self.reader.field_height = self.reader.composer.as_ref().map_or(80., |(composer, _)| f32::from(composer.read(cx).height).max(72.));
         self.prepare_pdfs(window, cx);

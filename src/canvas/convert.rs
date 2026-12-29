@@ -39,6 +39,8 @@ impl Canvas {
         let system = self.system(cx);
         let (Some(index), Some((book, node))) = (self.index_of(id), self.book.as_ref().and_then(|book| Some((book, book.node(id)?)))) else { return };
         let mut card = Card::new(book, node, &system);
+        // A note that was in the margin gets a place that is free.
+        card.settled = if self.cards[index].is_docked { Some(card.open_height()) } else { self.cards[index].settled };
         card.find_anchor(node, self.parents[index].map(|parent| &*self.cards[parent].document));
         for stack in [&mut self.order, &mut self.pins] {
             stack.retain(|other| *other != index);

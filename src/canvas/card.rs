@@ -167,6 +167,10 @@ pub struct Card {
     pub pin: Option<Box<Pin>>,
     /// Whether this is such a window.
     pub is_window: bool,
+    /// How tall it was when the cards below it got their places. None until then.
+    pub settled: Option<f32>,
+    /// The node as the book had it when it opened, for a card whose pictures or formulas come later. They add nothing that the person has not seen.
+    pub opened_with: Option<Arc<Node>>,
     /// How far from its place the card started to slide there, and when.
     pub slide: Option<(f32, f32, Instant)>,
     /// When the card appeared, if it is new.
@@ -279,6 +283,8 @@ impl Card {
             has_letters: false,
             pin: None,
             is_window: false,
+            settled: None,
+            opened_with: None,
             slide: None,
             entered_at: None,
             document,
@@ -444,10 +450,17 @@ impl Card {
         Rect { x: self.x, y: self.y, w: self.w, h: self.height() }
     }
 
+    /// The space that it needs when it is not folded.
+    pub fn open_frame(&self) -> Rect {
+        Rect { h: self.open_height(), ..self.frame() }
+    }
+
     pub fn height(&self) -> f32 {
-        if self.is_collapsed {
-            return COLLAPSED;
-        }
+        if self.is_collapsed { COLLAPSED } else { self.open_height() }
+    }
+
+    /// How tall it is when it is not folded.
+    pub fn open_height(&self) -> f32 {
         if self.is_root || self.is_window || self.is_pdf || (self.is_note && self.parent.is_none()) {
             return self.max_h;
         }

@@ -343,3 +343,89 @@ fn two_fingers_move_the_canvas_twice_as_far(cx: &mut TestAppContext) {
     cx.simulate_event(ScrollEvent { position: point(px(20.), px(720.)), delta: ScrollDelta::Pixels(point(px(10.), px(-30.))), ..Default::default() });
     canvas.read_with(cx, |canvas, _| assert_eq!((canvas.camera.x - before.x, canvas.camera.y - before.y), (20., -60.)));
 }
+
+/// The first document with two answers beside it that stand below each other, and a follow-up below the second one.
+fn column(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
+    let mut book = Book::new("Root", "Imported words.", None);
+    let root = book.root_id.clone();
+    for (id, parent, position) in [("upper", &*root, (550., 0.)), ("lower", &*root, (550., 200.)), ("below", "lower", (550., 420.))] {
+        let ask = crate::book::Ask { node_id: id.into(), parent_id: Some(parent.into()), question: "Why?".into(), is_followup: id == "below", position, ..Default::default() };
+        book.ask(ask, "1").unwrap();
+        book.answer(id, Some(id), Some("Short."), None);
+    }
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let cards = card::read_cards(&book, cx.text_system());
+        canvas.show(book, cards, window, cx);
+    });
+    cx.run_until_parked();
+    (canvas, cx)
+}
+
+fn write(canvas: &Entity<Canvas>, id: &str, text: &str, cx: &mut VisualTestContext) {
+    canvas.update(cx, |canvas, cx| canvas.keep_answer(id, text, cx));
+    cx.run_until_parked();
+    canvas.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+}
+
+/// The space between the lower edge of one card and the upper edge of another.
+fn gap(canvas: &Entity<Canvas>, above: &str, below: &str, cx: &VisualTestContext) -> f32 {
+    canvas.read_with(cx, |canvas, _| canvas.cards[canvas.index_of(below).unwrap()].y - canvas.cards[canvas.index_of(above).unwrap()].frame().bottom())
+}
+
+fn long() -> String {
+    "One paragraph.\n\n".repeat(8)
+}
+
+#[gpui::test]
+fn a_card_that_grows_moves_the_cards_below_it_and_their_branches(cx: &mut TestAppContext) {
+    let (canvas, cx) = column(cx);
+    let before = gap(&canvas, "lower", "below", cx);
+    write(&canvas, "upper", &long(), cx);
+    assert!((gap(&canvas, "upper", "lower", cx) - place::BETWEEN).abs() < 0.1);
+    assert!((gap(&canvas, "lower", "below", cx) - before).abs() < 0.1, "the branch comes along");
+    // The document has the new places.
+    canvas.read_with(cx, |canvas, _| {
+        let book = canvas.book.as_ref().unwrap();
+        canvas.cards.iter().for_each(|card| assert_eq!(book.node(&card.id).unwrap().position, (card.x.into(), card.y.into())));
+    });
+}
+
+#[gpui::test]
+fn cards_that_the_person_put_on_top_of_each_other_stay_there(cx: &mut TestAppContext) {
+    let (canvas, cx) = column(cx);
+    canvas.update(cx, |canvas, cx| {
+        let lower = canvas.index_of("lower").unwrap();
+        let from = (lower, canvas.cards[lower].x, canvas.cards[lower].y);
+        canvas.cards[lower].y = 40.;
+        canvas.keep_positions(&[from], cx);
+    });
+    write(&canvas, "upper", &long(), cx);
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.cards[canvas.index_of("lower").unwrap()].y, 40.));
+}
+
+#[gpui::test]
+fn a_question_that_is_changed_and_a_message_below_an_answer_get_room(cx: &mut TestAppContext) {
+    let (canvas, cx) = column(cx);
+    canvas.update(cx, |canvas, cx| {
+        let (upper, lower) = (canvas.index_of("upper").unwrap(), canvas.index_of("lower").unwrap());
+        let from = (lower, canvas.cards[lower].x, canvas.cards[lower].y);
+        canvas.cards[lower].y = canvas.cards[upper].frame().bottom() + place::BETWEEN;
+        canvas.keep_positions(&[from], cx);
+    });
+    canvas.update_in(cx, |canvas, window, cx| assert!(canvas.edit_question(canvas.index_of("upper").unwrap(), window, cx)));
+    cx.run_until_parked();
+    assert!((gap(&canvas, "upper", "lower", cx) - place::BETWEEN).abs() < 0.6, "{}", gap(&canvas, "upper", "lower", cx));
+}
+
+#[gpui::test]
+fn a_new_card_does_not_touch_the_cards_of_another_branch(cx: &mut TestAppContext) {
+    let (canvas, cx) = column(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        // The place below this card belongs to a card of another branch.
+        canvas.ask(canvas.index_of("upper").unwrap(), None, "And?", None, window, cx);
+        let new = canvas.cards.last().unwrap().frame().grown(place::BETWEEN - 1.);
+        assert!(canvas.cards[..canvas.cards.len() - 1].iter().all(|card| !card.frame().intersects(&new)));
+    });
+}

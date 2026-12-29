@@ -436,7 +436,7 @@ impl Canvas {
         let mut card = super::card::Card::new(book, node, &system);
         card.share_sizes(&self.content.pictures.sizes);
         let before = &self.cards[index];
-        card.has_letters = before.has_letters;
+        (card.has_letters, card.settled) = (before.has_letters, before.settled);
         card.scroll_by(before.scroll);
         if let (Some(pin), Some(before)) = (&mut card.pin, &before.pin) {
             pin.card.scroll_by(before.card.scroll);

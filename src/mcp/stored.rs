@@ -144,7 +144,9 @@ fn below(book: &Book, parent: &str) -> Result<(f64, f64)> {
     let Some(node) = book.node(parent) else { bail!("Parent node {parent} not found.") };
     let (same, others): (Vec<&Node>, Vec<&Node>) = book.children(parent).filter(|child| !child.is_docked()).partition(|child| child.is_followup());
     let frames = |cards: Vec<&Node>| cards.into_iter().map(|card| branch(book, card)).collect::<Vec<_>>();
-    let (x, y) = place_child(frame(book, node), true, &frames(same), &frames(others), CHILD_SIZE);
+    let everything = book.nodes.values().filter(|other| other.id != node.id && !other.is_docked()).map(|other| frame(book, other));
+    let others: Vec<Rect> = frames(others).into_iter().chain(everything).collect();
+    let (x, y) = place_child(frame(book, node), true, &frames(same), &others, CHILD_SIZE);
     Ok((x.into(), y.into()))
 }
 

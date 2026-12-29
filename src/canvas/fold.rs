@@ -29,9 +29,9 @@ fn point(position: &Value) -> Option<(f64, f64)> {
     position["x"].as_f64().zip(position["y"].as_f64())
 }
 
-/// Moves the place that a stack keeps for a card, because the person has dragged the card.
+/// Moves the place that a stack keeps for a card, because the card itself has moved.
 pub(super) fn translate(book: &mut Book, id: &str, (dx, dy): (f64, f64)) {
-    for node in book.nodes.values_mut() {
+    for node in book.nodes.values_mut().filter(|node| stack(node).is_some()) {
         if let Some((x, y)) = stack(node).and_then(|positions| point(positions.get(id)?)) {
             Arc::make_mut(node).extensions["canvas"]["collapse_stack"]["positions"][id] = json!({ "x": x + dx, "y": y + dy });
         }
