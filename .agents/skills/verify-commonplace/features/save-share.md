@@ -30,7 +30,6 @@ Preconditions:
 - **Document.** Run `u copied key cmd-shift-c`. It prints the current document. So does `u press "Card menu"` and `u copied press "Copy as Markdown"`.
 - **Selection.** Run `u click-words water 3`, `u key escape` and `u copied key cmd-c`. It prints the paragraph.
 - **Ask.** After the baseline launch, run `u key cmd-w`. `u tree` has `Do you want to keep “tour”?`. `u press Cancel` keeps the window.
-- **Old library.** Put a fixture as `x-y-z.canvas` into `build/verify/NAME/data` before a launch. The app asks for a folder for it. The panel starts in `~/Downloads`, so look at its folder before you press `Save Books Here`.
 - **Web page.** Run `u key cmd-shift-s` and `u wait "Save As:"`. `u tree` has `File Format:` with `JSON Canvas`. Run `u fill "Save As:" verify-NAME.html && u press Save` and `u wait "Saved verify"`. Then run `mv ~/Downloads/verify-NAME.html build/verify/NAME/evidence/`. The page contains `River tour`.
 - **JSON Canvas.** Do the same with `verify-NAME.canvas`, and open the panel with `u press Share` and `u press "Save as…"`. Check that the file has two text nodes and one edge from the document to the answer. Run `$V stop NAME`, then `$V launch NAME "$PWD/build/verify/NAME/evidence/verify-NAME.canvas"`. Wait for `River tour` and `stand-in answered`. The `.html` file opens in the same way.
 

@@ -140,7 +140,7 @@ pub fn escape_html(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-/// macOS takes names of up to 255 bytes. A number and an ending come after this.
+/// macOS takes names of up to 255 bytes, with the ending.
 const LONGEST_NAME: usize = 200;
 
 /// A name for a file made from a title, without the letters that Finder does not take.
@@ -148,6 +148,12 @@ pub fn file_name(title: &str, extension: &str) -> String {
     let name: String = title.chars().map(|letter| if matches!(letter, '/' | ':' | '\\') || letter.is_control() { '-' } else { letter }).collect();
     let name = name[..name.floor_char_boundary(LONGEST_NAME)].trim_matches(|letter: char| letter == '.' || letter.is_whitespace());
     format!("{}.{extension}", if name.is_empty() { "Untitled" } else { name })
+}
+
+#[test]
+fn a_title_becomes_a_name_that_the_disk_takes() {
+    assert_eq!(["Реки / 2026", "...", "", "a:b"].map(|title| file_name(title, "canvas")), ["Реки - 2026.canvas", "Untitled.canvas", "Untitled.canvas", "a-b.canvas"]);
+    assert_eq!(file_name(&"🐇".repeat(90), "canvas"), format!("{}.canvas", "🐇".repeat(50)));
 }
 
 /// Gives an imported copy its own id when that id is already taken.

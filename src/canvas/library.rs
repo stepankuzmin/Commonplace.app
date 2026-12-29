@@ -101,20 +101,6 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Says where the books of the old library are now.
-    pub fn say_moved(&mut self, moved: Result<(usize, Vec<String>)>, folder: PathBuf, cx: &mut Context<Self>) {
-        self.look_for_recent(cx);
-        let (count, problems) = match moved {
-            Ok(moved) => moved,
-            Err(error) => return self.show_toast(format!("The books could not be moved. {error:#}"), cx),
-        };
-        let mut words = format!("Saved {count} {} in {}.", if count == 1 { "book" } else { "books" }, folder.file_name().unwrap_or_default().to_string_lossy());
-        if let Some(first) = problems.first() {
-            words += &format!(" {} could not be saved: {first}", problems.len());
-        }
-        self.show_toast_with(words, "Show in Finder", move |_, _, cx| cx.reveal_path(&folder), cx);
-    }
-
     /// Says that the last change is not on the disk.
     pub fn say_unsaved(&mut self, error: &str, cx: &mut Context<Self>) {
         self.show_toast(format!("Your last change is not saved yet. {error}"), cx);

@@ -13,7 +13,7 @@ use crate::{
     theme::Theme,
 };
 use futures::StreamExt;
-use gpui::{App, AppContext, AsyncApp, Bounds, Context, Focusable, Global, PathPromptOptions, Pixels, PromptButton, PromptLevel, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size};
+use gpui::{App, AppContext, AsyncApp, Bounds, Context, Focusable, Global, Pixels, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size};
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -151,26 +151,6 @@ pub async fn open_drafts(store: &Store, cx: &mut AsyncApp) {
             cx.update(|cx| open(Source::Book(id), cx)).await;
         }
     }
-}
-
-/// Asks once for a folder for the books of the old library, and saves them there as files.
-pub async fn move_old_books(store: &Store, cx: &mut AsyncApp) {
-    let (own, looking) = (store.clone(), store.clone());
-    let count = cx.background_spawn(async move { looking.old_books().len() }).await;
-    let Some(window) = cx.update(|cx| front(cx)).filter(|_| count > 0) else { return };
-    let books = if count == 1 { "your book".to_string() } else { format!("your {count} books") };
-    let detail = format!("Commonplace has no library of its own any more. Choose a folder for {books}. Each becomes a .canvas file there. The old library stays where it is, in {}.", store.folder().display());
-    let buttons = [PromptButton::ok("Choose Folder…"), PromptButton::cancel("Not Now")];
-    let Ok(answer) = window.update(cx, |_, window, cx| window.prompt(PromptLevel::Info, "Your books are files now", Some(&detail), &buttons, cx)) else { return };
-    if answer.await != Ok(0) {
-        return;
-    }
-    let chosen = cx.update(|cx| cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Save Books Here".into()) }));
-    let Ok(Ok(Some(folder))) = chosen.await else { return };
-    let Some(folder) = folder.into_iter().next() else { return };
-    let place = folder.clone();
-    let moved = cx.background_spawn(async move { own.move_library(&place) }).await;
-    let _ = window.update(cx, |canvas, _, cx| canvas.say_moved(moved, folder, cx));
 }
 
 /// Shows something in the window, or in a new one.

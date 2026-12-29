@@ -115,9 +115,6 @@ fn now() -> u64 {
     UNIX_EPOCH.elapsed().map_or(0, |time| time.as_nanos() as u64)
 }
 
-/// The preference that says that the old library was moved, and where to.
-const MOVED: &str = "library-moved";
-
 /// How many files `Open Recent` has.
 const MOST_RECENT: usize = 10;
 
@@ -148,11 +145,6 @@ impl Store {
 
     pub fn at(folder: PathBuf) -> Store {
         Store { books: folder.join("books"), folder }
-    }
-
-    /// The library of earlier versions, which had every book in the folder itself.
-    fn library(&self) -> Store {
-        Store { folder: self.folder.clone(), books: self.folder.clone() }
     }
 
     pub fn folder(&self) -> &Path {
@@ -337,35 +329,6 @@ impl Store {
         for (id, _) in self.homes() {
             let _ = self.release(&id);
         }
-    }
-
-    /// The books of the library of earlier versions that nobody has moved yet.
-    pub fn old_books(&self) -> Vec<Summary> {
-        if self.preferences().contains_key(MOVED) { vec![] } else { self.library().list() }
-    }
-
-    /// Writes every book of the old library to a file in a folder. The library stays as it is. Returns how many are there now, and what went wrong.
-    pub fn move_library(&self, folder: &Path) -> Result<(usize, Vec<String>)> {
-        let (old, mut problems, mut count) = (self.library(), vec![], 0);
-        for summary in old.list() {
-            let title = if summary.title.is_empty() { "Untitled" } else { &summary.title };
-            let first = folder.join(portable::file_name(title, "canvas"));
-            let name = first.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let others = (2..).map(|number| folder.join(format!("{name} {number}.canvas")));
-            let path = std::iter::once(first).chain(others).find(|path| !path.exists()).expect("there is always another number");
-            let moved = old.load(&summary.id).and_then(|book| book.context("It is gone.")).and_then(|book| {
-                write(&path, portable::export(&book, &old.files(&summary.id)?).as_bytes())?;
-                let path = path.canonicalize()?;
-                self.save_loads(&book)?;
-                self.write_home(&summary.id, &Home { stamp: stamp(&path), bookmark: bookmark(&path), path, is_behind: false, opened_at: 0 })
-            });
-            match moved {
-                Ok(()) => count += 1,
-                Err(error) => problems.push(format!("{title}: {error:#}")),
-            }
-        }
-        self.set_preference(MOVED, Some(&folder.to_string_lossy()))?;
-        Ok((count, problems))
     }
 
     /// Puts a book into a file that the person has chosen. From now on, changes go there.
@@ -700,20 +663,6 @@ mod tests {
     }
 
     #[test]
-    fn long_titles_become_names_that_the_disk_takes() {
-        let store = temporary();
-        for (id, title) in [("a", "🐇".repeat(90)), ("b", "🐇".repeat(90)), ("c", "...".into())] {
-            let mut book = Book::new(&title, "Text", None);
-            book.id = id.into();
-            store.library().save(&book, &ids::now().into()).unwrap();
-        }
-        let folder = store.folder().join("Documents");
-        assert_eq!(store.move_library(&folder).unwrap(), (3, vec![]));
-        assert_eq!((fs::read_dir(&folder).unwrap().count(), folder.join("Untitled.canvas").exists()), (3, true));
-        fs::remove_dir_all(store.folder()).unwrap();
-    }
-
-    #[test]
     fn a_book_whose_file_is_gone_is_a_draft_again() {
         let store = temporary();
         let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
@@ -723,31 +672,6 @@ mod tests {
         assert_eq!((store.is_safe(&book.id), store.drafts()), (false, vec![book.id.clone()]));
         fs::write(&path, "{}").unwrap();
         assert!(!store.is_safe(&book.id), "another app wrote it");
-        fs::remove_dir_all(store.folder()).unwrap();
-    }
-
-    #[test]
-    fn the_old_library_becomes_files_and_stays_as_it_was() {
-        let store = temporary();
-        let old = store.library();
-        for (id, title) in [("a", "Реки / 2026"), ("b", "River"), ("c", "River")] {
-            let mut book = Book::new(title, "Text", None);
-            book.id = id.into();
-            old.save(&book, &ids::now().into()).unwrap();
-        }
-        old.put_asset("b", "one.png", b"picture").unwrap();
-        assert!(store.list().is_empty() && store.old_books().len() == 3);
-        let folder = store.folder().join("Documents");
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("River.canvas"), "mine").unwrap();
-        assert_eq!(store.move_library(&folder).unwrap(), (3, vec![]));
-        let mut names: Vec<String> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
-        names.sort();
-        assert_eq!(names, ["River 2.canvas", "River 3.canvas", "River.canvas", "Реки - 2026.canvas"]);
-        assert_eq!(fs::read_to_string(folder.join("River.canvas")).unwrap(), "mine");
-        // The book keeps its id, which agents and the next start know.
-        assert_eq!((store.load("b").unwrap().unwrap().title.as_str(), store.files("b").unwrap()["one.png"].as_slice()), ("River", b"picture".as_slice()));
-        assert_eq!((store.old_books().len(), old.list().len()), (0, 3));
         fs::remove_dir_all(store.folder()).unwrap();
     }
 
