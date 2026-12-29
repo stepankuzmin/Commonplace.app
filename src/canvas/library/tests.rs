@@ -204,7 +204,7 @@ fn a_question_on_an_empty_canvas_starts_the_book(cx: &mut TestAppContext) {
         assert!(node.is_pending && node.origin["web_root_question"] == "Why?");
         assert!(canvas.cards[0].is_root && canvas.current == root);
         canvas.receive(&root, Part::Text("# Because\n\nIt is so.".into()), cx);
-        canvas.receive(&root, Part::End(Ok(())), cx);
+        canvas.receive(&root, Part::End(Ok("test-model".into())), cx);
     });
     assert_eq!(title(&canvas, cx).as_deref(), Some("Because"));
 }
@@ -223,10 +223,11 @@ fn a_first_answer_without_a_heading_keeps_the_title_from_the_model(cx: &mut Test
         canvas.book.as_mut().unwrap().ask(ask, "now").unwrap();
         canvas.add_card("q", cx);
         canvas.start_answer("q", cx);
-        for part in [Part::Title("A red fox".into()), Part::Text("It is a fox.".into()), Part::End(Ok(()))] {
+        for part in [Part::Title("A red fox".into()), Part::Text("It is a fox.".into()), Part::End(Ok("test-model".into()))] {
             canvas.receive("q", part, cx);
         }
         let book = canvas.book.as_ref().unwrap();
+        assert_eq!(canvas.cards[0].title_mark, Some(("openrouter", "test-model".into())));
         assert_eq!((book.title.as_str(), book.nodes["q"].title.as_str()), ("A red fox", "A red fox"));
     });
 }

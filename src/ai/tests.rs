@@ -50,7 +50,7 @@ fn question(text: &str) -> Value {
     json!([{ "role": "system", "content": "Be short." }, { "role": "user", "content": text }])
 }
 
-fn collect(provider: Provider, messages: Value, fallback: Option<&str>) -> (Option<String>, String, Result<(), Failure>) {
+fn collect(provider: Provider, messages: Value, fallback: Option<&str>) -> (Option<String>, String, Result<String, Failure>) {
     let (sender, parts) = mpsc::channel();
     let home = if let Provider::Agent { home, .. } = &provider { Some(home.clone()) } else { None };
     ask(move || Ok(provider), move || messages, 0.4, fallback.map(str::to_string), move |part| drop(sender.send(part)));
@@ -72,10 +72,10 @@ fn a_server_streams_an_answer_with_a_title() {
     let (seen, requests) = mpsc::channel();
     let address = serve(move |head, body, stream| {
         seen.send((head.to_string(), serde_json::from_str::<Value>(body).unwrap())).unwrap();
-        stream.write_all((STREAM.to_string() + &event("TITLE: Na") + &event("me\n\nHello ") + &event("漢字") + "data: [DONE]\n\n").as_bytes()).unwrap();
+        stream.write_all((STREAM.to_string() + "data: {\"model\":\"resolved\"}\n\n" + &event("TITLE: Na") + &event("me\n\nHello ") + &event("漢字") + "data: [DONE]\n\n").as_bytes()).unwrap();
     });
     let answer = collect(server(&address), question("?"), Some("Fallback"));
-    assert_eq!(answer, (Some("Name".into()), "Hello 漢字".into(), Ok(())));
+    assert_eq!(answer, (Some("Name".into()), "Hello 漢字".into(), Ok("resolved".into())));
     let (head, body) = requests.recv().unwrap();
     assert!(head.starts_with("POST /v1/chat/completions ") && head.contains("Bearer test-key"), "{head}");
     assert_eq!((&body["model"], &body["stream"], &body["reasoning_effort"], &body["temperature"]), (&json!("m"), &json!(true), &json!("low"), &json!(0.4)));
@@ -124,9 +124,9 @@ fn stopping_closes_the_connection() {
 
 #[test]
 fn both_tools_answer() {
-    for tool in [Agent::Claude, Agent::Codex] {
+    for (tool, model) in [(Agent::Claude, "claude-sonnet-fake"), (Agent::Codex, "m")] {
         // An answer without a title ends with a line break, as in the original.
-        assert_eq!(collect(agent(tool, "m"), question("hello"), Some("Fallback")), (Some("Fallback".into()), "OK\n".into(), Ok(())), "{tool:?}");
+        assert_eq!(collect(agent(tool, "m"), question("hello"), Some("Fallback")), (Some("Fallback".into()), "OK\n".into(), Ok(model.into())), "{tool:?}");
     }
 }
 

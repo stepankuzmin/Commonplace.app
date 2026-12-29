@@ -141,6 +141,14 @@ impl Canvas {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if is_current { theme.heading } else { theme.dim })
                     .child(div().flex_1().min_w_0().px(px(6.)).overflow_hidden().whitespace_nowrap().text_ellipsis().when(!pane.heading.is_gone(), |bar| bar.child(div().relative().top(px(3. * (1. - pane.heading.amount()))).opacity(pane.heading.amount()).overflow_hidden().text_ellipsis().child(title.clone()))))
+                    .when(self.running.contains_key(&pane.id), |bar| {
+                        let id = pane.id.clone();
+                        bar.child(button("stop", "stop", "Stop".into(), "Stop generating", true).on_click(cx.listener(move |canvas, _, _, _| {
+                            if let Some(running) = canvas.running.get(&id) {
+                                running.stop();
+                            }
+                        })))
+                    })
                     .when(is_alone || self.reader.panes.len() > 1, |bar| {
                         let (icon, label, hint) = if is_alone { ("contract", "Show the whole trail".to_string(), "Show the trail · F") } else { ("expand", format!("Read {title} alone"), "Read alone · F") };
                         bar.child(button("alone", icon, label, hint, is_alone).on_click(cx.listener(move |canvas, _, window, cx| canvas.toggle_alone(index, window, cx))))

@@ -155,17 +155,16 @@ pub fn is_dark(store: &Store) -> Option<bool> {
 }
 
 /// The provider for the next question.
-pub fn provider(store: &Store) -> Result<Provider, Failure> {
-    provider_with(store, "model")
+pub fn provider(store: &Store, choice: Choice) -> Result<Provider, Failure> {
+    provider_with(store, choice, "model")
 }
 
 /// The provider that turns pages of a PDF into text. It is the same one, often with another model.
 pub fn transcriber(store: &Store) -> Result<Provider, Failure> {
-    provider_with(store, "transcribe-model")
+    provider_with(store, chosen(store), "transcribe-model")
 }
 
-fn provider_with(store: &Store, model: &str) -> Result<Provider, Failure> {
-    let choice = chosen(store);
+fn provider_with(store: &Store, choice: Choice, model: &str) -> Result<Provider, Failure> {
     let text = |name: &str| setting(store, choice, name);
     let agent = |agent: Agent| Provider::Agent {
         agent,
@@ -292,7 +291,7 @@ mod tests {
         set(&store, Choice::Codex, "model", "model-a").unwrap();
         set(&store, Choice::Claude, "model", "model-b").unwrap();
         choose(&store, Choice::Codex).unwrap();
-        assert!(matches!(provider(&store), Ok(Provider::Agent { model, .. }) if model == "model-a"));
+        assert!(matches!(provider(&store, chosen(&store)), Ok(Provider::Agent { model, .. }) if model == "model-a"));
         assert!(!is_ready(&store));
         set_ready(&store, true).unwrap();
         assert!(is_ready(&store));
@@ -303,7 +302,7 @@ mod tests {
         assert!(is_ready(&store));
         choose(&store, Choice::Custom).unwrap();
         assert!(!is_ready(&store));
-        assert_eq!(provider(&store).unwrap_err().kind, Kind::Settings);
+        assert_eq!(provider(&store, chosen(&store)).unwrap_err().kind, Kind::Settings);
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 

@@ -16,7 +16,7 @@ pub struct Server {
     pub reasoning: String,
 }
 
-pub fn stream(server: &Server, messages: &Value, temperature: f64, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<(), Failure> {
+pub fn stream(server: &Server, messages: &Value, temperature: f64, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
     let base = server.address.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err(Failure::new(Kind::Settings, "A provider base URL is required."));
@@ -42,13 +42,15 @@ pub fn stream(server: &Server, messages: &Value, temperature: f64, started: impl
     while let Some(data) = response.next().map_err(network)? {
         events.push(&data, &mut text)?;
     }
-    events.finish(&mut text)
+    events.finish(&mut text)?;
+    Ok(events.model.unwrap_or_else(|| server.model.clone()))
 }
 
 /// Lines of `data: {…}`, which arrive in pieces that may end anywhere, even inside a letter.
 #[derive(Default)]
 struct Events {
     waiting: Vec<u8>,
+    model: Option<String>,
 }
 
 impl Events {
@@ -56,23 +58,26 @@ impl Events {
         self.waiting.extend(data);
         while let Some(end) = self.waiting.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = self.waiting.drain(..=end).collect();
-            read_line(&line, text)?;
+            read_line(&line, &mut self.model, text)?;
         }
         Ok(())
     }
 
     fn finish(&mut self, text: &mut impl FnMut(&str)) -> Result<(), Failure> {
-        read_line(&std::mem::take(&mut self.waiting), text)
+        read_line(&std::mem::take(&mut self.waiting), &mut self.model, text)
     }
 }
 
-fn read_line(line: &[u8], text: &mut impl FnMut(&str)) -> Result<(), Failure> {
+fn read_line(line: &[u8], model: &mut Option<String>, text: &mut impl FnMut(&str)) -> Result<(), Failure> {
     let line = String::from_utf8_lossy(line);
     let Some(data) = line.strip_prefix("data:").map(str::trim) else { return Ok(()) };
     // `[DONE]` and anything else that is not JSON say nothing.
     let Ok(event) = serde_json::from_str::<Value>(data) else { return Ok(()) };
     if !event["error"].is_null() {
         return Err(Failure::new(Kind::Provider, event["error"]["message"].as_str().unwrap_or("The provider returned an error.")));
+    }
+    if model.is_none() {
+        *model = event["model"].as_str().filter(|name| !name.trim().is_empty()).map(str::to_owned);
     }
     let choice = &event["choices"][0];
     let part = choice["delta"]["content"].as_str().filter(|part| !part.is_empty()).or(choice["message"]["content"].as_str());

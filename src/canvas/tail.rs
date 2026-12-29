@@ -6,7 +6,7 @@ use super::{
     card::{BOX, BOX_TITLE, RETRY, Tail, retry_place},
     view::TextView,
 };
-use crate::{motion::hop, theme::Theme};
+use crate::theme::Theme;
 use gpui::{App, BorderStyle, Bounds, FontWeight, Hsla, Pixels, Point, SharedString, TextAlign, TextRun, TransformationMatrix, Window, bounds, fill, font, point, px, quad, size};
 use std::time::Duration;
 
@@ -60,16 +60,6 @@ impl TailPainter {
         width
     }
 
-    /// The mark that hops in front of the words while there is no answer yet.
-    fn mark(&self, time: Duration, window: &mut Window, cx: &mut App) {
-        const HOP: f32 = 1.45;
-        let (rise, stretch) = hop(time.as_secs_f32() / HOP % 1.);
-        let place = self.place(Rect { x: 1., y: 1. - rise, w: 20., h: 20. });
-        let feet = point(place.center().x, place.bottom()).scale(window.scale_factor());
-        let turn = TransformationMatrix::unit().translate(feet).scale(size(1., stretch)).translate(point(-feet.x, -feet.y));
-        let _ = window.paint_svg(place, "mark".into(), None, turn, self.theme.dim, cx);
-    }
-
     pub fn paint(&self, tail: &Tail, is_empty: bool, window: &mut Window, cx: &mut App) {
         // Words this small cannot be read. The skeleton still shows that something is to come.
         let has_words = self.scale >= BUTTONS;
@@ -79,8 +69,8 @@ impl TailPainter {
             Tail::Writing(since) | Tail::Agent { since, .. } => {
                 let left = if is_empty { 31. } else { 0. };
                 if is_empty {
-                    let hops = !matches!(tail, Tail::Agent { is_away: true, .. }) && !cx.reduce_motion();
-                    self.mark(if hops { since.elapsed() } else { Duration::ZERO }, window, cx);
+                    let place = self.place(Rect { x: 1., y: 1., w: 20., h: 20. });
+                    let _ = window.paint_svg(place, "mark".into(), None, TransformationMatrix::unit(), theme.dim, cx);
                 }
                 if has_words {
                     let (words, color) = match tail {
@@ -89,9 +79,6 @@ impl TailPainter {
                     };
                     let width = left + self.words(words, (left, 0.), 12., 22., color, window, cx);
                     self.words(waited(since.elapsed()), (width + 9., 0.), 11., 22., theme.faint, window, cx);
-                    if let Some(stop) = tail.button(self.width) {
-                        self.words("Stop", (stop.x + 12., stop.y), 12., 22., theme.accent, window, cx);
-                    }
                 }
                 if is_empty {
                     for (line, share) in [0.96, 0.88, 0.93, 0.61].into_iter().enumerate() {
@@ -106,7 +93,7 @@ impl TailPainter {
                     self.words(reason.document.text[line.range.clone()].trim_end().to_string(), (0., y), 12., line.height, theme.dim, window, cx);
                     y += line.height;
                 }
-                let retry = tail.button(self.width).expect("a question without an answer can be asked again");
+                let retry = tail.button().expect("a question without an answer can be asked again");
                 window.paint_quad(fill(self.place(retry), theme.highlight).corner_radii(px(8. * self.scale)));
                 self.words("Retry", (retry.x + 13., retry.y), 12., RETRY, theme.accent, window, cx);
             }

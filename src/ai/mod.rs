@@ -69,8 +69,8 @@ pub enum Provider {
 pub enum Part {
     Title(String),
     Text(String),
-    /// The answer is complete, or there is none.
-    End(Result<(), Failure>),
+    /// The model that answered, or the reason the answer failed.
+    End(Result<String, Failure>),
 }
 
 /// Stops an answer from any thread. Dropping it changes nothing.

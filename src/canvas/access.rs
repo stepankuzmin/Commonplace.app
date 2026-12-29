@@ -133,10 +133,12 @@ impl Canvas {
             Part::Fold => self.fold(card, fold::Scope::Card, cx),
             Part::Unpin => self.set_pinned(card, false, window, cx),
             Part::Locate => self.show_origin(card, is_keyboard, cx),
-            Part::Tail => match self.running.get(&id) {
-                Some(running) => running.stop(),
-                None => self.start_answer(&id, cx),
-            },
+            Part::Stop => {
+                if let Some(running) = self.running.get(&id) {
+                    running.stop();
+                }
+            }
+            Part::Retry => self.start_answer(&id, cx),
             _ => {}
         }
     }
@@ -196,10 +198,10 @@ impl Canvas {
             let hint = div().id("head").absolute().left(px(0.)).top(px(0.)).w(area.size.width).h(head(0., 0.).size.height).tooltip(tip(if self.is_active(index) { "Drag to move card · Shift-drag to move branch" } else { "Click, then drag to move card" }));
             let words = Bounds { size: size(px((card.title.lines.first().map_or(0., |line| line.width)) * camera.scale), head(left, over_buttons).size.height), ..head(left, over_buttons) };
             element = element.child(hint).child(over("name", Role::Label, words).tooltip(tip(title)));
-            if card.is_root {
-                let mark = inside(Rect { x: card.x + left - 21., y: card.y + (HEAD - 14.) / 2., w: 14., h: 14. });
-                element = element.child(over("mark", Role::Label, mark).tooltip(tip("Where this book begins")));
-            }
+        }
+        if let Some((_, label)) = &card.title_mark {
+            let mark = inside(Rect { x: card.x + card.title_left() - 21., y: card.y + (HEAD - 14.) / 2., w: 14., h: 14. });
+            element = element.child(over("mark", Role::Label, mark).aria_label(label.clone()).tooltip(tip(label.clone())));
         }
         // Buttons read from left to right.
         let mut buttons: Vec<_> = card.buttons().collect();
@@ -212,6 +214,7 @@ impl Canvas {
                 Part::Fold if card.is_collapsed => ("Expand card", "Expand card · Right-click toggles branch"),
                 Part::Fold => ("Collapse card", "Collapse card · Right-click toggles branch"),
                 Part::Open => ("Expand document", "Expand document"),
+                Part::Stop => ("Stop", "Stop generating"),
                 Part::Locate => ("Focus original on canvas", "Focus original on canvas"),
                 Part::Unpin => ("Unpin window", "Unpin window"),
                 _ => ("Card menu", "Card menu"),
@@ -236,8 +239,7 @@ impl Canvas {
         if reads || self.is_keyed(index) {
             element = element.children(self.passages(index, &theme, area.origin, is_tab_stop, cx)).children(self.margin_stops(index, &theme, area.origin, is_tab_stop, cx));
             if let Some(button) = card.tail_button() {
-                let label = if self.running.contains_key(&card.id) { "Stop" } else { "Retry" };
-                element = element.child(stop(over("tail", Role::Button, inside(button)), label, &theme, press(Part::Tail)).tab_stop(is_tab_stop));
+                element = element.child(stop(over("tail", Role::Button, inside(button)), "Retry", &theme, press(Part::Retry)).tab_stop(is_tab_stop));
             }
             if !card.is_pending {
                 let place = inside(Rect { x: card.x + (card.w - HANDLE.0) / 2., y: card.y + card.height(), w: HANDLE.0, h: HANDLE.1 });
@@ -414,9 +416,8 @@ impl Canvas {
         stops.extend(self.passages(card, &theme, corner, true, cx));
         stops.extend(self.margin_stops(card, &theme, corner, true, cx));
         if let Some(button) = self.tail_button(index) {
-            let label = if self.running.contains_key(&pane.id) { "Stop" } else { "Retry" };
-            let press = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.press_button(card, Part::Tail, true, window, cx));
-            stops.push(stop(over("tail", Role::Button, place(button)), label, &theme, press).into_any_element());
+            let press = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.press_button(card, Part::Retry, true, window, cx));
+            stops.push(stop(over("tail", Role::Button, place(button)), "Retry", &theme, press).into_any_element());
         }
         stops
     }

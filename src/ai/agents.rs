@@ -212,7 +212,7 @@ fn split(messages: &Value) -> (String, String, Vec<String>) {
     (system, transcript, images)
 }
 
-pub fn stream(agent: Agent, model: &str, reasoning: &str, messages: &Value, home: &Path, started: impl FnOnce(Cancel), text: impl FnMut(&str)) -> Result<(), Failure> {
+pub fn stream(agent: Agent, model: &str, reasoning: &str, messages: &Value, home: &Path, started: impl FnOnce(Cancel), text: impl FnMut(&str)) -> Result<String, Failure> {
     let folder = Private::new().map_err(|error| Failure::new(Kind::Provider, error.to_string()))?;
     match agent {
         Agent::Claude => ask_claude(model, reasoning, messages, &folder.0, started, text),
@@ -222,7 +222,7 @@ pub fn stream(agent: Agent, model: &str, reasoning: &str, messages: &Value, home
 
 const NO_SERVERS: &str = r#"{"mcpServers":{}}"#;
 
-fn ask_claude(model: &str, reasoning: &str, messages: &Value, folder: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<(), Failure> {
+fn ask_claude(model: &str, reasoning: &str, messages: &Value, folder: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
     let (system, transcript, images) = split(messages);
     let effort = if reasoning.is_empty() { "medium" } else { reasoning };
     #[rustfmt::skip]
@@ -242,11 +242,18 @@ fn ask_claude(model: &str, reasoning: &str, messages: &Value, folder: &Path, sta
 
     let deadline = std::time::Instant::now() + WHOLE;
     let mut wait = START;
+    let mut answered_by = model.to_owned();
     let mut has_text = false;
     while let Ok(event) = running.lines.recv_timeout(wait) {
         wait = deadline.saturating_duration_since(std::time::Instant::now());
+        if let Some(name) = event["event"]["message"]["model"].as_str().or(event["message"]["model"].as_str()).filter(|name| !name.is_empty()) {
+            answered_by = name.to_owned();
+        }
         match event["type"].as_str() {
             Some("system") if event["subtype"] == "init" => {
+                if let Some(name) = event["model"].as_str().filter(|name| !name.is_empty()) {
+                    answered_by = name.to_owned();
+                }
                 let is_empty = |name: &str| event[name].as_array().is_none_or(Vec::is_empty);
                 if !is_empty("tools") || !is_empty("mcp_servers") {
                     return Err(Failure::new(Kind::Provider, "Claude Code started with tools, so the question was not sent on."));
@@ -266,7 +273,7 @@ fn ask_claude(model: &str, reasoning: &str, messages: &Value, folder: &Path, sta
                 if !has_text {
                     text(result);
                 }
-                return Ok(());
+                return Ok(answered_by);
             }
             _ => {}
         }
@@ -361,7 +368,7 @@ pub(crate) fn prepare_home(home: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<(), Failure> {
+fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
     let (system, transcript, images) = split(messages);
     if !images.is_empty() && codex_models(folder, home)?.iter().any(|known| known.id == model && known.sees == Some(false)) {
         return Err(Failure::new(Kind::NoImages, "Codex cannot use this image with the selected model."));
@@ -372,6 +379,7 @@ fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home
         "model": model, "cwd": folder, "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": true, "developerInstructions": system,
         "environments": [], "dynamicTools": [], "selectedCapabilityRoots": [],
     }))?;
+    let mut answered_by = thread["model"].as_str().unwrap_or(model).to_owned();
     let thread = thread["thread"]["id"].as_str().ok_or_else(|| Failure::new(Kind::Provider, "Codex could not start the response."))?.to_string();
     let effort = if reasoning.is_empty() { Value::Null } else { reasoning.into() };
     let mut input = vec![json!({ "type": "text", "text": transcript })];
@@ -396,6 +404,11 @@ fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home
             continue;
         }
         match message["method"].as_str() {
+            Some("model/rerouted") => {
+                if let Some(name) = params["toModel"].as_str() {
+                    answered_by = name.to_owned();
+                }
+            }
             Some("item/agentMessage/delta") => {
                 if let Some(part) = params["delta"].as_str() {
                     streamed += part;
@@ -412,7 +425,7 @@ fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home
             Some("turn/completed") => {
                 let turn = &params["turn"];
                 if turn["status"] == "completed" && turn["error"].is_null() {
-                    return Ok(());
+                    return Ok(answered_by);
                 }
                 return Err(Agent::Codex.failure(turn["error"]["message"].as_str().unwrap_or_default()));
             }

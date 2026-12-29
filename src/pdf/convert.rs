@@ -113,7 +113,7 @@ impl Job {
             }
             match parts.recv_timeout(Duration::from_millis(100)) {
                 Ok(Part::Text(part)) => text += &part,
-                Ok(Part::End(end)) => return end.map(|()| text.trim().to_string()),
+                Ok(Part::End(end)) => return end.map(|_| text.trim().to_string()),
                 Ok(Part::Title(_)) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err(Failure::new(Kind::Provider, "The provider did not answer.")),
             }
