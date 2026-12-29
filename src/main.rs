@@ -58,6 +58,8 @@ fn main() {
             // Neither the menu bar nor agents are needed for the first frame.
             cx.update(menu_bar::install);
             cx.update(|cx| canvas::agent::listen(&store, cx));
+            window::open_drafts(&store, cx).await;
+            window::move_old_books(&store, cx).await;
             while let Some(list) = received.next().await {
                 if let Some(file) = last_file(&list) {
                     cx.update(|cx| window::show(Source::File(file), cx));

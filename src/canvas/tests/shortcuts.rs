@@ -25,7 +25,7 @@ fn every_shortcut_is_on_the_panel_with_its_key(cx: &mut TestAppContext) {
         let keys = |name: &str| keys_of(listed().find(|(listed, _)| *listed == name).expect("it is on the panel").1, cx);
         assert_eq!(keys("Find"), ["⌘F"]);
         assert_eq!(keys("Save As"), ["⇧⌘S"]);
-        assert_eq!(keys("Show or Hide Books"), ["⌘/", "⌃⌘S"]);
+        assert_eq!(keys("Keyboard Shortcuts"), ["⌘/"]);
         assert_eq!(keys("Zoom In or Out"), ["⌘+", "⌘−"]);
         assert_eq!(keys("Page Up"), ["Page Up", "⇧Space"]);
         assert_eq!(keys("Hide Others"), ["⌥⌘H"]);
@@ -35,7 +35,7 @@ fn every_shortcut_is_on_the_panel_with_its_key(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_panel_gives_the_keyboard_back(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    for close in ["escape", "tab enter"] {
+    for close in ["cmd-/", "escape", "tab enter"] {
         cx.dispatch_action(commands::Help);
         assert!(is_open(&canvas, cx));
         cx.simulate_keystrokes(close);

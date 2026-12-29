@@ -41,10 +41,10 @@ impl Size {
 pub fn store(size: Size, camera: Option<(f64, f64, f64)>, provider: &str, folder: &Path) -> Result<PathBuf> {
     let store = folder.join(format!("store-{}", size.name()));
     let _ = std::fs::remove_dir_all(&store);
-    std::fs::create_dir_all(&store)?;
+    std::fs::create_dir_all(store.join("books"))?;
     let book = book(size, camera);
     let id = book["commonplace"]["id"].as_str().expect("the book has an id");
-    std::fs::write(store.join(format!("{id}.canvas")), book.to_string())?;
+    std::fs::write(store.join(format!("books/{id}.canvas")), book.to_string())?;
     std::fs::write(store.join("preferences.json"), json!({ "version": 1, "values": { "last-book": id, "provider": "custom", "custom-address": provider, "custom-model": "bench" } }).to_string())?;
     Ok(store)
 }

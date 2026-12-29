@@ -140,11 +140,14 @@ pub fn escape_html(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-/// A name for a file made from a title.
+/// macOS takes names of up to 255 bytes. A number and an ending come after this.
+const LONGEST_NAME: usize = 200;
+
+/// A name for a file made from a title, without the letters that Finder does not take.
 pub fn file_name(title: &str, extension: &str) -> String {
-    let words: Vec<String> = title.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_string).collect();
-    let name: String = words.join("-").chars().take(60).collect();
-    format!("{}.{extension}", if name.is_empty() { "untitled" } else { &name })
+    let name: String = title.chars().map(|letter| if matches!(letter, '/' | ':' | '\\') || letter.is_control() { '-' } else { letter }).collect();
+    let name = name[..name.floor_char_boundary(LONGEST_NAME)].trim_matches(|letter: char| letter == '.' || letter.is_whitespace());
+    format!("{}.{extension}", if name.is_empty() { "Untitled" } else { name })
 }
 
 /// Gives an imported copy its own id when that id is already taken.

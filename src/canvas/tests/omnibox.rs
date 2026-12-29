@@ -28,7 +28,7 @@ fn the_palette_offers_what_can_be_done_in_this_place(cx: &mut TestAppContext) {
     TestAppContext::update(cx, crate::menu_bar::install);
     canvas.update(cx, |canvas, _| canvas.active = Some("answer".into()));
     let on_canvas = offered("", &canvas, cx);
-    for name in ["New Note", "Tidy Up", "Rename", "Delete Branch", "Open in Reader", "Show Books", "Settings…", "Keyboard Shortcuts", "Quit Commonplace"] {
+    for name in ["New Note", "Tidy Up", "Rename", "Delete Branch", "Open in Reader", "New Window", "Settings…", "Keyboard Shortcuts", "Quit Commonplace"] {
         assert!(has(&on_canvas, name), "{name} is missing in {on_canvas:?}");
     }
     for name in ["Next Highlight", "Read Alone", "Edit Note", "Undo", "Bold", "Command Palette…", "Stop Answer"] {

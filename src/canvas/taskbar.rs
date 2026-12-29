@@ -36,7 +36,7 @@ impl Canvas {
         let tools = pill(&theme)
             .child(button("project", "About Commonplace and project links", &theme).child(controls::icon("mark", 16., theme.heading)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Project, window, cx))))
             .child(gap(&theme))
-            .children(self.library_buttons(cx))
+            .child(self.new_button(cx))
             .child(gap(&theme));
         let tools = if self.reader.is_shown {
             tools

@@ -99,7 +99,8 @@ fn the_keys_work_after_a_click_on_a_button_at_the_top(cx: &mut TestAppContext) {
     };
     click("zoom-in", cx);
     cx.simulate_keystrokes("cmd-/");
-    canvas.read_with(cx, |canvas, cx| assert!(canvas.shown(cx).has_books, "Command-Slash opens the list of books"));
+    canvas.read_with(cx, |canvas, _| assert!(canvas.shortcuts.is_some(), "Command-Slash opens the shortcuts"));
+    cx.simulate_keystrokes("cmd-/");
     for button in ["larger", "smaller", "theme"] {
         canvas.update_in(cx, |canvas, window, cx| {
             let first = canvas.book.as_ref().unwrap().root_id.clone();

@@ -19,8 +19,7 @@ pub(super) fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-shift-s", SaveAs, None),
         // The menu bar shows the first key of a command.
-        KeyBinding::new("cmd-/", library::ToggleRail, None),
-        KeyBinding::new("ctrl-cmd-s", library::ToggleRail, None),
+        KeyBinding::new("cmd-/", Help, None),
         KeyBinding::new("cmd-+", ZoomIn, None),
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
@@ -48,7 +47,6 @@ impl Global for Recent {}
 /// What the menu bar depends on.
 #[derive(Clone, Default, PartialEq)]
 pub struct Shown {
-    pub has_books: bool,
     pub has_reader: bool,
     pub is_dark: bool,
     pub recent: Rc<[PathBuf]>,
@@ -56,7 +54,7 @@ pub struct Shown {
 
 impl Canvas {
     pub fn shown(&self, cx: &App) -> Shown {
-        Shown { has_books: self.library.width() > 0., has_reader: self.reader.is_shown, is_dark: cx.global::<Theme>().is_dark, recent: cx.try_global::<Recent>().cloned().unwrap_or_default().0 }
+        Shown { has_reader: self.reader.is_shown, is_dark: cx.global::<Theme>().is_dark, recent: cx.try_global::<Recent>().cloned().unwrap_or_default().0 }
     }
 
     /// Looks up the files that were opened last, after one was opened or saved, or could have moved.
@@ -88,9 +86,30 @@ impl Canvas {
     }
 
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settled = self.let_go(window, cx);
+        cx.spawn_in(window, async move |canvas, cx| {
+            if settled.await {
+                let _ = canvas.update_in(cx, |canvas, window, cx| {
+                    keep_place(cx);
+                    canvas.close(window, cx);
+                    window.remove_window();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Answers whether the window may close now. If the person has to be asked, it closes after the answer.
+    pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.keep_all_text(window, cx);
+        self.save();
+        if self.needs_answer() {
+            self.close_window(window, cx);
+            return false;
+        }
         keep_place(cx);
         self.close(window, cx);
-        window.remove_window();
+        true
     }
 
     /// Commands that need a document are not there without one, so that their menu items are gray.

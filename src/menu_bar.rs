@@ -4,7 +4,7 @@ use crate::{
     canvas::{
         Canvas,
         commands::{ActualSize, CopyDocument, CopyTrail, ReadOrReturn, Save, SaveAs, Settings, Shown, Help, Tidy, ToggleTheme, ZoomIn, ZoomOut},
-        library::{NewDocument, OpenFile, ToggleRail},
+        library::{NewDocument, OpenFile},
         palette,
     },
     window::{self, Source},
@@ -42,7 +42,7 @@ pub fn install(cx: &mut App) {
     ]);
     cx.on_action(|_: &About, _| about());
     cx.on_action(|_: &Project, cx| cx.open_url(PROJECT));
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| cx.defer(window::quit));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &NewWindow, cx| window::open(Source::Empty, cx).detach());
@@ -123,7 +123,6 @@ pub fn menus(shown: &Shown) -> [Menu; 6] {
         Menu::new("View").items([
             MenuItem::action("Command Palette…", palette::Commands),
             MenuItem::separator(),
-            MenuItem::action(if shown.has_books { "Hide Books" } else { "Show Books" }, ToggleRail),
             MenuItem::action(if shown.has_reader { "Back to Canvas" } else { "Open in Reader" }, ReadOrReturn),
             MenuItem::separator(),
             MenuItem::action("Actual Size", ActualSize),

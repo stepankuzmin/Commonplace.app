@@ -56,6 +56,13 @@ pub(super) fn store_of(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Store
     canvas.read_with(cx, |canvas, _| canvas.store.clone())
 }
 
+/// Puts the open book into a file, so that another one can take its place without a question.
+pub(super) fn give_file(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
+    let path = store_of(canvas, cx).folder().join("own.canvas");
+    canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(path, window, cx).detach());
+    cx.run_until_parked();
+}
+
 fn ids(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Vec<String> {
     canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes.keys().skip(1).cloned().collect())
 }
@@ -346,6 +353,7 @@ fn a_picture_in_the_text_of_a_note_is_deleted_when_the_change_is_dropped(cx: &mu
 fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     use crate::mcp::{Event, Message, connection};
     let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
     let store = canvas.read_with(cx, |canvas, _| canvas.store.clone());
     let mut book = example();
     store.save(&book, &book.updated_at).unwrap();
@@ -416,6 +424,7 @@ fn a_pdf_waits_for_the_text_of_an_agent_and_shows_its_pages_again(cx: &mut TestA
     // The text of the pages is read on a thread of its own.
     cx.executor().allow_parking();
     let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
     let store = canvas.read_with(cx, |canvas, _| canvas.store.clone());
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdfs/mixed.pdf");
     let book = crate::ingest::open(&store, &file, &|_| {}).unwrap();
@@ -462,9 +471,8 @@ fn every_line_of_the_menu_bar_does_something(cx: &mut TestAppContext) {
     let scale = canvas.read_with(cx, |canvas, _| canvas.camera.scale);
     cx.dispatch_action(commands::ZoomIn);
     cx.dispatch_action(commands::CopyDocument);
-    cx.dispatch_action(library::ToggleRail);
     cx.dispatch_action(palette::Find);
-    canvas.read_with(cx, |canvas, _| assert!(canvas.camera.scale > scale && canvas.library.width() > 0. && canvas.palette.is_some()));
+    canvas.read_with(cx, |canvas, _| assert!(canvas.camera.scale > scale && canvas.palette.is_some()));
     assert!(cx.read_from_clipboard().unwrap().text().unwrap().starts_with("# "));
 }
 
@@ -478,20 +486,20 @@ fn items_of_the_view_menu_say_what_they_will_do(cx: &mut TestAppContext) {
         let menus = cx.update(|_, cx| cx.get_menus()).expect("there are menus");
         let view = menus.into_iter().find(|menu| menu.name == "View").expect("there is a View menu");
         let names: Vec<String> = view.items.into_iter().filter_map(|item| if let OwnedMenuItem::Action { name, .. } = item { Some(name) } else { None }).collect();
-        [names[1].clone(), names[2].clone(), names[7].clone()]
+        [names[1].clone(), names[6].clone()]
     };
-    assert_eq!(said(cx), ["Show Books", "Open in Reader", "Use Dark Appearance"]);
-    cx.simulate_keystrokes("ctrl-cmd-s cmd-shift-l");
+    assert_eq!(said(cx), ["Open in Reader", "Use Dark Appearance"]);
+    cx.simulate_keystrokes("cmd-shift-l");
     cx.dispatch_action(commands::ReadOrReturn);
-    assert_eq!(said(cx), ["Hide Books", "Back to Canvas", "Use Light Appearance"]);
-    cx.simulate_keystrokes("ctrl-cmd-s cmd-shift-l");
+    assert_eq!(said(cx), ["Back to Canvas", "Use Light Appearance"]);
+    cx.simulate_keystrokes("cmd-shift-l");
     cx.dispatch_action(commands::ReadOrReturn);
-    assert_eq!(said(cx), ["Show Books", "Open in Reader", "Use Dark Appearance"]);
-    // The next window starts without the list, whatever the one before it showed.
-    cx.simulate_keystrokes("ctrl-cmd-s");
-    assert_eq!(said(cx)[0], "Hide Books");
+    assert_eq!(said(cx), ["Open in Reader", "Use Dark Appearance"]);
+    // The next window starts on the canvas, whatever the one before it showed.
+    cx.dispatch_action(commands::ReadOrReturn);
+    assert_eq!(said(cx)[0], "Back to Canvas");
     let (_next, cx) = open(cx);
-    assert_eq!(said(cx)[0], "Show Books");
+    assert_eq!(said(cx)[0], "Open in Reader");
 }
 
 #[gpui::test]
@@ -521,7 +529,7 @@ fn command_s_saves_the_book_at_once_with_the_words_that_are_still_written(cx: &m
     let saved = |node: &str| store.load(&id).unwrap().unwrap().node(node).unwrap().clone();
     let said = |words: &str, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.says(words)));
     let file = store.folder().join("Root.canvas.d/root.canvas");
-    canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(file.clone(), window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(file.clone(), window, cx).detach());
     cx.run_until_parked();
     assert!(said("Saved root.canvas.", cx));
 

@@ -13,7 +13,7 @@ use crate::{
     theme::Theme,
 };
 use futures::StreamExt;
-use gpui::{App, AppContext, Bounds, Context, Focusable, Global, Pixels, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size};
+use gpui::{App, AppContext, AsyncApp, Bounds, Context, Focusable, Global, PathPromptOptions, Pixels, PromptButton, PromptLevel, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size};
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -38,6 +38,8 @@ pub enum Source {
     Last,
     /// A file from elsewhere. The app works on its own copy.
     File(PathBuf),
+    /// A book that the app has, by its id.
+    Book(String),
     /// Nothing. The person chooses or creates a book there.
     Empty,
 }
@@ -56,6 +58,7 @@ struct Desk {
 impl Global for Desk {}
 
 pub fn prepare(store: Store, cx: &mut App) {
+    store.tidy();
     let (sender, mut results) = futures::channel::mpsc::unbounded();
     let saver = Saver::new(store.clone(), move |error| {
         #[cfg(feature = "bench")]
@@ -118,6 +121,58 @@ pub fn in_others(window: &Window, cx: &mut App, act: impl Fn(&mut Canvas, &mut W
     }
 }
 
+/// Ends the app after every window has said that its book may leave the screen.
+pub fn quit(cx: &mut App) {
+    let windows = all(cx);
+    cx.spawn(async move |cx| {
+        for window in windows {
+            // A window that was closed in the meantime has nothing to say.
+            let settled = window.update(cx, |canvas, window, cx| {
+                if canvas.needs_answer() {
+                    window.activate_window();
+                }
+                canvas.let_go(window, cx)
+            });
+            if let Ok(settled) = settled
+                && !settled.await
+            {
+                return;
+            }
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// Opens a window for every book that no file has and no window shows, such as after the app was ended.
+pub async fn open_drafts(store: &Store, cx: &mut AsyncApp) {
+    for id in store.drafts() {
+        if cx.update(|cx| showing(&id, cx).is_none()) {
+            cx.update(|cx| open(Source::Book(id), cx)).await;
+        }
+    }
+}
+
+/// Asks once for a folder for the books of the old library, and saves them there as files.
+pub async fn move_old_books(store: &Store, cx: &mut AsyncApp) {
+    let (own, looking) = (store.clone(), store.clone());
+    let count = cx.background_spawn(async move { looking.old_books().len() }).await;
+    let Some(window) = cx.update(|cx| front(cx)).filter(|_| count > 0) else { return };
+    let books = if count == 1 { "your book".to_string() } else { format!("your {count} books") };
+    let detail = format!("Commonplace has no library of its own any more. Choose a folder for {books}. Each becomes a .canvas file there. The old library stays where it is, in {}.", store.folder().display());
+    let buttons = [PromptButton::ok("Choose Folder…"), PromptButton::cancel("Not Now")];
+    let Ok(answer) = window.update(cx, |_, window, cx| window.prompt(PromptLevel::Info, "Your books are files now", Some(&detail), &buttons, cx)) else { return };
+    if answer.await != Ok(0) {
+        return;
+    }
+    let chosen = cx.update(|cx| cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Save Books Here".into()) }));
+    let Ok(Ok(Some(folder))) = chosen.await else { return };
+    let Some(folder) = folder.into_iter().next() else { return };
+    let place = folder.clone();
+    let moved = cx.background_spawn(async move { own.move_library(&place) }).await;
+    let _ = window.update(cx, |canvas, _, cx| canvas.say_moved(moved, folder, cx));
+}
+
 /// Shows something in the window, or in a new one.
 pub fn show(source: Source, cx: &mut App) {
     let Some(window) = front(cx) else { return open(source, cx).detach() };
@@ -142,7 +197,6 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
     let (store, saver, place) = (desk.store.clone(), desk.saver.clone(), desk.place.clone());
     let saved = store.preferences().get(PLACE).and_then(|place| serde_json::from_str(place.as_str()?).ok());
     let options = options(saved.unwrap_or_default(), cx);
-    let is_empty = matches!(source, Source::Empty);
     // Reading starts before the window opens, so that the first frame already shows the document.
     let reading = start_reading(source, &store, cx);
     let opening = cx.open_window(options, move |window, cx| {
@@ -157,9 +211,7 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
                 Err(rest) => canvas.update(cx, |_, cx| show_later(rest, window, cx)),
             }
         }
-        if is_empty {
-            canvas.update(cx, |canvas, cx| canvas.show_books(window, cx));
-        }
+        canvas.update(cx, |canvas, cx| canvas.look_for_recent(cx));
         canvas.update(cx, |_, cx| {
             // The menu bar follows the window that the person works in, and a file may have another name after a visit to Finder.
             cx.observe_window_activation(window, |canvas, _, cx| canvas.look_for_recent(cx)).detach();
@@ -169,8 +221,7 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
         });
         let closing = canvas.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            keep_place(cx);
-            closing.update(cx, |canvas, cx| canvas.close(window, cx)).is_ok()
+            closing.update(cx, |canvas, cx| canvas.may_close(window, cx)).unwrap_or(true)
         });
         canvas
     });
@@ -252,6 +303,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Reading> {
     set_dark(crate::settings::is_dark(&store).unwrap_or(cx.global::<Theme>().is_dark));
     let last = match &source {
         Source::Last => Some(library::first(&store)?),
+        Source::Book(id) => Some(id.clone()),
         Source::File(_) => None,
         Source::Empty => return None,
     };

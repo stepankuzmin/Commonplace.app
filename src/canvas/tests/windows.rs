@@ -19,6 +19,10 @@ fn another(first: &Entity<Canvas>, book: Option<&str>, cx: &mut VisualTestContex
     window
 }
 
+fn store_of_canvas(canvas: &Canvas) -> std::path::PathBuf {
+    canvas.store.folder().join("Documents")
+}
+
 /// Saves a book that no window shows.
 fn save(id: &str, canvas: &Entity<Canvas>, cx: &VisualTestContext) {
     let mut book = Book::new(id, "Text", None);
@@ -40,21 +44,24 @@ fn a_book_is_never_open_in_two_windows(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(canvas.read_with(cx, |canvas, _| canvas.has_book(&own)), "this window keeps its book");
     assert_eq!(cx.update(|_, cx| window::front(cx).map(|window| window.window_id())), Some(second.window_id()), "the other one comes to the front");
-    // A deleted book leaves the window that shows it, and can come back.
-    canvas.update_in(cx, |canvas, window, cx| canvas.delete_book("other", "other", window, cx));
-    cx.run_until_parked();
-    assert_eq!((shown(second, cx), store_of(&canvas, cx).exists("other")), (None, false));
+    // Closing the window lets go of the book, so it can be opened here.
     let _ = cx.update(|_, cx| second.update(cx, |canvas, window, cx| {
         canvas.close(window, cx);
         window.remove_window();
     }));
-    canvas.update_in(cx, |canvas, window, cx| canvas.press_toast(window, cx));
-    assert!(store_of(&canvas, cx).exists("other"), "closing another window does not take the way back");
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.save_book_to(store_of_canvas(canvas).join("own.canvas"), window, cx).detach();
+    });
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_from_library("other", window, cx));
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.has_book("other")));
 }
 
 #[gpui::test]
 fn a_file_is_changed_in_its_place_and_open_only_once(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
     let store = store_of(&canvas, cx);
     let path = store.folder().join("river.canvas.d/river.canvas");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -117,11 +124,62 @@ fn a_setting_changes_every_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_window_without_a_book_offers_the_list(cx: &mut TestAppContext) {
+fn a_book_without_a_file_is_not_left_without_a_word(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    let second = another(&canvas, None, cx);
-    let _ = cx.update(|_, cx| second.update(cx, |canvas, window, cx| canvas.show_books(window, cx)));
+    let own = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    let store = store_of(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.save_soon(false, cx);
+        canvas.save_book(window, cx);
+    });
     cx.run_until_parked();
-    assert!(cx.update(|_, cx| second.read(cx).unwrap().shown(cx).has_books));
-    assert!(!canvas.read_with(cx, |canvas, cx| canvas.shown(cx).has_books), "the other window stays as it is");
+    canvas.read_with(cx, |canvas, _| assert!(canvas.saver.flush().is_none()));
+    let path = store.folder().join("sea.canvas");
+    std::fs::create_dir_all(store.folder()).unwrap();
+    std::fs::write(&path, r#"{"nodes":[{"id":"a","type":"text","text":"Sea","x":0,"y":0,"width":300,"height":200}],"edges":[]}"#).unwrap();
+    let go = |cx: &mut VisualTestContext| {
+        canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path.clone(), window, cx));
+        cx.run_until_parked();
+    };
+    go(cx);
+    assert_eq!(cx.pending_prompt().unwrap().0, "Do you want to keep “Root”?");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.has_book(&own)) && store.drafts() == [own.clone()]);
+    go(cx);
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| assert!(canvas.saver.flush().is_none() && canvas.book.as_ref().unwrap().nodes.contains_key("a")));
+    assert!(store.drafts().is_empty());
+    // So is a book whose file another app has taken away.
+    std::fs::rename(&path, store.folder().join("away")).unwrap();
+    std::fs::remove_file(store.folder().join("away")).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path("/nowhere.md".into(), window, cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(path.clone(), window, cx).detach());
+    cx.run_until_parked();
+    // A book with a file goes without a question and leaves no working copy.
+    let sea = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    assert!(!cx.has_pending_prompt());
+    canvas.update_in(cx, |canvas, window, cx| canvas.show_nothing(window, cx));
+    canvas.read_with(cx, |canvas, _| assert!(canvas.saver.flush().is_none()));
+    assert!(!store.folder().join(format!("books/{sea}.canvas")).exists() && path.exists());
+}
+
+#[gpui::test]
+fn a_window_without_a_book_offers_the_last_files(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let path = store_of(&canvas, cx).folder().join("river.canvas");
+    canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(path.clone(), window, cx).detach());
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.show_nothing(window, cx));
+    cx.run_until_parked();
+    let names = canvas.read_with(cx, |canvas, cx| canvas.shown(cx).recent.iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>());
+    assert_eq!(names, ["river.canvas"]);
+    // The File menu and this list open it with the same words.
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path.clone(), window, cx));
+    cx.run_until_parked();
+    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().title.clone()), "Root");
 }

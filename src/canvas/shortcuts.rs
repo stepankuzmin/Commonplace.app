@@ -1,8 +1,8 @@
-//! All shortcuts of the app on one panel. The Help menu and the command palette open it.
+//! All shortcuts of the app on one panel. Command-Slash opens and closes it everywhere.
 
 use super::{
     Canvas,
-    commands::{ActualSize, Alone, CopyDocument, LastMark, NextMark, Save, SaveAs, Settings, Source, StopAnswer, Tidy, ToggleTheme, ZoomIn, ZoomOut, ZoomToFit},
+    commands::{ActualSize, Alone, CopyDocument, Help, LastMark, NextMark, Save, SaveAs, Settings, Source, StopAnswer, Tidy, ToggleTheme, ZoomIn, ZoomOut, ZoomToFit},
     keys::{Back, Branch, Delete, End, Fold, LastStop, LeaveCard, Left, LineDown, LineUp, NextStop, OpenMark, PageDown, PageUp, Read, Right, SelectDown, SelectLeft, SelectRight, SelectUp, Top, Write},
     library, note, palette,
 };
@@ -33,7 +33,7 @@ const GROUPS: [Group; 7] = [
             ("Save", &[&Save]),
             ("Save As", &[&SaveAs]),
             ("Stop Answer", &[&StopAnswer]),
-            ("Show or Hide Books", &[&library::ToggleRail]),
+            ("Keyboard Shortcuts", &[&Help]),
             ("Light or Dark Appearance", &[&ToggleTheme]),
             ("Settings", &[&Settings]),
         ],

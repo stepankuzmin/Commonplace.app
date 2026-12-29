@@ -1,6 +1,6 @@
 //! Every way to get a book on the canvas: from the list, from a file, from the web or from a question.
 
-mod rail;
+mod recent;
 mod start;
 #[cfg(test)]
 mod tests;
@@ -12,16 +12,16 @@ use super::{
     taskbar::{button, icon},
 };
 use crate::{window, book::Book, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
-pub(super) use rail::ago;
+pub(super) use recent::ago;
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
 use gpui::{
-    AnyElement, AppContext, Context, Div, ExternalPaths, InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, StatefulInteractiveElement, Styled, Task, Window, actions,
-    div, prelude::FluentBuilder, px,
+    AnyElement, AppContext, Context, Div, ExternalPaths, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, StatefulInteractiveElement, Styled, Task, Window, actions,
+    div, px,
 };
 use std::path::PathBuf;
 
-actions!(library, [NewDocument, OpenFile, ToggleRail]);
+actions!(library, [NewDocument, OpenFile]);
 
 /// The book that was open last, by its id.
 pub const LAST: &str = "last-book";
@@ -29,10 +29,6 @@ pub const LAST: &str = "last-book";
 const OPENING: &str = "opening-book";
 /// After this long nothing of a book is new any more, not even an image from the web.
 pub(super) const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
-
-pub(super) fn keys() -> Vec<KeyBinding> {
-    rail::keys()
-}
 
 /// The menus of the taskbar.
 #[derive(Clone, Copy, PartialEq)]
@@ -58,17 +54,11 @@ impl Library {
 #[derive(Default)]
 pub(super) struct Library {
     entry: Option<start::Entry>,
-    rail: rail::Rail,
     status: Option<Status>,
     loading: Option<Task<()>>,
 }
 
 impl Library {
-    /// How much of the window the list covers.
-    pub fn width(&self) -> f32 {
-        if self.rail.is_open { rail::WIDTH } else { 0. }
-    }
-
     /// Forgets what was being opened, because something is open now.
     pub fn end(&mut self) {
         (self.status, self.loading) = (None, None);
@@ -111,6 +101,20 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Says where the books of the old library are now.
+    pub fn say_moved(&mut self, moved: Result<(usize, Vec<String>)>, folder: PathBuf, cx: &mut Context<Self>) {
+        self.look_for_recent(cx);
+        let (count, problems) = match moved {
+            Ok(moved) => moved,
+            Err(error) => return self.show_toast(format!("The books could not be moved. {error:#}"), cx),
+        };
+        let mut words = format!("Saved {count} {} in {}.", if count == 1 { "book" } else { "books" }, folder.file_name().unwrap_or_default().to_string_lossy());
+        if let Some(first) = problems.first() {
+            words += &format!(" {} could not be saved: {first}", problems.len());
+        }
+        self.show_toast_with(words, "Show in Finder", move |_, _, cx| cx.reveal_path(&folder), cx);
+    }
+
     /// Says that the last change is not on the disk.
     pub fn say_unsaved(&mut self, error: &str, cx: &mut Context<Self>) {
         self.show_toast(format!("Your last change is not saved yet. {error}"), cx);
@@ -134,7 +138,18 @@ impl Canvas {
     }
 
     /// Reads a book on another thread and shows it. `read` may say what it is doing. `may_ask` sends a first question that has no answer.
-    fn load(&mut self, busy: &str, may_ask: bool, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    /// The book that is open must be safe before.
+    fn load(&mut self, busy: &'static str, may_ask: bool, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        let settled = self.let_go(window, cx);
+        cx.spawn_in(window, async move |canvas, cx| {
+            if settled.await {
+                let _ = canvas.update_in(cx, |canvas, window, cx| canvas.load_now(busy, may_ask, read, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn load_now(&mut self, busy: &str, may_ask: bool, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         // The one that is open may be the one to read, so its last change goes to the disk first.
         self.save();
         self.library.status = Some(Status::Busy(busy.to_string()));
@@ -160,7 +175,6 @@ impl Canvas {
                     let root = book.root_id.clone();
                     let asks = may_ask && book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
                     canvas.show(book, cards, window, cx);
-                    canvas.refresh_rail(cx);
                     if asks {
                         canvas.start_answer(&root, cx);
                     }
@@ -212,7 +226,7 @@ impl Canvas {
     /// Empties the canvas, for example after the open book was deleted.
     pub(super) fn show_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
-        self.put_away(cx);
+        self.release_book(cx);
         self.cards.clear();
         self.order.clear();
         self.pins.clear();
@@ -232,19 +246,12 @@ impl Canvas {
         }))
         .on_action(cx.listener(|canvas, _: &NewDocument, window, cx| canvas.new_document(window, cx)))
         .on_action(cx.listener(|canvas, _: &OpenFile, window, cx| canvas.choose_file(window, cx)))
-        .on_action(cx.listener(|canvas, _: &ToggleRail, window, cx| canvas.toggle_rail(window, cx)))
     }
 
-    pub(super) fn library_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 2] {
+    pub(super) fn new_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
-        let is_open = self.library.rail.is_open;
-        let list = button("rail", "Books · ⌘/", &theme)
-            .aria_expanded(is_open)
-            .when(is_open, |button| button.bg(theme.highlight_strong))
-            .child(icon("rail", &theme))
-            .on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_rail(window, cx)));
         let new = button("new", "New Book · ⌘N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)));
-        [list.into_any_element(), new.into_any_element()]
+        new.into_any_element()
     }
 
     pub(super) fn library_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -256,7 +263,6 @@ impl Canvas {
             }
             layers.push(self.blank(&theme, cx));
         }
-        layers.extend(self.rail(&theme, window, cx));
         layers.extend(self.entry(&theme, window, cx));
         if self.library.entry.is_none()
             && let Some(status) = self.library.status.clone()

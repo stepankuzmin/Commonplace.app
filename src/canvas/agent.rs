@@ -25,6 +25,13 @@ pub struct Agents(Host, Option<Task<()>>, Store);
 
 impl Global for Agents {}
 
+impl Agents {
+    /// Whether an agent works on a book.
+    pub fn has(&self, book: &str) -> bool {
+        self.0.session(book).is_some()
+    }
+}
+
 /// How often the app looks for agents that have been quiet for too long.
 const LOOK: Duration = Duration::from_secs(5);
 
@@ -92,8 +99,11 @@ fn follow(cx: &mut App) {
                 .detach();
             }
             Change::Show(id) => {
-                if let Some(window) = window::showing(&id, cx).or_else(|| window::front(cx)) {
-                    let _ = window.update(cx, |canvas, window, cx| canvas.show_for_agent(id, window, cx));
+                // A book that no file has must not leave the screen without a word, so the agent gets another window.
+                let free = || window::front(cx).filter(|window| window.read(cx).is_ok_and(|canvas| !canvas.needs_answer()));
+                match window::showing(&id, cx).or_else(free) {
+                    Some(window) => drop(window.update(cx, |canvas, window, cx| canvas.show_for_agent(id, window, cx))),
+                    None => window::open(Source::Book(id), cx).detach(),
                 }
             }
             Change::Status(ref id) | Change::Save(ref id) | Change::Text { book: ref id, .. } | Change::Card { book: ref id, .. } | Change::Answered { book: ref id, .. } => {

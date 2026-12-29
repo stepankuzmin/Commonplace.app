@@ -36,7 +36,10 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Book> {
         }
         "canvas" => {
             check(WHOLE)?;
-            store.open_file(path)
+            let mut book = store.open_file(path)?;
+            // The app may have ended in the middle of an answer.
+            book.give_up_unfinished();
+            Ok(book)
         }
         "html" | "htm" => store.import(&String::from_utf8_lossy(&read(WHOLE)?)),
         _ => bail!("Choose a Markdown, PDF, .canvas, or snapshot HTML file."),

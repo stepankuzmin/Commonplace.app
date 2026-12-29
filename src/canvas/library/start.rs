@@ -135,9 +135,8 @@ impl Canvas {
             .hover(move |style| style.bg(bold.opacity(0.88)))
             .on_click(cx.listener(move |canvas, _, window, cx| canvas.open_setup(if is_ready { Purpose::Settings } else { Purpose::Setup }, None, window, cx)))
             .child(words);
-        let left = if self.library.rail.is_open { px(240.) } else { px(0.) };
-        let middle = div().flex().flex_col().items_center().gap(px(12.)).font_family(".SystemUIFont").text_size(px(13.)).text_color(theme.text).child(new).child(setup);
-        div().absolute().top_0().bottom_0().right_0().left(left).flex().items_center().justify_center().child(middle).into_any_element()
+        let middle = div().flex().flex_col().items_center().gap(px(12.)).font_family(".SystemUIFont").text_size(px(13.)).text_color(theme.text).child(new).child(setup).children(self.recent_files(theme, cx));
+        div().absolute().inset_0().flex().items_center().justify_center().child(middle).into_any_element()
     }
 
     pub(super) fn entry(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {

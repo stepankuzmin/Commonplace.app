@@ -24,7 +24,7 @@ Preconditions:
 
 - **Restore.** Run `$V quit NAME` and `$V launch NAME` without a file. The same cards are there, at the same zoom.
 - **Close.** Run `u key cmd-w`. `u tree` fails, because there is no window. Run `u menu Commonplace Settings…` and `u shot back.png`. The window is back with the same cards. Run `$V quit NAME` and `$V launch NAME` before the next recipe.
-- **Second window.** Run `u key cmd-shift-n`. `u tree` has two windows `Commonplace`, and the new one shows the list of documents. A press on the document of the first window brings that window to the front.
+- **Second window.** Run `u key cmd-shift-n`. `u tree` has two windows `Commonplace`, and the new one offers `New Book` and the files that were opened last. Opening the file of the first window brings that window to the front.
 - **About.** Run `u menu Commonplace "About Commonplace"`. `u tree` has `Version` and the license.
 - **Settings.** Run `u menu Commonplace Settings…`. The window `Settings` opens.
 - **Project menu.** Run `u press "About Commonplace and project links"`. It has `About Commonplace` and `The original on GitHub`.

@@ -18,6 +18,7 @@ pub mod card;
 pub mod edges;
 pub mod gesture;
 pub mod keys;
+mod leave;
 pub mod letters;
 mod menu;
 mod note;
@@ -166,6 +167,8 @@ pub struct Canvas {
     library: library::Library,
     /// The open menu of the taskbar, with the keyboard.
     menu: Option<(library::Menu, FocusHandle)>,
+    /// Whether the person is asked what happens to a book without a file.
+    is_asking: bool,
     toasts: Vec<toast::Toast>,
     book: Option<Book>,
     setup: setup::Setup,
@@ -309,6 +312,7 @@ impl Canvas {
             removal: None,
             palette: None,
             shortcuts: None,
+            is_asking: false,
             closed_banner: None,
             reader: reader::Reader::new(),
             tabs: Default::default(),
@@ -357,6 +361,9 @@ impl Canvas {
     /// Replaces everything on the canvas and returns to where the person was.
     pub fn show(&mut self, book: Book, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx);
+        if !self.has_book(&book.id) {
+            self.release_book(cx);
+        }
         let (book, changed) = self.latest(book, cx);
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
         self.pins = self.order.iter().copied().filter(|i| cards[*i].pin.is_some()).collect();
@@ -447,9 +454,8 @@ impl Canvas {
         self.save();
         self.book.iter().for_each(|book| library::note_opened(&self.store, &book.id));
         // An agent goes on with it, and it comes back with the next window.
-        self.put_away(cx);
+        self.release_book(cx);
         self.saver.flush();
-        self.forget_deleted_books(cx);
     }
 
     pub fn has_book(&self, id: &str) -> bool {
@@ -467,11 +473,10 @@ impl Canvas {
         state
     }
 
-    /// The part of the canvas that no buttons and no list cover.
+    /// The part of the canvas that no buttons cover.
     fn clear_area(&self) -> Rect {
         let (w, h) = (f32::from(self.area.size.width), f32::from(self.area.size.height));
-        let list = self.library.width();
-        Rect { x: list, y: TASKBAR, w: w - list, h: h - TASKBAR }
+        Rect { x: 0., y: TASKBAR, w, h: h - TASKBAR }
     }
 
     /// Where all cards can be seen.

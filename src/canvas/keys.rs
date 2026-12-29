@@ -1,6 +1,6 @@
 //! The keys of the canvas and the reader, and what they do.
 
-use super::{Canvas, commands, edges::Side, fold, library, note, palette, rename};
+use super::{Canvas, commands, edges::Side, fold, note, palette, rename};
 use gpui::{Context, InteractiveElement, KeyBinding, actions, prelude::FluentBuilder};
 // The menu bar has one Copy for the fields and the canvas.
 use gpui_base::input::{Copy, SelectAll, Undo};
@@ -56,7 +56,6 @@ pub fn keys() -> Vec<KeyBinding> {
         keys.extend([KeyBinding::new("tab", NextStop, Some(field)), KeyBinding::new("shift-tab", LastStop, Some(field))]);
     }
     keys.extend(commands::keys());
-    keys.extend(library::keys());
     keys.extend(rename::keys());
     keys.extend(palette::keys());
     keys.extend(note::keys());

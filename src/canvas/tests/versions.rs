@@ -889,6 +889,7 @@ fn an_agent_that_opens_a_book_gets_a_waiting_question_only_with_its_passage(cx: 
     cx.executor().allow_parking();
     for (text, is_there) in [("Many rabbits dig.", true), ("Hares can dig.", false)] {
         let (canvas, cx) = open(cx);
+        give_file(&canvas, cx);
         let store = store_of(&canvas, cx);
         let mut book = tree();
         book.ask(Ask { node_id: "first".into(), parent_id: Some("a".into()), question: "Why?".into(), selected_text: "rabbits".into(), anchor: json!({ "offset_start": 4, "offset_end": 11 }), ..Default::default() }, "1").unwrap();

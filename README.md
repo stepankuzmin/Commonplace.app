@@ -4,7 +4,7 @@
 
 A native macOS app that opens a document on a canvas. Select a passage and ask about it. The answer becomes a new card beside it, and you can ask about that one too. All cards that grow from one document are a book.
 
-It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It saves books as [JSON Canvas](https://jsoncanvas.org/spec/1.0/) files (`.canvas`). A `.canvas` file is opened in its place, and changes are saved to it by themselves. A book follows its file when you move or rename it in Finder. If another app has changed the file, Commonplace leaves it alone and says so. Any other file opens as a new book in the library and is never changed. Command-S saves at once, and asks where to put a new book. `Save As…` moves the book to another `.canvas` file, or writes a copy as a web page. Questions, reading positions and embedded attachments use the `commonplace` field.
+It is a rebuild of [Rabbithole](https://github.com/shlokkhemani/rabbithole) in Rust with [GPUI](https://www.gpui.rs). It saves books as [JSON Canvas](https://jsoncanvas.org/spec/1.0/) files (`.canvas`). A `.canvas` file is opened in its place, and changes are saved to it by themselves. A book follows its file when you move or rename it in Finder. If another app has changed the file, Commonplace leaves it alone and says so. Any other file opens as a new book and is never changed. Command-S saves at once, and asks where to put a new book. Closing or quitting asks about a book that has no file. After a crash it is there again. `Save As…` moves the book to another `.canvas` file, or writes a copy as a web page. Questions, reading positions and embedded attachments use the `commonplace` field.
 
 ## Build and start
 
@@ -25,7 +25,8 @@ At the first start, choose who answers: OpenRouter with your key, Claude Code or
 
 | What | Where |
 | --- | --- |
-| Books, their pictures and your settings | `~/Library/Application Support/Commonplace` |
+| Books and their pictures | In the `.canvas` files where you put them |
+| Your settings, books without a file, and what is open now | `~/Library/Application Support/Commonplace` |
 | API keys | the macOS Keychain, under the name `Commonplace` |
 
 Nothing leaves your Mac except what you ask: the question and the documents above it go to the provider you chose, and pages you open come straight from their site. Web images in answers load only after you click Load above the answer, because an image address can carry words of your conversation to a stranger. macOS asks after each build whether the app may read its key again, unless the build is signed with a certificate from Apple. To be asked only once, add your Apple account in the settings of Xcode and create an `Apple Development` certificate there. The build finds it by itself.
