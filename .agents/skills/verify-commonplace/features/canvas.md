@@ -40,7 +40,6 @@ Preconditions:
 
 ## Gotchas
 
-- Bug: after a click on `Zoom in`, `s` does not open the list of books. It should. A click on the empty canvas brings the keys back.
 - Scrolling over an active card scrolls its text if it has more than it shows.
 - The keys work only while no field or menu has the keyboard.
 - Pinching cannot be sent from here. The benchmark (`make bench`) does it, but takes over the pointer.

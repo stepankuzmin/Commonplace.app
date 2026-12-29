@@ -89,6 +89,31 @@ fn tab_goes_from_card_to_card_and_enter_presses_what_it_reached(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn the_keys_work_after_a_click_on_a_button_at_the_top(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    cx.run_until_parked();
+    let click = |button: &'static str, cx: &mut VisualTestContext| {
+        let place = cx.debug_bounds(button).expect("the button is there").center();
+        cx.simulate_click(place, Modifiers::none());
+        cx.run_until_parked();
+    };
+    click("zoom-in", cx);
+    cx.simulate_keystrokes("s");
+    canvas.read_with(cx, |canvas, cx| assert!(canvas.shown(cx).has_books, "s opens the list of books"));
+    for button in ["larger", "smaller", "theme"] {
+        canvas.update_in(cx, |canvas, window, cx| {
+            let first = canvas.book.as_ref().unwrap().root_id.clone();
+            canvas.open_in_reader(&first, window, cx);
+        });
+        cx.run_until_parked();
+        click(button, cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        canvas.read_with(cx, |canvas, _| assert!(!canvas.reader.is_shown, "Escape closes the reader after {button}"));
+    }
+}
+
+#[gpui::test]
 fn the_search_unfolds_a_card_and_starts_a_note(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, _, cx| canvas.fold(canvas.index_of("answer").unwrap(), fold::Scope::Card, cx));

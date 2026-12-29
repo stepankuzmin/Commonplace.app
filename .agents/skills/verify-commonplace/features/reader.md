@@ -37,7 +37,6 @@ Preconditions:
 
 ## Gotchas
 
-- Bug: after a click on `A+`, `A−` or `Toggle theme`, Escape does not close the reader. It should. A click on `Back to canvas` still works.
 - Bug: Tab shows no frame around the current link or button. It should show a blue one, as on the canvas. `u tree` gives places for them that are 738 points too low, so take places in the reader from `u read`.
 - Space opens the card that was used last, which is not always the first one.
 - The keys are `j`, `k`, Enter, Left, Right, `f`, Backspace, the arrows, Page Up, Page Down, Home and End.
