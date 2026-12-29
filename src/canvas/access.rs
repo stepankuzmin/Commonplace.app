@@ -133,12 +133,9 @@ impl Canvas {
             Part::Fold => self.fold(card, fold::Scope::Card, cx),
             Part::Unpin => self.set_pinned(card, false, window, cx),
             Part::Locate => self.show_origin(card, is_keyboard, cx),
-            Part::Stop => {
-                if let Some(running) = self.running.get(&id) {
-                    running.stop();
-                }
-            }
-            Part::Retry => self.start_answer(&id, cx),
+            Part::Stop => self.stop(&id, cx),
+            Part::Retry => self.retry(&id, window, cx),
+            Part::Versions => self.toggle_versions(card, window, cx),
             _ => {}
         }
     }
@@ -226,6 +223,10 @@ impl Canvas {
             let button = stop(over(id, Role::Button, place), label, &theme, press(part)).tab_stop(is_tab_stop).rounded(px(6. * camera.scale)).cursor_pointer();
             element = element.child(button.hover(move |style| style.bg(wash)).tooltip(tip(hint)));
         }
+        if let Some(stack) = card.stack() {
+            let label = format!("{} versions", card.versions);
+            element = element.child(stop(over("versions", Role::Button, inside(stack)), label.clone(), &theme, press(Part::Versions)).tab_stop(is_tab_stop).cursor_pointer().tooltip(tip(label)));
+        }
         if card.is_collapsed {
             return element.into_any_element();
         }
@@ -239,7 +240,7 @@ impl Canvas {
         if reads || self.is_keyed(index) {
             element = element.children(self.passages(index, &theme, area.origin, is_tab_stop, cx)).children(self.margin_stops(index, &theme, area.origin, is_tab_stop, cx));
             if let Some(button) = card.tail_button() {
-                element = element.child(stop(over("tail", Role::Button, inside(button)), "Retry", &theme, press(Part::Retry)).tab_stop(is_tab_stop));
+                element = element.child(stop(over("tail", Role::Button, inside(button)), card.tail.action(), &theme, press(Part::Retry)).tab_stop(is_tab_stop));
             }
             if !card.is_pending {
                 let place = inside(Rect { x: card.x + (card.w - HANDLE.0) / 2., y: card.y + card.height(), w: HANDLE.0, h: HANDLE.1 });
@@ -417,7 +418,7 @@ impl Canvas {
         stops.extend(self.margin_stops(card, &theme, corner, true, cx));
         if let Some(button) = self.tail_button(index) {
             let press = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.press_button(card, Part::Retry, true, window, cx));
-            stops.push(stop(over("tail", Role::Button, place(button)), "Retry", &theme, press).into_any_element());
+            stops.push(stop(over("tail", Role::Button, place(button)), self.cards[card].tail.action(), &theme, press).into_any_element());
         }
         stops
     }

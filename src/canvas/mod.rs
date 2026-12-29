@@ -39,6 +39,7 @@ mod share;
 mod taskbar;
 mod tidy;
 mod toast;
+mod versions;
 mod view;
 mod wake;
 mod writing;
@@ -141,11 +142,13 @@ pub enum Part {
     Menu,
     /// The corner that changes the size.
     Corner,
+    /// The edges of the other versions above the card.
+    Versions,
 }
 
 impl Part {
     fn is_button(self) -> bool {
-        matches!(self, Part::Stop | Part::Retry | Part::Fold | Part::Open | Part::Menu | Part::Locate | Part::Unpin)
+        matches!(self, Part::Stop | Part::Retry | Part::Fold | Part::Open | Part::Menu | Part::Locate | Part::Unpin | Part::Versions)
     }
 }
 
@@ -211,6 +214,7 @@ pub struct Canvas {
     popup: Option<asking::Popup>,
     needs_popup_ahead: bool,
     card_menu: Option<menu::Menu>,
+    again: versions::Again,
     note: Option<note::NotePanel>,
     writing: Option<writing::Writing>,
     reaction_tip: Option<reaction::ReactionTip>,
@@ -290,6 +294,7 @@ impl Canvas {
             popup: None,
             needs_popup_ahead: false,
             card_menu: None,
+            again: Default::default(),
             note: None,
             writing: None,
             reaction_tip: None,
@@ -320,13 +325,16 @@ impl Canvas {
     /// Saves the open book and ends everything that belongs to it.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_entry(window, cx);
+        self.keep_open_question(cx);
         window.focus(&self.focus, cx);
         self.library.end();
         self.drop_removal_toast();
         self.finish_removal(cx);
         self.stop_all_answers();
+        self.give_up_unfinished(cx);
         self.save();
         self.closed_banner = None;
+        self.again = Default::default();
         (self.popup, self.card_menu, self.renaming, self.note) = (None, None, None, None);
         (self.pointed, self.reaction_tip, self.flight) = (None, None, None);
         self.around.clear();
@@ -364,6 +372,10 @@ impl Canvas {
         self.show_latest(changed, cx);
         self.undo_unfinished_texts(cx);
         self.restore_reader(&state, window, cx);
+        // The book may have been left while its passages were looked for, or while its agent was between two questions.
+        if self.has_agent(cx) || self.book.as_ref().is_some_and(|book| book.unsettled().next().is_some()) {
+            self.go_on(cx);
+        }
         self.warm(self.current.clone());
         let (store, id) = (self.store.clone(), opened);
         let settled = cx.background_executor().timer(library::SETTLED);
@@ -418,9 +430,11 @@ impl Canvas {
 
     /// Stops all answers and returns when everything is on disk.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.keep_open_question(cx);
         self.drop_toast(true);
         self.finish_removal(cx);
         self.stop_all_answers();
+        self.give_up_unfinished(cx);
         self.save();
         self.book.iter().for_each(|book| library::note_opened(&self.store, &book.id));
         // An agent goes on with it, and it comes back with the next window.
@@ -703,6 +717,8 @@ impl Canvas {
             Part::Body if event.click_count == 2 && self.cards[card].is_note && self.passage_at(card, event.position).is_none() && self.text_view(card).link_at(event.position).is_none() => {
                 self.write_on_card(card, window, cx);
             }
+            Part::Body if event.click_count == 2 && self.cards[card].live().is_on_question(x, y) && self.edit_question(card, window, cx) => {}
+            Part::Body if event.click_count == 2 && self.edit_answer_at(card, event.position, window, cx) => {}
             Part::Body if self.cards[card].is_pdf => self.pdf_pressed(card, event, window, cx),
             Part::Body => {
                 self.start_selection(card, event);
@@ -1175,6 +1191,7 @@ impl Render for Canvas {
             .children(self.title_field(cx))
             .children(self.writing_field(window, cx))
             .children(self.card_menu_panel(cx))
+            .children(self.versions_panel(cx))
             .children(self.reaction_panel(cx))
             .children(self.note_panel(cx))
             .child(self.taskbar(cx))

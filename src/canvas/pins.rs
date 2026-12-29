@@ -44,7 +44,7 @@ impl Pin {
         let own_size = pin["fontScale"].as_f64();
         let mut window = Card::sized(node, card.document.clone(), (w, h), own_size.unwrap_or(node.font_scale), system);
         (window.x, window.y, window.is_window, window.is_root, window.is_pdf) = (0., 0., true, card.is_root, card.is_pdf);
-        window.tail = card.tail.clone();
+        (window.tail, window.asking) = (card.tail.clone(), card.asking);
         window.set_title(&node.title, system);
         window.sizes = card.sizes.clone();
         Some(Pin { camera, card: window, has_text_size: own_size.is_some() })
@@ -187,7 +187,11 @@ impl Element for Windows {
     }
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Vec<Hitbox> {
         let canvas = self.0.read(cx);
-        let areas: Vec<_> = canvas.pins.iter().map(|pin| canvas.camera_of(*pin).place_rect(canvas.cards[*pin].live().frame())).collect();
+        let area = |pin: &usize| {
+            let card = canvas.cards[*pin].live();
+            canvas.camera_of(*pin).place_rect(card.stack().map_or(card.frame(), |stack| card.frame().union(&stack)))
+        };
+        let areas: Vec<_> = canvas.pins.iter().map(area).collect();
         areas.into_iter().map(|area| window.insert_hitbox(area, HitboxBehavior::BlockMouse)).collect()
     }
 

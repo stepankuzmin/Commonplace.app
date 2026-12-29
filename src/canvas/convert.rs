@@ -37,8 +37,8 @@ impl Canvas {
     /// Makes the card of a node anew, because the node has become something else.
     pub(super) fn show_again(&mut self, id: &str, cx: &mut Context<Self>) {
         let system = self.system(cx);
-        let (Some(index), Some(node)) = (self.index_of(id), self.book.as_ref().and_then(|book| book.node(id))) else { return };
-        let mut card = Card::new(node, node.id == self.book.as_ref().map_or("", |book| &book.root_id), &system);
+        let (Some(index), Some((book, node))) = (self.index_of(id), self.book.as_ref().and_then(|book| Some((book, book.node(id)?)))) else { return };
+        let mut card = Card::new(book, node, &system);
         card.find_anchor(node, self.parents[index].map(|parent| &*self.cards[parent].document));
         for stack in [&mut self.order, &mut self.pins] {
             stack.retain(|other| *other != index);

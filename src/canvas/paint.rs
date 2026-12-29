@@ -6,7 +6,7 @@ use super::{
     auto_tidy::SLIDE,
     BUTTONS, Canvas, Drag, IDLE, ZOOM_REST,
     camera::{Camera, Rect},
-    card::{Card, EM, HEAD, em_for, text_width},
+    card::{Card, EDGE, EM, HEAD, em_for, text_width},
     edges,
     tail::{TailPainter, paint_caret},
     letters::{self, icon_scale, letter_scale, readable_scale},
@@ -273,6 +273,12 @@ impl Canvas {
         // A window is glass above the canvas.
         let head = if card.is_window { theme.bar } else { head };
         let (drop, blur) = if card.is_window { (16., 20.) } else if theme.is_dark { (6., 12.) } else { (4., 9.) };
+        // The farther edge comes first, and the card covers the lower part of both.
+        for edge in (1..=card.edges()).rev() {
+            let by = EDGE * edge as f32;
+            let sheet = Rect { x: card.x + by, y: card.y - by, w: card.w - 2. * by, h: card.height().min(HEAD) };
+            window.paint_quad(quad(camera.place_rect(sheet), radius, head, px(scale.max(0.5)), theme.border, BorderStyle::Solid));
+        }
         let shadow = BoxShadow { color: theme.shadow, offset: point(px(0.), px(drop * scale)), blur_radius: px(blur * scale), spread_radius: px(0.), inset: false };
         window.paint_drop_shadows(frame, Corners::all(radius), &[shadow]);
         let line = px(if is_active { (1.5 * scale).max(1.5) } else { scale.max(0.5) });

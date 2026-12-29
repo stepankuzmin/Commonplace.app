@@ -87,7 +87,7 @@ impl TailPainter {
                     }
                 }
             }
-            Tail::Unanswered(reason) if has_words => {
+            Tail::Unanswered(reason) | Tail::Lost(reason) if has_words => {
                 let mut y = 0.;
                 for line in &reason.lines {
                     self.words(reason.document.text[line.range.clone()].trim_end().to_string(), (0., y), 12., line.height, theme.dim, window, cx);
@@ -95,7 +95,7 @@ impl TailPainter {
                 }
                 let retry = tail.button().expect("a question without an answer can be asked again");
                 window.paint_quad(fill(self.place(retry), theme.highlight).corner_radii(px(8. * self.scale)));
-                self.words("Retry", (retry.x + 13., retry.y), 12., RETRY, theme.accent, window, cx);
+                self.words(tail.action(), (retry.x + 13., retry.y), 12., RETRY, theme.accent, window, cx);
             }
             Tail::Failed { reason, .. } => {
                 let edge = px(self.scale.max(0.5));
@@ -113,7 +113,7 @@ impl TailPainter {
                     self.bold("Retry", (retry.x + 12., retry.y), 13., retry.h, theme.text, window, cx);
                 }
             }
-            Tail::Unanswered(_) => {}
+            Tail::Unanswered(_) | Tail::Lost(_) => {}
         }
     }
 }

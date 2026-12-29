@@ -52,6 +52,11 @@ impl Content {
         *self = Self { pictures, ..Default::default() };
     }
 
+    /// Forgets the places in a text that is another one now.
+    pub fn forget_places(&mut self) {
+        (self.picked, self.pointed, self.titled) = (None, None, None);
+    }
+
     pub fn has_lightbox(&self) -> bool {
         self.lightbox.is_some()
     }

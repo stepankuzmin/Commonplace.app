@@ -47,6 +47,7 @@ icons!(
     "plus",
     "question",
     "rail",
+    "regenerate",
     "rename",
     "restore",
     "search",

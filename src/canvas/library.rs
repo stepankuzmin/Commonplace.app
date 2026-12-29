@@ -12,6 +12,7 @@ use super::{
     taskbar::{button, icon},
 };
 use crate::{book::Book, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
+pub(super) use rail::ago;
 use anyhow::{Context as _, Result};
 use futures::StreamExt;
 use gpui::{
@@ -95,7 +96,10 @@ pub fn has_ended_app(store: &Store, id: &str) -> bool {
 }
 
 pub fn open_saved(store: &Store, id: &str) -> Result<Book> {
-    store.load(id)?.context("That book no longer exists.")
+    let mut book = store.load(id)?.context("That book no longer exists.")?;
+    // The app may have ended in the middle of an answer.
+    book.give_up_unfinished();
+    Ok(book)
 }
 
 impl Canvas {

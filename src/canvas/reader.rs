@@ -459,6 +459,16 @@ impl Canvas {
         }
     }
 
+    /// Shows another question and another text in a pane. The text itself is laid out with the next frame.
+    pub(super) fn refresh_pane(&mut self, id: &str, system: &WindowTextSystem) {
+        let (Some(index), Some(node)) = (self.reader.index_of(id), self.book.as_ref().and_then(|book| book.node(id))) else { return };
+        let pane = &mut self.reader.panes[index];
+        (pane.strip, pane.attached, pane.is_strip_open) = (strip(node, pane.width, system), card::attached(node), false);
+        if node.is_pending {
+            pane.scroll = 0.;
+        }
+    }
+
     pub(super) fn set_current(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.current != id {
             (self.current, self.reader.mark) = (id.to_string(), None);
@@ -508,7 +518,7 @@ impl Canvas {
 
     /// Escape takes back one step at a time: reading alone, then the last pane, then the reader. On the canvas it leaves the active card.
     pub(super) fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stop_area(cx) {
+        if self.stop_area(cx) || self.stop_selecting(cx) {
             return;
         }
         if !self.reader.is_shown {
@@ -640,12 +650,15 @@ impl Canvas {
     pub(super) fn pane_pressed(&mut self, index: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
         (self.popup, self.reader.glide) = (None, None);
+        if self.click_question_twice(event.click_count, window, cx) {
+            return;
+        }
         let id = self.reader.panes[index].id.clone();
         self.set_current(&id, window, cx);
         window.focus(&self.focus, cx);
         let Some(card) = self.index_of(&id) else { return };
         if self.tail_button(index).is_some_and(|button| button.contains(&event.position)) {
-            return self.start_answer(&id, cx);
+            return self.retry(&id, window, cx);
         }
         if let Some((strip, more)) = strip_place(&self.reader.panes[index], &self.pane_view(index)) {
             let pane = &mut self.reader.panes[index];
@@ -654,7 +667,7 @@ impl Canvas {
                 return cx.notify();
             }
             if strip.contains(&event.position) {
-                return self.jump_to_source(&id, false, window, cx);
+                return self.click_question(&id, window, cx);
             }
         }
         if self.press_margin(card, event, window, cx) || self.press_figure(card, event, window, cx) {
@@ -662,6 +675,9 @@ impl Canvas {
         }
         if self.cards[card].is_pdf {
             return self.pdf_pressed(card, event, window, cx);
+        }
+        if event.click_count == 2 && self.edit_answer_at(card, event.position, window, cx) {
+            return;
         }
         self.start_selection(card, event);
         self.drag = Drag::Select;

@@ -85,6 +85,9 @@ impl Canvas {
     }
 
     pub(super) fn show_popup(&mut self, card: usize, passage: Passage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_passage(card, &passage, window, cx) {
+            return;
+        }
         let card = self.cards[card].id.clone();
         let composer = new_field(window, cx);
         composer.update(cx, |composer, _| composer.can_note = !matches!(passage, Passage::Block { .. }));

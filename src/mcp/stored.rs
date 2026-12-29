@@ -91,7 +91,8 @@ pub fn check_publish(args: &Value) -> Result<()> {
 /// Adds a document to a book. Returns its id and whether it was there before.
 pub fn publish(book: &mut Book, args: &Value) -> Result<(String, bool)> {
     let id_of_card = published_id(&book.id, &required_id(args, "operation_id")?);
-    if book.node(&id_of_card).is_some() {
+    // The card may be in a version that is not on the canvas now.
+    if book.knows(&id_of_card) {
         return Ok((id_of_card, true));
     }
     let parent = args["parent_node_id"].as_str().map(clean_id);

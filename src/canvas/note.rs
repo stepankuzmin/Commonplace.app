@@ -2,7 +2,7 @@
 
 use super::{Canvas, Flight, camera::Camera, card::EM, paint::TextPainter};
 use crate::{
-    composer::{self, Composer, Pictures},
+    composer::{self, Composer, Pictures, Purpose},
     controls::{self, popover, press},
     book::Update,
     text::{
@@ -104,7 +104,7 @@ impl Canvas {
     fn edit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.note else { return };
         let Some((text, can_ask)) = self.book.as_ref().and_then(|book| Some((book.node(&open.note)?.markdown.clone(), book.can_become_question(&open.note)))) else { return };
-        let field = cx.new(|cx| Composer::for_note(&text, 10, can_ask, Pictures::Ignored, window, cx));
+        let field = cx.new(|cx| Composer::with_words(&text, 10, Purpose::Note { can_ask }, Pictures::Ignored, window, cx));
         let events = cx.subscribe_in(&field, window, |canvas, _, event, window, cx| canvas.note_event(event, window, cx));
         window.focus(&field.focus_handle(cx), cx);
         self.note.as_mut().expect("it is open").field = Some((field, events));

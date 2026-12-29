@@ -5,11 +5,12 @@ use super::{
     Canvas,
     card::{Card, Tail, unanswered},
     taskbar::{button, gap, pill},
+    versions::{Found, Search},
 };
 use crate::{
     canvas::card::read_cards,
     controls,
-    book::Book,
+    book::{Book, ids},
     mcp::{Away, Change, Event, Host, Work, serve},
     store::Store,
     theme::Theme,
@@ -70,11 +71,43 @@ pub fn listen(store: &Store, cx: &mut App) {
 /// Saves what agents changed while there is no window.
 fn save_without_window(cx: &mut App) {
     for change in cx.global_mut::<Agents>().0.take_changes() {
-        if let Change::Save(id) = change
-            && let Some(book) = cx.global::<Agents>().0.parked(&id).cloned()
-        {
-            window::save(book, cx);
+        match change {
+            Change::Save(id) => {
+                if let Some(book) = cx.global::<Agents>().0.parked(&id).cloned() {
+                    window::save(book, cx);
+                }
+            }
+            Change::Answered { book, .. } => answered_behind(book, cx),
+            _ => {}
         }
+    }
+}
+
+/// Goes on below an answer that an agent has completed in a book that is not on the screen.
+fn answered_behind(book: String, cx: &mut App) {
+    let Some(searches) = cx.global::<Agents>().0.parked(&book).map(Search::all) else { return };
+    let work = cx.background_spawn(async move { searches.into_iter().map(Search::run).collect::<Vec<Found>>() });
+    cx.spawn(async move |cx| {
+        let found = work.await;
+        cx.update(|cx| go_on_behind(&book, &found, cx));
+    })
+    .detach();
+}
+
+/// Takes over where the passages of a text are now, and sends the agent the questions that are ready.
+pub(super) fn go_on_behind(book: &str, found: &[Found], cx: &mut App) {
+    let canvas = window::front(cx);
+    // The book may be on the screen by now.
+    if canvas.is_some_and(|canvas| canvas.update(cx, |canvas, _, cx| canvas.take_found(book, found, cx)).unwrap_or(false)) {
+        return;
+    }
+    cx.global_mut::<Agents>().0.go_on(book, |book| {
+        found.iter().for_each(|found| found.apply(book));
+        book.begin_ready(&ids::now())
+    });
+    match canvas {
+        Some(canvas) => drop(canvas.update(cx, |canvas, window, cx| canvas.follow_agents(window, cx))),
+        None => save_without_window(cx),
     }
 }
 
@@ -171,6 +204,8 @@ impl Canvas {
                     self.show_agent_work(cx);
                 }
                 Change::Card { book, node } if is_shown(&book) => self.sync_card(&node, cx),
+                Change::Answered { book, node } if is_shown(&book) => self.text_changed(&node, cx),
+                Change::Answered { book, .. } => answered_behind(book, cx),
                 Change::Save(id) if is_shown(&id) => {
                     self.save_soon(false, cx);
                     self.save();
@@ -191,13 +226,20 @@ impl Canvas {
         let Some(index) = self.index_of(id) else { return self.add_card(id, cx) };
         let system = WindowTextSystem::new(cx.text_system().clone());
         let Some(node) = self.book.as_ref().and_then(|book| book.node(id)) else { return };
+        if node.history.count() != self.cards[index].versions {
+            return self.sync_cards(&[id.to_string()], cx);
+        }
         let is_converting = node.extension("pdf")["converting"] == true;
         if self.cards[index].is_converting && !is_converting {
             self.show_pages_again(id);
         }
-        let Some(node) = self.book.as_ref().and_then(|book| book.node(id)) else { return };
+        let Some((book, node)) = self.book.as_ref().and_then(|book| Some((book, book.node(id)?))) else { return };
+        let asking = book.asking(id);
         self.cards[index].change(|card| {
             card.is_pending = node.is_pending;
+            if card.asking != asking {
+                card.show_asking(asking, &system);
+            }
             card.set_title(&node.title, &system);
         });
         self.lay_out_soon(id, cx);
@@ -215,7 +257,9 @@ impl Canvas {
             // The provider may be at work here. The agent has its questions now.
             self.stop_all_answers();
             self.stop_text_versions();
-            return self.show_agent_work(cx);
+            self.show_agent_work(cx);
+            // Questions that wait for a passage are not among those that the agent has.
+            return self.go_on(cx);
         }
         let Some(book) = cx.global::<Agents>().0.parked(&id).cloned() else { return };
         let (store, text_system) = (self.store.clone(), cx.text_system().clone());
@@ -325,6 +369,23 @@ impl Canvas {
         if let Some(book) = &self.book {
             cx.global_mut::<Agents>().0.removed(&book.id, nodes);
         }
+    }
+
+    /// Tells the agent that these cards have another text than the one it knows.
+    pub(super) fn tell_agent_changed(&mut self, nodes: &[String], cx: &mut Context<Self>) {
+        if let Some(book) = &self.book {
+            cx.global_mut::<Agents>().0.changed(&book.id, nodes);
+        }
+    }
+
+    /// Whether an agent answers the questions of this book.
+    pub(super) fn has_agent(&self, cx: &Context<Self>) -> bool {
+        self.book.as_ref().is_some_and(|book| cx.global::<Agents>().0.session(&book.id).is_some())
+    }
+
+    /// Whether the agent of this book has a question or will get it.
+    pub(super) fn is_with_agent(&self, id: &str, cx: &Context<Self>) -> bool {
+        self.book.as_ref().is_some_and(|book| cx.global::<Agents>().0.work(&book.id, id).is_some())
     }
 
     /// Ends the work of an agent on a book that the person deletes.

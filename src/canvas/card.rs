@@ -2,7 +2,7 @@
 
 use super::{Part, attached::ROW, camera::Rect, pdf::Marks, pins::Pin};
 use crate::{
-    book::{Book, Node, assets},
+    book::{Book, Node, assets, versions::{Asking, State}},
     pdf::Source,
     settings::questions::asked,
     text::{
@@ -28,6 +28,8 @@ pub const HEAD: f32 = 35.;
 /// The empty space around the text: left, right, and above and below.
 pub const INSET: (f32, f32, f32) = (17., 13., 14.);
 pub(super) const COLLAPSED: f32 = 36.;
+/// How far the edge of each other version stands out.
+pub(super) const EDGE: f32 = 7.;
 pub use crate::book::{CHILD_SIZE, ROOT_SIZE};
 
 /// The text in another card that a card was asked about.
@@ -47,6 +49,8 @@ pub enum Tail {
     Agent { words: &'static str, since: Instant, is_away: bool },
     /// Why there is no answer. A button below it asks again.
     Unanswered(Arc<TextLayout>),
+    /// Why it is not clear what the question is about. A button below it lets the person select the passage again.
+    Lost(Arc<TextLayout>),
     /// What went wrong, in a box with a title and a button that asks again. The button does nothing after a key was refused.
     Failed { reason: Arc<TextLayout>, can_retry: bool },
 }
@@ -65,7 +69,7 @@ impl Tail {
             Tail::None => 0.,
             Tail::Writing(_) | Tail::Agent { .. } if is_empty => 122.,
             Tail::Writing(_) | Tail::Agent { .. } => GAP + 20.,
-            Tail::Unanswered(reason) => reason.height + GAP + RETRY + self.above(is_empty),
+            Tail::Unanswered(reason) | Tail::Lost(reason) => reason.height + GAP + RETRY + self.above(is_empty),
             Tail::Failed { reason, .. } => 2. * BOX + BOX_TITLE + reason.height + 10. + BOX_RETRY.1 + self.above(is_empty),
         }
     }
@@ -89,8 +93,14 @@ impl Tail {
         match self {
             Tail::None | Tail::Agent { .. } | Tail::Writing(_) => None,
             Tail::Unanswered(reason) => Some(Rect { x: 0., y: reason.height + GAP, w: 58., h: RETRY }),
+            Tail::Lost(reason) => Some(Rect { x: 0., y: reason.height + GAP, w: 96., h: RETRY }),
             Tail::Failed { reason, can_retry } => can_retry.then(|| retry_place(reason)),
         }
+    }
+
+    /// What the button says.
+    pub fn action(&self) -> &'static str {
+        if matches!(self, Tail::Lost(_)) { "Select again" } else { "Retry" }
     }
 }
 
@@ -122,6 +132,10 @@ pub struct Card {
     pub is_docked: bool,
     pub is_collapsed: bool,
     pub is_pending: bool,
+    /// How far it is while it is asked again.
+    pub asking: Option<Asking>,
+    /// How many versions of the question there are.
+    pub versions: usize,
     pub is_followup: bool,
     pub anchor: Option<Anchor>,
     /// The places in the PDF of another card that this card was asked about.
@@ -196,7 +210,8 @@ pub fn title_layout(title: &str, width: f32, system: &WindowTextSystem) -> Arc<T
 
 impl Card {
     /// Lays out a document. It is slow, so many cards are made on background threads.
-    pub fn new(node: &Node, is_root: bool, system: &WindowTextSystem) -> Card {
+    pub fn new(book: &Book, node: &Node, system: &WindowTextSystem) -> Card {
+        let is_root = node.id == book.root_id;
         let (default_w, default_h) = if is_root { ROOT_SIZE } else { CHILD_SIZE };
         let (w, max_h) = node.size.map_or((default_w, default_h), |(w, h)| (w as f32, h as f32));
         // A PDF shows its pages. Its text is for the questions about it.
@@ -204,6 +219,9 @@ impl Card {
         let document = if is_pdf { Arc::default() } else { Arc::new(markdown::parse_node(node)) };
         let mut card = Card::sized(node, document, (w, max_h), node.font_scale, system);
         (card.is_root, card.is_pdf) = (is_root, is_pdf);
+        if book.asking(&node.id).is_some() {
+            card.show_asking(book.asking(&node.id), system);
+        }
         let source = node.extension("answer");
         if let Some(choice) = crate::settings::CHOICES.into_iter().find(|choice| source["provider"] == choice.key())
             && let Some(model) = source["model"].as_str().filter(|name| !name.is_empty())
@@ -240,6 +258,8 @@ impl Card {
             is_docked: node.is_docked(),
             is_collapsed: node.collapsed,
             is_pending: node.is_pending,
+            asking: None,
+            versions: node.history.count(),
             is_followup: node.is_followup(),
             anchor: None,
             marks: Marks::read(&node.origin["anchor"]["pdf"]),
@@ -256,6 +276,18 @@ impl Card {
         }
     }
 
+    /// Says below the answer what happens with the question. The answer from before stays until there is a new one.
+    pub fn show_asking(&mut self, asking: Option<Asking>, system: &WindowTextSystem) {
+        self.asking = asking;
+        self.tail = match asking.map(|asking| asking.state) {
+            Some(State::Queued) => Tail::Agent { words: "Waiting for the answer above", since: Instant::now(), is_away: true },
+            Some(State::Lost) => Tail::Lost(plain_reason("The passage this asks about is not in the new text, or more than once.", self.w, system)),
+            Some(State::Failed) => unanswered("There was no new answer. This is the one from before.", self.w, system),
+            _ if self.is_pending => unanswered("This question has no answer yet.", self.w, system),
+            _ => Tail::None,
+        };
+    }
+
     pub fn set_title(&mut self, title: &str, system: &WindowTextSystem) {
         let width = self.w - self.title_left() - self.buttons().last().map_or(0., |(.., from_right)| from_right + 11.);
         self.title = title_layout(title, width, system);
@@ -268,7 +300,8 @@ impl Card {
 
     /// The buttons in the head from right to left: what each does, its icon and where it starts, counted from the right edge.
     pub fn buttons(&self) -> impl Iterator<Item = (Part, &'static str, f32)> + use<> {
-        let stop = (self.is_pending && matches!(self.tail, Tail::Writing(_))).then_some((Part::Stop, "stop"));
+        let is_asked_again = self.asking.is_some_and(|asking| asking.state != State::Failed);
+        let stop = (is_asked_again || self.is_pending && matches!(self.tail, Tail::Writing(_))).then_some((Part::Stop, "stop"));
         let locate = self.is_window.then_some((Part::Locate, "locate"));
         let fold = (Part::Fold, if self.is_collapsed { "restore" } else { "collapse" });
         // A line stands between the menu and the others.
@@ -279,6 +312,9 @@ impl Card {
     /// The part of the card at a point of the canvas, if the point is on the card.
     pub fn part_at(&self, x: f32, y: f32, has_buttons: bool) -> Option<Part> {
         let frame = self.frame();
+        if has_buttons && self.stack().is_some_and(|stack| stack.contains(x, y)) {
+            return Some(Part::Versions);
+        }
         if !frame.contains(x, y) {
             return None;
         }
@@ -296,6 +332,18 @@ impl Card {
         } else {
             Part::Body
         })
+    }
+
+    /// How many edges of other versions show above the card.
+    pub fn edges(&self) -> usize {
+        (self.versions - 1).min(2)
+    }
+
+    /// The edges of the other versions, on the canvas. They stand above the card, which stays as large as it is.
+    pub fn stack(&self) -> Option<Rect> {
+        let height = EDGE * self.edges() as f32;
+        let frame = self.frame();
+        (height > 0.).then_some(Rect { x: frame.x + EDGE, y: frame.y - height, w: frame.w - 2. * EDGE, h: height })
     }
 
     /// The card as the person reads it: in its window while it is pinned.
@@ -429,7 +477,14 @@ impl Card {
 
     /// Whether nothing can be asked about it yet.
     pub fn is_busy(&self) -> bool {
-        self.is_pending || self.is_converting
+        self.is_pending || self.is_converting || self.asking.is_some_and(Asking::is_waiting)
+    }
+
+    /// Whether a point of the canvas is on the question above the answer.
+    pub fn is_on_question(&self, x: f32, y: f32) -> bool {
+        let Some(question) = &self.question else { return false };
+        let (left, top) = self.question_origin();
+        Rect { x: left - 11., y: top, w: text_width(self.w), h: question.height }.contains(x, y)
     }
 
     /// The part of the card that shows its text, on the canvas.
@@ -474,8 +529,12 @@ impl Card {
     }
 }
 
+fn plain_reason(reason: &str, card_width: f32, system: &WindowTextSystem) -> Arc<TextLayout> {
+    Arc::new(plain(in_style(reason.to_string(), Style { face: Face::Ui, ink: Ink::Dim, ..BODY }), 12., text_width(card_width), system))
+}
+
 pub fn unanswered(reason: &str, card_width: f32, system: &WindowTextSystem) -> Tail {
-    Tail::Unanswered(Arc::new(plain(in_style(reason.to_string(), Style { face: Face::Ui, ink: Ink::Dim, ..BODY }), 12., text_width(card_width), system)))
+    Tail::Unanswered(plain_reason(reason, card_width, system))
 }
 
 pub fn failed(reason: &str, can_retry: bool, card_width: f32, system: &WindowTextSystem) -> Tail {
@@ -516,7 +575,7 @@ pub fn read_cards(book: &Book, text_system: &Arc<gpui::TextSystem>) -> Vec<Card>
             while let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 && let Some(node) = nodes.get(index)
             {
-                done.push((index, Card::new(node, node.id == book.root_id, &system)));
+                done.push((index, Card::new(book, node, &system)));
             }
             done
         };

@@ -36,6 +36,8 @@ pub enum Change {
     Text { book: String, node: String },
     /// A card is new, or its answer is complete.
     Card { book: String, node: String },
+    /// An answer is complete, and questions below it may wait for it.
+    Answered { book: String, node: String },
     Save(String),
 }
 
@@ -316,6 +318,23 @@ impl Host {
     pub fn deleted(&mut self, book: &str, shown: &mut Option<Book>) {
         self.close(book, "session_closed", shown);
         self.ended.remove(book);
+    }
+
+    /// Changes a document that is not on the screen, and sends its agent the questions that `work` returns.
+    pub fn go_on(&mut self, id: &str, work: impl FnOnce(&mut Book) -> Vec<String>) {
+        let Some(book) = self.parked.get_mut(id) else { return };
+        let ready = work(book);
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == id) {
+            ready.iter().for_each(|node| session.ask(book, &self.store, node, &mut self.changes));
+        }
+        self.changes.push(Change::Save(id.to_string()));
+    }
+
+    /// The person changed the text of cards.
+    pub fn changed(&mut self, book: &str, nodes: &[String]) {
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == book) {
+            session.changed(nodes);
+        }
     }
 
     /// The person removed cards.

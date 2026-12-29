@@ -2,6 +2,7 @@
 
 mod active;
 mod arrange;
+mod versions;
 mod zoom;
 
 use super::*;

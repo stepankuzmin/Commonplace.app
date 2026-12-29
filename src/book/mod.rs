@@ -7,6 +7,7 @@ pub mod json_canvas;
 pub mod ids;
 pub mod loads;
 pub mod portable;
+pub mod versions;
 
 use anchor::number;
 use anyhow::{Result, bail};
@@ -42,6 +43,8 @@ pub struct Node {
     pub extensions: Map<String, Value>,
     /// The pictures from the web that this text may load. No part of the document.
     pub loads: loads::Loads,
+    /// The other versions of a question and its answer.
+    pub history: versions::History,
 }
 
 impl Node {
@@ -148,13 +151,20 @@ pub struct Book {
     /// Nodes are shared with copies of the book, so that saving a copy costs little.
     pub nodes: IndexMap<String, Arc<Node>>,
     json_canvas: Arc<json_canvas::JsonCanvas>,
+    /// The questions that are asked again, and how far each is.
+    asking: IndexMap<String, versions::Asking>,
+    /// Changed words of questions that have no answer to them yet.
+    drafts: IndexMap<String, String>,
+    /// The passages that have to be found again after the text around them has changed, by the cards that are about them.
+    unsettled: IndexMap<String, versions::Unsettled>,
     /// The latest attempt for each answer that is arriving, and the attempts it replaced.
     runs: HashMap<String, (Run, Vec<String>)>,
 }
 
 impl PartialEq for Book {
     fn eq(&self, other: &Book) -> bool {
-        self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.view_state == other.view_state && self.nodes == other.nodes
+        let is_same_text = self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.nodes == other.nodes;
+        is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsettled == other.unsettled
     }
 }
 
@@ -193,6 +203,7 @@ impl Book {
             created_at: Some(now.clone()),
             extensions: Map::new(),
             loads: Default::default(),
+            history: Default::default(),
         };
         apply_frontmatter(&mut root);
         Book {
@@ -204,6 +215,9 @@ impl Book {
             view_state: Value::Null,
             nodes: IndexMap::from([(root.id.clone(), Arc::new(root))]),
             json_canvas: Default::default(),
+            asking: IndexMap::new(),
+            drafts: IndexMap::new(),
+            unsettled: IndexMap::new(),
             runs: HashMap::new(),
         }
     }
@@ -312,6 +326,7 @@ impl Book {
             created_at: Some(now.to_string()),
             extensions: Map::new(),
             loads: Default::default(),
+            history: Default::default(),
         });
         Ok(())
     }
@@ -390,6 +405,7 @@ impl Book {
             created_at: Some(now.to_string()),
             extensions,
             loads: Default::default(),
+            history: Default::default(),
         });
         Ok(())
     }
@@ -429,7 +445,10 @@ impl Book {
     /// Completes an answer.
     pub fn answer(&mut self, id: &str, title: Option<&str>, markdown: Option<&str>, base_url: Option<&str>) {
         self.runs.remove(id);
+        self.asking.shift_remove(id);
+        self.drafts.shift_remove(id);
         let Some(node) = self.node_mut(id) else { return };
+        let was_pending = node.is_pending;
         let title = title.unwrap_or(&node.title).trim();
         node.title = if title.is_empty() { "Untitled" } else { title }.to_string();
         node.markdown = blocks::with_ids(markdown.unwrap_or(&node.markdown));
@@ -441,6 +460,9 @@ impl Book {
         node.extensions.shift_remove("attention");
         json_canvas::normalize_base(node);
         apply_frontmatter(node);
+        if was_pending {
+            self.unsettle(id);
+        }
     }
 
     /// Removes nodes and returns them with the places they had.
@@ -511,11 +533,12 @@ impl Book {
         self.view_state = json_canvas::view_state(state);
     }
 
-    /// Files that only the removed nodes needed.
+    /// Files that only the removed nodes and their versions needed.
     pub fn orphaned_assets(&self, removed: &[(usize, Arc<Node>)]) -> Vec<String> {
-        let mut names: std::collections::BTreeSet<String> = removed.iter().flat_map(|(_, node)| assets::references(node)).collect();
+        let gone = removed.iter().map(|(_, node)| node).chain(versions::hidden_in(removed.iter().map(|(_, node)| node)));
+        let mut names: std::collections::BTreeSet<String> = gone.flat_map(|node| assets::references(node)).collect();
         if !names.is_empty() {
-            for name in self.nodes.values().flat_map(|node| assets::references(node)) {
+            for name in self.nodes.values().flat_map(|node| assets::references(node)).chain(self.hidden_assets()) {
                 names.remove(&name);
             }
         }
