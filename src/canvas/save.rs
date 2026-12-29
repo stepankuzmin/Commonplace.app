@@ -1,4 +1,4 @@
-//! Saving the open book, and saving a copy of it as another file.
+//! Saving the open book, and choosing the file it belongs to.
 
 use super::Canvas;
 use crate::{book::portable, composer};
@@ -9,7 +9,10 @@ use objc2_app_kit::{NSModalResponseOK, NSOpenSavePanelDelegate, NSSavePanel, NSV
 use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString};
 use objc2_uniform_type_identifiers::UTType;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{cell::Cell, path::PathBuf};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+};
 
 /// The files that a book can be saved as: the ending and the name of each. The first one is chosen at the start.
 const FORMATS: [(&str, &str); 2] = [("canvas", "JSON Canvas"), ("html", "Web Page")];
@@ -73,58 +76,62 @@ fn choose_place(name: &str, window: &Window) -> Option<oneshot::Receiver<Option<
     Some(chosen)
 }
 
+fn name_of(file: &Path) -> String {
+    file.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 impl Canvas {
-    /// Writes the open book to the library now and says when it is there.
+    /// Writes the open book to its file now and says when it is there. A new book first gets a file.
     pub(super) fn save_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open_text(window, cx);
         self.save();
         let Some(book) = &self.book else { return };
-        let title = book.title.clone();
+        let Some(file) = self.store.file_of(&book.id) else { return self.save_book_as(window, cx) };
         let saver = self.saver.clone();
         let saved = cx.background_spawn(async move { saver.flush() });
         cx.spawn(async move |canvas, cx| {
             let error = saved.await;
             let _ = canvas.update(cx, |canvas, cx| match error {
-                None => canvas.show_toast(format!("Saved “{}”", crate::book::shorten(if title.is_empty() { "Untitled" } else { &title }, 40)), cx),
+                None => canvas.show_toast(format!("Saved {}.", name_of(&file)), cx),
                 Some(error) => canvas.say_unsaved(&error, cx),
             });
         })
         .detach();
     }
 
-    /// Asks for a place and a format, and saves a copy of the open book there.
+    /// Asks for a place and a format, and puts the open book there.
     pub(super) fn save_book_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(book) = &self.book else { return };
-        let Some(chosen) = choose_place(&portable::file_name(&book.title, FORMATS[0].0), window) else { return };
+        let name = self.store.file_of(&book.id).map_or_else(|| portable::file_name(&book.title, FORMATS[0].0), |file| name_of(&file));
+        let Some(chosen) = choose_place(&name, window) else { return };
         cx.spawn_in(window, async move |canvas, cx| {
             if let Ok(Some(path)) = chosen.await {
-                let _ = canvas.update_in(cx, |canvas, window, cx| canvas.save_copy(path, window, cx));
+                let _ = canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(path, window, cx));
             }
         })
         .detach();
     }
 
-    /// Writes a copy of the open book. The ending of the name says in which format.
-    pub(super) fn save_copy(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts the open book into a `.canvas` file, which it belongs to from now on, or writes a web page as a copy. The ending of the name says which.
+    pub(super) fn save_book_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open_text(window, cx);
         let state = self.view_state();
         let Some(mut book) = self.book.clone() else { return };
         book.set_view_state(&state);
-        let store = self.store.clone();
+        let (store, saver) = (self.store.clone(), self.saver.clone());
         let work = cx.background_spawn(async move {
-            let files = store.files(&book.id)?;
             let is_page = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm"));
-            let body = if is_page { portable::snapshot(&book, &files) } else { portable::export(&book, &files) };
-            crate::store::write(&path, body.as_bytes())?;
+            if is_page {
+                crate::store::write(&path, portable::snapshot(&book, &store.files(&book.id)?).as_bytes())?;
+            } else {
+                saver.save_to(book, path.clone())?;
+            }
             anyhow::Ok(path)
         });
         cx.spawn(async move |canvas, cx| {
             let result = work.await;
             let _ = canvas.update(cx, |canvas, cx| match result {
-                Ok(path) => {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    canvas.show_toast_with(format!("Saved {name}."), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx);
-                }
+                Ok(path) => canvas.show_toast_with(format!("Saved {}.", name_of(&path)), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx),
                 Err(error) => canvas.show_toast(format!("Couldn't save the file. {error:#}"), cx),
             });
         })

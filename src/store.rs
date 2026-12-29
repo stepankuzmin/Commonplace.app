@@ -227,6 +227,23 @@ impl Store {
         Ok(book)
     }
 
+    /// Puts a book into a file that the person has chosen. From now on, changes go there.
+    fn save_to(&self, book: &Book, path: &Path) -> Result<()> {
+        self.save_copy(book, &book.updated_at)?;
+        write(path, portable::export(book, &self.files(&book.id)?).as_bytes())?;
+        let path = path.canonicalize()?;
+        // A book that had this file before stays in the app and does not write to it any more.
+        if let Some(other) = self.book_at(&path).filter(|other| *other != book.id) {
+            remove(&self.home_file(&other)?)?;
+        }
+        self.write_home(&book.id, &Home { stamp: stamp(&path), path, is_behind: false })
+    }
+
+    /// The file that a book belongs to. A new book has none.
+    pub fn file_of(&self, id: &str) -> Option<PathBuf> {
+        Some(self.home(id).ok()??.path)
+    }
+
     /// The book of a file that was opened before.
     pub fn book_at(&self, path: &Path) -> Option<String> {
         let path = path.canonicalize().ok()?;
@@ -369,6 +386,8 @@ enum Job {
     Save(Box<Book>, bool),
     /// Which texts of the book may load pictures from the web.
     SaveLoads(Box<Book>),
+    /// Puts a book into a file that the person has chosen.
+    SaveTo(Box<Book>, PathBuf, mpsc::Sender<Result<()>>),
     Flush(mpsc::Sender<Option<String>>),
 }
 
@@ -410,6 +429,13 @@ impl Saver {
 
     pub fn save(&self, book: Book, is_only_view: bool) {
         let _ = self.jobs.send(Job::Save(Box::new(book), is_only_view));
+    }
+
+    /// Returns when the book is in the file.
+    pub fn save_to(&self, book: Book, path: PathBuf) -> Result<()> {
+        let (done, wait) = mpsc::channel();
+        let _ = self.jobs.send(Job::SaveTo(Box::new(book), path, done));
+        wait.recv().context("The thread that saves has ended.")?
     }
 
     pub fn save_loads(&self, book: Book) {
@@ -461,6 +487,15 @@ fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow:
             }
             // Without this file the person is only asked again.
             Ok(Job::SaveLoads(book)) => drop(store.save_loads(&book)),
+            Ok(Job::SaveTo(book, path, done)) => {
+                // What waits for the same book is older than this.
+                if waiting.as_ref().is_some_and(|(before, ..)| before.id == book.id) {
+                    waiting = None;
+                } else {
+                    save(&mut waiting);
+                }
+                let _ = done.send(store.save_to(&book, &path));
+            }
             Ok(Job::Flush(done)) => {
                 let _ = done.send(save(&mut waiting));
             }
@@ -579,6 +614,33 @@ mod tests {
         let reopened = store.open_file(&path).unwrap();
         assert_eq!(reopened.nodes[&reopened.root_id].markdown, "Theirs");
         assert_eq!((store.load(&book.id).unwrap().unwrap().nodes["a"].position.0, store.book_at(&path)), (70., Some(reopened.id)));
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_book_gets_a_file_and_moves_to_another() {
+        let store = temporary();
+        let saver = Saver::new(store.clone(), |_| {});
+        let mut book = store.import(include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas")).unwrap();
+        assert!(store.file_of(&book.id).is_none());
+        let [first, second] = ["first", "second"].map(|name| store.folder().join(format!("Documents/{name}.canvas")));
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        saver.save_to(book.clone(), first.clone()).unwrap();
+        move_root(&mut book, 70.);
+        saver.save(book.clone(), false);
+        assert!(saver.flush().is_none());
+        assert_eq!((root_x(&first), store.file_of(&book.id)), (70., Some(first.canonicalize().unwrap())));
+        // The second file takes the place of what was there, and the first one stays as it was.
+        fs::write(&second, "old").unwrap();
+        move_root(&mut book, 90.);
+        saver.save_to(book.clone(), second.clone()).unwrap();
+        assert_eq!((root_x(&first), root_x(&second)), (70., 90.));
+        // Another book that had this file does not write to it any more.
+        let other = store.import(include_str!("../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+        saver.save_to(other.clone(), second.clone()).unwrap();
+        assert_eq!((store.file_of(&book.id), store.book_at(&second)), (None, Some(other.id)));
+        // A place that cannot be written changes nothing.
+        assert!(saver.save_to(book.clone(), "/dev/null/a.canvas".into()).is_err() && store.file_of(&book.id).is_none());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 

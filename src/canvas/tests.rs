@@ -520,13 +520,17 @@ fn command_s_saves_the_book_at_once_with_the_words_that_are_still_written(cx: &m
     let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
     let saved = |node: &str| store.load(&id).unwrap().unwrap().node(node).unwrap().clone();
     let said = |words: &str, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.says(words)));
+    let file = store.folder().join("Root.canvas.d/root.canvas");
+    canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(file.clone(), window, cx));
+    cx.run_until_parked();
+    assert!(said("Saved root.canvas.", cx));
 
     canvas.update_in(cx, |canvas, window, cx| canvas.write_on_card(canvas.index_of("placed").unwrap(), window, cx));
     cx.simulate_input(" and more");
     cx.simulate_keystrokes("cmd-s");
     cx.run_until_parked();
     assert_eq!(saved("placed").markdown, "Words of placed and more");
-    assert!(said("Saved “Root”", cx) && canvas.read_with(cx, |canvas, _| canvas.writing_in().is_none()));
+    assert!(said("Saved root.canvas.", cx) && std::fs::read_to_string(&file).unwrap().contains("Words of placed and more") && canvas.read_with(cx, |canvas, _| canvas.writing_in().is_none()));
 
     canvas.update_in(cx, |canvas, window, cx| canvas.open_note(canvas.index_of("docked").unwrap(), true, true, window, cx));
     cx.simulate_input(" too");
@@ -541,15 +545,14 @@ fn command_s_saves_the_book_at_once_with_the_words_that_are_still_written(cx: &m
     cx.run_until_parked();
     assert_eq!(saved("answer").title, "Burrows");
 
-    // A file stands where the folder of the library has to be.
-    std::fs::remove_dir_all(store.folder()).unwrap();
-    std::fs::write(store.folder(), "").unwrap();
+    // The file of the book is gone.
+    std::fs::remove_file(&file).unwrap();
     canvas.update_in(cx, |canvas, window, cx| canvas.rename(canvas.index_of("answer").unwrap(), window, cx));
     cx.simulate_input("Warrens");
     cx.simulate_keystrokes("cmd-s");
     cx.run_until_parked();
     assert!(canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.starts_with("Your last change is not saved yet."))));
-    std::fs::remove_file(store.folder()).unwrap();
+    std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
 #[gpui::test]

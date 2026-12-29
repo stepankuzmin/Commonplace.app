@@ -94,21 +94,21 @@ fn the_app_starts_with_the_last_book_or_the_newest_one() {
 }
 
 #[gpui::test]
-fn a_book_that_was_saved_as_a_canvas_or_a_page_opens_again_as_a_copy(cx: &mut TestAppContext) {
+fn a_saved_canvas_is_the_book_itself_and_a_page_opens_as_a_copy(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     let store = store_of(&canvas, cx);
     store.save(&canvas.read_with(cx, |canvas, _| canvas.book.clone().unwrap()), &ids::now().into()).unwrap();
     let before = canvas.read_with(cx, |canvas, _| canvas.book.clone().unwrap());
     for name in ["root.canvas", "root.html"] {
         let path = store.folder().join(name);
-        canvas.update_in(cx, |canvas, window, cx| canvas.save_copy(path.clone(), window, cx));
+        canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(path.clone(), window, cx));
         cx.run_until_parked();
         canvas.read_with(cx, |canvas, _| assert!(canvas.toasts.iter().any(|toast| toast.says(&format!("Saved {name}.")))));
         assert_eq!(std::fs::read_to_string(&path).unwrap().starts_with('<'), name == "root.html");
         canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
         cx.run_until_parked();
         let after = canvas.read_with(cx, |canvas, _| canvas.book.clone().unwrap());
-        assert_ne!(after.id, before.id);
+        assert_eq!(after.id == before.id, name == "root.canvas");
         assert_eq!(after.nodes.keys().collect::<Vec<_>>(), before.nodes.keys().collect::<Vec<_>>());
         assert_eq!(after.nodes["answer"].markdown, before.nodes["answer"].markdown);
     }
@@ -117,7 +117,7 @@ fn a_book_that_was_saved_as_a_canvas_or_a_page_opens_again_as_a_copy(cx: &mut Te
 #[gpui::test]
 fn a_copy_that_cannot_be_written_says_so(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    canvas.update_in(cx, |canvas, window, cx| canvas.save_copy("/dev/null/a.canvas".into(), window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to("/dev/null/a.canvas".into(), window, cx));
     cx.run_until_parked();
     canvas.read_with(cx, |canvas, _| assert!(canvas.toasts.iter().any(|toast| toast.starts_with("Couldn't save the file. "))));
 }
