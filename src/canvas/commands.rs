@@ -134,7 +134,7 @@ impl Canvas {
             return false;
         }
         self.save();
-        if self.needs_answer() {
+        if self.needs_answer_to_leave(cx) {
             self.close_window(window, cx);
             return false;
         }
@@ -173,7 +173,7 @@ impl Canvas {
                     }))
             })
             .when(!self.reader.is_shown, |view| {
-                view.when(self.book.is_some(), |view| {
+                view.when(self.book.is_some() && !self.is_behind(), |view| {
                     view.on_action(cx.listener(|canvas, _: &NewNote, window, cx| canvas.start_note_in_the_middle(window, cx)))
                         .on_action(cx.listener(|canvas, _: &ZoomToFit, _, cx| canvas.show_all(true, cx)))
                         .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(true, cx)))

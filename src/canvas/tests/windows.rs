@@ -261,18 +261,23 @@ fn an_edit_after_save_as_reaches_the_chosen_file(cx: &mut TestAppContext) {
     assert_eq!(crate::book::portable::import(&std::fs::read_to_string(path).unwrap()).unwrap().0.title, "Later");
 }
 
+fn start_note_with_unsaved_picture(canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>) -> Entity<Composer> {
+    canvas.start_note(point(px(20.), px(700.)), window, cx);
+    let mut bytes = vec![];
+    image::DynamicImage::new_rgba8(8, 8).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+    let picture = pictures::prepare(&pictures::Raw::Bytes(bytes, false)).unwrap();
+    canvas.store.put_asset(&canvas.book.as_ref().unwrap().id, &picture.name, b"taken").unwrap();
+    let field = canvas.writing_in().unwrap();
+    field.update(cx, |field, _| field.pictures.push(picture));
+    field
+}
+
 #[gpui::test]
 fn a_note_with_unsaved_pictures_keeps_the_window_open(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     give_file(&canvas, cx);
     canvas.update_in(cx, |canvas, window, cx| {
-        canvas.start_note(point(px(20.), px(700.)), window, cx);
-        let mut bytes = vec![];
-        image::DynamicImage::new_rgba8(8, 8).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
-        let picture = pictures::prepare(&pictures::Raw::Bytes(bytes, false)).unwrap();
-        canvas.store.put_asset(&canvas.book.as_ref().unwrap().id, &picture.name, b"taken").unwrap();
-        let field = canvas.writing_in().unwrap();
-        field.update(cx, |field, _| field.pictures.push(picture));
+        let field = start_note_with_unsaved_picture(canvas, window, cx);
         assert!(!futures::executor::block_on(canvas.let_go(window, cx)));
         assert!(!canvas.may_close(window, cx));
         assert_eq!(canvas.writing_in(), Some(field));
@@ -367,4 +372,122 @@ fn an_agent_leaves_words_typed_during_layout_in_the_new_book_form(cx: &mut TestA
     cx.run_until_parked();
     assert!(canvas.read_with(cx, |canvas, _| canvas.library.has_entry() && canvas.book.is_none()));
     assert!(cx.update(|_, cx| window::showing(&book.id, cx).is_some()));
+}
+
+#[gpui::test]
+fn an_agent_waits_for_another_window_while_a_question_is_open(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    TestAppContext::update(cx, |cx| window::prepare(store, cx));
+    let book = show_again(&canvas, cx);
+    canvas.update(cx, |canvas, _| canvas.is_asking = true);
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.book.is_none()));
+    assert!(cx.update(|_, cx| window::showing(&book.id, cx).is_some()));
+}
+
+#[gpui::test]
+fn the_new_book_form_keeps_its_words_until_the_person_discards_them(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+        canvas.paste_for_test("Keep this", window, cx);
+    });
+    cx.simulate_keystrokes("cmd-n");
+    canvas.update_in(cx, |canvas, window, cx| {
+        assert!(canvas.has_entry_text(cx));
+        assert!(!canvas.may_close(window, cx));
+    });
+    cx.simulate_prompt_answer("Keep Writing");
+    cx.run_until_parked();
+    TestAppContext::update(cx, window::quit);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Keep Writing");
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| {
+        assert!(canvas.has_entry_text(cx));
+        canvas.open_path(store_of_canvas(canvas).join("other.canvas"), window, cx);
+    });
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    assert!(!canvas.read_with(cx, |canvas, cx| canvas.has_entry_text(cx)));
+}
+
+#[gpui::test]
+fn the_canvas_commands_wait_until_the_form_is_closed(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(!window.is_action_available(&commands::Tidy, cx));
+        assert!(!window.is_action_available(&commands::NewNote, cx));
+        assert!(!window.is_action_available(&commands::ZoomToFit, cx));
+        assert!(window.is_action_available(&commands::Save, cx));
+    });
+}
+
+#[gpui::test]
+fn window_requests_open_in_order_and_skip_books_already_shown(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let store = store_of(&canvas, cx);
+    save("first", &canvas, cx);
+    save("second", &canvas, cx);
+    TestAppContext::update(cx, |cx| {
+        window::prepare(store, cx);
+        for id in ["first", "second", "first"] {
+            window::open(window::Source::Book(id.into()), cx).detach();
+        }
+        // A click on the Dock icon while a window opens needs no other one.
+        window::open(window::Source::Last, cx).detach();
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(window::showing("second", cx).is_some());
+        assert_eq!(window::all(cx).len(), 3);
+        assert!(window::front(cx).unwrap().read(cx).unwrap().has_book("first"));
+    });
+}
+
+#[gpui::test]
+fn a_save_leaves_the_file_alone_when_a_picture_cannot_be_kept(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        start_note_with_unsaved_picture(canvas, window, cx);
+        canvas.toasts.clear();
+        canvas.save_book(window, cx);
+        canvas.save_book_as(window, cx);
+        let path = canvas.store.folder().join("missing.canvas");
+        canvas.save_book_to(path.clone(), window, cx).detach();
+        canvas.saver.flush();
+        assert!(!path.exists());
+    });
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| !canvas.toasts.iter().any(|toast| toast.starts_with("Saved "))));
+}
+
+#[gpui::test]
+fn words_typed_while_a_file_opens_still_need_an_answer(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let path = store_of(&canvas, cx).folder().join("other.md");
+    std::fs::write(&path, "Other").unwrap();
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.open_path(path, window, cx);
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+        canvas.paste_for_test("Keep this", window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.pending_prompt().is_some());
+    cx.simulate_prompt_answer("Keep Writing");
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, cx| canvas.has_entry_text(cx)));
 }

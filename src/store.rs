@@ -284,8 +284,8 @@ impl Store {
         let stamp = stamp(&path);
         let mut known = self.homes().into_iter().find(|(_, home)| home.path == path);
         if let Some((id, home)) = &known {
-            if home.stamp != stamp && home.is_behind {
-                // Another app changed the file. What only the app has stays, in a book without a file.
+            if home.stamp != stamp && (home.is_behind || self.has_copy(id)?) {
+                // An agent may still have the working copy. It keeps its id and loses the file.
                 remove(&self.home_file(id)?)?;
                 known = None;
             } else if home.stamp != stamp {
@@ -785,6 +785,24 @@ mod tests {
         let other = temporary();
         assert!(!is_waiting(&other.open_file(&path).unwrap()), "someone else did not ask for it");
         [store, other].iter().for_each(|store| fs::remove_dir_all(store.folder()).unwrap());
+    }
+
+    #[test]
+    fn a_parked_book_cannot_overwrite_a_file_changed_while_it_was_closed() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas"));
+        let mut parked = store.open_file(&path).unwrap();
+        let mut other = parked.clone();
+        move_root(&mut other, 50.);
+        fs::write(&path, portable::export(&other, &store.files(&parked.id).unwrap()).unwrap()).unwrap();
+        let reopened = store.open_file(&path).unwrap();
+        move_root(&mut parked, 70.);
+        store.save(&parked, &parked.updated_at).unwrap();
+        assert_eq!(root_x(&path), 50.);
+        assert_ne!(parked.id, reopened.id);
+        assert!(store.file_of(&parked.id).is_none());
+        assert_eq!(store.files(&parked.id).unwrap(), store.files(&reopened.id).unwrap());
+        fs::remove_dir_all(store.folder()).unwrap();
     }
 
     #[test]

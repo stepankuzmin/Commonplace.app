@@ -167,7 +167,7 @@ pub struct Canvas {
     library: library::Library,
     /// The open menu of the taskbar, with the keyboard.
     menu: Option<(library::Menu, FocusHandle)>,
-    /// Whether the person is asked what happens to a book without a file.
+    /// Whether a question or save panel is waiting for an answer.
     is_asking: bool,
     toasts: Vec<toast::Toast>,
     book: Option<Book>,
@@ -462,6 +462,11 @@ impl Canvas {
         // An agent goes on with it, and it comes back with the next window.
         self.release_book(cx);
         self.saver.flush();
+    }
+
+    /// Whether a slow first book still has the window to itself.
+    pub fn is_empty_for_opening(&self) -> bool {
+        self.book.is_none() && !self.library.is_busy() && !self.library.has_entry() && !self.is_asking && self.writing.is_none() && !self.setup.is_open()
     }
 
     pub fn has_book(&self, id: &str) -> bool {

@@ -260,7 +260,7 @@ impl Canvas {
     }
 
     fn free_for_agent(&self, cx: &App) -> bool {
-        !self.has_entry_text(cx) && !self.needs_answer()
+        !self.needs_answer_to_leave(cx)
     }
 
     /// Brings the book of an agent on the screen.

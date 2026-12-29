@@ -1,6 +1,6 @@
 //! The empty canvas, and the dialog in which a book begins.
 
-use super::{Canvas, Status};
+use super::{Canvas, Origin, Status};
 use crate::{
     controls::{self, press, primary, quiet_as},
     ingest,
@@ -38,13 +38,22 @@ pub(super) struct Entry {
 }
 
 impl Canvas {
+    fn entry_with_text(&self, cx: &gpui::App) -> Option<&Entity<TextareaState>> {
+        let (_, field, _) = self.library.entry.as_ref()?.field.as_ref()?;
+        (!field.read(cx).value().is_empty()).then_some(field)
+    }
+
     pub(in crate::canvas) fn has_entry_text(&self, cx: &gpui::App) -> bool {
-        self.library.entry.as_ref().and_then(|entry| entry.field.as_ref()).is_some_and(|(_, field, _)| !field.read(cx).value().is_empty())
+        self.entry_with_text(cx).is_some()
     }
 
     pub(super) fn open_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup.is_open() {
             self.close_settings(window, cx);
+        }
+        if let Some(field) = self.entry_with_text(cx) {
+            window.focus(&field.focus_handle(cx), cx);
+            return;
         }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -96,15 +105,15 @@ impl Canvas {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // One thing opens at a time.
-        if matches!(self.library.status, Some(Status::Busy(_))) {
+        if self.library.is_busy() {
             return;
         }
         let Some(Entry { field: Some((way, field, _)), .. }) = &self.library.entry else { return };
         let (way, text) = (*way, field.read(cx).value().to_string());
         match way {
-            Way::Ask => self.load("Starting book…", true, move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
-            Way::Link => self.load("Opening the page…", true, move |store, say| ingest::link::open(store, &text, say), window, cx),
-            Way::Paste => self.load("Reading the text…", true, move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
+            Way::Ask => self.load("Starting book…", Origin::Entry, move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
+            Way::Link => self.load("Opening the page…", Origin::Entry, move |store, say| ingest::link::open(store, &text, say), window, cx),
+            Way::Paste => self.load("Reading the text…", Origin::Entry, move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
         }
     }
 
@@ -221,7 +230,7 @@ impl Canvas {
     fn way(&self, way: Way, field: &Entity<TextareaState>, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let [title, detail, _, go] = way.words();
         let back = quiet_as("all-ways", "All options", "← All options", theme).px(px(6.)).on_click(cx.listener(|canvas, _, window, cx| canvas.open_entry(window, cx)));
-        let is_busy = matches!(self.library.status, Some(Status::Busy(_)));
+        let is_busy = self.library.is_busy();
         let keys = if way == Way::Paste { "⌘↵" } else { "↵" };
         let go = primary("go", go, !is_busy, theme).gap(px(8.)).child(div().text_size(px(11.)).opacity(0.7).child(keys)).when(!is_busy, |button| button.on_click(cx.listener(|canvas, _, window, cx| canvas.submit(window, cx))));
         let area = controls::text_area(field, theme, window, cx).rounded(px(10.)).px(px(13.)).py(px(11.));

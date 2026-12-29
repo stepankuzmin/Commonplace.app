@@ -59,8 +59,26 @@ fn check_files(args: &Value) -> Result<Vec<(String, PathBuf)>> {
 
 /// Copies files into a document. A file with the same name is replaced.
 fn add_files(store: &Store, book: &str, files: &[(String, PathBuf)]) -> Result<()> {
+    let mut ready = Vec::new();
     for (name, path) in files {
-        store.replace_asset(book, name, &std::fs::read(path)?)?;
+        let bytes = std::fs::read(path)?;
+        ensure!(bytes.len() <= assets::size_limit(name), "Asset {name} is too large");
+        let before = match std::fs::read(store.asset(book, name)?) {
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            result => Some(result?),
+        };
+        ready.push((name, bytes, before));
+    }
+    for (i, (name, bytes, _)) in ready.iter().enumerate() {
+        if let Err(error) = store.replace_asset(book, name, bytes) {
+            for (name, _, before) in ready[..i].iter().rev() {
+                match before {
+                    Some(bytes) => store.replace_asset(book, name, bytes)?,
+                    None => store.delete_asset(book, name)?,
+                }
+            }
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -345,6 +363,38 @@ mod tests {
         // Text of an agent starts a book without a file.
         let new = prepared_book(&store, &json!({"title":"Rivers", "content":"Wet"}), false).unwrap();
         assert!(store.file_of(&new.id).is_none());
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_bad_picture_leaves_the_other_pictures_alone() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        store.put_asset("book", "old.png", b"old").unwrap();
+        let image = store.folder().join("picture.png");
+        std::fs::write(&image, b"new").unwrap();
+        let files = [("old.png".into(), image.clone()), ("new.png".into(), image.clone()), ("last.png".into(), store.folder().join("missing"))];
+        assert!(add_files(&store, "book", &files).is_err());
+        assert_eq!(std::fs::read(store.asset("book", "old.png").unwrap()).unwrap(), b"old");
+        assert!(!store.asset("book", "new.png").unwrap().exists());
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_restores_replaced_pictures_and_removes_new_ones() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        store.put_asset("book", "old.png", b"old").unwrap();
+        store.put_asset("book", "locked.png", b"locked").unwrap();
+        let image = store.folder().join("picture.png");
+        std::fs::write(&image, b"new").unwrap();
+        let files = ["old.png", "new.png", "locked.png"].map(|name| (name.into(), image.clone()));
+        let locked = store.asset("book", "locked.png").unwrap();
+        let flag = |name| Command::new("/usr/bin/chflags").arg(name).arg(&locked).status().unwrap().success();
+        assert!(flag("uchg"));
+        let result = add_files(&store, "book", &files);
+        assert!(flag("nouchg"));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(store.asset("book", "old.png").unwrap()).unwrap(), b"old");
+        assert!(!store.asset("book", "new.png").unwrap().exists());
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 

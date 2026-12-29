@@ -12,7 +12,10 @@ use crate::{
     text::layout::set_dark,
     theme::Theme,
 };
-use futures::StreamExt;
+use futures::{
+    StreamExt,
+    channel::{mpsc, oneshot},
+};
 use gpui::{App, AppContext, AsyncApp, Bounds, Context, Focusable, Global, Pixels, Task, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, point, px, size};
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
@@ -23,6 +26,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 /// A book and its cards.
 type Contents = (Book, Vec<Card>);
 type Reading = Task<anyhow::Result<Contents>>;
+type Request = (Source, oneshot::Sender<Option<WindowHandle<Canvas>>>);
 
 /// How long the window may wait for its first document before it opens empty.
 const FIRST_FRAME: Duration = Duration::from_millis(100);
@@ -52,22 +56,20 @@ struct Desk {
     saver: Saver,
     /// Where the window is now, and on which display.
     place: Rc<RefCell<Option<Value>>>,
-    is_opening: bool,
-    /// A file that arrived while the window was opening.
-    next: Option<PathBuf>,
+    requests: mpsc::UnboundedSender<Request>,
 }
 
 impl Global for Desk {}
 
 pub fn prepare(store: Store, cx: &mut App) {
     store.tidy();
-    let (sender, mut results) = futures::channel::mpsc::unbounded();
+    let (sender, mut results) = mpsc::unbounded();
     let saver = Saver::new(store.clone(), move |error| {
         #[cfg(feature = "bench")]
         crate::bench::note(format!("saved {:.6}", crate::bench::now()));
         let _ = sender.unbounded_send(error.map(|error| format!("{error:#}")));
     });
-    cx.set_global(Desk { store, saver, place: Default::default(), is_opening: false, next: None });
+    prepare_windows(store, saver, cx);
     cx.spawn(async move |cx| {
         let mut last = None;
         while let Some(result) = results.next().await {
@@ -91,6 +93,18 @@ pub fn prepare(store: Store, cx: &mut App) {
         cx.global::<Desk>().saver.flush();
         keep_place(cx);
         async {}
+    })
+    .detach();
+}
+
+fn prepare_windows(store: Store, saver: Saver, cx: &mut App) {
+    let (requests, mut pending) = mpsc::unbounded();
+    cx.set_global(Desk { store, saver, place: Default::default(), requests });
+    cx.spawn(async move |cx| {
+        while let Some((source, reply)) = pending.next().await {
+            let opened = cx.update(|cx| open_one(source, cx)).await;
+            let _ = reply.send(opened);
+        }
     })
     .detach();
 }
@@ -136,7 +150,7 @@ pub fn quit(cx: &mut App) {
         for window in windows {
             // A window that was closed in the meantime has nothing to say.
             let settled = window.update(cx, |canvas, window, cx| {
-                if canvas.needs_answer() {
+                if canvas.needs_answer_to_leave(cx) {
                     window.activate_window();
                 }
                 canvas.let_go(window, cx)
@@ -177,16 +191,31 @@ pub fn show(source: Source, cx: &mut App) {
     });
 }
 
-/// Opens a window. One opens at a time, so it returns none while another is opening.
+/// Opens windows in the order they were requested. Each caller waits for its own window.
 pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> {
-    let desk = cx.global_mut::<Desk>();
-    if desk.is_opening {
-        if let Source::File(file) = source {
-            desk.next = Some(file);
-        }
-        return Task::ready(None);
+    let (reply, result) = oneshot::channel();
+    let _ = cx.global::<Desk>().requests.unbounded_send((source, reply));
+    cx.spawn(async move |_| result.await.ok().flatten())
+}
+
+fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> {
+    // These were for the case that there is no window. One may have opened since then.
+    if matches!(source, Source::Last | Source::File(_))
+        && let Some(window) = front(cx)
+    {
+        show(source, cx);
+        return Task::ready(Some(window));
     }
-    desk.is_opening = true;
+    let desk = cx.global::<Desk>();
+    let id = match &source {
+        Source::Book(id) => Some(id.clone()),
+        Source::Ready(contents) => Some(contents.0.id.clone()),
+        Source::Last | Source::File(_) | Source::Empty => None,
+    };
+    if let Some(window) = id.as_deref().and_then(|id| showing(id, cx)) {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return Task::ready(Some(window));
+    }
     let (store, saver, place) = (desk.store.clone(), desk.saver.clone(), desk.place.clone());
     let saved = store.preferences().get(PLACE).and_then(|place| serde_json::from_str(place.as_str()?).ok());
     let options = options(saved.unwrap_or_default(), cx);
@@ -222,14 +251,10 @@ pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
     });
     cx.spawn(async move |cx| {
         let opened = opening.await;
-        cx.update(|cx| cx.global_mut::<Desk>().is_opening = false);
         let window = opened.map_err(|error| eprintln!("The window could not be opened. {error:#}")).ok()?;
         let _ = window.update(cx, |_, window, _| draw_now(window));
         cx.background_executor().timer(SECOND_FRAME).await;
         let _ = window.update(cx, |_, window, _| draw_now(window));
-        if let Some(file) = cx.update(|cx| cx.global_mut::<Desk>().next.take()) {
-            cx.update(|cx| show(Source::File(file), cx));
-        }
         Some(window)
     })
 }
@@ -333,7 +358,10 @@ fn show_contents(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: 
 fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static, window: &mut Window, cx: &mut Context<Canvas>) {
     cx.spawn_in(window, async move |canvas, cx| {
         let result = reading.await;
-        let _ = canvas.update_in(cx, |canvas, window, cx| show_contents(result, canvas, window, cx));
+        let _ = canvas.update_in(cx, |canvas, window, cx| match result {
+            Ok(contents) if !canvas.is_empty_for_opening() => open(Source::Ready(Box::new(contents)), cx).detach(),
+            result => show_contents(result, canvas, window, cx),
+        });
     })
     .detach();
 }
@@ -372,6 +400,32 @@ fn view(window: &Window) -> Option<Retained<AnyObject>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_late_book_gets_its_own_window_when_another_book_is_open(cx: &mut gpui::TestAppContext) {
+        let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+        cx.update(|cx| {
+            cx.set_global(Theme::light());
+            cx.set_global(Questions::default());
+            gpui_base::init(cx);
+            crate::canvas::agent::prepare(&store, cx);
+            prepare_windows(store.clone(), Saver::new(store.clone(), |_| {}), cx);
+        });
+        let window = cx.add_window(|_, cx| Canvas::new(store.clone(), Saver::new(store, |_| {}), cx));
+        let first = Book::new("First", "One", None);
+        let late = Book::new("Late", "Two", None);
+        let id = late.id.clone();
+        window.update(cx, |canvas, window, cx| {
+            let cards = read_cards(&late, cx.text_system());
+            show_later(Task::ready(Ok((late, cards))), window, cx);
+            canvas.show(first.clone(), read_cards(&first, cx.text_system()), window, cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(window.read(cx).unwrap().has_book(&first.id));
+            assert!(showing(&id, cx).is_some());
+        });
+    }
 
     #[gpui::test]
     async fn the_app_starts_without_a_document_that_ended_it(cx: &mut gpui::TestAppContext) {

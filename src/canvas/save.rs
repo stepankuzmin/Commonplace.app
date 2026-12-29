@@ -53,7 +53,7 @@ pub fn panel(name: &str, main: MainThreadMarker) -> Option<(Retained<NSSavePanel
 }
 
 /// Asks in a sheet of the window where to save a file and in which format. The answer is none after Cancel.
-pub(super) fn choose_place(name: &str, window: &Window) -> Option<oneshot::Receiver<Option<PathBuf>>> {
+fn choose_place(name: &str, window: &Window) -> Option<oneshot::Receiver<Option<PathBuf>>> {
     let main = MainThreadMarker::new()?;
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
     // SAFETY: The handle holds the live view of this window, and this runs on the main thread.
@@ -84,7 +84,9 @@ fn name_of(file: &Path) -> String {
 impl Canvas {
     /// Writes the open book to its file now and says when it is there. A new book first gets a file.
     pub(super) fn save_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep_open_text(window, cx);
+        if !self.keep_all_text(window, cx) {
+            return;
+        }
         self.save();
         let Some(book) = &self.book else { return };
         let Some(file) = self.store.file_of(&book.id) else { return self.save_book_as(window, cx) };
@@ -103,27 +105,40 @@ impl Canvas {
 
     /// Asks for a place and a format, and puts the open book there.
     pub(super) fn save_book_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.book.is_none() {
-            return;
-        }
-        let Some(chosen) = choose_place(&self.name_for_file(), window) else { return };
-        cx.spawn_in(window, async move |canvas, cx| {
-            if let Ok(Some(path)) = chosen.await {
-                let _ = canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(path, window, cx).detach());
-            }
-        })
-        .detach();
+        self.save_with_panel(window, cx).detach();
     }
 
-    pub(super) fn name_for_file(&self) -> String {
-        let Some(book) = &self.book else { return String::new() };
-        self.store.file_of(&book.id).map_or_else(|| portable::file_name(&book.title, FORMATS[0].0), |file| name_of(&file))
+    /// The place chosen in the sheet belongs only to the book that asked for it.
+    pub(super) fn save_with_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.is_asking || !self.keep_all_text(window, cx) {
+            return Task::ready(false);
+        }
+        let Some(book) = &self.book else { return Task::ready(false) };
+        let name = self.store.file_of(&book.id).map_or_else(|| portable::file_name(&book.title, FORMATS[0].0), |file| name_of(&file));
+        let Some(chosen) = choose_place(&name, window) else { return Task::ready(false) };
+        self.save_when_chosen(chosen, window, cx)
+    }
+
+    fn save_when_chosen(&mut self, chosen: oneshot::Receiver<Option<PathBuf>>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        let Some(id) = self.book.as_ref().map(|book| book.id.clone()) else { return Task::ready(false) };
+        self.is_asking = true;
+        cx.spawn_in(window, async move |canvas, cx| {
+            let path = chosen.await.ok().flatten();
+            let Ok(saved) = canvas.update_in(cx, |canvas, window, cx| {
+                canvas.is_asking = false;
+                let Some(path) = path.filter(|_| canvas.has_book(&id)) else { return Task::ready(false) };
+                canvas.save_book_to(path, window, cx)
+            }) else { return false };
+            saved.await
+        })
     }
 
     /// Puts the open book into a `.canvas` file, which it belongs to from now on, or writes a web page as a copy. The ending of the name says which.
     /// The answer is whether it worked.
     pub(super) fn save_book_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        self.keep_open_text(window, cx);
+        if !self.keep_all_text(window, cx) {
+            return Task::ready(false);
+        }
         let state = self.view_state();
         let Some(mut book) = self.book.clone() else { return Task::ready(false) };
         book.set_view_state(&state);
@@ -174,4 +189,25 @@ impl Canvas {
             self.writing_event(field, &composer::Event::Left, window, cx);
         }
     }
+}
+
+#[gpui::test]
+fn a_save_panel_cannot_save_the_book_that_replaced_its_own(cx: &mut gpui::TestAppContext) {
+    let (canvas, cx) = super::tests::open(cx);
+    let path = super::tests::store_of(&canvas, cx).folder().join("first.canvas");
+    let (reply, chosen) = oneshot::channel();
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.save_when_chosen(chosen, window, cx).detach();
+        assert!(canvas.needs_answer_to_leave(cx));
+        let other = crate::book::Book::new("Other", "Text", None);
+        let cards = super::card::read_cards(&other, cx.text_system());
+        canvas.show(other, cards, window, cx);
+    });
+    reply.send(Some(path.clone())).unwrap();
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        assert!(!canvas.is_asking);
+        assert!(canvas.saver.flush().is_none());
+        assert!(!path.exists());
+    });
 }

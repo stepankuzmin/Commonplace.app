@@ -1,6 +1,6 @@
 //! What happens to a book before it leaves the screen. One without a file is saved, deleted or kept open, as the person says.
 
-use super::{Canvas, agent::Agents, save};
+use super::{Canvas, agent::Agents};
 use gpui::{Context, PromptButton, PromptLevel, Task, Window};
 
 impl Canvas {
@@ -11,19 +11,44 @@ impl Canvas {
         self.saver.flush_for(Some(book.id.clone())).is_some() || !self.store.is_safe(&book.id)
     }
 
+    pub fn needs_answer_to_leave(&self, cx: &gpui::App) -> bool {
+        self.is_asking || self.has_entry_text(cx) || self.needs_answer()
+    }
+
     /// Makes the open book safe. The answer is whether it may leave the screen now.
     pub fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        if !self.keep_all_text(window, cx) {
+        if !self.has_entry_text(cx) {
+            return self.let_go_of_book(window, cx);
+        }
+        if std::mem::replace(&mut self.is_asking, true) {
+            return Task::ready(false);
+        }
+        let buttons = [PromptButton::cancel("Keep Writing"), PromptButton::new("Discard")];
+        let answer = window.prompt(PromptLevel::Warning, "Discard the text for the new book?", None, &buttons, cx);
+        cx.spawn_in(window, async move |canvas, cx| {
+            let discard = matches!(answer.await, Ok(1));
+            let Ok(settled) = canvas.update_in(cx, |canvas, window, cx| {
+                canvas.is_asking = false;
+                if !discard {
+                    return Task::ready(false);
+                }
+                canvas.close_entry(window, cx);
+                canvas.let_go_of_book(window, cx)
+            }) else { return false };
+            settled.await
+        })
+    }
+
+    /// Submitting the form uses its words, so only the book underneath needs an answer.
+    pub(super) fn let_go_of_book(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.is_asking || !self.keep_all_text(window, cx) {
             return Task::ready(false);
         }
         self.save();
         if !self.needs_answer() {
             return Task::ready(true);
         }
-        // One question at a time.
-        if std::mem::replace(&mut self.is_asking, true) {
-            return Task::ready(false);
-        }
+        self.is_asking = true;
         let title = self.book.as_ref().map(|book| book.title.clone()).filter(|title| !title.is_empty()).unwrap_or("Untitled".into());
         let id = self.book.as_ref().map_or("", |book| &book.id);
         let detail = if self.store.is_changed_elsewhere(id) {
@@ -35,20 +60,25 @@ impl Canvas {
         };
         let buttons = [PromptButton::ok("Save…"), PromptButton::new("Delete"), PromptButton::cancel("Cancel")];
         let answer = window.prompt(PromptLevel::Warning, &format!("Do you want to keep “{title}”?"), Some(detail), &buttons, cx);
+        let id = id.to_owned();
         cx.spawn_in(window, async move |canvas, cx| {
             let answer = answer.await;
-            let _ = canvas.update(cx, |canvas, _| canvas.is_asking = false);
-            match answer {
-                Ok(0) => {
-                    let Ok(Some(chosen)) = canvas.update_in(cx, |canvas, window, _| save::choose_place(&canvas.name_for_file(), window)) else { return false };
-                    let Ok(Some(path)) = chosen.await else { return false };
-                    let Ok(saved) = canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(path, window, cx)) else { return false };
-                    // A web page is a copy, so the book still needs an answer.
-                    saved.await && canvas.update(cx, |canvas, _| !canvas.needs_answer()).unwrap_or(false)
+            let Ok(settled) = canvas.update_in(cx, |canvas, window, cx| {
+                canvas.is_asking = false;
+                if !canvas.has_book(&id) {
+                    return Task::ready(false);
                 }
-                Ok(1) => canvas.update_in(cx, |canvas, window, cx| canvas.discard_book(window, cx)).is_ok(),
-                _ => false,
-            }
+                match answer {
+                    Ok(0) => canvas.save_with_panel(window, cx),
+                    Ok(1) => {
+                        canvas.discard_book(window, cx);
+                        Task::ready(true)
+                    }
+                    _ => Task::ready(false),
+                }
+            }) else { return false };
+            // A web page is a copy, so the book still needs an answer.
+            settled.await && canvas.update(cx, |canvas, _| canvas.book.is_none() || (canvas.has_book(&id) && !canvas.needs_answer())).unwrap_or(false)
         })
     }
 

@@ -30,6 +30,13 @@ const OPENING: &str = "opening-book";
 /// After this long nothing of a book is new any more, not even an image from the web.
 pub(super) const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Entry,
+    File,
+    Library,
+}
+
 /// The menus of the taskbar.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Menu {
@@ -59,6 +66,10 @@ pub(super) struct Library {
 }
 
 impl Library {
+    pub(super) fn is_busy(&self) -> bool {
+        matches!(self.status, Some(Status::Busy(_)))
+    }
+
     /// Forgets what was being opened, because something is open now.
     pub fn end(&mut self) {
         (self.status, self.loading) = (None, None);
@@ -123,19 +134,19 @@ impl Canvas {
         .detach();
     }
 
-    /// Reads a book on another thread and shows it. `read` may say what it is doing. `may_ask` sends a first question that has no answer.
+    /// Reads a book on another thread and shows it. `read` may say what it is doing.
     /// The book that is open must be safe before.
-    fn load(&mut self, busy: &'static str, may_ask: bool, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
-        let settled = self.let_go(window, cx);
+    fn load(&mut self, busy: &'static str, from: Origin, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        let settled = if from == Origin::Entry { self.let_go_of_book(window, cx) } else { self.let_go(window, cx) };
         cx.spawn_in(window, async move |canvas, cx| {
             if settled.await {
-                let _ = canvas.update_in(cx, |canvas, window, cx| canvas.load_now(busy, may_ask, read, window, cx));
+                let _ = canvas.update_in(cx, |canvas, window, cx| canvas.load_now(busy, from, read, window, cx));
             }
         })
         .detach();
     }
 
-    fn load_now(&mut self, busy: &str, may_ask: bool, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_now(&mut self, busy: &str, from: Origin, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         // The one that is open may be the one to read, so its last change goes to the disk first.
         self.save();
         self.library.status = Some(Status::Busy(busy.to_string()));
@@ -156,6 +167,18 @@ impl Canvas {
                 });
             }
             let result = work.await;
+            // A new form may have been filled in while the file was being read.
+            if from != Origin::Entry && let Ok((book, _)) = &result {
+                let question = canvas.update_in(cx, |canvas, window, cx| canvas.has_entry_text(cx).then(|| canvas.let_go(window, cx)));
+                if let Ok(Some(answer)) = question && !answer.await {
+                    let _ = canvas.update(cx, |canvas, cx| {
+                        note_opened(&canvas.store, &book.id);
+                        canvas.library.end();
+                        cx.notify();
+                    });
+                    return;
+                }
+            }
             let _ = canvas.update_in(cx, |canvas, window, cx| match result {
                 Ok((book, cards)) => {
                     if window::activate_book(&book.id, cx) {
@@ -164,7 +187,7 @@ impl Canvas {
                         return;
                     }
                     let root = book.root_id.clone();
-                    let asks = may_ask && book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
+                    let asks = from != Origin::File && book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
                     canvas.show(book, cards, window, cx);
                     if asks {
                         canvas.start_answer(&root, cx);
@@ -181,11 +204,13 @@ impl Canvas {
         if let Some(id) = self.store.book_at(&path)
             && (self.has_book(&id) || window::showing(&id, cx).is_some())
         {
-            self.close_entry(window, cx);
+            if !self.has_entry_text(cx) {
+                self.close_entry(window, cx);
+            }
             return self.open_from_library(&id, window, cx);
         }
         // A file from elsewhere has the questions of someone else.
-        self.load("Opening the file…", false, move |store, say| ingest::open(store, &path, say), window, cx);
+        self.load("Opening the file…", Origin::File, move |store, say| ingest::open(store, &path, say), window, cx);
     }
 
     /// Only the person can retry a book that ended the app while it was opening.
@@ -197,7 +222,7 @@ impl Canvas {
         // Two windows with one book would overwrite each other's changes.
         if !self.has_book(id) && !window::activate_book(id, cx) {
             let id = id.to_string();
-            self.load("Opening…", true, move |store, _| open_saved(store, &id), window, cx);
+            self.load("Opening…", Origin::Library, move |store, _| open_saved(store, &id), window, cx);
         }
     }
 
