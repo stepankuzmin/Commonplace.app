@@ -155,7 +155,12 @@ pub fn quit(cx: &mut App) {
 /// Opens a window for every book that no file has and no window shows, such as after the app was ended.
 pub async fn open_drafts(store: &Store, cx: &mut AsyncApp) {
     for id in store.drafts() {
-        if cx.update(|cx| showing(&id, cx).is_none()) {
+        // The window that is there can offer it. Another empty one would say the same.
+        if library::has_ended_app(store, &id)
+            && let Some(window) = cx.update(|cx| front(cx))
+        {
+            let _ = window.update(cx, |canvas, _, cx| if !canvas.has_book(&id) { canvas.offer_reopen(id, cx) });
+        } else if cx.update(|cx| showing(&id, cx).is_none()) {
             cx.update(|cx| open(Source::Book(id), cx)).await;
         }
     }

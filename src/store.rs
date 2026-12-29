@@ -205,6 +205,11 @@ impl Store {
         self.home(id).ok().flatten().is_some_and(|home| !home.is_behind && home.stamp.is_some() && home.stamp == stamp(&home.path))
     }
 
+    /// Whether the file of a book is not the one that this app read or wrote last.
+    pub fn is_changed_elsewhere(&self, id: &str) -> bool {
+        self.home(id).ok().flatten().is_some_and(|home| home.stamp.is_none() || home.stamp != stamp(&home.path))
+    }
+
     fn copies(&self) -> impl Iterator<Item = String> {
         let names = fs::read_dir(&self.books).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
         names.filter_map(|name| Some(name.strip_suffix(".canvas")?.to_string()))

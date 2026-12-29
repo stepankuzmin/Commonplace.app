@@ -224,6 +224,29 @@ fn failed_save_needs_answer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_question_on_closing_says_why_the_file_does_not_have_everything(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    let file = store.folder().join("own.canvas");
+    let ask = |cx: &mut VisualTestContext| {
+        canvas.update_in(cx, |canvas, window, cx| canvas.let_go(window, cx).detach());
+        let detail = cx.pending_prompt().unwrap().1;
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        detail
+    };
+    // More files than a book can have, so it cannot be saved.
+    let id = store.book_at(&file).unwrap();
+    (0..201).for_each(|at| store.put_asset(&id, &format!("{at}.png"), b"picture").unwrap());
+    canvas.update(cx, |canvas, cx| canvas.save_soon(false, cx));
+    assert!(ask(cx).starts_with("Its last changes could not be saved in its file."));
+    std::fs::write(&file, "Theirs").unwrap();
+    assert!(ask(cx).starts_with("Another app has changed, moved or deleted its file."));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[gpui::test]
 fn an_edit_after_save_as_reaches_the_chosen_file(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     let path = store_of(&canvas, cx).folder().join("own.canvas");
@@ -289,6 +312,12 @@ fn a_skipped_draft_opens_only_when_the_person_asks(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let other = cx.update(|_, cx| window::front(cx).unwrap());
     assert_eq!(shown(other, cx), None);
+    // Looking for books without a file offers it in the same window.
+    let store = store_of(&canvas, cx);
+    let looking = TestAppContext::update(cx, |cx| cx.spawn(async move |cx| window::open_drafts(&store, cx).await));
+    cx.run_until_parked();
+    drop(looking);
+    assert_eq!(cx.update(|_, cx| window::all(cx).len()), 2);
     cx.update(|_, cx| other.update(cx, |canvas, window, cx| canvas.press_toast(window, cx)).unwrap());
     cx.run_until_parked();
     assert_eq!(shown(other, cx).as_deref(), Some("draft"));

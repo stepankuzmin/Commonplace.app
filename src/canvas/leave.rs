@@ -25,8 +25,11 @@ impl Canvas {
             return Task::ready(false);
         }
         let title = self.book.as_ref().map(|book| book.title.clone()).filter(|title| !title.is_empty()).unwrap_or("Untitled".into());
-        let detail = if self.book.as_ref().is_some_and(|book| self.store.file_of(&book.id).is_some()) {
+        let id = self.book.as_ref().map_or("", |book| &book.id);
+        let detail = if self.store.is_changed_elsewhere(id) {
             "Another app has changed, moved or deleted its file. You can save this version in another file, or delete it now. You can’t undo deleting it."
+        } else if self.store.file_of(id).is_some() {
+            "Its last changes could not be saved in its file. You can save this version in another file, or delete it now. You can’t undo deleting it."
         } else {
             "You can save it in a file, or delete it now. You can’t undo deleting it."
         };
