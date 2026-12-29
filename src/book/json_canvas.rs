@@ -87,7 +87,9 @@ pub fn read(file: Value) -> Result<Book> {
     let id = meta["id"].as_str().map(str::to_owned).unwrap_or_else(ids::whimsical);
     edges.append(&mut array(&mut archive, "edges")?);
     let entries = |name: &str| archive.get(name).and_then(Value::as_object).into_iter().flatten();
-    let asking = entries("asking").filter_map(|(id, asking)| Some((id.clone(), versions::read_asking(asking)?))).collect();
+    // An answer that was running gives way to the version before it, so without one there is nothing to go back to.
+    let can_go_back = |id: &str| nodes.get(id).is_some_and(|node: &Arc<Node>| !node.history.others.is_empty());
+    let asking = entries("asking").filter_map(|(id, asking)| Some((id.clone(), versions::read_asking(asking)?))).filter(|(id, asking)| asking.state != versions::State::Running || can_go_back(id)).collect();
     let drafts = entries("drafts").filter_map(|(id, draft)| Some((id.clone(), draft.as_str()?.to_owned()))).collect();
     let unsettled = entries("unsettled").map(|(id, unsettled)| (id.clone(), versions::read_unsettled(unsettled))).collect();
     let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });

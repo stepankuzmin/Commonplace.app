@@ -300,3 +300,17 @@ fn a_broken_archive_is_refused() {
     saved["nodes"][1]["commonplace"]["extensions"][VERSIONS]["others"][0]["node"] = 99.into();
     assert_eq!(json_canvas::read(saved).unwrap_err().to_string(), "Persisted versions are invalid");
 }
+
+#[test]
+fn a_running_answer_without_the_version_before_it_is_only_unanswered() {
+    let mut book = example();
+    book.ask_again("a", false);
+    book.begin_ready("2");
+    let mut file: Value = serde_json::from_str(&portable::export(&book, &Default::default())).unwrap();
+    for node in file["nodes"].as_array_mut().unwrap() {
+        node["commonplace"]["extensions"].as_object_mut().unwrap().shift_remove(VERSIONS);
+    }
+    let mut book = portable::import(&file.to_string()).unwrap().0;
+    assert!(!book.give_up_unfinished());
+    assert_eq!((state(&book, "a"), book.node("a").unwrap().is_pending), (None, true));
+}
