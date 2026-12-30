@@ -33,6 +33,7 @@ Preconditions:
 - **File.** Run `$V stop NAME` and launch with the file. For Markdown, the filename without its extension becomes the title. For JSON Canvas, run `$V launch NAME "$PWD/tests/fixtures/corpus/05-deep-lineage.canvas"`. Run `u wait "Depth 0"`.
 - **Recent.** Run `u key cmd-shift-p`, `u type "lineage"` and `u wait "Open 05-deep-lineage.canvas"`. Press Escape, run `u key cmd-shift-n` and look at a picture of the new window. It has `05-deep-lineage` below its buttons.
 - **Saved.** Check `build/verify/NAME/files/05-deep-lineage.canvas`. The deep lineage fixture has seven nodes and six edges.
+- **Changed file.** Launch with a `.canvas` file, change its text in `build/verify/NAME/files` with another program, and open it again with `u key cmd-shift-p`, its name and `u key enter`. `u tree` has `Do you want to show the new version?`. `u press "Show New Version"` shows the new text.
 
 ## Gotchas
 

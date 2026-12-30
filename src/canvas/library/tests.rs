@@ -22,7 +22,7 @@ fn a_book_that_was_closed_is_the_first_one_at_the_next_start(cx: &mut TestAppCon
     canvas.update_in(cx, |canvas, window, cx| canvas.show_nothing(window, cx));
     canvas.read_with(cx, |canvas, _| assert!(canvas.saver.flush().is_none()));
     assert_eq!((title(&canvas, cx), first(&store)), (None, Some(id.clone())));
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_from_library(&id, window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_known(&id, window, cx));
     cx.run_until_parked();
     assert_eq!(title(&canvas, cx).as_deref(), Some("Root"));
 }
@@ -240,7 +240,7 @@ fn a_change_after_reading_reaches_the_screen(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     give_file(&canvas, cx);
     canvas.update_in(cx, |canvas, window, cx| {
-        canvas.load("Opening…", Origin::Library, |store, _| {
+        canvas.load("Opening…", Origin::Known, |store, _| {
             let mut book = ingest::save(store, Book::new("Before", "Text", None))?;
             let read = open_saved(store, &book.id)?;
             book.title = "After publication".into();

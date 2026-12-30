@@ -40,7 +40,7 @@ fn a_book_is_never_open_in_two_windows(cx: &mut TestAppContext) {
     save("other", &canvas, cx);
     let second = another(&canvas, Some("other"), cx);
     let own = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_from_library("other", window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_known("other", window, cx));
     cx.run_until_parked();
     assert!(canvas.read_with(cx, |canvas, _| canvas.has_book(&own)), "this window keeps its book");
     assert_eq!(cx.update(|_, cx| window::front(cx).map(|window| window.window_id())), Some(second.window_id()), "the other one comes to the front");
@@ -53,7 +53,7 @@ fn a_book_is_never_open_in_two_windows(cx: &mut TestAppContext) {
         canvas.save_book_to(store_of_canvas(canvas).join("own.canvas"), window, cx).detach();
     });
     cx.run_until_parked();
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_from_library("other", window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_known("other", window, cx));
     cx.run_until_parked();
     assert!(canvas.read_with(cx, |canvas, _| canvas.has_book("other")));
 }

@@ -1,4 +1,4 @@
-//! Every way to get a book on the canvas: from the list, from a file, from the web or from a question.
+//! Every way to get a book on the canvas: from a file, from the web or from a question.
 
 mod recent;
 mod start;
@@ -36,7 +36,8 @@ enum Origin {
     File,
     /// A file that another app changed, in place of this version of it. The person agreed that the version goes away.
     Changed(Box<Book>),
-    Library,
+    /// A book that the app knows already.
+    Known,
 }
 
 /// The menus of the taskbar.
@@ -184,7 +185,7 @@ impl Canvas {
                     let _ = canvas.update(cx, |canvas, cx| {
                         note_opened(&canvas.store, &book.id);
                         // A book that was just made has no other place, so it would come back at the next start.
-                        if from != Origin::Library && canvas.store.file_of(&book.id).is_none() {
+                        if from != Origin::Known && canvas.store.file_of(&book.id).is_none() {
                             canvas.saver.delete(&book.id);
                         }
                         canvas.library.end();
@@ -234,7 +235,7 @@ impl Canvas {
                 self.close_entry(window, cx);
             }
             if !self.store.is_changed_elsewhere(&id) {
-                return self.open_from_library(&id, window, cx);
+                return self.open_known(&id, window, cx);
             }
             if self.has_book(&id) {
                 return self.offer_new_version(path, window, cx);
@@ -265,14 +266,14 @@ impl Canvas {
 
     /// Only the person can retry a book that ended the app while it was opening.
     pub fn offer_reopen(&mut self, id: String, cx: &mut Context<Self>) {
-        self.show_toast_with("Commonplace quit while opening this book. It was skipped this time.", "Open Again", move |canvas, window, cx| canvas.open_from_library(&id, window, cx), cx);
+        self.show_toast_with("Commonplace quit while opening this book. It was skipped this time.", "Open Again", move |canvas, window, cx| canvas.open_known(&id, window, cx), cx);
     }
 
-    pub(super) fn open_from_library(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_known(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Two windows with one book would overwrite each other's changes.
         if !self.has_book(id) && !window::activate_book(id, cx) {
             let id = id.to_string();
-            self.load("Opening…", Origin::Library, move |store, _| open_saved(store, &id), window, cx);
+            self.load("Opening…", Origin::Known, move |store, _| open_saved(store, &id), window, cx);
         }
     }
 
