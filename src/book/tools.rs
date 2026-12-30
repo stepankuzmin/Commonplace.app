@@ -199,7 +199,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
             "compact",
             "Suggest a finding: bring what a branch taught back into the card above it. Use this when the person asks to compact, fold back, bring back or sum up a branch in its parent. First read the \
             sources whole. Write what they establish with its numbers, units, conditions, doubts and open questions, and nothing that they do not say. The person sees the text with its sources and \
-            decides. The cards stay as they are. If it is not clear which branch or which card above is meant, ask.",
+            decides. The cards stay as they are. When the person asks from a card, this branch is that card with everything below it, without the new question, and the card above is its parent. If it is not clear which branch or which card above is meant, ask.",
             object([
                 ("book", book()),
                 ("revision", text("The revision that you read")),

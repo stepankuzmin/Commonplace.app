@@ -111,7 +111,9 @@ impl Question {
                 parts.into()
             }
         };
-        let tools = self.place.as_ref().map(|[book, revision, card]| TOOLS.replace("{book}", book).replace("{revision}", revision).replace("{card}", card).replace("{parent}", &self.parent_id));
+        // The ancestors end with the card above the one that the question is about.
+        let above = self.ancestors.last().map_or("there is no card above it".to_string(), |(id, ..)| format!("\"the card above\" is card {id}"));
+        let tools = self.place.as_ref().map(|[book, revision, card]| TOOLS.replace("{book}", book).replace("{revision}", revision).replace("{card}", card).replace("{parent}", &self.parent_id).replace("{above}", &above));
         json!([{ "role": "system", "content": format!("{ANSWER}{}", tools.unwrap_or_default()) }, { "role": "user", "content": content }])
     }
 
@@ -263,6 +265,11 @@ mod tests {
         let question = Question { parent_id: "p".into(), place: Some(["b", "r", "c"].map(str::to_string)), ..Default::default() };
         let told = question.messages()[0]["content"].as_str().unwrap().to_string();
         assert!(told.contains("card c, below card p, in the book b at revision r"));
+        assert!(told.contains("there is no card above") && !told.contains("{above}"));
+        // Below a card with one above it, both have names, so that "this branch" and "the card above" are no guess.
+        let question = Question { ancestors: vec![("top".into(), "Plan".into(), String::new()), ("near".into(), "East".into(), String::new())], ..question };
+        let told = question.messages()[0]["content"].as_str().unwrap().to_string();
+        assert!(told.contains("\"This branch\" is card p with everything below it") && told.contains("\"the card above\" is card near"));
     }
 
     #[test]
