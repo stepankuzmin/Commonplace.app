@@ -49,7 +49,7 @@ fn parse(words: &[String], input: &mut impl Read) -> Result<(String, String, Val
 pub fn run(store: &Store, words: &[String], input: &mut impl Read) -> Result<Value> {
     let (name, book, mut args) = parse(words, input)?;
     // Two processes that write one book would overwrite each other.
-    let Some(turn) = store.turn_now() else { return Ok(Refusal::new("busy", "Another program writes to the books now. Try again in a moment.").write()) };
+    let Some(turn) = store.turn_soon() else { return Ok(Refusal::new("busy", "Another program writes to the books now. Try again in a moment.").write()) };
     let app = match App::connect(store) {
         Ok(app) => Some(app),
         // Nobody listens, so no window has the book.
@@ -110,6 +110,19 @@ mod tests {
     }
 
     #[test]
+    fn a_command_waits_a_moment_for_another_writer() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        let turn = store.wait_for_turn().unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(turn);
+        });
+        let result = run(&store, &words(&["read", "--book", "a"]), &mut "".as_bytes()).unwrap();
+        assert_eq!(result["error"], "missing_source", "it had its turn: {result}");
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
     fn a_command_writes_nothing_when_it_cannot_tell_whether_the_app_runs() {
         // The address of a socket has a limit, and this folder is longer.
         let store = Store::at(std::env::temp_dir().join(ids::uuid()).join("x".repeat(120)));
@@ -128,10 +141,10 @@ mod tests {
         let map = tool("read", json!({}));
         let root = map["rows"][0][0].clone();
         let add = tool("change", json!({ "revision": map["revision"], "operation_id": "o1", "actions": [{ "op": "add", "text": "From a script" }] }));
-        assert_eq!(add["status"], "saved");
+        assert_eq!(add["status"], "saved", "{add}");
         assert!(std::fs::read_to_string(&path).unwrap().contains("From a script"));
         let remove = tool("change", json!({ "revision": add["revision"], "operation_id": "o2", "actions": [{ "op": "edit", "id": root, "text": "x" }] }));
-        assert_eq!(remove["status"], "needs_confirmation");
+        assert_eq!(remove["status"], "needs_confirmation", "{remove}");
         assert!(std::fs::read_to_string(&path).unwrap().contains("o2"), "the app shows it when it opens the file");
         assert_eq!(tool("read", json!({ "view": "all" }))["error"], "invalid_action");
         let name = tool("read", json!({ "ids": [root] }))["rows"][0]["files"][0].clone();
