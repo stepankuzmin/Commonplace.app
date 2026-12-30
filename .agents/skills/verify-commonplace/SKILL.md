@@ -72,7 +72,7 @@ Rules that every recipe follows:
 - `press` clicks the middle of the element. Scroll an element into view first. A press on one that is scrolled out hits what is in front of it, and in a dialog that closes the dialog.
 - Letters open the search while no field has the keyboard. Check `tree` for the field before `type`. A field on the canvas needs a moment to open.
 
-What the stand-in provider does depends on the question: `SLOW` writes for a minute, `FAIL` is refused with HTTP 500, `PICTURE` answers with a picture from the web, and everything else gets the title `Stand-in answer` at once.
+What the stand-in provider does depends on the question: `SLOW` writes for a minute, `FAIL` is refused with HTTP 500, `PICTURE` answers with a picture from the web, `ADD` puts a card and a connection on the canvas with a tool, `COMPACT` suggests to bring the branch back into the card above it, and everything else gets the title `Stand-in answer` at once.
 
 `$V agent NAME` acts as an agent: it opens a document in the copy, answers each question on it and ends with the session.
 

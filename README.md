@@ -19,7 +19,15 @@ To keep it, move `build/Commonplace.app` to `/Applications`. `make test` runs th
 
 In a new git worktree, run `make warm` once before the first build. It clones the compiled files of the main checkout, so the first build is shorter and the clones take almost no disk space.
 
-At the first start, choose who answers: OpenRouter with your key, Claude Code or Codex with the plan you already have, Ollama on this Mac, or any server that speaks the language of OpenAI.
+At the first start, choose who answers: OpenRouter with your key, Claude Code or Codex with the plan you already have, Ollama on this Mac, or any server that speaks the language of OpenAI. The model must be able to use tools, so the settings list only those that can.
+
+## Work on a book together with the model
+
+While it answers, the model can read and search the open book, add cards, connect and arrange them, and rewrite what it wrote itself. You see what it did, with Undo. Changes to your words, removals and new parents wait until you choose `Apply`.
+
+Ask it to bring a branch back into the card above, and it suggests a finding: a note on that card that names the cards it was made from. When one of them changes, the note says that it is outdated.
+
+The model reaches only the open book. The link button at the top right gives it other books and files, and lets it use the web until you quit.
 
 ## Where things are
 
@@ -29,7 +37,7 @@ At the first start, choose who answers: OpenRouter with your key, Claude Code or
 | Your settings, books without a file, and what is open now | `~/Library/Application Support/Commonplace` |
 | API keys | the macOS Keychain, under the name `Commonplace` |
 
-Nothing leaves your Mac except what you ask: the question and the documents above it go to the provider you chose, and pages you open come straight from their site. Web images in answers load only after you click Load above the answer, because an image address can carry words of your conversation to a stranger. macOS asks after each build whether the app may read its key again, unless the build is signed with a certificate from Apple. To be asked only once, add your Apple account in the settings of Xcode and create an `Apple Development` certificate there. The build finds it by itself.
+Nothing leaves your Mac except what you ask: the question, the documents above it and what the model reads in the books you gave it go to the provider you chose, and pages you open come straight from their site. While the web is on, words from those books can also reach other sites. Web images in answers load only after you click Load above the answer, because an image address can carry words of your conversation to a stranger. macOS asks after each build whether the app may read its key again, unless the build is signed with a certificate from Apple. To be asked only once, add your Apple account in the settings of Xcode and create an `Apple Development` certificate there. The build finds it by itself.
 
 ## Let an agent use it
 
@@ -40,7 +48,15 @@ claude mcp add commonplace -- /Applications/Commonplace.app/Contents/MacOS/Commo
 codex mcp add commonplace -- /Applications/Commonplace.app/Contents/MacOS/Commonplace mcp
 ```
 
-Then ask the agent to open something in Commonplace. Its call stays open while it waits for your questions, so if your agent ends long calls, raise its tool timeout. Questions are saved, and the agent answers them when it opens the book again.
+Then ask the agent to open something in Commonplace. It waits for your questions with `next_question`. Questions are saved, and the agent answers them when it opens the book again.
+
+The agent can also read, search and change every book that the app remembers, with the same rules as the model in the app: what is yours waits for you in the window.
+
+Scripts use the same tools on one named book:
+
+```sh
+/Applications/Commonplace.app/Contents/MacOS/Commonplace tool read --book plan.canvas '{"view": "map"}'
+```
 
 ## License
 

@@ -8,7 +8,8 @@ Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens 
 - `agent-answer` sends a question to the agent and shows its answer.
 - `agent-end` ends the session, and the document stays saved.
 - `agent-away` saves questions while the agent is gone.
-- `agent-stored` lists, reads and publishes without an open book.
+- `agent-stored` lists, reads, searches and changes books that are not open.
+- `agent-suggest` shows what an agent or a script wants to change in the person's words.
 
 ## How to get to it (user POV)
 
@@ -27,9 +28,13 @@ Preconditions:
 - **Ask.** Run `u press "Ask or note about this document"`, `u type "How cold?"` and `u key cmd-enter`. Then `u wait "agent answered"`. A card `Agent answer` shows `“How cold?”`. `agent.txt` has `question: How cold?`, and `provider.jsonl` has no new question.
 - **End.** Run `u press "End the session (the book stays saved)"`. `agent.txt` ends with `"status":"session_closed"` and `"reason":"done"`, and the script ends by itself. `u read` shows `Session ended`.
 
+- **Suggest from a script.** After **Ask**, take the short link to the data folder with `find /private/tmp -maxdepth 1 -lname "$PWD/build/verify/NAME/data"` and the id of the book from `build/verify/NAME/data/books`. Run `COMMONPLACE_APP_DIR=LINK build/CommonplaceBench.app/Contents/MacOS/Commonplace tool read --book ID`, and then `tool change` with its `revision`, an `operation_id` and an `edit` of the first card. It prints `needs_confirmation`, and the window has `1 change to review`. Run `u press Apply`. The card has the new words, and the same command again prints `"status":"saved"`.
+
 ## Gotchas
+
+- Set `COMMONPLACE_APP_DIR` in every command that runs the program itself. Without it, the program uses the person's real books. Use the short link, because the path of a socket has a limit.
 
 - The script is a stand-in with fixed answers. It proves the connection and the app, not a real Claude Code or Codex.
 - `agent.jsonl` has every message in both directions. Read it when nothing happens.
 - `tests/mcp_stdio.rs` and `tests/mcp_live.rs` cover the tools for saved documents and a lost connection without a window.
-- Not driven yet: `agent-away`, `agent-stored`, pictures from Codex, the display of how full the agent's memory is, and a text version of a PDF by an agent.
+- Not driven yet: `agent-away`, pictures from Codex, the display of how full the agent's memory is, and a text version of a PDF by an agent.

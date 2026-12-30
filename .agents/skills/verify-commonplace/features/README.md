@@ -61,5 +61,6 @@ Keep how the code works out of the map.
 - [PDFs](./pdf.md): pages, selections, areas and the text version.
 - [Save and share](./save-share.md): saving, JSON Canvas files, web pages and copying Markdown.
 - [Settings](./settings.md): theme, reading size, auto-tidy, quick questions and drawing with Codex.
-- [Agents](./agents.md): Claude Code and Codex through the MCP server.
+- [Agents](./agents.md): Claude Code and Codex through the MCP server, and the command line.
+- [The model works on the book](./model-tools.md): what it adds, what waits for the person, findings, other books and the web.
 - [Window and menu bar](./window-menu.md): the menus, the project menu, and what comes back after a restart.
