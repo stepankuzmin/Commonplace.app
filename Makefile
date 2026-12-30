@@ -3,10 +3,15 @@ BENCH = build/CommonplaceBench.app
 # The app shows it after its version.
 COMMIT = $(shell git rev-parse --short HEAD)
 
-.PHONY: app test warm bench bench-app check-edit check check-push check-ci check-strength hooks
+.PHONY: app install test warm bench bench-app check-edit check check-push check-ci check-strength hooks
 app:
 	COMMONPLACE_COMMIT=$(COMMIT) cargo build --release
 	scripts/bundle.sh target/release/commonplace $(APP) com.github.stepankuzmin.Commonplace
+
+# Replaces the installed app. One that is running stays the old one until it starts again.
+install: app
+	rm -rf /Applications/Commonplace.app
+	cp -R $(APP) /Applications/
 
 test:
 	cargo test --workspace
