@@ -92,7 +92,10 @@ fn follow(cx: &mut App) {
         match change {
             Change::Load(opening) => {
                 let (store, id) = (cx.global::<Agents>().2.clone(), opening.book_id.clone());
-                let loading = cx.background_spawn(async move { store.load(&id).transpose() });
+                let loading = cx.background_spawn(async move {
+                    let _turn = store.turn_soon();
+                    store.load(&id).transpose()
+                });
                 cx.spawn(async move |cx| {
                     let loaded = loading.await;
                     cx.update(|cx| {

@@ -479,3 +479,44 @@ fn an_agent_finds_a_parked_book_by_its_own_title_after_the_file_changes() {
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn an_agent_looks_who_has_a_book_only_when_it_is_its_turn() {
+    use commonplace::mcp::{Host, serve};
+    use futures::StreamExt;
+
+    let store = store();
+    std::fs::create_dir_all(store.folder()).unwrap();
+    let path = store.folder().join("river.canvas");
+    std::fs::write(&path, include_bytes!("fixtures/corpus/01-empty-root.canvas")).unwrap();
+    let book = store.open_file(&path).unwrap();
+    let id = book.id.clone();
+    let mut events = serve(&store).unwrap();
+    let mut host = Host::new(store.clone());
+    let (open, opened) = std::sync::mpsc::channel();
+    let app = std::thread::spawn(move || {
+        let mut shown = None;
+        while let Some(event) = futures::executor::block_on(events.next()) {
+            shown = shown.or_else(|| opened.try_recv().ok());
+            let gone = matches!(event.message, commonplace::mcp::Message::Gone);
+            host.receive(event, shown.as_mut_slice());
+            if gone {
+                break;
+            }
+        }
+        shown.unwrap()
+    });
+    let mut agent = Agent::start(&store);
+    agent.call("list_books", json!({}));
+    // Another agent is still saving when this one wants to add a card. The person opens the book in the meantime.
+    let turn = store.wait_for_turn().unwrap();
+    agent.begin("send_to_book", json!({"book_id":id, "operation_id":"add", "content":"Wet"}));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    open.send(book).unwrap();
+    drop(turn);
+    agent.call("read_book", json!({"book_id":id}));
+    drop(agent);
+    assert!(app.join().unwrap().nodes.values().any(|node| node.markdown == "Wet"));
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("Wet"), "the window saves it");
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

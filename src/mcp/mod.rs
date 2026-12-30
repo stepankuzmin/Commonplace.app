@@ -264,7 +264,7 @@ impl Server {
     }
 
     /// Lets the app do something with a document that it has open, or else does it with the file.
-    fn open_or_saved(self: &Arc<Self>, call: Call, name: &str, args: &Value, saved: fn(&Store, &Value) -> Result<Value>) {
+    fn open_or_saved(self: &Arc<Self>, call: Call, name: &str, args: &Value, saved: impl FnOnce(&Store, &Value) -> Result<Value> + Send + 'static) {
         let Some(app) = self.app() else { return call.end(saved(&self.store, args)) };
         let own_args = args.clone();
         app.call(name, args, move |result| {
@@ -302,12 +302,15 @@ impl Server {
         if let Err(error) = stored::check_publish(args) {
             return call.end(Err(error));
         }
-        self.open_or_saved(call, "publish", args, publish_saved);
+        // First the turn, then the question who has the book. Otherwise the app could open it in between.
+        match self.store.wait_for_turn() {
+            Ok(turn) => self.open_or_saved(call, "publish", args, move |store, args| publish_saved(turn, store, args)),
+            Err(error) => call.end(Err(error)),
+        }
     }
 }
 
-fn publish_saved(store: &Store, args: &Value) -> Result<Value> {
-    let _turn = store.wait_for_turn()?;
+fn publish_saved(_turn: std::fs::File, store: &Store, args: &Value) -> Result<Value> {
     let mut book = stored::load(store, &stored::required_id(args, "book_id")?)?;
     let (node, is_duplicate) = stored::publish(&mut book, args)?;
     if is_duplicate {
@@ -349,10 +352,10 @@ fn a_repeated_publish_finishes_the_save_before_reporting_success() {
     let away = store.folder().join(".Trash/river.canvas");
     std::fs::create_dir(away.parent().unwrap()).unwrap();
     std::fs::rename(&path, &away).unwrap();
-    assert!(publish_saved(&store, &args).is_err());
-    assert!(publish_saved(&store, &args).is_err());
+    assert!(publish_saved(store.wait_for_turn().unwrap(), &store, &args).is_err());
+    assert!(publish_saved(store.wait_for_turn().unwrap(), &store, &args).is_err());
     std::fs::rename(&away, &path).unwrap();
-    assert_eq!(publish_saved(&store, &args).unwrap()["duplicate"], true);
+    assert_eq!(publish_saved(store.wait_for_turn().unwrap(), &store, &args).unwrap()["duplicate"], true);
     assert!(store.is_safe(&book.id));
     assert_eq!(std::fs::read_to_string(path).unwrap().matches("A rocky planet.").count(), 1);
     std::fs::remove_dir_all(store.folder()).unwrap();
@@ -395,7 +398,7 @@ fn agents_that_add_at_the_same_time_keep_the_cards_of_each_other() {
         for agent in 0..8 {
             // Each agent has a process of its own.
             let (store, id) = (Store::at(store.folder().to_owned()), book.id.clone());
-            scope.spawn(move || publish_saved(&store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap());
+            scope.spawn(move || publish_saved(store.wait_for_turn().unwrap(), &store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap());
         }
     });
     let saved = std::fs::read_to_string(&path).unwrap();

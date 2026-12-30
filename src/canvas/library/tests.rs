@@ -484,3 +484,22 @@ fn a_person_sees_the_file_even_if_another_book_took_its_place() {
     assert!(open_saved(&store, "nobody").is_err());
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn a_book_opens_with_the_card_that_an_agent_is_still_saving() {
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    let path = store.folder().join("river.canvas");
+    crate::store::write(&path, include_bytes!("../../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+    let mut book = store.open_file(&path).unwrap();
+    for by_path in [true, false] {
+        let turn = store.wait_for_turn().unwrap();
+        let (own, file, id) = (store.clone(), path.clone(), book.id.clone());
+        let opening = std::thread::spawn(move || if by_path { ingest::open(&own, &file, &|_| {}) } else { open_saved(&own, &id) }.unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        book.title = format!("By path {by_path}");
+        store.save(&book, &ids::now().into()).unwrap();
+        drop(turn);
+        assert_eq!(opening.join().unwrap().title, book.title);
+    }
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

@@ -10,6 +10,9 @@ const MB: usize = 1024 * 1024;
 const PAYLOAD_OPEN: &str = r#"<script type="application/json" id="commonplace-canvas">"#;
 const PAYLOAD_CLOSE: &str = "</script>";
 
+/// How many pictures and PDFs a file can have.
+pub const MOST_ASSETS: usize = 200;
+
 pub type Files = BTreeMap<String, Vec<u8>>;
 
 fn check_payload(size: usize, action: &str) -> Result<()> {
@@ -19,7 +22,7 @@ fn check_payload(size: usize, action: &str) -> Result<()> {
 
 fn check_counts(file: &Value, count: usize, action: &str) -> Result<()> {
     ensure!(file["nodes"].as_array().is_none_or(|nodes| nodes.len() <= 5000), "{action} failed: portable payload exceeds 5,000 nodes.");
-    ensure!(count <= 200, "{action} failed: portable payload exceeds 200 assets.");
+    ensure!(count <= MOST_ASSETS, "{action} failed: portable payload exceeds {MOST_ASSETS} assets.");
     Ok(())
 }
 

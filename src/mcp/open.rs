@@ -61,6 +61,8 @@ fn check_files(args: &Value) -> Result<Vec<(String, PathBuf)>> {
 
 /// Copies files into a document. A file with the same name is replaced.
 fn add_files(store: &Store, book: &str, files: &[(String, PathBuf)]) -> Result<()> {
+    let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    ensure!(store.has_room_for(book, &names)?, "A book can have at most {} pictures and PDFs", crate::book::portable::MOST_ASSETS);
     let mut ready = Vec::new();
     for (name, path) in files {
         let bytes = std::fs::read(path)?;
@@ -205,8 +207,6 @@ fn prepare_open(store: &Store, args: &Value, open: Option<Vec<String>>) -> Resul
     let path = args["file_path"].as_str().unwrap_or_default();
     let mut request = json!({ "focus": args["focus"] == true, "has_content": has_content });
     let mut title = None;
-    let is_saved = saved.is_some() || !has_content && is_json_canvas(path);
-    let _turn = is_saved.then(|| store.wait_for_turn()).transpose()?;
     let book = if let Some(book) = saved {
         ensure!(store.is_saved(&book)?, "Book {book} not found.");
         book
@@ -215,8 +215,8 @@ fn prepare_open(store: &Store, args: &Value, open: Option<Vec<String>>) -> Resul
         ensure!(path.metadata()?.len() <= 160 * MB as u64, "Import failed: file exceeds 160 MB.");
         title = args["title"].as_str().filter(|title| !title.is_empty());
         match store.book_at(path) {
-            // Another book may have taken the place of the file since the app closed it.
-            Some(id) if open.as_ref().is_some_and(|open| open.contains(&id) || !store.is_changed_elsewhere(&id)) => id,
+            // Another book may have taken the place of the file.
+            Some(id) if open.as_ref().is_some_and(|open| if open.contains(&id) { !store.is_replaced(&id) } else { !store.is_changed_elsewhere(&id) }) => id,
             _ => store.keeping(open.unwrap_or_default()).open_file(path)?.id,
         }
     } else {
@@ -251,8 +251,12 @@ pub fn open(call: Call, args: Value) {
     std::thread::spawn(move || {
         let app = call.server.app();
         let prepare = || -> Result<_> {
+            let is_new = id(&args, "book_id").is_none() && (args["content"].as_str().is_some_and(|text| !text.is_empty()) || !is_json_canvas(args["file_path"].as_str().unwrap_or_default()));
+            // First the turn, then the question who has the book. A long PDF needs neither.
+            let turn = (!is_new).then(|| call.server.store.wait_for_turn()).transpose()?;
             let open = app.as_ref().map(|app| Ok::<_, anyhow::Error>(serde_json::from_value(app.ask("open_ids", &Value::Null)?)?)).transpose()?;
             let request = prepare_open(&call.server.store, &args, open)?;
+            drop(turn);
             let app = app.map_or_else(|| start_app(&call, request["book_id"].as_str().unwrap()), Ok)?;
             Ok((request, app))
         };
@@ -456,6 +460,36 @@ mod tests {
     }
 
     #[test]
+    fn a_book_that_an_agent_opens_by_its_file_is_the_one_in_the_file() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        let path = store.folder().join("river.canvas");
+        std::fs::create_dir_all(store.folder()).unwrap();
+        std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
+        let shown = store.open_file(&path).unwrap().id;
+        std::fs::copy("tests/fixtures/corpus/05-deep-lineage.canvas", &path).unwrap();
+        let request = prepare_open(&store, &json!({"file_path":path}), Some(vec![shown.clone()])).unwrap();
+        assert_eq!(request["book_id"], "corpus-deep");
+        // The window keeps its own book, which has no file now.
+        assert!(store.load(&shown).unwrap().is_some() && store.file_of(&shown).is_none());
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn an_agent_cannot_add_more_pictures_than_a_file_can_have() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        let image = store.folder().join("water.png");
+        std::fs::create_dir_all(store.folder()).unwrap();
+        std::fs::write(&image, b"new").unwrap();
+        (0..199).for_each(|at| store.put_asset("book", &format!("{at}.png"), b"old").unwrap());
+        let add = |names: &[&str]| add_files(&store, "book", &names.iter().map(|name| (name.to_string(), image.clone())).collect::<Vec<_>>());
+        assert!(add(&["a.png", "b.png"]).unwrap_err().to_string().contains("200"));
+        assert_eq!(store.files("book").unwrap().len(), 199);
+        // One that replaces another takes no room.
+        assert!(add(&["a.png", "1.png"]).is_ok() && add(&["2.png"]).is_ok() && add(&["b.png"]).is_err());
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
     fn an_empty_picture_does_not_take_the_place_of_a_good_one() {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
         let image = store.folder().join("water.png");
@@ -478,9 +512,10 @@ mod tests {
                 let (store, id, path) = (Store::at(store.folder().to_owned()), id.clone(), path.clone());
                 scope.spawn(move || {
                     if agent % 2 == 0 {
+                        let _turn = store.wait_for_turn().unwrap();
                         prepare_open(&store, &json!({"file_path":path,"title":format!("Title {agent}")}), None).unwrap();
                     } else {
-                        crate::mcp::publish_saved(&store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap();
+                        crate::mcp::publish_saved(store.wait_for_turn().unwrap(), &store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap();
                     }
                 });
             }

@@ -15,7 +15,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::UNIX_EPOCH,
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 #[derive(Clone, Debug)]
@@ -146,6 +146,8 @@ fn now() -> u64 {
     UNIX_EPOCH.elapsed().map_or(0, |time| time.as_nanos() as u64)
 }
 
+/// How long the app waits for an agent that changes a book.
+const LONGEST_WAIT: Duration = Duration::from_secs(2);
 /// How many files `Open Recent` has.
 const MOST_RECENT: usize = 10;
 /// How many closed files the app remembers. All of them are looked at each time a window comes to the front.
@@ -366,12 +368,38 @@ impl Store {
         Ok(())
     }
 
-    /// Lets one agent at a time change books that the app does not hold, until the answer is dropped. Every agent has a process of its own.
-    pub(crate) fn wait_for_turn(&self) -> Result<fs::File> {
+    /// Lets one agent at a time look who has a book and change it, until the answer is dropped. Every agent has a process of its own.
+    pub fn wait_for_turn(&self) -> Result<fs::File> {
         fs::create_dir_all(&self.books)?;
         let turn = fs::File::create(self.books.join("turn"))?;
         turn.lock()?;
         Ok(turn)
+    }
+
+    /// The same for the app before it reads a book. The person does not wait long for an agent that hangs.
+    pub(crate) fn turn_soon(&self) -> Option<fs::File> {
+        let turn = fs::File::create(self.books.join("turn")).ok()?;
+        let start = Instant::now();
+        while turn.try_lock().is_err() {
+            if start.elapsed() > LONGEST_WAIT {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Some(turn)
+    }
+
+    /// Whether the file of an open book has another book now. Without an id in it, its window asks the person.
+    pub(crate) fn is_replaced(&self, id: &str) -> bool {
+        let Some(home) = self.home(id).ok().flatten().filter(|home| stamp(&home.path).is_some_and(|now| home.stamp.as_ref() != Some(&now))) else { return false };
+        let read = fs::read(&home.path).ok().and_then(|bytes| portable::import(&String::from_utf8_lossy(&bytes)).ok());
+        read.is_some_and(|(book, _)| book.file_id.is_some() && home.is_replaced_by(&book))
+    }
+
+    pub(crate) fn has_room_for(&self, id: &str, names: &[&str]) -> Result<bool> {
+        let there = fs::read_dir(self.assets(id)?).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+        let all: std::collections::HashSet<String> = there.chain(names.iter().map(|name| name.to_string())).collect();
+        Ok(all.len() <= portable::MOST_ASSETS)
     }
 
     /// Saves a book in the folder of the app, and then in the file it belongs to.

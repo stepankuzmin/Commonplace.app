@@ -36,6 +36,7 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Book> {
         }
         "canvas" => {
             check(WHOLE)?;
+            let _turn = store.turn_soon();
             let mut book = store.open_file(path)?;
             // The app may have ended in the middle of an answer.
             book.give_up_unfinished();

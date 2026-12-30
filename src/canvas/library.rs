@@ -121,6 +121,7 @@ pub fn note_opened(store: &Store, id: &str) {
 }
 
 pub fn open_saved(store: &Store, id: &str) -> Result<Book> {
+    let _turn = store.turn_soon();
     let file = store.file_of(id).filter(|file| file.exists());
     let mut book = match (store.load(id)?, file) {
         (Some(book), _) => book,
