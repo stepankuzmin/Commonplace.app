@@ -426,7 +426,8 @@ fn an_agent_reads_and_adds_to_the_book_it_saw_in_the_list_after_a_file_changed()
         if running && !open {
             store.tidy();
         }
-        std::fs::write(&path, include_bytes!("fixtures/corpus/05-deep-lineage.canvas")).unwrap();
+        // Another app changes the same book.
+        std::fs::write(&path, include_str!("fixtures/corpus/05-deep-lineage.canvas").replace("corpus-deep", "corpus-empty")).unwrap();
         let id = book.id.clone();
         let app = running.then(|| {
             let mut events = serve(&store).unwrap();

@@ -1134,7 +1134,7 @@ mod tests {
                 fs::write(&path, portable::export(&book, &Files::new()).unwrap()).unwrap();
             }
             assert!(store.load(&book.id).unwrap().is_some());
-            assert!(store.open_file(&path).is_ok());
+            assert_eq!(store.open_file(&path).unwrap().id, book.id);
             assert_eq!(fs::read_to_string(copy.with_extension("damaged")).unwrap(), "{\"nodes\":[{");
             assert!(store.drafts().is_empty());
             assert_eq!((store.take_damaged(), store.take_damaged()), (Some(copy.with_extension("damaged")), None));
