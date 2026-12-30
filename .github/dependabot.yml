@@ -13,6 +13,8 @@ updates:
     # A major update gets its own pull request, so it does not hold up the others.
     groups:
       cargo:
+        # Even a minor version of resvg can break the app, so it gets its own pull request too.
+        exclude-patterns: [resvg]
         update-types: [minor, patch]
   - package-ecosystem: rust-toolchain
     directory: /
