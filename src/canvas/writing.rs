@@ -377,6 +377,10 @@ impl Canvas {
             return Some(change(book));
         }
         *book = with_words;
+        // The document has these words now, and nobody can see the field any more.
+        if self.writing.as_ref().and_then(|writing| writing.what.card()).is_some_and(|card| book.node(card).is_none()) {
+            self.writing = None;
+        }
         Some(result)
     }
 

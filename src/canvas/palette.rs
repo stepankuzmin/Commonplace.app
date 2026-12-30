@@ -315,7 +315,7 @@ impl Canvas {
             Found::Command(command) => (command.run)(self, window, cx),
             Found::Card(id) => {
                 self.popup = None;
-                self.close_note(true, window, cx);
+                self.close_note(window, cx);
                 window.focus(&self.focus, cx);
                 let Some(card) = self.index_of(&id) else { return };
                 if self.cards[card].is_collapsed && !self.cards[card].is_note {

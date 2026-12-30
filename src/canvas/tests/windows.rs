@@ -844,8 +844,11 @@ fn a_book_that_arrives_leaves_the_keyboard_in_the_settings(cx: &mut TestAppConte
             assert_eq!(canvas.book.as_ref().unwrap().title, "other");
             assert_eq!(window.focused(cx), field, "the same field has it");
             // So does the sheet itself if that field is gone.
-            canvas.give_back(None, window, cx);
-            assert!(canvas.setup.sheet().unwrap().focus_handle(cx).is_focused(window));
+            for lost in [|canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| canvas.give_back(None, window, cx), Canvas::keep_keyboard] {
+                window.focus(&canvas.focus, cx);
+                lost(canvas, window, cx);
+                assert!(canvas.setup.sheet().unwrap().focus_handle(cx).is_focused(window));
+            }
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -870,5 +873,30 @@ fn the_new_version_of_a_file_without_changes_here_belongs_to_the_file(cx: &mut T
     cx.run_until_parked();
     let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
     assert_eq!((root_text(&canvas, cx).as_str(), cx.has_pending_prompt()), ("Ocean", false));
+    canvas.read_with(cx, |canvas, _| assert!(canvas.saver.flush().is_none()));
     assert_eq!((store.file_of(&id), store.is_safe(&id), store.exists(&first)), (Some(file.canonicalize().unwrap()), true, false));
+}
+
+#[gpui::test]
+fn changes_that_cannot_be_read_any_more_are_told_once(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    let file = store.folder().join("sea.canvas");
+    std::fs::write(&file, r#"{"nodes":[{"id":"a","type":"text","text":"Sea","x":0,"y":0,"width":300,"height":200}],"edges":[]}"#).unwrap();
+    let id = store.open_file(&file).unwrap().id;
+    let home = store.folder().join(format!("books/homes/{id}.json"));
+    std::fs::write(&home, std::fs::read_to_string(&home).unwrap().replace(r#""is_behind":false"#, r#""is_behind":true"#)).unwrap();
+    std::fs::write(store.folder().join(format!("books/{id}.canvas")), "{").unwrap();
+    let mut told = || {
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.toasts.clear();
+            canvas.show_nothing(window, cx);
+            canvas.open_path(file.clone(), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(root_text(&canvas, cx), "Sea");
+        canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.starts_with("Your last changes to this book could not be read.")))
+    };
+    assert_eq!([told(), told()], [true, false]);
 }

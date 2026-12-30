@@ -1586,6 +1586,39 @@ fn words_in_an_open_note_are_there_after_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn undo_brings_back_a_note_with_the_words_that_were_still_written(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    TestAppContext::update(cx, crate::menu_bar::install);
+    edit_docked_note(&canvas, cx);
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("delete note");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.index_of("n").is_none()));
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert!(text(&canvas, "n", cx).contains("A long new thought"));
+}
+
+#[gpui::test]
+fn an_edit_ends_when_its_card_goes_away_behind_the_palette(cx: &mut TestAppContext) {
+    for keys in ["cmd-e", "cmd-shift-e"] {
+        let (canvas, cx) = open_book(tree(), cx);
+        let_b_wait(&canvas, cx);
+        canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("c").unwrap(), window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(keys);
+        cx.simulate_input("A long new thought");
+        cx.simulate_keystrokes("cmd-shift-p");
+        answer(&canvas, "a", "All rabbits can dig.", cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(canvas.read_with(cx, |canvas, _| canvas.index_of("c").is_none() && canvas.writing.is_none()), "{keys}");
+        assert!(has_words(&canvas, "A long new thought", cx), "{keys}");
+    }
+}
+
+#[gpui::test]
 fn words_in_an_open_note_go_with_the_version_that_is_put_away(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     regenerate(&canvas, "a", Scope::One, cx);

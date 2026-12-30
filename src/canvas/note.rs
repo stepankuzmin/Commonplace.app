@@ -73,7 +73,7 @@ impl NotePanel {
 impl Canvas {
     /// Opens a note that stays with its text.
     pub(super) fn open_note(&mut self, note: usize, is_at_dot: bool, edits: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_note(true, window, cx);
+        self.close_note(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.glide = None;
@@ -94,9 +94,9 @@ impl Canvas {
         cx.notify();
     }
 
-    pub(super) fn close_note(&mut self, saves: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.note.take() else { return };
-        if let (true, Some((field, _)), Some(note)) = (saves, &open.field, self.index_of(&open.note)) {
+        if let (Some((field, _)), Some(note)) = (&open.field, self.index_of(&open.note)) {
             self.write_note(note, &field.read(cx).draft(cx), cx);
         }
         let has_field = open.field.is_some_and(|(field, _)| field.focus_handle(cx).contains_focused(window, cx));
@@ -111,7 +111,7 @@ impl Canvas {
         if let Some(open) = &self.note
             && (open.camera != self.camera || open.is_in_reader != self.reader.is_shown || self.index_of(&open.note).is_none_or(|note| !self.cards[note].is_docked))
         {
-            self.close_note(true, window, cx);
+            self.close_note(window, cx);
         }
     }
 
@@ -212,14 +212,14 @@ impl Canvas {
         let Some(book) = &mut self.book else { return };
         book.set_extension(&id, "note", json!({}));
         book.update(&id, Update { position: Some(place), ..Default::default() });
-        self.close_note(true, window, cx);
+        self.close_note(window, cx);
         self.show_again(&id, cx);
         self.fly(note, from, cx);
     }
 
     fn ask_note(&mut self, note: usize, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.place_of_note(note, true);
-        self.close_note(true, window, cx);
+        self.close_note(window, cx);
         if self.turn_into_question(note, None, window, cx) {
             self.fly(note, from, cx);
         }
@@ -248,7 +248,7 @@ impl Canvas {
             .aria_label("Note")
             .key_context(if open.field.is_some() { "NoteField" } else { "Note" })
             .track_focus(&open.focus)
-            .on_action(cx.listener(|canvas, _: &Close, window, cx| canvas.close_note(false, window, cx)))
+            .on_action(cx.listener(|canvas, _: &Close, window, cx| canvas.close_note(window, cx)))
             .on_action(cx.listener(|canvas, _: &Edit, window, cx| canvas.edit_note(window, cx)))
             .when(can_ask, |panel| panel.on_action(cx.listener(move |canvas, _: &Ask, window, cx| canvas.ask_note(note, window, cx))))
             .on_action(cx.listener(move |canvas, _: &Place, window, cx| canvas.place_note(note, window, cx)))
@@ -261,7 +261,7 @@ impl Canvas {
                 }
                 cx.defer_in(window, move |canvas, window, cx| {
                     if canvas.note.as_ref().is_some_and(|open| open.opened_at == opened_at) {
-                        canvas.close_note(true, window, cx);
+                        canvas.close_note(window, cx);
                     }
                 })
             }))
@@ -348,7 +348,7 @@ impl Canvas {
     }
 
     fn delete_note(&mut self, note: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_note(false, window, cx);
+        self.close_note(window, cx);
         self.remove_branch(note, window, cx);
     }
 }
