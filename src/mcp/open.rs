@@ -50,6 +50,8 @@ fn check_files(args: &Value) -> Result<Vec<(String, PathBuf)>> {
             let label = format!("assets[{index}].file_path");
             let file = Path::new(path).metadata().ok().with_context(|| format!("{label} does not exist: {path}"))?;
             ensure!(file.is_file(), "{label} must be a file: {path}");
+            // An export that failed must not take the place of a good picture.
+            ensure!(file.len() > 0, "{label} is empty: {path}");
             let limit = assets::size_limit(&name);
             ensure!(file.len() <= limit as u64, "{label} exceeds {} MB: {path}", limit / MB);
             Ok((name, PathBuf::from(path)))
@@ -203,6 +205,8 @@ fn prepare_open(store: &Store, args: &Value, open: Option<Vec<String>>) -> Resul
     let path = args["file_path"].as_str().unwrap_or_default();
     let mut request = json!({ "focus": args["focus"] == true, "has_content": has_content });
     let mut title = None;
+    let is_saved = saved.is_some() || !has_content && is_json_canvas(path);
+    let _turn = is_saved.then(|| store.wait_for_turn()).transpose()?;
     let book = if let Some(book) = saved {
         ensure!(store.is_saved(&book)?, "Book {book} not found.");
         book
@@ -448,6 +452,41 @@ mod tests {
         assert_eq!(book.title, "Water");
         assert_eq!(book.nodes[&book.root_id].markdown, "New words");
         assert!(host.take_changes().iter().any(|change| matches!(change, crate::mcp::Change::Save(id) if *id == book.id)));
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn an_empty_picture_does_not_take_the_place_of_a_good_one() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        let image = store.folder().join("water.png");
+        std::fs::create_dir_all(store.folder()).unwrap();
+        std::fs::write(&image, b"").unwrap();
+        let error = check_files(&json!({"assets":[{"name":"water.png","file_path":image}]})).unwrap_err();
+        assert!(error.to_string().starts_with("assets[0].file_path is empty: "));
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn an_agent_that_opens_a_book_leaves_the_cards_that_others_add_at_the_same_time() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        let path = store.folder().join("river.canvas");
+        std::fs::create_dir_all(store.folder()).unwrap();
+        std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
+        let id = store.open_file(&path).unwrap().id;
+        std::thread::scope(|scope| {
+            for agent in 0..8 {
+                let (store, id, path) = (Store::at(store.folder().to_owned()), id.clone(), path.clone());
+                scope.spawn(move || {
+                    if agent % 2 == 0 {
+                        prepare_open(&store, &json!({"file_path":path,"title":format!("Title {agent}")}), None).unwrap();
+                    } else {
+                        crate::mcp::publish_saved(&store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap();
+                    }
+                });
+            }
+        });
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!([1, 3, 5, 7].iter().all(|agent| saved.contains(&format!("Card {agent}"))) && saved.contains("Title "));
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 
