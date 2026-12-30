@@ -3,17 +3,26 @@
 pub mod anchor;
 pub mod assets;
 pub mod blocks;
+pub mod change;
+pub mod findings;
+pub mod fold;
 pub mod json_canvas;
 pub mod ids;
+pub mod layout;
+pub mod log;
 pub mod loads;
 pub mod portable;
+pub mod proposals;
+pub mod read;
+pub mod search;
+pub mod tools;
 pub mod versions;
 
 use anchor::number;
 use anyhow::{Result, bail};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 pub const ROOT_SIZE: (f32, f32) = (480., 580.);
 pub const CHILD_SIZE: (f32, f32) = (420., 460.);
@@ -139,6 +148,19 @@ pub struct Run {
     pub step: u64,
 }
 
+/// What only the window knows about a book that is open. No part of the document.
+#[derive(Clone, Debug, Default)]
+pub struct Live {
+    /// How tall each card is with its text, by its id.
+    pub heights: HashMap<String, f32>,
+    /// The cards that the person writes in or holds now.
+    pub busy: HashSet<String>,
+    /// The cards with an answer that is arriving.
+    pub answering: HashSet<String>,
+    /// The states that agents were told about lately, by their revisions. They share the nodes with the book.
+    pub seen: Vec<(String, IndexMap<String, Arc<Node>>)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Book {
     pub id: String,
@@ -165,12 +187,17 @@ pub struct Book {
     unsettled: IndexMap<String, versions::Unsettled>,
     /// The latest attempt for each answer that is arriving, and the attempts it replaced.
     runs: HashMap<String, (Run, Vec<String>)>,
+    pub live: Live,
+    /// The last changes that agents made, to undo them and to know them again.
+    pub log: log::Log,
+    /// The changes of agents that wait for the person, by the names that the agents gave them.
+    proposals: IndexMap<String, proposals::Proposal>,
 }
 
 impl PartialEq for Book {
     fn eq(&self, other: &Book) -> bool {
         let is_same_text = self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.nodes == other.nodes;
-        is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsent == other.unsent && self.unsettled == other.unsettled
+        is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsent == other.unsent && self.unsettled == other.unsettled && self.log == other.log && self.proposals == other.proposals
     }
 }
 
@@ -228,6 +255,9 @@ impl Book {
             unsent: IndexMap::new(),
             unsettled: IndexMap::new(),
             runs: HashMap::new(),
+            live: Live::default(),
+            log: Default::default(),
+            proposals: IndexMap::new(),
         }
     }
 
@@ -540,6 +570,29 @@ impl Book {
         for (name, value) in state {
             learn[block][name] = value.clone();
         }
+    }
+
+    /// Chooses an option of a quiz, or starts the quiz again. The first answer counts until then.
+    pub fn choose(&mut self, id: &str, quiz: &str, option: Option<usize>, answer: usize) {
+        let Some(node) = self.node(id) else { return };
+        let state = &node.extension("learn")[quiz];
+        if option.is_some() && state["revealed"] == true {
+            return;
+        }
+        let attempts = state["attempts"].as_u64().unwrap_or(0);
+        let next = match option {
+            Some(i) => json!({ "attempts": attempts.saturating_add(1), "last": { "option": i, "correct": i == answer }, "revealed": true }),
+            None => json!({ "attempts": attempts, "last": state["last"], "revealed": false }),
+        };
+        self.set_block_state(id, quiz, next.as_object().expect("it was written as an object"));
+    }
+
+    /// The same for a quiz whose answer the caller does not know. None if there is no such quiz or option.
+    pub(crate) fn answer_quiz(&mut self, id: &str, quiz: &str, option: Option<usize>) -> Option<()> {
+        let (_, source) = blocks::sources(&self.node(id)?.markdown).into_iter().find(|(known, _)| known == quiz)?;
+        let check = blocks::Check::parse(source.strip_prefix("check\n")?).ok().filter(|check| option.is_none_or(|option| option < check.options.len()))?;
+        self.choose(id, quiz, option, check.answer);
+        Some(())
     }
 
     pub fn set_view_state(&mut self, state: &Value) {

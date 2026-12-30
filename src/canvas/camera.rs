@@ -1,5 +1,6 @@
 //! Where the canvas is on the screen. A point of the canvas is shown at `point * scale + (x, y)`.
 
+pub use crate::book::layout::Rect;
 use gpui::{Bounds, Pixels, Point, bounds, point, px, size};
 
 pub const MIN_SCALE: f32 = 0.15;
@@ -10,39 +11,6 @@ pub struct Camera {
     pub x: f32,
     pub y: f32,
     pub scale: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct Rect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-impl Rect {
-    pub fn right(&self) -> f32 {
-        self.x + self.w
-    }
-    pub fn bottom(&self) -> f32 {
-        self.y + self.h
-    }
-    pub fn center(&self) -> (f32, f32) {
-        (self.x + self.w / 2., self.y + self.h / 2.)
-    }
-    pub fn contains(&self, x: f32, y: f32) -> bool {
-        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
-    }
-    pub fn intersects(&self, other: &Rect) -> bool {
-        self.x < other.right() && other.x < self.right() && self.y < other.bottom() && other.y < self.bottom()
-    }
-    pub fn grown(&self, by: f32) -> Rect {
-        Rect { x: self.x - by, y: self.y - by, w: self.w + 2. * by, h: self.h + 2. * by }
-    }
-    pub fn union(&self, other: &Rect) -> Rect {
-        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
-        Rect { x, y, w: self.right().max(other.right()) - x, h: self.bottom().max(other.bottom()) - y }
-    }
 }
 
 impl Camera {

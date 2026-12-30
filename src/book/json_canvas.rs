@@ -4,6 +4,8 @@ use super::{
     Book, Node,
     anchor::{self, number},
     assets, ids,
+    log::Log,
+    proposals,
     versions::{self, ARCHIVE, Archive, VERSIONS},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -19,6 +21,57 @@ pub(crate) struct JsonCanvas {
     fields: Map<String, Value>,
     nodes: HashMap<String, Value>,
     edges: Vec<Value>,
+}
+
+impl Book {
+    /// Every connection in the file, also the ones between cards that are not on the canvas now.
+    pub(super) fn edges(&self) -> impl Iterator<Item = &Value> {
+        self.json_canvas.edges.iter()
+    }
+
+    pub(super) fn edges_mut(&mut self) -> &mut Vec<Value> {
+        &mut Arc::make_mut(&mut self.json_canvas).edges
+    }
+
+    /// What the file says about a card in the words of JSON Canvas, such as its color.
+    pub(super) fn json_fields(&self) -> &HashMap<String, Value> {
+        &self.json_canvas.nodes
+    }
+
+    pub(super) fn set_json_fields(&mut self, id: &str, fields: Option<Value>) {
+        let nodes = &mut Arc::make_mut(&mut self.json_canvas).nodes;
+        match fields {
+            Some(fields) => drop(nodes.insert(id.to_string(), fields)),
+            None => drop(nodes.remove(id)),
+        }
+    }
+
+    /// Changes one of these fields, and the text that stands for the card.
+    pub(super) fn set_json_field(&mut self, id: &str, field: &str, value: &str) {
+        let mut fields = self.json_canvas.nodes.get(id).cloned().unwrap_or_else(|| json!({ "type": "text" }));
+        fields[field] = value.into();
+        let part = |name: &str| fields[name].as_str().unwrap_or_default();
+        let shown = match part("type") {
+            "link" => Some(part("url").to_string()),
+            "file" => Some(format!("{}{}", part("file"), part("subpath"))),
+            "group" => Some(part("label").to_string()),
+            _ => None,
+        };
+        if let (Some(shown), Some(node)) = (shown, self.node_mut(id)) {
+            node.markdown = shown;
+        }
+        self.set_json_fields(id, Some(fields));
+    }
+
+    /// Whether a card is text, a link, a file or a group in the file.
+    pub(super) fn json_type(&self, id: &str) -> &str {
+        self.json_canvas.nodes.get(id).and_then(|raw| raw["type"].as_str()).unwrap_or("text")
+    }
+}
+
+/// Whether a connection was made to say something other than which card is the parent.
+pub(super) fn is_reference(edge: &Value) -> bool {
+    edge["commonplace"]["role"] == "reference"
 }
 
 fn default_size(root: bool) -> (f64, f64) {
@@ -53,7 +106,7 @@ pub fn read(file: Value) -> Result<Book> {
         extras.insert(id, raw);
     }
     let mut edges = array(&mut fields, "edges")?;
-    let mut archive = read_versions(&mut nodes, &mut extras, &meta["root"])?;
+    let (mut archive, log) = read_versions(&mut nodes, &mut extras, &meta["root"])?;
     let mut seen = HashSet::new();
     for edge in &edges {
         ensure!(seen.insert(string(edge, "id")?), "Duplicate edge");
@@ -68,7 +121,7 @@ pub fn read(file: Value) -> Result<Book> {
         for key in ["label", "color"] {
             ensure!(edge.get(key).is_none_or(Value::is_string), "Invalid edge {key}");
         }
-        if nodes[to].parent_id.is_some() {
+        if nodes[to].parent_id.is_some() || is_reference(edge) {
             continue;
         }
         let mut ancestor = Some(from);
@@ -94,12 +147,13 @@ pub fn read(file: Value) -> Result<Book> {
     let words = |name: &str| archive.get(name).map(versions::read_words).unwrap_or_default();
     let (drafts, unsent) = (words("drafts"), words("unsent"));
     let unsettled = entries("unsettled").map(|(id, unsettled)| (id.clone(), versions::read_unsettled(unsettled))).collect();
+    let proposals = archive.get("proposals").map(proposals::read).unwrap_or_default();
     let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });
-    Ok(Book { id, title, root_id, file_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new() })
+    Ok(Book { id, title, root_id, file_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new(), live: Default::default(), log, proposals })
 }
 
-/// Takes the versions out of the nodes that keep them. Returns the rest of what the first document keeps about versions.
-fn read_versions(nodes: &mut IndexMap<String, Arc<Node>>, extras: &mut HashMap<String, Value>, root: &Value) -> Result<Map<String, Value>> {
+/// Takes the versions out of the nodes that keep them. Returns the rest of what the first document keeps about versions, and what agents changed.
+fn read_versions(nodes: &mut IndexMap<String, Arc<Node>>, extras: &mut HashMap<String, Value>, root: &Value) -> Result<(Map<String, Value>, Log)> {
     let archive = nodes.values_mut().find_map(|node| Arc::make_mut(node).extensions.shift_remove(ARCHIVE));
     let mut archive = if let Some(Value::Object(archive)) = archive { archive } else { Map::new() };
     let mut read: Vec<Arc<Node>> = vec![];
@@ -116,7 +170,8 @@ fn read_versions(nodes: &mut IndexMap<String, Arc<Node>>, extras: &mut HashMap<S
     for node in nodes.values_mut() {
         take_history(Arc::make_mut(node), &read)?;
     }
-    Ok(archive)
+    let log = Log::read(&archive.shift_remove("changes").unwrap_or_default(), &read);
+    Ok((archive, log))
 }
 
 fn take_history(node: &mut Node, archive: &[Arc<Node>]) -> Result<()> {
@@ -266,7 +321,9 @@ pub fn write(book: &Book, updated_at: &Value) -> Value {
         let (from, to) = (edge["fromNode"].as_str().unwrap(), edge["toNode"].as_str().unwrap());
         if book.nodes.contains_key(from) && book.nodes.contains_key(to) {
             ids.insert(edge["id"].as_str().unwrap().to_owned());
-            links.insert((from, to));
+            if !is_reference(edge) {
+                links.insert((from, to));
+            }
             edges.push(edge.clone());
         }
     }

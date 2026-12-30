@@ -91,6 +91,7 @@ impl Canvas {
                 .child(item("copy-document", "Copy document as Markdown", Some("copy"), |canvas, _, cx| canvas.copy_at_hand(false, cx)))
                 .child(controls::line(&theme).mx(px(8.)))
                 .child(item("save-as", "Save as…", Some("download"), |canvas, window, cx| canvas.save_book_as(window, cx))),
+            Menu::Reach => self.reach_menu(body, cx),
             Menu::Project => {
                 let words = div().child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Commonplace")).child(div().text_size(px(10.)).text_color(theme.dim).child("Open source · MIT"));
                 body.aria_label("Commonplace project")
@@ -100,7 +101,7 @@ impl Canvas {
             }
         };
         let place = div().absolute().top(px(60.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(body);
-        let place = if *menu == Menu::Share { place.right(px(14.)) } else { place.left(px(14.)) };
+        let place = if *menu != Menu::Project { place.right(px(14.)) } else { place.left(px(14.)) };
         // A click beside the menu closes it and does nothing else.
         Some(div().absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| canvas.close_menu(window, cx))).child(place).into_any_element())
     }

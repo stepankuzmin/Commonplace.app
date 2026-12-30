@@ -10,6 +10,7 @@ if (process.env.FAKE_CODEX_APP_SERVER_ARGS) {
 }
 if (args[0] !== "app-server") process.exit(2);
 
+let dynamicTools = [];
 let threadCounter = 0;
 let turnCounter = 0;
 let active = 0;
@@ -25,6 +26,23 @@ function recordConcurrency() {
     fs.writeFileSync(process.env.FAKE_CODEX_CONCURRENCY, `${maxActive}\n`);
   }
 }
+
+function say(threadId, turnId, text) {
+  emit({ method: "item/agentMessage/delta", params: { threadId, turnId, delta: text } });
+  emit({ method: "item/completed", params: { threadId, turnId, item: { type: "agentMessage", text } } });
+}
+
+// Asks the app to run its tool. The answer comes as the result of request 900.
+function useTool(threadId, turnId) {
+  say(threadId, turnId, "Let me look.");
+  emit({ id: 900, method: "item/tool/call", params: { threadId, turnId, callId: "c", namespace: null, tool: dynamicTools[0].name, arguments: { ids: ["east"] } } });
+  finishTool = (result) => {
+    say(threadId, turnId, `It is ${result.contentItems[0].text}.`);
+    emit({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } });
+  };
+}
+
+let finishTool = null;
 
 function complete(threadId, turnId) {
   if (!turns.has(turnId)) return;
@@ -71,7 +89,11 @@ process.stdin.on("data", (chunk) => {
   input = lines.pop() || "";
   for (const line of lines) {
     if (!line.trim()) continue;
-    const { id, method, params = {} } = JSON.parse(line);
+    const { id, method, params = {}, result } = JSON.parse(line);
+    if (id === 900) {
+      finishTool(result);
+      continue;
+    }
     if (method === "initialize") {
       emit({ id, result: { userAgent: "codex-cli 0.144.0-fake" } });
     } else if (method === "initialized") {
@@ -126,6 +148,7 @@ process.stdin.on("data", (chunk) => {
       });
     } else if (method === "thread/start") {
       const threadId = `thread-${++threadCounter}`;
+      dynamicTools = params.dynamicTools ?? [];
       emit({ id, result: { thread: { id: threadId, ephemeral: true } } });
     } else if (method === "turn/start") {
       const turnId = `turn-${++turnCounter}`;
@@ -140,6 +163,10 @@ process.stdin.on("data", (chunk) => {
           turn: { id: turnId, status: "inProgress" },
         },
       });
+      if (params.input?.some((part) => part.text?.includes("USE_TOOL"))) {
+        useTool(params.threadId, turnId);
+        continue;
+      }
       active += 1;
       maxActive = Math.max(maxActive, active);
       recordConcurrency();

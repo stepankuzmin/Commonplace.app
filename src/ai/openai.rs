@@ -2,9 +2,14 @@
 
 use super::{
     Failure, Kind,
+    tools::{MOST_ROUNDS, Tools},
     web::{self, Cancel, Request},
 };
 use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Server {
@@ -16,7 +21,33 @@ pub struct Server {
     pub reasoning: String,
 }
 
-pub fn stream(server: &Server, messages: &Value, temperature: f64, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
+/// Asks, and asks again with what the tools said, until the model has nothing more to do.
+pub fn stream(server: &Server, messages: &Value, temperature: f64, tools: Option<&Tools>, started: impl Fn(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
+    let mut messages = messages.clone();
+    let mut has_text = false;
+    for round in 0.. {
+        // The words of two rounds are two paragraphs.
+        let mut is_first = has_text;
+        let mut write = |part: &str| {
+            if std::mem::take(&mut is_first) {
+                text("\n\n");
+            }
+            has_text = true;
+            text(part);
+        };
+        let events = ask(server, &messages, temperature, tools.map(|tools| (tools, round < MOST_ROUNDS)), &started, &mut write)?;
+        let Some(tools) = tools.filter(|_| !events.calls.is_empty() && round < MOST_ROUNDS) else { return Ok(events.model.unwrap_or_else(|| server.model.clone())) };
+        let list = messages.as_array_mut().expect("the messages are a list");
+        list.push(events.message());
+        for call in &events.calls {
+            let result = tools.call(call["function"]["name"].as_str().unwrap_or_default(), &call["function"]["arguments"]);
+            list.push(json!({ "role": "tool", "tool_call_id": call["id"], "content": result.to_string() }));
+        }
+    }
+    unreachable!("the last round has no tools")
+}
+
+fn ask(server: &Server, messages: &Value, temperature: f64, tools: Option<(&Tools, bool)>, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<Events, Failure> {
     let base = server.address.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err(Failure::new(Kind::Settings, "A provider base URL is required."));
@@ -25,6 +56,15 @@ pub fn stream(server: &Server, messages: &Value, temperature: f64, started: impl
     let mut body = json!({ "model": server.model, "messages": messages, "stream": true, "temperature": temperature });
     if !server.reasoning.is_empty() {
         body["reasoning_effort"] = server.reasoning.as_str().into();
+    }
+    if let Some((tools, may_call)) = tools {
+        body["tools"] = tools.functions();
+        if !may_call {
+            body["tool_choice"] = "none".into();
+        }
+        if tools.web && address.starts_with("https://openrouter.ai/") {
+            body["tools"].as_array_mut().expect("the tools are a list").push(json!({ "type": "openrouter:web_search" }));
+        }
     }
     let mut headers = vec![("Content-Type", "application/json".to_string()), ("Accept", "text/event-stream".to_string())];
     headers.extend(server.key.as_ref().map(|key| ("Authorization", format!("Bearer {key}"))));
@@ -36,14 +76,16 @@ pub fn stream(server: &Server, messages: &Value, temperature: f64, started: impl
     let mut response = web::send(request, started).map_err(network)?;
     if !(200..300).contains(&response.status) {
         let status = response.status;
-        return Err(refusal(status, &String::from_utf8_lossy(&response.all(1024 * 1024).unwrap_or_default())));
+        let failure = refusal(status, &String::from_utf8_lossy(&response.all(1024 * 1024).unwrap_or_default()));
+        let is_about_tools = tools.is_some() && matches!(status, 400 | 404 | 422) && failure.message.to_lowercase().contains("tool");
+        return Err(if is_about_tools { Failure::new(Kind::Model, "This model cannot use tools, so it cannot work with your books. Choose another model in Settings.") } else { failure });
     }
     let mut events = Events::default();
     while let Some(data) = response.next().map_err(network)? {
         events.push(&data, &mut text)?;
     }
     events.finish(&mut text)?;
-    Ok(events.model.unwrap_or_else(|| server.model.clone()))
+    Ok(events)
 }
 
 /// Lines of `data: {…}`, which arrive in pieces that may end anywhere, even inside a letter.
@@ -51,6 +93,11 @@ pub fn stream(server: &Server, messages: &Value, temperature: f64, started: impl
 struct Events {
     waiting: Vec<u8>,
     model: Option<String>,
+    text: String,
+    /// What the model wants to do. Its arguments arrive in pieces.
+    calls: Vec<Value>,
+    /// What some models want back with the results, so that they know how they got there.
+    reasoning: Vec<Value>,
 }
 
 impl Events {
@@ -58,33 +105,88 @@ impl Events {
         self.waiting.extend(data);
         while let Some(end) = self.waiting.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = self.waiting.drain(..=end).collect();
-            read_line(&line, &mut self.model, text)?;
+            self.read_line(&line, text)?;
         }
         Ok(())
     }
 
     fn finish(&mut self, text: &mut impl FnMut(&str)) -> Result<(), Failure> {
-        read_line(&std::mem::take(&mut self.waiting), &mut self.model, text)
+        let rest = std::mem::take(&mut self.waiting);
+        self.read_line(&rest, text)
+    }
+
+    /// Everything the model said, to send it back.
+    fn message(&self) -> Value {
+        let mut message = json!({ "role": "assistant", "content": self.text, "tool_calls": self.calls });
+        if !self.reasoning.is_empty() {
+            message["reasoning_details"] = self.reasoning.clone().into();
+        }
+        message
+    }
+
+    fn add_call(&mut self, piece: &Value) {
+        let at = piece["index"].as_u64().map_or(self.calls.len(), |at| at as usize);
+        // A wrong number must not fill the memory.
+        if at > self.calls.len() || at >= 64 {
+            return;
+        }
+        if at == self.calls.len() {
+            self.calls.push(json!({ "id": format!("call-{at}"), "type": "function", "function": { "name": "", "arguments": "" } }));
+        }
+        let call = &mut self.calls[at];
+        if let Some(id) = piece["id"].as_str().filter(|id| !id.is_empty()) {
+            call["id"] = id.into();
+        }
+        for name in ["name", "arguments"] {
+            let part = match &piece["function"][name] {
+                Value::String(part) => part.clone(),
+                Value::Null => continue,
+                // Some servers send the arguments as JSON and not as text.
+                part => part.to_string(),
+            };
+            call["function"][name] = (call["function"][name].as_str().unwrap_or_default().to_string() + &part).into();
+        }
+    }
+
+    fn read_line(&mut self, line: &[u8], text: &mut impl FnMut(&str)) -> Result<(), Failure> {
+        let line = String::from_utf8_lossy(line);
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else { return Ok(()) };
+        // `[DONE]` and anything else that is not JSON say nothing.
+        let Ok(event) = serde_json::from_str::<Value>(data) else { return Ok(()) };
+        if !event["error"].is_null() {
+            return Err(Failure::new(Kind::Provider, event["error"]["message"].as_str().unwrap_or("The provider returned an error.")));
+        }
+        if self.model.is_none() {
+            self.model = event["model"].as_str().filter(|name| !name.trim().is_empty()).map(str::to_owned);
+        }
+        let choice = &event["choices"][0];
+        let part = choice["delta"]["content"].as_str().filter(|part| !part.is_empty()).or(choice["message"]["content"].as_str());
+        if let Some(part) = part.filter(|part| !part.is_empty()) {
+            self.text += part;
+            text(part);
+        }
+        for said in [&choice["delta"], &choice["message"]] {
+            said["tool_calls"].as_array().into_iter().flatten().for_each(|piece| self.add_call(piece));
+            self.reasoning.extend(said["reasoning_details"].as_array().into_iter().flatten().cloned());
+        }
+        Ok(())
     }
 }
 
-fn read_line(line: &[u8], model: &mut Option<String>, text: &mut impl FnMut(&str)) -> Result<(), Failure> {
-    let line = String::from_utf8_lossy(line);
-    let Some(data) = line.strip_prefix("data:").map(str::trim) else { return Ok(()) };
-    // `[DONE]` and anything else that is not JSON say nothing.
-    let Ok(event) = serde_json::from_str::<Value>(data) else { return Ok(()) };
-    if !event["error"].is_null() {
-        return Err(Failure::new(Kind::Provider, event["error"]["message"].as_str().unwrap_or("The provider returned an error.")));
+/// Asks a model to use a tool, to know whether it can. It costs a few words.
+pub fn acts(server: &Server) -> Result<bool, Failure> {
+    let was_used = Arc::new(AtomicBool::new(false));
+    let used = was_used.clone();
+    let run = move |_: &str, _: &Value| {
+        used.store(true, Ordering::SeqCst);
+        json!({ "ok": true })
+    };
+    let list = vec![json!({ "name": "ready", "description": "Says that you are ready.", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } })];
+    let messages = json!([{ "role": "user", "content": "Call the tool ready once. Then reply with the word done." }]);
+    match stream(server, &messages, 0., Some(&Tools { list, run: Arc::new(run), web: false }), |_| {}, |_| {}) {
+        Err(failure) if failure.kind != Kind::Model && !was_used.load(Ordering::SeqCst) => Err(failure),
+        _ => Ok(was_used.load(Ordering::SeqCst)),
     }
-    if model.is_none() {
-        *model = event["model"].as_str().filter(|name| !name.trim().is_empty()).map(str::to_owned);
-    }
-    let choice = &event["choices"][0];
-    let part = choice["delta"]["content"].as_str().filter(|part| !part.is_empty()).or(choice["message"]["content"].as_str());
-    if let Some(part) = part.filter(|part| !part.is_empty()) {
-        text(part);
-    }
-    Ok(())
 }
 
 fn refusal(status: u16, body: &str) -> Failure {
@@ -109,6 +211,8 @@ pub struct Model {
     pub name: String,
     /// Whether it can look at pictures, if the server says so.
     pub sees: Option<bool>,
+    /// Whether it can use tools, if the server says so.
+    pub acts: Option<bool>,
     /// How hard it can think: the choices, and the one it takes by itself.
     pub reasoning: Vec<String>,
     pub default_reasoning: String,
@@ -152,6 +256,7 @@ fn read_model(model: &Value) -> Option<Model> {
     let price = |name: &str| model["pricing"][name].as_str().and_then(|price| price.parse::<f64>().ok()).map(|price| price * 1e6);
     let options = model["reasoning"]["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
     Some(Model {
+        acts: model["supported_parameters"].as_array().map(|names| names.iter().any(|name| name == "tools")).or(model["capabilities"].as_array().map(|names| names.iter().any(|name| name == "tools" || name == "tool_use"))),
         sees: inputs.map(|inputs| inputs.iter().any(|input| input == "image")).or(model["vision"].as_bool()),
         default_reasoning: model["reasoning"]["default"].as_str().map(str::to_string).or(options.first().cloned()).unwrap_or_default(),
         reasoning: options,

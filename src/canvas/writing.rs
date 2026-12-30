@@ -143,6 +143,12 @@ impl Canvas {
         self.with_selected(Self::start_branch, window, cx);
     }
 
+    /// The card being edited or the source of the open branch field.
+    pub(super) fn card_in_writing(&self) -> Option<String> {
+        let writing = self.writing.as_ref()?;
+        writing.what.card().or(writing.parent.as_deref()).map(str::to_string)
+    }
+
     /// Where a new branch comes from, and where it is written.
     pub(super) fn branch_in_writing(&self) -> Option<(Rect, Rect)> {
         let writing = self.writing.as_ref()?;

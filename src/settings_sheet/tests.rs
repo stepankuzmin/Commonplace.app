@@ -87,3 +87,75 @@ fn the_version_has_the_commit_when_make_gives_it() {
     assert_eq!(super::version(Some("203468e")), format!("{version} (203468e)"));
     assert_eq!(super::version(None), version);
 }
+
+#[gpui::test]
+fn a_typed_model_is_taken_only_after_it_used_a_tool(cx: &mut TestAppContext) {
+    use crate::{ai::tests::{STREAM, event, serve}, settings::{self, Choice}};
+    use serde_json::{Value, json};
+    use std::io::Write;
+    cx.executor().allow_parking();
+    let address = serve(|_, body, stream| {
+        let body: Value = serde_json::from_str(body).unwrap();
+        let call = format!("data: {}\n\n", json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c", "function": { "name": "ready", "arguments": "{}" } }] } }] }));
+        let answer = if body["model"] == "actor" && body["messages"].as_array().unwrap().len() == 1 { call } else { event("done") };
+        stream.write_all((STREAM.to_string() + &answer).as_bytes()).unwrap();
+    });
+    let (sheet, _, cx) = open(Section::Appearance, cx);
+    let store = sheet.read_with(cx, |sheet, _| sheet.store.clone());
+    settings::choose(&store, Choice::Custom).unwrap();
+    settings::set(&store, Choice::Custom, "address", &address).unwrap();
+    sheet.update_in(cx, |sheet, window, cx| sheet.model = model::Pane::new(&store, Purpose::Settings, window, cx));
+    let mut try_one = |id: &str| {
+        sheet.update(cx, |sheet, cx| sheet.try_model(id.into(), cx));
+        while sheet.read_with(cx, |sheet, _| sheet.model.trial_words().starts_with("Testing")) {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        (settings::setting(&store, Choice::Custom, "model"), sheet.read_with(cx, |sheet, _| sheet.model.trial_words().to_string()))
+    };
+    assert_eq!(try_one("talker"), (String::new(), "talker cannot use tools, so it cannot work with your books. Choose another model.".into()));
+    assert_eq!(try_one("actor"), ("actor".into(), String::new()));
+    assert_eq!(settings::known_to_act(&store, Choice::Custom), ["actor"]);
+    settings::set(&store, Choice::Custom, "address", "http://other").unwrap();
+    assert!(settings::known_to_act(&store, Choice::Custom).is_empty(), "another server has other models");
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[gpui::test]
+fn a_test_of_a_model_that_ends_after_the_address_changed_selects_nothing(cx: &mut TestAppContext) {
+    use crate::{ai::tests::{STREAM, serve}, settings::{self, Choice}};
+    use gpui_base::input::InputEvent;
+    use serde_json::json;
+    use std::{io::Write, sync::mpsc};
+    cx.executor().allow_parking();
+    let (asked, requests) = mpsc::channel();
+    let old = serve(move |head, _, stream| {
+        let call = format!("data: {}\n\n", json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c", "function": { "name": "ready", "arguments": "{}" } }] } }] }));
+        stream.write_all((STREAM.to_string() + &call).as_bytes()).unwrap();
+        if head.starts_with("POST") {
+            asked.send(()).unwrap();
+        }
+    });
+    let new = serve(|_, _, stream| stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap());
+    let (sheet, _, cx) = open(Section::Appearance, cx);
+    let store = sheet.read_with(cx, |sheet, _| sheet.store.clone());
+    settings::choose(&store, Choice::Custom).unwrap();
+    settings::set(&store, Choice::Custom, "address", &old).unwrap();
+    sheet.update_in(cx, |sheet, window, cx| sheet.model = model::Pane::new(&store, Purpose::Settings, window, cx));
+    sheet.update(cx, |sheet, cx| sheet.try_model("actor".into(), cx));
+    // The endpoint answers, but the sheet has not yet heard of it.
+    assert!(cx.executor().tick());
+    requests.recv_timeout(std::time::Duration::from_secs(5)).expect("the old endpoint was asked");
+    sheet.update_in(cx, |sheet, window, cx| {
+        sheet.model.address_field().update(cx, |field, cx| {
+            field.set_value(new.clone(), window, cx);
+            cx.emit(InputEvent::Blur);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(settings::setting(&store, Choice::Custom, "address"), new);
+    assert_eq!(settings::setting(&store, Choice::Custom, "model"), "");
+    assert!(settings::known_to_act(&store, Choice::Custom).is_empty());
+    assert_eq!(sheet.read_with(cx, |sheet, _| sheet.model.trial_words().to_string()), "");
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

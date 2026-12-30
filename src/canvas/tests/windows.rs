@@ -99,7 +99,7 @@ fn agents_work_on_the_books_of_all_windows(cx: &mut TestAppContext) {
     let own = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
     let (connection, _calls) = connection(1);
     for (id, book) in [(1, own.as_str()), (2, "other")] {
-        let call = Message::Call { id, name: "open".into(), args: json!({ "book_id": book }) };
+        let call = Message::Call { id, name: "open".into(), args: json!({ "book": book }) };
         TestAppContext::update(cx, |cx| agent::receive(Event { connection: connection.clone(), message: call }, cx));
         cx.run_until_parked();
     }
@@ -334,7 +334,7 @@ fn show_again(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Book {
     let (connection, _calls) = connection(1);
     let book = canvas.read_with(cx, |canvas, _| canvas.book.clone().unwrap());
     let ask = |id, cx: &mut VisualTestContext| {
-        let message = Message::Call { id, name: "open".into(), args: json!({ "book_id": book.id, "focus": true }) };
+        let message = Message::Call { id, name: "open".into(), args: json!({ "book": book.id, "focus": true }) };
         TestAppContext::update(cx, |cx| agent::receive(Event { connection: connection.clone(), message }, cx));
     };
     ask(1, cx);
@@ -720,7 +720,7 @@ fn a_book_that_leaves_the_screen_stays_for_its_agent(cx: &mut TestAppContext) {
     let id = store.book_at(&store.folder().join("own.canvas")).unwrap();
     let copy = store.folder().join(format!("books/{id}.canvas"));
     let (connection, _calls) = connection(1);
-    let message = Message::Call { id: 1, name: "open".into(), args: json!({ "book_id": id }) };
+    let message = Message::Call { id: 1, name: "open".into(), args: json!({ "book": id }) };
     TestAppContext::update(cx, |cx| agent::receive(Event { connection, message }, cx));
     cx.run_until_parked();
     canvas.update_in(cx, |canvas, window, cx| canvas.show_nothing(window, cx));
@@ -956,7 +956,7 @@ fn a_card_added_at_any_moment_of_an_agents_opening_stays(cx: &mut TestAppContext
         let id = store.open_file(&file).unwrap().id;
         store.tidy();
         let (connection, _calls) = connection(1);
-        let message = Message::Call { id: 1, name: "open".into(), args: json!({ "book_id": id, "changes": { "title": "Renamed" } }) };
+        let message = Message::Call { id: 1, name: "open".into(), args: json!({ "book": id, "changes": { "title": "Renamed" } }) };
         TestAppContext::update(cx, |cx| agent::receive(Event { connection, message }, cx));
         (0..moment).for_each(|_| _ = cx.executor().tick());
         // Another agent takes its turn, hears that nobody has the book, and adds a card to the file.
@@ -1060,7 +1060,7 @@ fn a_book_that_opens_right_after_a_window_left_it_keeps_its_pictures(cx: &mut Te
         });
         let (connection, _calls) = connection(1);
         if by_agent {
-            let message = Message::Call { id: 1, name: "open".into(), args: json!({ "book_id": id, "changes": { "title": "Renamed" } }) };
+            let message = Message::Call { id: 1, name: "open".into(), args: json!({ "book": id, "changes": { "title": "Renamed" } }) };
             TestAppContext::update(cx, |cx| agent::receive(Event { connection, message }, cx));
         } else {
             cx.update(|_, cx| window::open(window::Source::Book(id.clone()), cx).detach());

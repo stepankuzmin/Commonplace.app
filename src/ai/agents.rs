@@ -1,7 +1,11 @@
-//! Claude Code and Codex, the command-line tools, with the sign-in the person already has. They get no tools, no files and
-//! no memory, so they can only write text.
+//! Claude Code and Codex, the command-line tools, with the sign-in the person already has. They get no files and no memory, and no
+//! tools but the ones that this app gives them.
 
-use super::{Failure, Kind, openai::Model};
+use super::{
+    Failure, Kind,
+    openai::Model,
+    tools::{SERVER, Tools},
+};
 use crate::book::ids;
 use serde_json::{Value, json};
 use std::{
@@ -218,24 +222,48 @@ fn split(messages: &Value) -> (String, String, Vec<String>) {
     (system, transcript, images)
 }
 
-pub fn stream(agent: Agent, model: &str, reasoning: &str, messages: &Value, home: &Path, started: impl FnOnce(Cancel), text: impl FnMut(&str)) -> Result<String, Failure> {
+/// What a tool is asked, and with what.
+#[derive(Clone, Copy)]
+pub struct Turn<'a> {
+    pub model: &'a str,
+    pub reasoning: &'a str,
+    pub messages: &'a Value,
+    /// Where Codex keeps the settings that this app gives it.
+    pub home: &'a Path,
+    pub tools: Option<&'a Tools>,
+}
+
+pub fn stream(agent: Agent, turn: Turn, started: impl FnOnce(Cancel), text: impl FnMut(&str)) -> Result<String, Failure> {
     let folder = Private::new().map_err(|error| Failure::new(Kind::Provider, error.to_string()))?;
     match agent {
-        Agent::Claude => ask_claude(model, reasoning, messages, &folder.0, started, text),
-        Agent::Codex => ask_codex(model, reasoning, messages, &folder.0, home, started, text),
+        Agent::Claude => ask_claude(turn, &folder.0, started, text),
+        Agent::Codex => ask_codex(turn, &folder.0, started, text),
     }
 }
 
+/// What Claude Code brings itself to look at the web.
+const CLAUDE_WEB: &str = "WebSearch,WebFetch";
 const NO_SERVERS: &str = r#"{"mcpServers":{}}"#;
 
-fn ask_claude(model: &str, reasoning: &str, messages: &Value, folder: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
+fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
+    let Turn { model, reasoning, messages, tools, .. } = turn;
     let (system, transcript, images) = split(messages);
     let effort = if reasoning.is_empty() { "medium" } else { reasoning };
+    // The socket closes when the answer ends, however it ends.
+    let served = tools.map(|tools| tools.serve(folder)).transpose().map_err(|error| Failure::new(Kind::Provider, error.to_string()))?;
+    let servers = served.as_ref().map_or_else(|| NO_SERVERS.to_string(), |served| served.config.to_string());
+    let own = tools.filter(|tools| tools.web).map_or("", |_| CLAUDE_WEB);
+    let allowed = [&format!("mcp__{SERVER}"), own].join(",");
     #[rustfmt::skip]
-    let arguments = [
+    let mut arguments = vec![
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", model, "--effort", effort,
-        "--system-prompt", &system, "--tools", "", "--disable-slash-commands", "--no-session-persistence", "--safe-mode", "--strict-mcp-config", "--mcp-config", NO_SERVERS,
+        "--system-prompt", &system, "--tools", own, "--disable-slash-commands", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", &servers,
     ];
+    // Safe mode also leaves out servers from the command line, so with tools the settings of the person are left out by name.
+    match tools {
+        Some(_) => arguments.extend(["--setting-sources", "", "--permission-mode", "dontAsk", "--allowedTools", allowed.trim_end_matches(',')]),
+        None => arguments.push("--safe-mode"),
+    }
     let mut running = start(Agent::Claude, &arguments, folder, &[])?;
     started(Cancel(running.child.clone()));
     let mut content = vec![json!({ "type": "text", "text": transcript })];
@@ -249,7 +277,7 @@ fn ask_claude(model: &str, reasoning: &str, messages: &Value, folder: &Path, sta
     let deadline = std::time::Instant::now() + WHOLE;
     let mut wait = START;
     let mut answered_by = model.to_owned();
-    let mut has_text = false;
+    let (mut has_text, mut is_next) = (false, false);
     while let Ok(event) = running.lines.recv_timeout(wait) {
         wait = deadline.saturating_duration_since(std::time::Instant::now());
         if let Some(name) = event["event"]["message"]["model"].as_str().or(event["message"]["model"].as_str()).filter(|name| !name.is_empty()) {
@@ -260,13 +288,22 @@ fn ask_claude(model: &str, reasoning: &str, messages: &Value, folder: &Path, sta
                 if let Some(name) = event["model"].as_str().filter(|name| !name.is_empty()) {
                     answered_by = name.to_owned();
                 }
-                let is_empty = |name: &str| event[name].as_array().is_none_or(Vec::is_empty);
-                if !is_empty("tools") || !is_empty("mcp_servers") {
-                    return Err(Failure::new(Kind::Provider, "Claude Code started with tools, so the question was not sent on."));
+                let names = |list: &str, name: &str| event[list].as_array().into_iter().flatten().map(|one| one.as_str().or(one[name].as_str()).unwrap_or_default().to_string()).collect::<Vec<_>>();
+                let is_known = |name: &String| tools.is_some() && (name.starts_with(&format!("mcp__{SERVER}__")) || own.split(',').any(|known| known == name));
+                if !names("tools", "name").iter().all(is_known) || names("mcp_servers", "name").iter().any(|name| tools.is_none() || name != SERVER) {
+                    return Err(Failure::new(Kind::Provider, "Claude Code started with tools of its own, so the question was not sent on."));
+                }
+                if tools.is_some() && names("mcp_servers", "status") != ["connected"] {
+                    return Err(Failure::new(Kind::Provider, "Claude Code could not reach the tools of Commonplace."));
                 }
             }
+            // What it writes after it has used a tool is a paragraph of its own.
+            Some("stream_event") if event["event"]["type"] == "message_start" && has_text => is_next = true,
             Some("stream_event") if event["event"]["delta"]["type"] == "text_delta" => {
                 if let Some(part) = event["event"]["delta"]["text"].as_str() {
+                    if std::mem::take(&mut is_next) {
+                        text("\n\n");
+                    }
                     has_text = true;
                     text(part);
                 }
@@ -374,7 +411,8 @@ pub(crate) fn prepare_home(home: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
+fn ask_codex(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
+    let Turn { model, reasoning, messages, home, tools } = turn;
     let (system, transcript, images) = split(messages);
     if !images.is_empty() && codex_models(folder, home)?.iter().any(|known| known.id == model && known.sees == Some(false)) {
         return Err(Failure::new(Kind::NoImages, "Codex cannot use this image with the selected model."));
@@ -383,7 +421,8 @@ fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home
     #[rustfmt::skip]
     let thread = server.request("thread/start", json!({
         "model": model, "cwd": folder, "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": true, "developerInstructions": system,
-        "environments": [], "dynamicTools": [], "selectedCapabilityRoots": [],
+        "environments": [], "dynamicTools": tools.map_or_else(|| json!([]), Tools::dynamic), "selectedCapabilityRoots": [],
+        "config": { "web_search": if tools.is_some_and(|tools| tools.web) { "live" } else { "disabled" } },
     }))?;
     let mut answered_by = thread["model"].as_str().unwrap_or(model).to_owned();
     let thread = thread["thread"]["id"].as_str().ok_or_else(|| Failure::new(Kind::Provider, "Codex could not start the answer."))?.to_string();
@@ -391,22 +430,34 @@ fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home
     let mut input = vec![json!({ "type": "text", "text": transcript })];
     input.extend(images.iter().map(|image| json!({ "type": "image", "url": image, "detail": "auto" })));
     #[rustfmt::skip]
-    let turn = json!({
+    let request = json!({
         "threadId": thread, "input": input, "cwd": folder, "environments": [], "approvalPolicy": "never",
         "sandboxPolicy": { "type": "readOnly", "networkAccess": false }, "model": model, "effort": effort, "summary": "none",
         "collaborationMode": { "mode": mode, "settings": { "model": model, "reasoning_effort": effort, "developer_instructions": system } },
     });
     let id = server.next;
-    server.running.send(&json!({ "method": "turn/start", "id": id, "params": turn }))?;
+    server.running.send(&json!({ "method": "turn/start", "id": id, "params": request }))?;
 
     let deadline = std::time::Instant::now() + WHOLE;
-    let mut streamed = String::new();
+    let (mut streamed, mut is_next) = (String::new(), false);
     while let Ok(message) = server.running.lines.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
         if message["id"] == id && !message["error"].is_null() {
             return Err(Agent::Codex.failure(message["error"]["message"].as_str().unwrap_or_default()));
         }
         let params = &message["params"];
         if params["threadId"] != thread.as_str() {
+            continue;
+        }
+        // Codex asks this app to do something, and waits.
+        if let Some(call) = message.get("id").filter(|_| message["method"].is_string()) {
+            let reply = match tools.filter(|_| message["method"] == "item/tool/call") {
+                Some(tools) => {
+                    let value = tools.call(params["tool"].as_str().unwrap_or_default(), &params["arguments"]);
+                    json!({ "id": call, "result": { "success": !value["error"].is_string(), "contentItems": [{ "type": "inputText", "text": value.to_string() }] } })
+                }
+                None => json!({ "id": call, "error": { "code": -32601, "message": "Unsupported" } }),
+            };
+            server.running.send(&reply)?;
             continue;
         }
         match message["method"].as_str() {
@@ -417,6 +468,9 @@ fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home
             }
             Some("item/agentMessage/delta") => {
                 if let Some(part) = params["delta"].as_str() {
+                    if std::mem::take(&mut is_next) {
+                        text("\n\n");
+                    }
                     streamed += part;
                     text(part);
                 }
@@ -424,9 +478,14 @@ fn ask_codex(model: &str, reasoning: &str, messages: &Value, folder: &Path, home
             Some("item/completed") if params["item"]["type"] == "agentMessage" => {
                 // The whole text may have an end that was never streamed.
                 if let Some(rest) = params["item"]["text"].as_str().and_then(|whole| whole.strip_prefix(streamed.as_str())).filter(|rest| !rest.is_empty()) {
+                    if std::mem::take(&mut is_next) {
+                        text("\n\n");
+                    }
                     streamed += rest;
                     text(rest);
                 }
+                // The next message starts from nothing.
+                is_next |= !std::mem::take(&mut streamed).is_empty();
             }
             Some("turn/completed") => {
                 let turn = &params["turn"];
@@ -469,7 +528,7 @@ fn claude_models(folder: &Path) -> Result<Vec<Model>, Failure> {
     // `best` and `default` stand for another model of the list.
     let names = names.filter(|name| !name.is_empty() && !name.contains(char::is_whitespace) && !["best", "default"].contains(&name.to_lowercase().as_str()));
     let efforts = ["low", "medium", "high", "xhigh", "max"].map(str::to_string).to_vec();
-    let models: Vec<Model> = names.map(|name| Model { id: name.to_string(), name: claude_name(name), sees: Some(true), reasoning: efforts.clone(), default_reasoning: "medium".into(), price: None }).collect();
+    let models: Vec<Model> = names.map(|name| Model { id: name.to_string(), name: claude_name(name), sees: Some(true), acts: Some(true), reasoning: efforts.clone(), default_reasoning: "medium".into(), price: None }).collect();
     if models.is_empty() { Err(Failure::new(Kind::Provider, "Claude Code returned an empty model list.")) } else { Ok(models) }
 }
 
@@ -506,6 +565,7 @@ fn codex_model(model: &Value) -> Option<Model> {
     Some(Model {
         name: model["displayName"].as_str().or(model["name"].as_str()).unwrap_or(&id).to_string(),
         sees: Some(model["inputModalities"].as_array().is_some_and(|inputs| inputs.iter().any(|input| input == "image"))),
+        acts: Some(true),
         default_reasoning: model["defaultReasoningEffort"].as_str().map(str::to_string).or(reasoning.first().cloned()).unwrap_or("medium".into()),
         reasoning,
         price: None,

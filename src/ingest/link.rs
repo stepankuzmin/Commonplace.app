@@ -129,6 +129,15 @@ pub fn open(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Book> {
     fetch(store, input, say).and_then(|book| super::by_person(store, book)).map_err(|error| if input.trim().is_empty() { error } else { anyhow!("{error:#} {ELSE}") })
 }
 
+/// Reads a page as Markdown without keeping it: its title and its text.
+pub fn read(input: &str) -> Result<(String, String)> {
+    let Page { url, kind, bytes } = download(address(input)?, ARTICLE, PAGES, public)?;
+    ensure!(!kind.starts_with("application/pdf") && !bytes.starts_with(b"%PDF"), "This is a PDF. The person can open it as a book.");
+    let book = article(&String::from_utf8_lossy(&bytes), &url)?;
+    let text = book.node(&book.root_id).map(|node| node.markdown.clone()).unwrap_or_default();
+    Ok((book.title, text))
+}
+
 fn fetch(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Book> {
     let Page { url, kind, bytes } = download(address(input)?, crate::pdf::MAX_BYTES, PAGES, public)?;
     if kind.starts_with("application/pdf") || url.path().to_ascii_lowercase().ends_with(".pdf") || bytes.starts_with(b"%PDF") {

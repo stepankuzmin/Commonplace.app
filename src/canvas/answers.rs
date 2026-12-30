@@ -35,6 +35,8 @@ pub(super) struct Running {
     /// Whether it is the second try, after the model did not take the pictures.
     lost_images: bool,
     _parts: Task<()>,
+    /// Runs what the model does with its tools.
+    _calls: Option<Task<()>>,
 }
 
 impl Running {
@@ -278,6 +280,9 @@ impl Canvas {
             return;
         }
         let (Some(index), Some(book)) = (self.index_of(id), &mut self.book) else { return };
+        // The model works from this state of the book.
+        let revision = book.revision();
+        book.remember(&revision);
         let Some(node) = book.node(id).filter(|node| node.is_pending) else { return };
         let pasted = assets::attachments(&node.origin["attachment_assets"]);
         let lost_images = lost_images && !pasted.is_empty();
@@ -287,6 +292,7 @@ impl Canvas {
         let has_images = !images.is_empty() || region.is_some();
         let book_id = book.id.clone();
         let store = self.store.clone();
+        let place = [book_id.clone(), revision, id.to_string()];
         type Messages = Box<dyn FnOnce() -> Value + Send>;
         let (messages, temperature, fallback): (Messages, _, _) = match node.origin["web_root_question"].as_str().filter(|_| node.id == book.root_id) {
             Some(question) => {
@@ -295,6 +301,7 @@ impl Canvas {
             }
             None => {
                 let mut question = prompts::Question::new(book, node);
+                question.place = Some(place);
                 let fallback = question.fallback_title.clone();
                 let messages = move || {
                     question.images = pictures::for_model(&store, &book_id, &images, region);
@@ -315,8 +322,11 @@ impl Canvas {
         let (sender, mut parts) = futures::channel::mpsc::unbounded();
         let store = self.store.clone();
         let provider = settings::chosen(&store);
+        // The first document of a book has nothing around it to work with.
+        let tools = fallback.as_ref().and_then(|_| self.tools_for_answer(provider.by(), provider.reads_web(), cx));
+        let (tools, calls) = tools.unzip();
         // Tests of the canvas never ask anyone. They hand in the parts of the answer themselves.
-        let stop = if cfg!(test) { Stop::default() } else { ai::ask(move || settings::provider(&store, provider), messages, temperature, fallback, move |part| drop(sender.unbounded_send(part))) };
+        let stop = if cfg!(test) { Stop::default() } else { ai::ask(move || settings::provider(&store, provider), messages, temperature, fallback, tools, move |part| drop(sender.unbounded_send(part))) };
         let own_id = id.to_string();
         let receiving = cx.spawn(async move |canvas, cx| {
             while let Some(part) = parts.next().await {
@@ -325,7 +335,7 @@ impl Canvas {
                 }
             }
         });
-        self.running.insert(id.to_string(), Running { stop, provider, run: Run { id: ids::uuid(), step: 0 }, title: None, text: String::new(), has_images, lost_images, _parts: receiving });
+        self.running.insert(id.to_string(), Running { stop, provider, run: Run { id: ids::uuid(), step: 0 }, title: None, text: String::new(), has_images, lost_images, _parts: receiving, _calls: calls });
         cx.notify();
     }
 
@@ -392,6 +402,7 @@ impl Canvas {
                 }
                 let title = if is_root { first_heading(&running.text).or(running.title) } else { running.title };
                 book.answer(id, title.as_deref(), Some(&running.text), None);
+                book.wrote(id, running.provider.by());
                 let provider = running.provider.key();
                 book.set_extension(id, "answer", json!({ "provider": provider, "model": model }));
                 let title = book.node(id).map(|node| node.title.clone()).unwrap_or_default();

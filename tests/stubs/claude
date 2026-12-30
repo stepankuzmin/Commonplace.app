@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 
@@ -43,7 +45,23 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
   input += chunk;
 });
-process.stdin.on("end", () => {
+// Uses a tool of an MCP server the way Claude Code does.
+async function callTool({ command, args: words }) {
+  const server = spawn(command, words, { stdio: ["pipe", "pipe", "inherit"] });
+  const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+  const ask = async (id, method, params) => {
+    server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return JSON.parse((await lines.next()).value).result;
+  };
+  await ask(1, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "claude-code", version: "1" } });
+  server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+  const { tools } = await ask(2, "tools/list", {});
+  const result = await ask(3, "tools/call", { name: tools[0].name, arguments: { ids: ["east"] } });
+  server.kill();
+  return result.content[0].text;
+}
+
+process.stdin.on("end", async () => {
   const request = JSON.parse(input.trim());
   if (process.env.FAKE_CLAUDE_RECORD) {
     fs.appendFileSync(process.env.FAKE_CLAUDE_RECORD, `${JSON.stringify({
@@ -55,14 +73,28 @@ process.stdin.on("end", () => {
   const content = request.message?.content || [];
   const text = content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
   const hasImage = content.some((part) => part.type === "image");
+  const server = JSON.parse(args[args.indexOf("--mcp-config") + 1]).mcpServers.commonplace;
+  const model = args[args.indexOf("--model") + 1];
+  const extra = { "with-bash": ["Bash"], "with-web": ["WebSearch", "WebFetch"] }[model] ?? [];
   emit({
     type: "system",
     subtype: "init",
-    tools: [],
-    mcp_servers: [],
+    tools: [...(server ? ["mcp__commonplace__read"] : []), ...extra],
+    mcp_servers: server ? [{ name: "commonplace", status: "connected" }] : [],
     model: "claude-sonnet-fake",
     slash_commands: [],
   });
+
+  if (text.includes("USE_TOOL")) {
+    const say = (words) => {
+      emit({ type: "stream_event", event: { type: "message_start", message: { model: "claude-sonnet-fake" } } });
+      emit({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: words } } });
+    };
+    say("Let me look.");
+    say(`It is ${await callTool(server)}.`);
+    emit({ type: "result", is_error: false, result: "" });
+    process.exit(0);
+  }
 
   if (text.includes("OVERSIZED_LINE")) {
     process.stdout.write("x".repeat((1024 * 1024) + 1));

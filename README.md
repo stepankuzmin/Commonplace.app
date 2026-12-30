@@ -6,7 +6,7 @@ A Mac app for reading something hard with an AI beside you. Open a document, sel
 - **PDFs, Markdown, and web pages.** In a PDF, you can also draw a box around a figure or a formula and ask about it.
 - **More than text.** Answers can have formulas, highlighted code, tables, diagrams, and quizzes.
 - **Files you own.** A canvas is saved as a `.canvas` file in the open [JSON Canvas](https://jsoncanvas.org/spec/1.0/) format. You can also save it as a web page that opens in any browser.
-- **Private.** No account and no telemetry. A question goes only to the AI you chose.
+- **Private.** No account and no telemetry. You choose the AI provider and which additional canvases and files it can read. When you enable web access, search terms can reach other sites.
 - **Native.** Written in Rust with [GPUI](https://www.gpui.rs). The app is 46 MB.
 
 ![A document about river deltas on the canvas, with two answers beside the passages they explain and a follow-up below one of them](.github/screenshots/canvas.png)
@@ -24,6 +24,16 @@ make install
 open /Applications/Commonplace.app
 ```
 
+At the first start, choose who answers: OpenRouter with your key, Claude Code or Codex with the plan you already have, Ollama on this Mac, or any server that speaks the language of OpenAI. The model must be able to use tools, so the settings list only those that can.
+
+## Work on a canvas together with the model
+
+While it answers, the model can read and search the open canvas, add documents, connect and arrange their cards, and rewrite what it wrote itself. You see what it did, with Undo. Changes to your words, removals and new sources wait until you choose `Apply`.
+
+Ask it to bring a branch back into the card above, and it suggests a finding: a note on that document that names the documents it was made from. When one of them changes, the note says that it is outdated.
+
+The model reaches only the open canvas. The link button at the top right gives it other canvases and files, and lets it use the web until you quit.
+
 ## Connect Claude Code or Codex
 
 A coding agent can open documents in Commonplace and answer the questions you ask there.
@@ -31,6 +41,16 @@ A coding agent can open documents in Commonplace and answer the questions you as
 ```sh
 claude mcp add commonplace -- /Applications/Commonplace.app/Contents/MacOS/Commonplace mcp
 codex mcp add commonplace -- /Applications/Commonplace.app/Contents/MacOS/Commonplace mcp
+```
+
+Then ask the agent to open something in Commonplace. It waits for your questions with `next_question`. Questions are saved, and the agent answers them when it opens the canvas again.
+
+The agent can also read, search and change every canvas that the app remembers, with the same rules as the model in the app: what is yours waits for you in the window.
+
+Scripts use the same tools on one named canvas:
+
+```sh
+/Applications/Commonplace.app/Contents/MacOS/Commonplace tool read --book plan.canvas '{"view": "map"}'
 ```
 
 ## Development

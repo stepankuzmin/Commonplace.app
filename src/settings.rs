@@ -49,6 +49,19 @@ impl Choice {
         }
     }
 
+    /// Who did something in a book, for the person.
+    pub fn by(self) -> &'static str {
+        match self {
+            Self::Claude | Self::Codex => self.name(),
+            _ => "The model",
+        }
+    }
+
+    /// Whether the provider can read web pages by itself.
+    pub fn reads_web(self) -> bool {
+        self.agent().is_some()
+    }
+
     /// What the person reads below the name.
     pub fn detail(self) -> &'static str {
         match self {
@@ -74,6 +87,7 @@ impl Choice {
     }
 }
 
+const ACTING: &str = "models-with-tools";
 const OPENROUTER: &str = "https://openrouter.ai/api/v1";
 
 /// The address of OpenRouter. Only the benchmark build may use a stand-in.
@@ -125,6 +139,21 @@ pub fn choose(store: &Store, choice: Choice) -> anyhow::Result<()> {
 const SETUP: &str = "setup";
 
 /// Whether the person has finished setting up the provider that answers. It may ask the Keychain, so it is not for the main thread.
+/// The models of a server that used a tool when this app asked them to. A server does not have to say which ones can.
+pub fn known_to_act(store: &Store, choice: Choice) -> Vec<String> {
+    let address = setting(store, choice, "address");
+    let known = store.preferences().get(ACTING).and_then(|known| known.as_str()).unwrap_or_default().to_string();
+    known.lines().filter_map(|line| line.split_once('\t')).filter(|(server, _)| *server == address).map(|(_, model)| model.to_string()).collect()
+}
+
+pub fn note_acting(store: &Store, choice: Choice, model: &str) -> anyhow::Result<()> {
+    if known_to_act(store, choice).iter().any(|known| known == model) {
+        return Ok(());
+    }
+    let known = store.preferences().get(ACTING).and_then(|known| known.as_str()).unwrap_or_default().to_string();
+    store.set_preference(ACTING, Some(&format!("{known}{}\t{model}\n", setting(store, choice, "address"))))
+}
+
 pub fn is_ready(store: &Store) -> bool {
     let choice = chosen(store);
     let has = |name: &str| !setting(store, choice, name).trim().is_empty();

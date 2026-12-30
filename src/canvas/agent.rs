@@ -17,6 +17,7 @@ use crate::{
     window::{self, Source},
 };
 use futures::StreamExt;
+use serde_json::Value;
 use gpui::{AnyElement, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Task, Window, WindowTextSystem, div, px};
 use std::time::{Duration, Instant};
 
@@ -76,6 +77,14 @@ pub(super) fn receive(event: Event, cx: &mut App) {
     follow(cx);
 }
 
+/// Runs a call of the model that answers in the app, and shows what it leads to.
+pub(super) fn for_model(name: &str, args: &Value, cx: &mut App) -> Value {
+    let mut result = Value::Null;
+    with_books(cx, |host, books| result = host.for_model(name, args, books));
+    follow(cx);
+    result
+}
+
 /// Lets the agents work on the documents of all windows.
 fn with_books(cx: &mut App, work: impl FnOnce(&mut Host, &mut [Book])) {
     let lent = window::all(cx).into_iter().filter_map(|window| Some((window, window.update(cx, |canvas, _, _| canvas.lend_book()).ok()??)));
@@ -119,7 +128,7 @@ fn follow(cx: &mut App) {
                     None => window::open(Source::Book(id), cx).detach(),
                 }
             }
-            Change::Status(ref id) | Change::Save(ref id) | Change::Text { book: ref id, .. } | Change::Card { book: ref id, .. } | Change::Answered { book: ref id, .. } => {
+            Change::Status(ref id) | Change::Save(ref id) | Change::Text { book: ref id, .. } | Change::Card { book: ref id, .. } | Change::Cards { book: ref id, .. } | Change::Proposal(ref id) | Change::Answered { book: ref id, .. } => {
                 // A document that is in no window is saved by any of them.
                 match window::showing(id, cx).or_else(|| window::front(cx)) {
                     Some(window) => drop(window.update(cx, |canvas, _, cx| canvas.show_change(change, cx))),
@@ -207,10 +216,10 @@ fn banner_words(away: Option<Away>, ended: Option<&str>, has_questions: bool) ->
     Some(match (away, ended) {
         (Some(Away::Quiet), _) => ("The agent went quiet", "The agent may have stopped. You can keep asking. Commonplace saves your questions until the agent returns.".into()),
         (Some(Away::Cancelled), _) => {
-            ("The agent stopped listening", "You can keep asking. Commonplace saves your questions until the agent returns to this book.".into())
+            ("The agent stopped listening", "You can keep asking. Commonplace saves your questions until the agent returns to this canvas.".into())
         }
         (None, Some("done")) => ("Session ended", format!("This book is saved. Reopen it from your terminal any time to keep exploring with the agent.{questions}")),
-        (None, Some(_)) => ("The agent has left", format!("Everything answered so far is saved. Reopen this book from your terminal to keep exploring with the agent.{questions}")),
+        (None, Some(_)) => ("The agent has left", format!("Everything answered so far is saved. Reopen this canvas from your terminal to keep exploring with the agent.{questions}")),
         (None, None) => return None,
     })
 }
@@ -233,6 +242,8 @@ impl Canvas {
                 self.show_agent_work(cx);
             }
             Change::Card { book, node } if is_shown(&book) => self.sync_card(&node, cx),
+            Change::Cards { book, nodes, operation } if is_shown(&book) => self.show_changed(&nodes, &operation, cx),
+            Change::Proposal(id) if is_shown(&id) => self.open_review(cx),
             Change::Answered { book, node } if is_shown(&book) => self.text_changed(&node, cx),
             Change::Answered { book, .. } => answered_behind(book, cx),
             Change::Save(id) if is_shown(&id) => {
@@ -245,6 +256,37 @@ impl Canvas {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Shows the cards that an agent changed, says so, and lets the person take it back.
+    pub(super) fn show_changed(&mut self, nodes: &[String], operation: &str, cx: &mut Context<Self>) {
+        self.glide = None;
+        self.sync_cards(nodes, cx);
+        // A text may have changed under a passage, and a new note may be about one.
+        self.go_on(cx);
+        let Some(entry) = self.book.as_ref().and_then(|book| book.log.find(operation)) else { return };
+        let words = format!("{} {}.", entry.by, entry.words);
+        // The message of a removal must stay, because the branch is gone for good when it goes away.
+        if self.removal.is_some() {
+            return self.show_toast(words, cx);
+        }
+        let operation = operation.to_string();
+        self.show_toast_with(words, "Undo", move |canvas, _, cx| canvas.undo_agent(&operation, cx), cx);
+    }
+
+    /// Takes back what an agent did with one call.
+    fn undo_agent(&mut self, operation: &str, cx: &mut Context<Self>) {
+        self.note_live();
+        let Some(book) = &mut self.book else { return };
+        match book.undo_for_person(operation) {
+            Ok(changed) => {
+                self.tell_agent_changed(&changed, cx);
+                self.sync_cards(&changed, cx);
+                self.go_on(cx);
+                self.save_soon(false, cx);
+            }
+            Err(refusal) => self.show_toast(refusal.message, cx),
         }
     }
 
@@ -358,7 +400,7 @@ impl Canvas {
                     card.change(|card| card.tail = Tail::Agent { words, since: Instant::now(), is_away: true });
                 }
                 // The agent has left. Now the provider can answer, too.
-                None if matches!(card.tail, Tail::Agent { .. }) => card.change(|card| card.tail = unanswered("Saved. The agent answers it when it opens this book again.", card.w, &system)),
+                None if matches!(card.tail, Tail::Agent { .. }) => card.change(|card| card.tail = unanswered("Saved. The agent answers it when it opens this canvas again.", card.w, &system)),
                 None => {}
             }
         }
@@ -469,7 +511,7 @@ impl Canvas {
     pub(super) fn done_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = *cx.global::<Theme>();
         cx.global::<Agents>().0.session(&self.book.as_ref()?.id)?;
-        let done = button("done", "End the session (the book stays saved)", &theme).px(px(4.)).child("Done").on_click(cx.listener(|canvas, _, _, cx| canvas.end_session(cx)));
+        let done = button("done", "End the session (the canvas stays saved)", &theme).px(px(4.)).child("Done").on_click(cx.listener(|canvas, _, _, cx| canvas.end_session(cx)));
         Some(pill(&theme).child(done).into_any_element())
     }
 

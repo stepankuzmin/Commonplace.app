@@ -8,6 +8,8 @@ const EXPLAIN: &str = include_str!("../../assets/prompts/explain.txt");
 /// How to write the text of a PDF from pictures of its pages.
 pub const TRANSCRIBE: &str = include_str!("../../assets/prompts/transcribe.txt");
 
+const TOOLS: &str = include_str!("../../assets/prompts/tools.txt");
+
 /// About 12,000 tokens.
 const BUDGET: usize = 48_000;
 
@@ -30,6 +32,8 @@ pub struct Question {
     pub images: Vec<Image>,
     /// The title if the model gives none.
     pub fallback_title: String,
+    /// Where the question is, for a model with tools: the book, its revision and the card.
+    pub place: Option<[String; 3]>,
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +92,7 @@ impl Question {
             block: node.origin["anchor"]["block"]["block_id"].as_str().map(str::to_string),
             images: vec![],
             fallback_title: if fallback.is_empty() { "Untitled".into() } else { fallback },
+            place: None,
         }
     }
 
@@ -106,7 +111,10 @@ impl Question {
                 parts.into()
             }
         };
-        json!([{ "role": "system", "content": ANSWER }, { "role": "user", "content": content }])
+        // The ancestors end with the card above the one that the question is about.
+        let above = self.ancestors.last().map_or("there is no card above it".to_string(), |(id, ..)| format!("\"the card above\" is card {id}"));
+        let tools = self.place.as_ref().map(|[book, revision, card]| TOOLS.replace("{book}", book).replace("{revision}", revision).replace("{card}", card).replace("{parent}", &self.parent_id).replace("{above}", &above));
+        json!([{ "role": "system", "content": format!("{ANSWER}{}", tools.unwrap_or_default()) }, { "role": "user", "content": content }])
     }
 
     /// Fits everything into the budget. The parent document is the last thing to be cut.
@@ -248,6 +256,20 @@ mod tests {
 
     fn fixture() -> Value {
         serde_json::from_str(&include_str!("../../tests/fixtures/prompts.json").replace("<LONG>", &"word ".repeat(12000))).unwrap()
+    }
+
+    #[test]
+    fn the_model_is_told_how_an_answer_begins() {
+        let messages = Question::default().messages();
+        assert!(messages[0]["content"].as_str().unwrap().contains("TITLE: <short node title>"));
+        let question = Question { parent_id: "p".into(), place: Some(["b", "r", "c"].map(str::to_string)), ..Default::default() };
+        let told = question.messages()[0]["content"].as_str().unwrap().to_string();
+        assert!(told.contains("document c, below document p, in the canvas b at revision r"));
+        assert!(told.contains("there is no card above") && !told.contains("{above}"));
+        // Below a card with one above it, both have names, so that "this branch" and "the card above" are no guess.
+        let question = Question { ancestors: vec![("top".into(), "Plan".into(), String::new()), ("near".into(), "East".into(), String::new())], ..question };
+        let told = question.messages()[0]["content"].as_str().unwrap().to_string();
+        assert!(told.contains("\"This branch\" is card p with everything below it") && told.contains("\"the card above\" is card near"));
     }
 
     #[test]

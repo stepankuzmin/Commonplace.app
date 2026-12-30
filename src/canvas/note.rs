@@ -270,7 +270,7 @@ impl Canvas {
             .when(!is_shown, |panel| panel.invisible());
         let panel = match &open.field {
             Some((field, _)) => panel.border_0().bg(theme.bar.opacity(0.)).child(field.clone()),
-            None => panel.child(self.note_text(open, cx)).child(self.note_buttons(note, &theme, cx)),
+            None => panel.child(self.note_text(open, cx)).children(self.note_sources(&open.note, &theme, cx)).child(self.note_buttons(note, &theme, cx)),
         };
         let area = self.area;
         let place = place.unwrap_or(area);
@@ -314,6 +314,31 @@ impl Canvas {
                 }
             }))
             .into_any_element()
+    }
+
+    /// The cards that a finding was made from. Each one leads to its card and says whether it has changed since.
+    fn note_sources(&self, id: &str, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sources = self.book.as_ref()?.sources(id);
+        let is_outdated = sources.iter().any(|source| source.is_outdated);
+        let links = sources.iter().enumerate().map(|(at, source)| {
+            let words = if source.is_outdated { format!("{} (changed since)", source.title) } else { source.title.clone() };
+            let (id, bold) = (source.id.clone(), theme.heading);
+            press(("source", at), words.clone(), theme)
+                .rounded(px(4.))
+                .text_color(if source.is_outdated { theme.warn } else { theme.note_ink })
+                .hover(move |style| style.text_color(bold))
+                .child(words)
+                .on_click(cx.listener(move |canvas, event: &ClickEvent, window, cx| canvas.open_source(&id, event.is_keyboard(), window, cx)))
+        });
+        let words = if is_outdated { "This finding is outdated. Made from" } else { "Made from" };
+        let row = div().flex().flex_wrap().gap(px(8.)).px(px(16.)).pb(px(12.)).text_size(px(11.)).text_color(theme.dim).child(words).children(links);
+        (!sources.is_empty()).then(|| row.into_any_element())
+    }
+
+    pub(super) fn open_source(&mut self, id: &str, is_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.index_of(id) else { return self.show_toast("This card is not on the canvas any more.", cx) };
+        self.close_note(window, cx);
+        self.go_to(card, is_keyboard, window, cx);
     }
 
     fn note_buttons(&self, note: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

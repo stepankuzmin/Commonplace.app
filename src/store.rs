@@ -478,6 +478,7 @@ impl Store {
         let is_own = known.as_ref().is_some_and(|(_, home)| home.is_own && home.stamp == stamp);
         if !is_own {
             book.cancel_imported_requests();
+            book.forget_agents();
         }
         match known {
             Some((id, home)) if home.stamp != stamp && self.keeps_copy(&id, &home) && self.has_copy(&id)? => {
@@ -690,6 +691,7 @@ impl Store {
         portable::avoid_id(&mut book, |id| self.id_taken(id));
         // A file from elsewhere must not ask anything when it opens.
         book.cancel_imported_requests();
+        book.forget_agents();
         self.unpack(&mut book, &files)?;
         Ok(book)
     }
@@ -1212,7 +1214,11 @@ mod tests {
         assert_eq!(store.files(&book.id).unwrap().len(), 2);
         drop(turn);
         assert_eq!(store.load(&book.id).unwrap().unwrap(), book);
-        store.tidy();
+        // A program that another test starts at this moment holds a copy of the turn until it runs, and then nothing is tidied.
+        let start = Instant::now();
+        while !store.files(&book.id).unwrap().is_empty() && start.elapsed() < Duration::from_secs(2) {
+            store.tidy();
+        }
         assert!(store.files(&book.id).unwrap().is_empty());
         fs::remove_dir_all(store.folder()).unwrap();
     }

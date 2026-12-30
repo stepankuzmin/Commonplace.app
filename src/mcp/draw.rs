@@ -1,7 +1,7 @@
 //! Pictures that Codex draws for an agent's answer, when the person has turned AI images on in the settings.
 
 use super::{
-    Call,
+    Call, failed,
     session::problem,
     socket::{App, Lost},
     stored::id,
@@ -12,7 +12,7 @@ use crate::{
     book::ids,
     store::Store,
 };
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use std::{
@@ -255,25 +255,18 @@ fn default_caption(prompt: &str) -> String {
     String::from_utf16_lossy(&prompt[..end].encode_utf16().take(140).collect::<Vec<_>>())
 }
 
-fn check(args: &Value) -> Result<()> {
-    super::stored::required_id(args, "session_id")?;
-    super::stored::required_id(args, "request_id")?;
-    anyhow::ensure!(args.get("edit_of").is_none() || args.get("reference").is_none(), "edit_of and reference are mutually exclusive");
-    Ok(())
-}
-
 /// Draws a picture for a question that waits for its answer.
 pub fn draw(call: Call, args: Value) {
-    if let Err(error) = check(&args) {
-        return call.end(Err(error));
+    if args.get("edit_of").is_some() && args.get("reference").is_some() {
+        return call.end(Ok(problem("invalid_action", "Give either edit_of or reference.")));
     }
     std::thread::spawn(move || {
-        let session = id(&args, "session_id").unwrap_or_default();
-        let Some(app) = call.server.app() else { return call.send(text(problem("session_closed", "The agent session is closed.").to_string())) };
+        let book = id(&args, "book").unwrap_or_default();
+        let Some(app) = call.server.app() else { return call.end(Ok(problem("session_closed", "You did not open this book, or somebody closed it."))) };
         // A book gets one picture after the other.
-        let turn = call.server.drawing.lock().unwrap().entry(session.clone()).or_default().clone();
+        let turn = call.server.drawing.lock().unwrap().entry(book.clone()).or_default().clone();
         let _turn = turn.lock();
-        match plan_and_draw(&call, &app, &session, &args) {
+        match plan_and_draw(&call, &app, &book, &args) {
             Ok(result) => call.send(result),
             Err(error) => call.end(Err(error)),
         }
@@ -287,7 +280,7 @@ fn ask(app: &App, name: &str, args: &Value) -> Result<Value> {
     }
 }
 
-fn plan_and_draw(call: &Call, app: &Arc<App>, session: &str, args: &Value) -> Result<Value> {
+fn plan_and_draw(call: &Call, app: &Arc<App>, book: &str, args: &Value) -> Result<Value> {
     // A part of a page is a file of this process, which the app does not know.
     let page = args["reference"].as_str().and_then(|path| call.server.pictures.find(path));
     let mut asked = args.clone();
@@ -298,14 +291,13 @@ fn plan_and_draw(call: &Call, app: &Arc<App>, session: &str, args: &Value) -> Re
     if let Some(page) = page {
         plan["reference"] = page.to_string_lossy().into();
     }
-    if plan["status"] == "error" {
-        return Ok(text(plan.to_string()));
+    if plan["error"].is_string() {
+        return Ok(failed(plan.to_string()));
     }
-    let book = plan["book_id"].as_str().ok_or_else(|| anyhow!("The app did not say which document this is."))?;
-    let is_open = || app.sessions().iter().any(|(open, _)| open == session);
+    let is_open = || app.sessions().iter().any(|(_, open)| open == book);
     let stopped = || (call.stop.is_stopped() || !is_open()).then(|| Failure::new("session_closed", "The agent session closed during image generation."));
     let store = &call.server.store;
-    let mut end = json!({ "session_id": args["session_id"], "request_id": args["request_id"] });
+    let mut end = json!({ "book": args["book"], "request": args["request"] });
     let result = (|| -> Result<(String, Vec<u8>, (u32, u32), Picture), Failure> {
         // Codex may have been removed or signed out since the tool was offered.
         let (codex, home) = ready(store)?;
@@ -327,7 +319,7 @@ fn plan_and_draw(call: &Call, app: &Arc<App>, session: &str, args: &Value) -> Re
             if let Some(again) = again {
                 problem["resets_at"] = again.into();
             }
-            return Ok(text(problem.to_string()));
+            return Ok(failed(problem.to_string()));
         }
     };
     let prompt = args["prompt"].as_str().unwrap_or_default();
@@ -335,9 +327,9 @@ fn plan_and_draw(call: &Call, app: &Arc<App>, session: &str, args: &Value) -> Re
     end["asset"] = name.clone().into();
     end["record"] = json!({ "thread_id": picture.thread, "prompt": prompt, "revised_prompt": picture.revised, "aspect": args["aspect"], "edit_of": args["edit_of"], "created_at": now });
     let kept = ask(app, "drawn", &end)?;
-    if kept["status"] == "error" {
+    if kept["error"].is_string() {
         store.delete_asset(book, &name)?;
-        return Ok(text(kept.to_string()));
+        return Ok(failed(kept.to_string()));
     }
     let caption = args["caption"].as_str().map_or_else(|| default_caption(prompt), str::to_string);
     let mut result = text(

@@ -18,42 +18,6 @@ pub fn lineage_titles(book: &Book, id: &str) -> Vec<String> {
     book.lineage(id).into_iter().map(|node| title(node).to_string()).collect()
 }
 
-/// Every card, a branch at a time and older ones first, and the start of every note.
-pub fn map(book: &Book, sent: &SentNotes) -> Value {
-    let mut nodes = vec![];
-    let mut seen = HashSet::new();
-    let mut by_age: Vec<&Node> = book.nodes.values().map(|node| &**node).collect();
-    by_age.sort_by_key(|node| (&node.created_at, &node.id));
-    let mut children: HashMap<&str, Vec<&Node>> = HashMap::new();
-    for node in &by_age {
-        if let Some(parent) = &node.parent_id {
-            children.entry(parent).or_default().push(node);
-        }
-    }
-    let starts = book.node(&book.root_id).into_iter().chain(by_age.iter().copied().filter(|node| node.parent_id.is_none())).chain(by_age.iter().copied());
-    for start in starts {
-        let mut next = vec![start];
-        while let Some(node) = next.pop() {
-            if !seen.insert(&node.id) {
-                continue;
-            }
-            if !node.is_note() {
-                nodes.push(json!({ "id": node.id, "parent": node.parent_id, "title": title(node), "status": if node.is_pending { "pending" } else { "answered" } }));
-            }
-            next.extend(children.get(node.id.as_str()).into_iter().flatten().rev());
-        }
-    }
-    let notes: Vec<Value> = notes(book, None)
-        .into_iter()
-        .map(|node| {
-            let text = note_text(node);
-            let preview = text.split_whitespace().collect::<Vec<_>>().join(" ").encode_utf16().take(60).collect::<Vec<_>>();
-            json!({ "id": node.id, "on": node.parent_id, "preview": String::from_utf16_lossy(&preview), "new": is_new(node, sent) })
-        })
-        .collect();
-    json!({ "nodes": nodes, "notes": notes })
-}
-
 /// Notes on the canvas first, then notes on cards, older ones first.
 pub fn notes<'a>(book: &'a Book, on: Option<&str>) -> Vec<&'a Node> {
     let mut notes: Vec<&Node> = book.nodes.values().map(|node| &**node).filter(|node| node.is_note() && on.is_none_or(|on| node.parent_id.as_deref() == Some(on))).collect();
@@ -97,11 +61,6 @@ pub fn notes_of(entries: &[Value]) -> impl Iterator<Item = &Value> {
 pub fn node(book: &Book, node: &Node) -> Value {
     let notes: Vec<Value> = notes(book, Some(&node.id)).into_iter().map(note).collect();
     json!({ "id": node.id, "title": title(node), "markdown": node.markdown, "notes": notes })
-}
-
-/// The documents from the start of the tree to this one.
-pub fn thread(book: &Book, id: &str) -> Vec<Value> {
-    book.lineage(id).into_iter().filter(|node| !node.is_pending).map(|document| node(book, document)).collect()
 }
 
 /// The documents on the way to a question that the agent does not have. What does not fit is only named.

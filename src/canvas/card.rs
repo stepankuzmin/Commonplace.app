@@ -30,7 +30,7 @@ pub const HEAD: f32 = 35.;
 pub(super) const RADIUS: f32 = 10.;
 /// The empty space around the text: left, right, and above and below.
 pub const INSET: (f32, f32, f32) = (17., 13., 14.);
-pub(super) const COLLAPSED: f32 = 36.;
+pub(super) use crate::book::layout::FOLDED as COLLAPSED;
 /// The height of the buttons at the lower edge while something on the card is changed.
 pub(super) const FOOT: f32 = 40.;
 /// How far the words of a question stand from the start of its bar.

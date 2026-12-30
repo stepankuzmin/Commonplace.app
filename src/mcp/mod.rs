@@ -7,6 +7,8 @@ mod context;
 mod draw;
 mod gauge;
 mod host;
+pub mod line;
+pub mod model;
 mod open;
 mod pictures;
 mod schema;
@@ -20,7 +22,7 @@ pub use session::{Away, QUIET, Work};
 pub use socket::{Connection, connection};
 pub use socket::{Event, Message, serve};
 
-use crate::{ai::Stop, store::Store};
+use crate::{ai::Stop, book::tools::{self, Refusal}, store::Store};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use pictures::Pictures;
@@ -48,6 +50,8 @@ const SETTINGS: Duration = Duration::from_secs(1);
 struct Server {
     store: Store,
     output: Mutex<Box<dyn Write + Send>>,
+    /// The name of the agent, for the person.
+    agent: Mutex<String>,
     app: Mutex<Option<Arc<App>>>,
     /// Calls without a result, by the text of their JSON-RPC ids.
     running: Mutex<HashMap<String, Stop>>,
@@ -63,6 +67,8 @@ struct Call {
     id: Value,
     name: String,
     stop: Stop,
+    /// The files that go away again if the call changes nothing.
+    files: Option<open::NewFiles>,
     /// Ends the progress notices when it is dropped.
     _progress: Option<mpsc::Sender<()>>,
 }
@@ -79,11 +85,27 @@ fn failed(message: String) -> Value {
 
 impl Call {
     /// Sends the result. An agent that cancelled the call expects none.
-    fn end(self, result: Result<Value>) {
+    fn end(mut self, result: Result<Value>) {
+        if let Some(files) = self.files.take().filter(|_| result.as_ref().map_or(true, |value| value["error"].is_string())) {
+            files.remove(&self.server.store);
+        }
         if result.is_err() {
             eprintln!("[commonplace] {} failed: {}", self.name, result.as_ref().unwrap_err());
         }
+        // The app only says which file it is. Reading and drawing happen here, so that nobody at the canvas waits.
+        if self.name == "asset"
+            && let Ok(found) = result.as_ref().map(Value::clone)
+            && !found["error"].is_string()
+        {
+            std::thread::spawn(move || {
+                let result = pictures::with_file(&self.server.store, found).unwrap_or_else(|error| failed(Refusal::new("missing_source", format!("{error:#}")).write().to_string()));
+                self.send(result);
+            });
+            return;
+        }
         self.send(match result {
+            // A tool that did nothing says why with a code.
+            Ok(value) if value["error"].is_string() => failed(value.to_string()),
             Ok(value) => text(value.to_string()),
             Err(error) => failed(format!("Error: {error}")),
         });
@@ -96,11 +118,10 @@ impl Call {
         }
     }
 
-    /// Sends the call to the app. It ends when the app has a result.
-    fn forward(self, app: &Arc<App>, name: &str, args: &Value) {
+    /// Sends the call to the app. It ends when the app has a result. The number is the one that the app knows it by.
+    fn forward(self, app: &Arc<App>, name: &str, args: &Value) -> u64 {
         let (stop, canceller) = (self.stop.clone(), app.clone());
-        let session = stored::id(args, "session_id");
-        let book = stored::id(args, "book_id");
+        let book = stored::id(args, "book");
         let lost = app.clone();
         let call = app.call(name, args, move |result| {
             // Drawing takes a while, and other results must not wait for it.
@@ -114,19 +135,20 @@ impl Call {
                 return;
             }
             // The app went away with this book.
-            let session = session.or_else(|| lost.sessions().into_iter().find(|(_, open)| Some(open) == book.as_ref()).map(|(session, _)| session));
+            let session = lost.sessions().into_iter().find(|(_, open)| Some(open) == book.as_ref()).map(|(session, _)| session);
             self.end(match (result, session) {
                 (Err(error), Some(session)) if error.is::<Lost>() => Ok(json!({ "status": "session_closed", "session_id": session, "reason": "server_error" })),
                 (result, _) => result,
             });
         });
         stop.set(move || canceller.cancel(call));
+        call
     }
 }
 
 /// Runs until the input ends, and then tells the app that the agent is gone.
 pub fn run(store: Store, mut input: impl BufRead, output: impl Write + Send + 'static) -> io::Result<()> {
-    let server = Arc::new(Server { store, output: Mutex::new(Box::new(output)), app: Mutex::default(), running: Mutex::default(), has_images: AtomicBool::new(false), drawing: Mutex::default(), pictures: Pictures::new() });
+    let server = Arc::new(Server { store, output: Mutex::new(Box::new(output)), agent: Mutex::new(name_of(&Value::Null)), app: Mutex::default(), running: Mutex::default(), has_images: AtomicBool::new(false), drawing: Mutex::default(), pictures: Pictures::new() });
     server.check_images();
     server.clone().follow_settings();
     let mut line = vec![];
@@ -178,9 +200,12 @@ impl Server {
         let has_images = self.has_images.load(Ordering::SeqCst);
         match method {
             "ping" => self.reply(id, json!({})),
-            "tools/list" => self.reply(id, json!({ "tools": schema::tools(has_images) })),
+            "tools/list" => self.reply(id, json!({ "tools": tools::for_agent(has_images) })),
             "initialize" => match schema::check_params(message, &[("protocolVersion", "string", true), ("capabilities", "object", true), ("clientInfo", "object", true)]) {
-                Ok(()) => self.reply(id, initialize(params, has_images)),
+                Ok(()) => {
+                    *self.agent.lock().unwrap() = name_of(&params["clientInfo"]);
+                    self.reply(id, initialize(params));
+                }
                 Err(problem) => self.refuse(id, -32603, &problem),
             },
             "tools/call" => match schema::check_params(message, &[("name", "string", true), ("arguments", "record", false)]) {
@@ -193,21 +218,34 @@ impl Server {
 
     fn call(self: &Arc<Self>, id: &Value, params: &Value, has_images: bool) {
         let name = params["name"].as_str().unwrap_or_default();
-        let args = &params["arguments"];
-        if let Err(problem) = schema::check(name, params.get("arguments"), has_images) {
-            return self.reply(id, failed(problem));
+        let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let checked = match tools::check(name, &args) {
+            Some(_) if name == "generate_image" && !has_images => Err(Refusal::new("forbidden", "The person has not turned AI images on.")),
+            Some(checked) => checked,
+            None => Err(Refusal::new("invalid_action", format!("There is no tool {name}."))),
+        };
+        if let Err(refusal) = checked {
+            return self.reply(id, failed(refusal.write().to_string()));
         }
+        let args = &args;
         let stop = Stop::default();
         self.running.lock().unwrap().insert(id.to_string(), stop.clone());
-        let is_waiting = matches!(name, "open_book" | "answer_branch");
+        let is_waiting = name == "next_question";
         let progress = is_waiting.then(|| self.report_progress(&params["_meta"]["progressToken"])).flatten();
-        let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, _progress: progress };
+        let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, files: None, _progress: progress };
         match name {
-            "list_books" => self.list(call, args),
-            "read_book" => self.read(call, args),
-            "send_to_book" => self.publish(call, args),
-            "answer_branch" => open::answer(call, args),
-            "open_book" => open::open(call, args.clone()),
+            "library" => self.list(call, args),
+            "read" | "search" | "asset" => self.look(call, name, args),
+            "change" | "compact" => self.change(call, &tools::as_change(name, args)),
+            "app" => match self.app() {
+                Some(app) => {
+                    call.forward(&app, "app", &json!({ "sent": args, "by": *self.agent.lock().unwrap() }));
+                }
+                None => call.end(Ok(Refusal::new("session_closed", "Commonplace does not run. Call open_book first.").write())),
+            },
+            "answer" => open::answer(call, args, &self.agent.lock().unwrap().clone()),
+            "open_book" => open::open(call, args),
+            "next_question" => self.next(call, args),
             _ => draw::draw(call, args.clone()),
         }
     }
@@ -265,7 +303,7 @@ impl Server {
 
     /// Lets the app do something with a document that it has open, or else does it with the file.
     /// First comes the turn, and then the question who has the book. Otherwise the app could open it in between.
-    fn open_or_saved(self: &Arc<Self>, call: Call, name: &str, args: &Value, saved: fn(&Store, &Value) -> Result<Value>) {
+    fn open_or_saved(self: &Arc<Self>, call: Call, name: &str, args: &Value, saved: impl FnOnce(&Store, &Value) -> Result<Value> + Send + 'static) {
         let turn = match self.store.wait_for_turn() {
             Ok(turn) => turn,
             Err(error) => return call.end(Err(error)),
@@ -281,49 +319,63 @@ impl Server {
     }
 
     fn list(&self, call: Call, args: &Value) {
-        let Some(app) = self.app() else { return call.end(Ok(stored::list(&self.store, args))) };
+        let Some(app) = self.app() else { return call.end(Ok(stored::list(&self.store, args, &[], None))) };
         let args = args.clone();
         app.call("open_ids", &Value::Null, move |result| {
             let store = &call.server.store;
             let result = match result {
-                Ok(ids) => serde_json::from_value(ids).map(|ids| stored::list(&store.keeping(ids), &args)).map_err(Into::into),
-                Err(error) if error.is::<Lost>() => Ok(stored::list(store, &args)),
+                Ok(ids) => serde_json::from_value(ids).map(|ids: Vec<String>| stored::list(&store.keeping(ids.clone()), &args, &ids, None)).map_err(Into::into),
+                Err(error) if error.is::<Lost>() => Ok(stored::list(store, &args, &[], None)),
                 Err(error) => Err(error),
             };
             call.end(result);
         });
     }
 
-    fn read(self: &Arc<Self>, call: Call, args: &Value) {
-        if let Err(error) = stored::required_id(args, "book_id") {
-            return call.end(Err(error));
-        }
-        self.open_or_saved(call, "read", args, |store, args| {
-            let book = stored::load(store, &stored::required_id(args, "book_id")?)?;
-            stored::read(&book, args, &context::SentNotes::new())
-        });
+    fn look(self: &Arc<Self>, call: Call, name: &str, args: &Value) {
+        let own_name = name.to_string();
+        self.open_or_saved(call, name, args, move |store, args| Ok(stored::look(store, &own_name, args)));
     }
 
-    fn publish(self: &Arc<Self>, call: Call, args: &Value) {
-        if let Err(error) = stored::check_publish(args) {
+    /// Waits for the next question, or as long as the agent wants.
+    fn next(&self, call: Call, args: &Value) {
+        let Some(app) = self.app() else { return call.end(Ok(Refusal::new("session_closed", "Commonplace does not run. Call open_book first.").write())) };
+        let number = call.forward(&app, "next", args);
+        if let Some(seconds) = args["seconds"].as_u64() {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(seconds));
+                app.expire(number);
+            });
+        }
+    }
+
+    /// Changes a book. The agent cannot say who it is, because that decides what it may change.
+    fn change(self: &Arc<Self>, call: Call, args: &Value) {
+        let files = match open::new_files(&self.store, args) {
+            Ok(files) => files,
+            Err(error) => return call.end(Ok(Refusal::new("invalid_action", format!("{error}.")).write())),
+        };
+        // The files must be there before the text that shows them.
+        if let Err(error) = files.add(&self.store) {
             return call.end(Err(error));
         }
-        self.open_or_saved(call, "publish", args, publish_saved);
+        let args = json!({ "sent": args, "by": *self.agent.lock().unwrap() });
+        let call = Call { files: Some(files), ..call };
+        self.open_or_saved(call, "change", &args, stored::change);
     }
 }
 
-fn publish_saved(store: &Store, args: &Value) -> Result<Value> {
-    let mut book = stored::load(store, &stored::required_id(args, "book_id")?)?;
-    let (node, is_duplicate) = stored::publish(&mut book, args)?;
-    if is_duplicate {
-        store.finish_save(&book)?;
-    } else {
-        store.save(&book, &crate::book::ids::now().into())?;
+/// An agent as the person knows it.
+fn name_of(client: &Value) -> String {
+    match client["name"].as_str().unwrap_or_default().trim() {
+        "" => "An agent".into(),
+        "claude-code" => "Claude Code".into(),
+        name if name.starts_with("codex") => "Codex".into(),
+        name => name.chars().filter(|letter| !letter.is_control()).take(40).collect(),
     }
-    Ok(stored::published(&book.id, &node, is_duplicate))
 }
 
-fn initialize(params: &Value, has_images: bool) -> Value {
+fn initialize(params: &Value) -> Value {
     let wanted = params["protocolVersion"].as_str().unwrap_or_default();
     let known = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
     let version = known.iter().find(|version| **version == wanted).unwrap_or(&known[0]);
@@ -331,7 +383,7 @@ fn initialize(params: &Value, has_images: bool) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": true } },
         "serverInfo": { "name": "commonplace", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": schema::instructions(has_images),
+        "instructions": schema::INSTRUCTIONS,
     })
 }
 
@@ -345,19 +397,19 @@ fn check_base_url(args: &Value) -> Result<()> {
 }
 
 #[test]
-fn a_repeated_publish_finishes_the_save_before_reporting_success() {
+fn a_repeated_change_finishes_the_save_before_reporting_success() {
     let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
     let path = store.folder().join("river.canvas");
     crate::store::write(&path, include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
     let book = store.open_file(&path).unwrap();
-    let args = json!({"book_id":book.id,"operation_id":"learn","content":"A rocky planet."});
+    let args = add(&book.id, &book.revision(), "learn", "A rocky planet.");
     let away = store.folder().join(".Trash/river.canvas");
     std::fs::create_dir(away.parent().unwrap()).unwrap();
     std::fs::rename(&path, &away).unwrap();
-    assert!(publish_saved(&store, &args).is_err());
-    assert!(publish_saved(&store, &args).is_err());
+    assert!(stored::change(&store, &args).is_err());
+    assert!(stored::change(&store, &args).is_err());
     std::fs::rename(&away, &path).unwrap();
-    assert_eq!(publish_saved(&store, &args).unwrap()["duplicate"], true);
+    assert_eq!(stored::change(&store, &args).unwrap()["duplicate"], true);
     assert!(store.is_safe(&book.id));
     assert_eq!(std::fs::read_to_string(path).unwrap().matches("A rocky planet.").count(), 1);
     std::fs::remove_dir_all(store.folder()).unwrap();
@@ -380,20 +432,27 @@ fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
     )
     .unwrap();
     assert_eq!(
-        stored::list(&store, &json!({"query":"Empty root"}))["total"],
+        stored::list(&store, &json!({"query":"Empty root"}), &[], None)["total"],
         0
     );
     assert_eq!(
-        stored::list(&store, &json!({"query":"Deep lineage"}))["books"][0]["book_id"],
+        stored::list(&store, &json!({"query":"Deep lineage"}), &[], None)["rows"][0]["book"],
         book.id
     );
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
 #[cfg(test)]
-fn publish_in_turn(store: &Store, args: &Value) -> Result<Value> {
-    let _turn = store.wait_for_turn()?;
-    publish_saved(store, args)
+fn add(book: &str, revision: &str, operation: &str, text: &str) -> Value {
+    json!({ "sent": { "book": book, "revision": revision, "operation_id": operation, "actions": [{ "op": "add", "text": text }] }, "by": "Claude Code" })
+}
+
+/// Reads and changes a book as one step, as an agent does that reads again after a conflict.
+#[cfg(test)]
+fn change_in_turn(store: &Store, book: &str, agent: usize) -> Value {
+    let _turn = store.wait_for_turn().unwrap();
+    let revision = stored::look(store, "read", &json!({ "book": book }))["revision"].as_str().unwrap().to_string();
+    stored::change(store, &add(book, &revision, &format!("o{agent}"), &format!("Card {agent}"))).unwrap()
 }
 
 #[test]
@@ -406,7 +465,7 @@ fn agents_that_add_at_the_same_time_keep_the_cards_of_each_other() {
         for agent in 0..8 {
             // Each agent has a process of its own.
             let (store, id) = (Store::at(store.folder().to_owned()), book.id.clone());
-            scope.spawn(move || publish_in_turn(&store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap());
+            scope.spawn(move || change_in_turn(&store, &id, agent));
         }
     });
     let saved = std::fs::read_to_string(&path).unwrap();

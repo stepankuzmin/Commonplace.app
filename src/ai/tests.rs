@@ -5,6 +5,7 @@ use serde_json::json;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    os::unix::net::UnixStream,
     sync::{Once, mpsc},
     time::{Duration, Instant},
 };
@@ -51,9 +52,13 @@ fn question(text: &str) -> Value {
 }
 
 fn collect(provider: Provider, messages: Value, fallback: Option<&str>) -> (Option<String>, String, Result<String, Failure>) {
+    collect_with(provider, messages, fallback, None)
+}
+
+fn collect_with(provider: Provider, messages: Value, fallback: Option<&str>, tools: Option<tools::Tools>) -> (Option<String>, String, Result<String, Failure>) {
     let (sender, parts) = mpsc::channel();
     let home = if let Provider::Agent { home, .. } = &provider { Some(home.clone()) } else { None };
-    ask(move || Ok(provider), move || messages, 0.4, fallback.map(str::to_string), move |part| drop(sender.send(part)));
+    ask(move || Ok(provider), move || messages, 0.4, fallback.map(str::to_string), tools, move |part| drop(sender.send(part)));
     let (mut title, mut text) = (None, String::new());
     loop {
         match parts.recv_timeout(Duration::from_secs(20)).expect("the answer ends") {
@@ -115,7 +120,7 @@ fn stopping_closes_the_connection() {
     });
     let (sender, parts) = mpsc::channel();
     let provider = server(&address);
-    let stop = ask(move || Ok(provider), move || question("?"), 0.4, None, move |part| drop(sender.send(part)));
+    let stop = ask(move || Ok(provider), move || question("?"), 0.4, None, None, move |part| drop(sender.send(part)));
     assert_eq!(parts.recv_timeout(Duration::from_secs(5)).unwrap(), Part::Text("first".into()));
     stop.stop();
     assert_eq!(parts.recv_timeout(Duration::from_secs(5)).unwrap(), Part::End(Err(Failure::new(Kind::Stopped, "Stopped."))));
@@ -153,7 +158,7 @@ fn stopping_ends_a_tool() {
         let (sender, parts) = mpsc::channel();
         let provider = agent(tool, "m");
         let Provider::Agent { home, .. } = provider.clone() else { unreachable!() };
-        let stop = ask(move || Ok(provider), move || question("SLOW"), 0.4, None, move |part| drop(sender.send(part)));
+        let stop = ask(move || Ok(provider), move || question("SLOW"), 0.4, None, None, move |part| drop(sender.send(part)));
         if tool == Agent::Claude {
             assert_eq!(parts.recv_timeout(Duration::from_secs(10)).unwrap(), Part::Text("working".into()));
         } else {
@@ -187,11 +192,136 @@ fn a_tool_may_spread_json_over_lines_and_print_other_lines() {
 fn a_server_lists_its_models() {
     let address = serve(|head, _, stream| {
         assert!(head.starts_with("GET /v1/models "));
-        let body = r#"{"data":[{"id":"a/b","name":"Maker: Name","architecture":{"input_modalities":["text","image"]},"pricing":{"prompt":"0.000003","completion":"0.000015"}},{"id":"embed-1"},{"id":"plain"}]}"#;
+        let body = r#"{"data":[{"id":"a/b","name":"Maker: Name","architecture":{"input_modalities":["text","image"]},"pricing":{"prompt":"0.000003","completion":"0.000015"}},{"id":"embed-1"},{"id":"plain","supported_parameters":["temperature"]},{"id":"actor","supported_parameters":["tools"]}]}"#;
         stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
     });
     let models = openai::models(&format!("{address}/v1/"), None).unwrap();
-    assert_eq!(models.iter().map(|model| (model.name.as_str(), model.sees)).collect::<Vec<_>>(), [("Name", Some(true)), ("plain", None)]);
+    assert_eq!(models.iter().map(|model| (model.name.as_str(), model.sees)).collect::<Vec<_>>(), [("Name", Some(true)), ("plain", None), ("actor", None)]);
+    assert_eq!(models.iter().map(|model| model.acts).collect::<Vec<_>>(), [None, Some(false), Some(true)]);
     assert_eq!(models[0].price.map(|(a, b)| (a.round(), b.round())), Some((3., 15.)));
     assert_eq!(openai::models("api.example.com", None).unwrap_err().kind, Kind::Settings);
+}
+
+/// Tools that remember what they were asked, and find 18 wherever they look.
+fn looking(web: bool) -> (tools::Tools, mpsc::Receiver<(String, Value)>) {
+    let (sender, calls) = mpsc::channel();
+    let sender = std::sync::Mutex::new(sender);
+    let run = move |name: &str, args: &Value| {
+        sender.lock().unwrap().send((name.to_string(), args.clone())).unwrap();
+        if name == "read" { json!({ "text": "18" }) } else { json!({ "error": "invalid_action", "message": "No." }) }
+    };
+    (tools::Tools { list: vec![json!({ "name": "read", "description": "Reads.", "inputSchema": { "type": "object" } })], run: std::sync::Arc::new(run), web }, calls)
+}
+
+#[test]
+fn a_server_uses_tools_until_it_has_an_answer() {
+    let (seen, requests) = mpsc::channel();
+    let address = serve(move |_, body, stream| {
+        let body: Value = serde_json::from_str(body).unwrap();
+        let piece = |delta: Value| format!("data: {}\n\n", json!({ "choices": [{ "delta": delta }] }));
+        let answer = match body["messages"].as_array().unwrap().len() {
+            // The name and the arguments arrive in pieces, and two calls come at once.
+            2 => event("Let me look.") + &piece(json!({ "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "read", "arguments": "{\"ids\":" } }], "reasoning_details": [{ "type": "x" }] }))
+                + &piece(json!({ "tool_calls": [{ "index": 0, "function": { "arguments": "[\"east\"]}" } }, { "index": 1, "id": "c2", "function": { "name": "other", "arguments": "nonsense" } }] })),
+            _ => event("It is 18."),
+        };
+        seen.send(body).unwrap();
+        stream.write_all((STREAM.to_string() + &answer).as_bytes()).unwrap();
+    });
+    let (tools, calls) = looking(false);
+    let (_, text, result) = collect_with(server(&address), question("How much?"), None, Some(tools));
+    assert_eq!((text.as_str(), result), ("Let me look.\n\nIt is 18.", Ok("m".into())));
+    assert_eq!(calls.try_iter().collect::<Vec<_>>(), [("read".into(), json!({ "ids": ["east"] }))], "arguments that are no JSON reach nobody");
+    let (first, second) = (requests.recv().unwrap(), requests.recv().unwrap());
+    assert_eq!((&first["tools"][0]["function"]["name"], first["tools"].as_array().unwrap().len()), (&json!("read"), 1));
+    let said = &second["messages"];
+    assert_eq!((&said[2]["tool_calls"][0]["function"]["arguments"], &said[2]["reasoning_details"][0]["type"]), (&json!("{\"ids\":[\"east\"]}"), &json!("x")));
+    assert_eq!((&said[3]["tool_call_id"], &said[3]["content"], &said[4]["tool_call_id"]), (&json!("c1"), &json!("{\"text\":\"18\"}"), &json!("c2")));
+}
+
+#[test]
+fn a_model_that_only_uses_tools_has_to_answer_in_the_end() {
+    let address = serve(|_, body, stream| {
+        let body: Value = serde_json::from_str(body).unwrap();
+        let call = format!("data: {}\n\n", json!({ "choices": [{ "message": { "tool_calls": [{ "id": "c", "function": { "name": "read", "arguments": {} } }] } }] }));
+        stream.write_all((STREAM.to_string() + &if body["tool_choice"] == "none" { event("Enough.") } else { call }).as_bytes()).unwrap();
+    });
+    let (tools, calls) = looking(false);
+    assert_eq!(collect_with(server(&address), question("?"), None, Some(tools)).1, "Enough.");
+    assert_eq!(calls.try_iter().count(), tools::MOST_ROUNDS);
+}
+
+#[test]
+fn a_model_without_tools_says_so() {
+    let body = r#"{"error":{"message":"No endpoints found that support tool use."}}"#;
+    let address = serve(move |_, _, stream| stream.write_all(format!("HTTP/1.1 404 No\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap());
+    let failure = collect_with(server(&address), question("?"), None, Some(looking(false).0)).2.unwrap_err();
+    assert!(failure.kind == Kind::Model && failure.message.starts_with("This model cannot use tools"));
+}
+
+#[test]
+fn claude_code_and_codex_use_the_tools_of_the_app() {
+    for tool in [Agent::Claude, Agent::Codex] {
+        let (tools, calls) = looking(false);
+        let (_, text, result) = collect_with(agent(tool, "m"), question("USE_TOOL"), None, Some(tools));
+        assert!(result.is_ok(), "{tool:?}: {result:?}");
+        assert_eq!(text, "Let me look.\n\nIt is {\"text\":\"18\"}.", "{tool:?}");
+        assert_eq!(calls.try_iter().collect::<Vec<_>>(), [("read".into(), json!({ "ids": ["east"] }))], "{tool:?}");
+    }
+}
+
+#[test]
+fn the_socket_of_the_tools_closes_and_lets_them_go() {
+    let folder = std::env::temp_dir().join(format!("commonplace-socket-{}", crate::book::ids::short()));
+    std::fs::create_dir(&folder).unwrap();
+    let ping = |stream: &mut UnixStream| {
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        writeln!(stream, "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        assert!(reply.contains("result"), "{reply}");
+    };
+    let (tools, calls) = looking(false);
+    let served = tools.serve(&folder).unwrap();
+    drop(tools);
+    // A program that starts its server again comes a second time.
+    ping(&mut UnixStream::connect(folder.join("tools")).unwrap());
+    let mut client = UnixStream::connect(folder.join("tools")).unwrap();
+    ping(&mut client);
+    drop(served);
+    assert_eq!(client.read(&mut [0; 1]).unwrap(), 0, "the connection is still open");
+    assert!(UnixStream::connect(folder.join("tools")).is_err(), "the socket still listens");
+    assert_eq!(calls.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected), "the tools are still held");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn claude_code_gets_no_question_with_tools_that_nobody_gave_it() {
+    let (tools, _calls) = looking(false);
+    let failure = collect_with(agent(Agent::Claude, "with-bash"), question("USE_TOOL"), None, Some(tools)).2.unwrap_err();
+    assert!(failure.message.contains("tools of its own"));
+    // The web is one of them until the person turns it on.
+    for (web, is_fine) in [(false, false), (true, true)] {
+        let (tools, _calls) = looking(web);
+        assert_eq!(collect_with(agent(Agent::Claude, "with-web"), question("USE_TOOL"), None, Some(tools)).2.is_ok(), is_fine);
+    }
+}
+
+#[test]
+fn a_model_is_asked_whether_it_can_use_tools() {
+    let reply = |status: &str, body: &str| format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let address = serve(move |_, body, stream| {
+        let body: Value = serde_json::from_str(body).unwrap();
+        let call = format!("data: {}\n\n", json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c", "function": { "name": "ready", "arguments": "" } }] } }] }));
+        let answer = match (body["model"].as_str().unwrap(), body["messages"].as_array().unwrap().len()) {
+            ("actor", 1) => STREAM.to_string() + &call,
+            ("actor" | "talker", _) => STREAM.to_string() + &event("done"),
+            ("without", _) => reply("400 No", r#"{"error":{"message":"without does not support tools"}}"#),
+            _ => reply("401 No", r#"{"error":{"message":"No key"}}"#),
+        };
+        stream.write_all(answer.as_bytes()).unwrap();
+    });
+    let acts = |model: &str| openai::acts(&openai::Server { address: address.clone(), key: None, model: model.into(), reasoning: String::new() });
+    assert_eq!((acts("actor"), acts("talker"), acts("without")), (Ok(true), Ok(false), Ok(false)));
+    assert_eq!(acts("other").unwrap_err().kind, Kind::Refused);
 }

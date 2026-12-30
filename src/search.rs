@@ -1,21 +1,9 @@
 //! Finds documents by words: which match, in which order, and the part of the text to show.
 
-use crate::book::{Node, shorten};
+pub use crate::book::search::words;
+use crate::book::{Node, search::{lowercase, score}, shorten};
 
 const MOST_FOUND: usize = 12;
-
-/// Small letters, each as long as the letter it stands for, so that a place in the result is the same place in the text.
-fn lowercase(text: &str) -> String {
-    let small = |letter: char| {
-        let mut small = letter.to_lowercase();
-        small.next().filter(|first| small.next().is_none() && first.len_utf8() == letter.len_utf8()).unwrap_or(letter)
-    };
-    text.chars().map(small).collect()
-}
-
-pub fn words(query: &str) -> Vec<String> {
-    lowercase(query).split_whitespace().map(str::to_string).collect()
-}
 
 /// Whether every word is in the text, for the names of commands.
 pub fn has_all(words: &[String], text: &str) -> bool {
@@ -25,26 +13,6 @@ pub fn has_all(words: &[String], text: &str) -> bool {
 
 fn origin<'a>(node: &'a Node, name: &str) -> &'a str {
     node.origin[name].as_str().unwrap_or_default()
-}
-
-/// How well a document matches. A word in the title counts more than one in the question, and that more than one in the text.
-fn score(words: &[String], node: &Node, text: &str) -> Option<u32> {
-    if words.is_empty() {
-        return Some(0);
-    }
-    let title = lowercase(&node.title);
-    let asked = lowercase(&format!("{} {}", origin(node, "selected_text"), origin(node, "question")));
-    let text = lowercase(text);
-    words.iter().try_fold(0, |sum, word| {
-        let points = match title.find(word) {
-            Some(0) => 40,
-            Some(_) => 30,
-            None if asked.contains(word) => 15,
-            None if text.contains(word) => 5,
-            None => return None,
-        };
-        Some(sum + points)
-    })
 }
 
 /// The best matches among documents and their texts, which are from old to new. Of equal matches the newest comes first.

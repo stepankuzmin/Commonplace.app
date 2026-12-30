@@ -9,7 +9,7 @@ use crate::{
 use gpui::{MouseButton, Pixels, Point};
 
 /// An imported document with the question `a`. Below it `b` is about "rabbits" and has `c`, `d` is about all of `a`, and `n` is a note on "dig".
-fn tree() -> Book {
+pub(super) fn tree() -> Book {
     let mut book = Book::new("Root", "Imported words.", None);
     let root = book.root_id.clone();
     let mut ask = |id: &str, parent: &str, words: Option<(&str, usize)>, x: f64| {
@@ -37,7 +37,7 @@ fn tree() -> Book {
     book
 }
 
-fn open_book(book: Book, cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
+pub(super) fn open_book(book: Book, cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, window, cx| {
         let cards = card::read_cards(&book, cx.text_system());
@@ -756,28 +756,36 @@ fn a_book_that_is_left_in_the_middle_has_its_old_answers_and_the_new_words(cx: &
 }
 
 /// An agent that has the open book, and what it hears.
-struct Agent {
+pub(super) struct Agent {
     connection: crate::mcp::Connection,
-    heard: std::sync::mpsc::Receiver<Value>,
-    session: Value,
+    pub(super) heard: std::sync::mpsc::Receiver<Value>,
+    book: String,
     calls: u64,
 }
 
 impl Agent {
-    fn open(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Agent {
+    pub(super) fn open(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Agent {
         let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
         Agent::open_saved(&book, cx)
     }
 
+    /// An agent that is connected and did not open the book.
+    pub(super) fn beside(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Agent {
+        let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+        let (connection, heard) = crate::mcp::connection(1);
+        Agent { connection, heard, book, calls: 0 }
+    }
+
     fn open_saved(book: &str, cx: &mut VisualTestContext) -> Agent {
         let (connection, heard) = crate::mcp::connection(1);
-        let mut agent = Agent { connection, heard, session: Value::Null, calls: 0 };
-        agent.call("open", json!({ "book_id": book }), cx);
-        agent.session = agent.heard.recv().unwrap()["opened"].clone();
+        let mut agent = Agent { connection, heard, book: book.to_string(), calls: 0 };
+        agent.call("open", json!({ "book": book }), cx);
+        assert_eq!(agent.heard.recv().unwrap()["book_id"], book);
+        agent.call("next", json!({ "book": book }), cx);
         agent
     }
 
-    fn call(&mut self, name: &str, args: Value, cx: &mut VisualTestContext) {
+    pub(super) fn call(&mut self, name: &str, args: Value, cx: &mut VisualTestContext) {
         use crate::mcp::{Event, Message};
         self.calls += 1;
         let message = Message::Call { id: self.calls, name: name.into(), args };
@@ -787,11 +795,13 @@ impl Agent {
 
     /// The next question that the agent gets.
     fn question(&self) -> Option<Value> {
-        self.heard.try_iter().map(|said| said["value"].clone()).find(|value| value["status"] == "branch_request")
+        self.heard.try_iter().map(|said| said["value"].clone()).find(|value| value["status"] == "question")
     }
 
     fn answer(&mut self, asked: &Value, content: &str, cx: &mut VisualTestContext) {
-        self.call("answer", json!({ "session_id": self.session, "request_id": asked["request_id"], "title": "New", "content": content }), cx);
+        let sent = json!({ "book": self.book, "request": asked["request"], "sequence": 0, "text": content, "final": true, "title": "New" });
+        self.call("answer", json!({ "sent": sent, "by": "Codex" }), cx);
+        self.call("next", json!({ "book": self.book }), cx);
     }
 }
 
@@ -802,18 +812,18 @@ fn an_agent_gets_each_question_when_it_is_ready_with_the_new_text_above_it(cx: &
     regenerate(&canvas, "a", Scope::Branch, cx);
     assert!(running(&canvas, cx).is_empty(), "the provider does not answer in a book of an agent");
     let first = agent.question().unwrap();
-    assert_eq!((&first["node_id"], agent.question()), (&json!("a"), None));
+    assert_eq!((&first["card"], agent.question()), (&json!("a"), None));
     agent.answer(&first, "Today rabbits sleep.", cx);
     // This one has no passage to look for, so it is ready first.
     let second = agent.question().unwrap();
-    assert_eq!(second["node_id"], "d");
+    assert_eq!(second["card"], "d");
     // It answers one after another and takes the next one from the queue.
     agent.answer(&second, "New d.", cx);
     let third = agent.question().unwrap();
-    assert_eq!((&third["node_id"], &third["selected_text"]), (&json!("b"), &json!("rabbits")));
+    assert_eq!((&third["card"], &third["on_words"]), (&json!("b"), &json!("rabbits")));
     agent.answer(&third, "New b.", cx);
     let fourth = agent.question().unwrap();
-    assert_eq!(fourth["node_id"], "c");
+    assert_eq!(fourth["card"], "c");
 
     // Another book covers this one, and the agent goes on behind it.
     let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
@@ -848,7 +858,7 @@ fn an_agent_goes_on_with_a_branch_in_a_book_that_is_not_on_the_screen(cx: &mut T
     });
     agent.answer(&first, "Today rabbits sleep.", cx);
     let second = agent.question().unwrap();
-    assert_eq!((&second["node_id"], &second["parent_node_title"]), (&json!("b"), &json!("New")));
+    assert_eq!((&second["card"], &second["way"]), (&json!("b"), &json!(["Root", "New"])));
     std::fs::remove_dir_all(store_of(&canvas, cx).folder()).ok();
 }
 
@@ -862,20 +872,19 @@ fn an_agent_gets_no_question_whose_passage_is_still_looked_for(cx: &mut TestAppC
     // It gives one question to a helper, so it has both at once.
     let call = |id: u64, args: Value| Event { connection: agent.connection.clone(), message: Message::Call { id, name: "answer".into(), args } };
     let reply = |asked: &Value, more: Value| {
-        let mut args = json!({ "session_id": agent.session, "request_id": asked["request_id"] });
-        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        args
+        let mut sent = json!({ "book": agent.book, "request": asked["request"] });
+        sent.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({ "sent": sent, "by": "Codex" })
     };
     let send = |event: Event, cx: &mut VisualTestContext| TestAppContext::update(cx, |cx| agent::receive(event, cx));
-    send(call(10, reply(&first, json!({ "delegated": true }))), cx);
-    let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
-    send(Event { connection: agent.connection.clone(), message: Message::Call { id: 11, name: "open".into(), args: json!({ "book_id": book }) } }, cx);
+    send(call(10, reply(&first, json!({ "delegate": true }))), cx);
+    send(Event { connection: agent.connection.clone(), message: Message::Call { id: 11, name: "next".into(), args: json!({ "book": agent.book }) } }, cx);
     let second = agent.question().unwrap();
-    assert_eq!((&first["node_id"], &second["node_id"]), (&json!("a"), &json!("other")));
+    assert_eq!((&first["card"], &second["card"]), (&json!("a"), &json!("other")));
     // Nothing else runs between the two answers.
     TestAppContext::update(cx, |cx| {
-        agent::receive(call(12, reply(&first, json!({ "title": "New", "content": "Nothing is the same." }))), cx);
-        agent::receive(call(13, reply(&second, json!({ "title": "New", "content": "New." }))), cx);
+        agent::receive(call(12, reply(&first, json!({ "title": "New", "sequence": 0, "final": true, "text": "Nothing is the same." }))), cx);
+        agent::receive(call(13, reply(&second, json!({ "title": "New", "sequence": 0, "final": true, "text": "New." }))), cx);
         canvas.update(cx, |canvas, cx| assert!(["d", "below"].iter().all(|id| canvas.is_with_agent(id, cx)) && !canvas.is_with_agent("b", cx)));
     });
     cx.run_until_parked();
@@ -899,7 +908,7 @@ fn an_agent_that_opens_a_book_gets_a_waiting_question_only_with_its_passage(cx: 
         let agent = Agent::open_saved(&book.id, cx);
         cx.run_until_parked();
         let asked = agent.question();
-        assert_eq!(asked.as_ref().map(|asked| asked["node_id"].clone()), is_there.then(|| json!("first")));
+        assert_eq!(asked.as_ref().map(|asked| asked["card"].clone()), is_there.then(|| json!("first")));
         assert_eq!((state(&canvas, "first", cx), passage(&canvas, "first", cx).as_deref()), if is_there { (None, Some("rabbits")) } else { (Some(State::Lost), None) });
         canvas.read_with(cx, |canvas, _| canvas.saver.flush());
         std::fs::remove_dir_all(store.folder()).unwrap();

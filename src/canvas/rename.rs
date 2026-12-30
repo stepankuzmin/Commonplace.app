@@ -18,6 +18,10 @@ pub(super) struct Rename {
 }
 
 impl Rename {
+    pub(super) fn card(&self) -> &str {
+        &self.card
+    }
+
     /// The card and the words in its title.
     pub(super) fn typed(&self, cx: &App) -> (String, String) {
         (self.card.clone(), self.field.read(cx).value().to_string())

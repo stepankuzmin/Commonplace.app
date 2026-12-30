@@ -2,6 +2,7 @@
 
 mod active;
 mod arrange;
+mod changes;
 mod keyboard;
 mod omnibox;
 mod shortcuts;
@@ -285,22 +286,22 @@ fn an_agent_answers_a_branch_that_is_removed_and_comes_back(cx: &mut TestAppCont
         cx.run_until_parked();
     };
     let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
-    send(1, "open", json!({ "book_id": book }), cx);
-    let session = heard.recv().unwrap()["opened"].clone();
+    send(1, "open", json!({ "book": book }), cx);
+    send(2, "next", json!({ "book": book }), cx);
     let ask = |cx: &mut VisualTestContext| {
         canvas.update_in(cx, |canvas, window, cx| canvas.ask(canvas.index_of("answer").unwrap(), None, "Why?", None, window, cx));
         heard.try_iter().map(|said| said["value"].clone()).find(|value| value["question"].is_string()).unwrap()
     };
-    let answer = |asked: &Value, content: &str, is_partial: bool| json!({ "session_id": session, "request_id": asked["request_id"], "title": "Because", "content": content, "partial": is_partial });
+    let answer = |asked: &Value, part: u64, text: &str, is_final: bool| json!({ "sent": { "book": book, "request": asked["request"], "sequence": part, "title": "Because", "text": text, "final": is_final }, "by": "Codex" });
     let remove = |cx: &mut VisualTestContext| canvas.update_in(cx, |canvas, window, cx| canvas.remove_branch(canvas.index_of("answer").unwrap(), window, cx));
 
     let asked = ask(cx);
-    let id = asked["node_id"].as_str().unwrap();
-    send(2, "answer", answer(&asked, "Part ", true), cx);
-    assert_eq!(heard.recv().unwrap()["value"]["ok"], true);
+    let id = asked["card"].as_str().unwrap();
+    send(3, "answer", answer(&asked, 0, "Part ", false), cx);
+    assert_eq!(heard.recv().unwrap()["value"]["status"], "received");
     remove(cx);
-    send(3, "publish", json!({ "book_id": book, "parent_id": id, "title": "Below", "content": "More.", "kind": "note" }), cx);
-    send(4, "answer", answer(&asked, "and rest.", false), cx);
+    send(4, "change", json!({ "sent": { "book": book, "revision": asked["revision"], "operation_id": "below", "actions": [{ "op": "add", "parent": id, "title": "Below", "text": "More.", "kind": "note" }] }, "by": "Codex" }), cx);
+    send(5, "answer", answer(&asked, 1, "and rest.", true), cx);
     assert_eq!(ids(&canvas, cx), ["placed"]);
     canvas.update_in(cx, |canvas, window, cx| canvas.undo(window, cx));
     cx.run_until_parked();
@@ -311,13 +312,14 @@ fn an_agent_answers_a_branch_that_is_removed_and_comes_back(cx: &mut TestAppCont
     });
 
     // Without Undo the question is withdrawn when the message goes away.
+    send(6, "next", json!({ "book": book }), cx);
     let asked = ask(cx);
     remove(cx);
     cx.executor().advance_clock(Duration::from_secs(7));
     cx.run_until_parked();
-    send(5, "answer", answer(&asked, "Too late.", true), cx);
+    send(7, "answer", answer(&asked, 0, "Too late.", false), cx);
     let said = heard.try_iter().last().unwrap();
-    assert_eq!(said["value"]["cancelled"], true, "{said}");
+    assert_eq!(said["value"]["status"], "removed", "{said}");
     std::fs::remove_dir_all(store_of(&canvas, cx).folder()).ok();
 }
 
@@ -417,16 +419,18 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     let words = |cx: &VisualTestContext, id: &str| canvas.read_with(cx, |canvas, _| if let card::Tail::Agent { words, .. } = canvas.cards[canvas.index_of(id).unwrap()].tail { words } else { "" });
     let title = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.book.as_ref().map(|book| book.title.clone()));
 
-    send(call("open", json!({ "book_id": book.id })), cx);
-    let session = heard.recv().unwrap()["opened"].clone();
+    send(call("open", json!({ "book": book.id })), cx);
+    send(call("next", json!({ "book": book.id })), cx);
+    assert_eq!(heard.try_iter().last().unwrap()["value"]["status"], "open");
     assert_eq!(title(cx).as_deref(), Some("Root"));
     let root = canvas.read_with(cx, |canvas, _| canvas.index_of(&book.root_id).unwrap());
     canvas.update_in(cx, |canvas, window, cx| canvas.ask(root, None, "Why?", None, window, cx));
     let asked = heard.recv().unwrap()["value"].clone();
-    let id = asked["node_id"].as_str().unwrap();
+    let id = asked["card"].as_str().unwrap();
     assert_eq!((asked["question"].as_str(), words(cx, id)), (Some("Why?"), "Thinking"));
-    let answer = |content: &str, is_partial: bool| json!({ "session_id": session, "request_id": asked["request_id"], "title": "Because", "content": content, "partial": is_partial });
-    send(call("answer", answer("Part ", true)), cx);
+    let own = book.id.clone();
+    let answer = |part: u64, text: &str, is_final: bool| json!({ "sent": { "book": own, "request": asked["request"], "sequence": part, "title": "Because", "text": text, "final": is_final }, "by": "Codex" });
+    send(call("answer", answer(0, "Part ", false)), cx);
     assert_eq!(words(cx, id), "Writing");
 
     // Another document covers this one, and the agent goes on behind it.
@@ -435,7 +439,7 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
         let cards = card::read_cards(&other, cx.text_system());
         canvas.show(other.clone(), cards, window, cx);
     });
-    send(call("answer", answer("and rest.", false)), cx);
+    send(call("answer", answer(1, "and rest.", true)), cx);
     assert_eq!(title(cx).as_deref(), Some("Other"));
     // What is read from the disk is old. The canvas shows what the agent has.
     canvas.update_in(cx, |canvas, window, cx| {
@@ -453,7 +457,8 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     assert_eq!((book.title.as_str(), book.node(id).unwrap().title.as_str()), ("Root", "Because"));
 
     // The agent stops to listen, then it leaves, and the question can go to the provider.
-    send(Message::Cancel(3), cx);
+    send(call("next", json!({ "book": book.id })), cx);
+    send(Message::Cancel(5), cx);
     canvas.update_in(cx, |canvas, window, cx| canvas.ask(root, None, "And?", None, window, cx));
     let last = canvas.read_with(cx, |canvas, _| canvas.cards.last().unwrap().id.clone());
     assert_eq!(words(cx, &last), "Saved, waiting for the agent");
@@ -482,7 +487,7 @@ fn a_pdf_waits_for_the_text_of_an_agent_and_shows_its_pages_again(cx: &mut TestA
     };
     let shown = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| (canvas.cards[0].is_pdf, canvas.cards[0].is_converting, canvas.text_version_words(0)));
     let wants = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes[&book.root_id].extension("pdf")["convert_request"] == true);
-    send(Message::Call { id: 1, name: "open".into(), args: json!({ "book_id": book.id }) }, cx);
+    send(Message::Call { id: 1, name: "open".into(), args: json!({ "book": book.id }) }, cx);
     assert_eq!(shown(cx), (true, false, None));
     canvas.update_in(cx, |canvas, _, cx| canvas.start_text_version(0, cx));
     assert_eq!(shown(cx), (false, true, Some("Creating text version".into())));
