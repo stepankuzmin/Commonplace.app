@@ -21,6 +21,14 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
+    "benchmark-checklist": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "adc8a48e433402b97a9b6f9393496ee0c02ae437cfc1aba709411c56fd6fb778",
+      "ref": "main",
+      "skillPath": "pstack/skills/benchmark-checklist/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
     "break-ui": {
       "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
       "computedHash": "0c935c5466050f33881d3ee5fcd1a4f17d13372995d3c1171817066a770c8e72",
@@ -33,6 +41,34 @@
       "computedHash": "0bc806df9290ab6f8f8a8838aecc45583516a92673044d7ea8acaf4106ab25a1",
       "skillPath": "skills/choreograph/SKILL.md",
       "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "codebase-design": {
+      "commit": "558baad362af1352fb24c7998d758ba15ed8d581",
+      "computedHash": "d40f025dc1b0f2020663260f38f2bcb8d6ed3523afb11e5fda624b01238677e8",
+      "skillPath": "skills/engineering/codebase-design/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "create-formal-verification-skill": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "24ff958480cc5852a2738b6dc49ad1709294fc566372c96c5101618ffb8b16cf",
+      "skillPath": "harness/pstack/claude-code/skills/create-formal-verification-skill/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "create-verification-skill": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "31c6b5b22baa59f8963c21acef73ff225d557dc76b01465ea41abc870607c9de",
+      "skillPath": "harness/pstack/claude-code/skills/create-verification-skill/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "domain-modeling": {
+      "commit": "558baad362af1352fb24c7998d758ba15ed8d581",
+      "computedHash": "e528181cc3ef908ba6267c47ec9877d4ac904fa5e74e7fdd106d4b067a687116",
+      "skillPath": "skills/engineering/domain-modeling/SKILL.md",
+      "source": "mattpocock/skills",
       "sourceType": "github"
     },
     "emil-design-eng": {
@@ -56,11 +92,25 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
+    "how": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "fab130770d271c14ca5d47504b2083f7ab2d1f5c25540310db9b58eff81cd997",
+      "skillPath": "harness/pstack/claude-code/skills/how/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
     "improve-animations": {
       "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
       "computedHash": "07f4fecb0a4b2de6dd90754ce566ed6251536846748c2a7441dd66bc37c50014",
       "skillPath": "skills/improve-animations/SKILL.md",
       "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "in-your-own-words": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "eaacabc9a2c7a1a674334a4e01e5900a6f7a764d405237ce17d4e4200cf528be",
+      "skillPath": "harness/pstack/claude-code/skills/in-your-own-words/SKILL.md",
+      "source": "cursor/plugins",
       "sourceType": "github"
     },
     "learn-taste": {
@@ -70,6 +120,167 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
+    "maintain-formal-verification-skill": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "c383b2f2322065c1c2b3adf9ae4532a846af1d5cedb49e3c6d1b8b2432e7910d",
+      "skillPath": "harness/pstack/claude-code/skills/maintain-formal-verification-skill/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "maintain-verification-skill": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "faab042b93816a301022006190fea0bc74f3f0d531c679fcce51c34329f00ce3",
+      "skillPath": "harness/pstack/claude-code/skills/maintain-verification-skill/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "no-comments": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "f3479cfe3a44633cf6973aa33810bd52c72ce0aada00bff9aaaef512c67245c0",
+      "skillPath": "harness/pstack/claude-code/skills/no-comments/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "no-prose": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "12d48ad81ea5d053ac310188b4bef25a095f216637b321d898987525bbba2bd5",
+      "skillPath": "harness/pstack/claude-code/skills/no-prose/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-attack-the-premise": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "1c60462f3a3ea72bca5383137ec261feae13cbac8c2d68c65188c710d08d63f8",
+      "skillPath": "harness/pstack/claude-code/skills/principle-attack-the-premise/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-boundary-discipline": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "a71373be3a3262d674bc2072f04163be9e1c2c87771068bfd027f757266facee",
+      "skillPath": "harness/pstack/claude-code/skills/principle-boundary-discipline/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-build-the-lever": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "c57e1d33f94e632e538d890ededbd9bc78a11677334211d85922ee86ba352f36",
+      "skillPath": "harness/pstack/claude-code/skills/principle-build-the-lever/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-encode-lessons-in-structure": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "164c25e039539bc5cc04f109f3596d723e40c68f9745cd35129b34d4fe3e706e",
+      "skillPath": "harness/pstack/claude-code/skills/principle-encode-lessons-in-structure/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-exhaust-the-design-space": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "223970dbf26021ca33726e793017dbbeac919edfbd6873d5e9d5eff2babb9bec",
+      "skillPath": "harness/pstack/claude-code/skills/principle-exhaust-the-design-space/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-experience-first": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "7e4608c81af0efa3aaa472ae90d6bb790db47d4678419f0fdda75f81f451a520",
+      "skillPath": "harness/pstack/claude-code/skills/principle-experience-first/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-explain-the-number": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "12bf1fd4f702f425991e6c8f321d9481f7df1d41c6e9768c4ee94b9e8b6a11a7",
+      "skillPath": "harness/pstack/claude-code/skills/principle-explain-the-number/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-fix-root-causes": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "caa4470c10bb7e5c58fac5da77154c5536a89e4549e292f8ecff8ac61b2b4546",
+      "skillPath": "harness/pstack/claude-code/skills/principle-fix-root-causes/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-foundational-thinking": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "c5428edcaddf914cac196eb49fb4f344103b1feef9eb9ba315213cf128727b2a",
+      "skillPath": "harness/pstack/claude-code/skills/principle-foundational-thinking/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-guard-the-context-window": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "d0b6808ab070ab9d020c718687d3f96324833144537d1e635762c90861fe8821",
+      "skillPath": "harness/pstack/claude-code/skills/principle-guard-the-context-window/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-laziness-protocol": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "23fb5314b8b2bfb6c2b783892e791aca6c59c69313b714eecc11704e4a2d38cb",
+      "skillPath": "harness/pstack/claude-code/skills/principle-laziness-protocol/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-make-operations-idempotent": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "bd489510037de30e8b5924bc3eb60fd93f65621992295698ac9e7bea3f4e68b9",
+      "skillPath": "harness/pstack/claude-code/skills/principle-make-operations-idempotent/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-minimize-reader-load": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "97f5f52cf69ce89e0fb1fc9c1e150cf2e7cb75fe6e48b1bee29d62d253bccfed",
+      "skillPath": "harness/pstack/claude-code/skills/principle-minimize-reader-load/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-model-the-domain": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "a9c5c59b7a3a4f9b60c1b462ebedad84c26c6cf3848af995269dc8eae7391157",
+      "skillPath": "harness/pstack/claude-code/skills/principle-model-the-domain/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-outcome-oriented-execution": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "684e3f3887348aed42daa9e51cee47009c84187569c55f3365d16cfef070ff24",
+      "skillPath": "harness/pstack/claude-code/skills/principle-outcome-oriented-execution/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-prove-it-works": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "e1903c637f60b63a8ded3ca9ec60d132190f0473085581be7fcf1fb8cb18bb49",
+      "skillPath": "harness/pstack/claude-code/skills/principle-prove-it-works/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-redesign-from-first-principles": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "c6b2348402c9c1a4d3b43ab695ad8dbb6a92b19e02e08f6395146ab9b1b61ce9",
+      "skillPath": "harness/pstack/claude-code/skills/principle-redesign-from-first-principles/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-subtract-before-you-add": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "97e61b7e5e8fa4aa1673b1d1d3a5508f5f36cc2f888866caf68992469569171e",
+      "skillPath": "harness/pstack/claude-code/skills/principle-subtract-before-you-add/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "principle-type-system-discipline": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "f8182ea7c103809db288517b608c868dc304dd5ccc63c0bfb5fb9f7fd9632751",
+      "skillPath": "harness/pstack/claude-code/skills/principle-type-system-discipline/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
     "prototype": {
       "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
       "computedHash": "edf605585f50e5244dbdef490f29504575ea87a1f11c9d2e3203f7edc3a211d6",
@@ -77,11 +288,60 @@
       "source": "emilkowalski/skills",
       "sourceType": "github"
     },
+    "sharpen": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "27a8957e6dbd9c1f50228592b1aa1ef5598aef14d4c2047213a740ecdbfc217f",
+      "skillPath": "harness/pstack/claude-code/skills/sharpen/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "show-me-your-work": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "8f57b3c96b6d2f9cc3bfcc576ff48956a44163541e845f5917678d59f5c7544d",
+      "skillPath": "harness/pstack/claude-code/skills/show-me-your-work/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "statechart": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "c38cbb8ea6132277c409262604751b6dc546d29a7121ace1161096fdeef44f3b",
+      "skillPath": "harness/pstack/claude-code/skills/statechart/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "technical-writing": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "4a8b50628c064dc9cd1c6e7d4e7325c21ffd3572f52775d3a0381fd8a69259f7",
+      "skillPath": "harness/pstack/claude-code/skills/technical-writing/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "typescript-best-practices": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "fb35e49d1b6a48fa42d81fff0e4e9834b8f98e0ebcf188203680f1f4265df690",
+      "skillPath": "harness/pstack/claude-code/skills/typescript-best-practices/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
     "ui-research": {
       "commit": "3ee2f065beba5b627beba0217d79d17b9c2a8423",
       "computedHash": "8e48f4168e89545e4ae8e392e6d50cb8f8add1dbb1d4a4b77ca54d2510776cc9",
       "skillPath": "skills/ui-research/SKILL.md",
       "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "unslop": {
+      "commit": "af458a9b16b38f5777f6961c27cd628910380dfa",
+      "computedHash": "4bbcb6719a8f0f6f7fb46752e1c360791d7758a837708e300a06fc7d6907938c",
+      "skillPath": "harness/pstack/claude-code/skills/unslop/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "writing-for-agents": {
+      "commit": "558baad362af1352fb24c7998d758ba15ed8d581",
+      "computedHash": "e79a2476b2417b228922453478d9505a6b9af19f3a412e560728ce62ed3555ca",
+      "skillPath": "skills/productivity/writing-for-agents/SKILL.md",
+      "source": "mattpocock/skills",
       "sourceType": "github"
     }
   },
