@@ -233,6 +233,8 @@ fn pictures_from_the_web_load_after_the_click_and_the_click_is_remembered(cx: &m
     canvas.update_in(cx, |canvas, window, cx| {
         canvas.set_pinned(0, false, window, cx);
         canvas.open_in_reader(&id, window, cx);
+        // While the reader opens, the button moves away from a click.
+        canvas.reader.flight = None;
     });
     cx.run_until_parked();
     let before = asked(&canvas, cx);

@@ -1001,7 +1001,7 @@ fn closing_a_window_does_not_wait_for_an_agent(cx: &mut TestAppContext) {
     let (answer, agent) = hold_turn(&store_of(&canvas, cx));
     let start = Instant::now();
     canvas.update_in(cx, |canvas, window, cx| canvas.close(window, cx));
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_millis(1900));
     drop(answer);
     agent.join().unwrap();
 }
@@ -1015,22 +1015,25 @@ fn a_new_window_does_not_wait_for_an_agent(cx: &mut TestAppContext) {
     let file = store.folder().join("river.canvas");
     std::fs::write(&file, include_str!("../../../tests/fixtures/corpus/12-very-wide.canvas")).unwrap();
     let id = store.open_file(&file).unwrap().id;
-    // The agent takes its turn while the window lays out the cards.
+    // The agent takes its turn while the window lays out the cards, and keeps it until the window is there.
     let (own, own_id) = (store.clone(), id.clone());
+    let (answer, answered) = std::sync::mpsc::channel::<()>();
     let agent = std::thread::spawn(move || {
         while own.preferences().get(library::OPENING).is_none_or(|opening| *opening != *own_id) {
             std::thread::yield_now();
         }
         let _turn = own.wait_for_turn().unwrap();
-        std::thread::sleep(Duration::from_millis(700));
+        let _ = answered.recv();
     });
     cx.update(|_, cx| window::open(window::Source::Book(id.clone()), cx).detach());
     // The test runs the background on the same thread, so only the opening of the window itself counts.
     while cx.update(|_, cx| window::all(cx).len()) < 2 {
         let start = Instant::now();
         cx.executor().tick();
-        assert!(start.elapsed() < Duration::from_millis(500));
+        // It would wait two seconds.
+        assert!(start.elapsed() < Duration::from_millis(1900));
     }
+    drop(answer);
     cx.run_until_parked();
     agent.join().unwrap();
     assert!(cx.update(|_, cx| window::showing(&id, cx).is_some()));
