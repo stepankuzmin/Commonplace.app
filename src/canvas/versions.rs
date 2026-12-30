@@ -434,7 +434,7 @@ impl Canvas {
             }
         }
         if self.index_of(&self.current).is_none() {
-            self.current = remade.first().unwrap_or(&book.root_id).clone();
+            self.current = remade.iter().find(|id| book.node(id).is_some()).unwrap_or(&book.root_id).clone();
         }
         self.prune_trail(cx);
         cx.notify();
@@ -448,12 +448,20 @@ impl Canvas {
         card.share_sizes(&self.content.pictures.sizes);
         let before = &self.cards[index];
         (card.has_letters, card.settled) = (before.has_letters, before.settled);
+        // A note that was docked gets a card of its own, and the other way round.
+        let is_new_place = before.is_docked != card.is_docked;
         card.scroll_by(before.scroll);
         if let (Some(pin), Some(before)) = (&mut card.pin, &before.pin) {
             pin.card.scroll_by(before.card.scroll);
         }
         let needs_layout = card.document.is_rough || !card.document.figures.is_empty();
         self.cards[index] = card;
+        self.order.retain(|other| *other != index || !self.cards[index].is_docked);
+        if is_new_place && !self.cards[index].is_docked {
+            self.order.push(index);
+        }
+        self.pins.retain(|other| *other != index);
+        self.pins.extend(self.cards[index].pin.is_some().then_some(index));
         self.layouts.remove(id);
         self.selection.take_if(|selection| selection.card == index);
         self.popup.take_if(|popup| popup.is_on(id));

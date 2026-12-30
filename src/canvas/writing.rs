@@ -140,6 +140,11 @@ impl Canvas {
     }
 
     /// Where a new branch comes from, and where it is written.
+    /// The card whose words are open for the person.
+    pub(super) fn card_in_writing(&self) -> Option<String> {
+        self.writing.as_ref().and_then(|writing| writing.what.card()).map(str::to_string)
+    }
+
     pub(super) fn branch_in_writing(&self) -> Option<(Rect, Rect)> {
         let writing = self.writing.as_ref()?;
         let (Some(parent), What::New((x, y))) = (self.index_of(writing.parent.as_ref()?), &writing.what) else { return None };

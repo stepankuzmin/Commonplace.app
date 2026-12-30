@@ -42,6 +42,13 @@ pub fn forget_stacks(book: &mut Book) {
     }
 }
 
+/// Forgets the places in every stack that holds one of these cards. The cards stay where they are.
+pub fn forget_stacks_of(book: &mut Book, ids: &[String]) {
+    for node in book.nodes.values_mut().filter(|node| stack(node).is_some_and(|positions| ids.iter().any(|id| positions.contains_key(id)))) {
+        Arc::make_mut(node).extensions["canvas"].as_object_mut().expect("it holds a stack").shift_remove("collapse_stack");
+    }
+}
+
 /// Opens every stack that holds one of these cards.
 fn restore(book: &mut Book, cards: &[(String, usize)]) {
     let holds_one = |node: &&Arc<Node>| stack(node).is_some_and(|positions| cards.iter().any(|(id, _)| positions.contains_key(id)));

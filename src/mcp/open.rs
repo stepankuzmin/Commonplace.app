@@ -563,7 +563,7 @@ mod tests {
                         let _turn = store.wait_for_turn().unwrap();
                         prepare_open(&store, &json!({"file_path":path,"title":format!("Title {agent}")}), None).unwrap();
                     } else {
-                        crate::mcp::publish_in_turn(&store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap();
+                        crate::mcp::change_in_turn(&store, &id, agent);
                     }
                 });
             }

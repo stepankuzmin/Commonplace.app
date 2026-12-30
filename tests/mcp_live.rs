@@ -220,15 +220,17 @@ fn two_agents_work_at_once_and_one_book_has_one_agent() {
     let on_second = second.begin("open_book", json!({ "title": "B", "content": "b" }));
     let b = wait_until(&app, |state| state["book_id"] != a["book_id"]);
     // The first document is off the screen, but its agent can still add to it, and so can others.
-    let publish = |operation: &str| json!({ "book_id": a["book_id"], "operation_id": operation, "title": "Leaf", "content": "Green." });
-    let own = first.call("send_to_book", publish("one"));
-    assert_eq!((&own["status"], own["session_id"].is_string(), &own["duplicate"]), (&json!("stored"), true, &json!(false)));
-    let foreign = second.call("send_to_book", publish("two"));
-    assert_eq!((foreign.get("session_id"), &foreign["duplicate"]), (None, &json!(false)));
-    assert_eq!(second.call("send_to_book", publish("two"))["duplicate"], true);
+    let add = |operation: &str, read: &Value| json!({ "book": a["book_id"], "revision": read["revision"], "operation_id": operation, "actions": [{ "op": "add", "title": "Leaf", "text": "Green." }] });
+    let start = first.call("read", json!({ "book": a["book_id"] }));
+    let own = first.call("change", add("one", &start));
+    assert_eq!((&own["status"], own.get("duplicate")), (&json!("saved"), None));
+    // The other agent read the book before, and its new card is in nobody's way.
+    let foreign = second.call("change", add("two", &start));
+    assert_eq!((&foreign["status"], foreign.get("duplicate")), (&json!("saved"), None));
+    assert_eq!(second.call("change", add("two", &start))["duplicate"], true);
     let nothing = second.call("read", json!({ "book": a["book_id"], "ids": ["nothing"] }));
     assert_eq!(code(&nothing), "missing_source");
-    let read = second.call("read", json!({ "book": a["book_id"], "ids": [foreign["node_id"]] }));
+    let read = second.call("read", json!({ "book": a["book_id"], "ids": foreign["added"] }));
     assert_eq!(read["rows"][0]["text"], "Green.");
     assert_eq!(second.call("read", json!({ "book": a["book_id"] }))["total"], 3);
     // The second agent takes the first document over, and the first one learns it.
@@ -458,11 +460,11 @@ fn an_agent_reads_and_adds_to_the_book_it_saw_in_the_list_after_a_file_changed()
         let read = agent.call("read", json!({"book":id}));
         assert_eq!(read["title"], if open { "Empty root" } else { "Deep lineage" });
         assert_eq!(listed["title"], read["title"]);
-        let sent = agent.call("send_to_book", json!({"book_id":id, "operation_id":"add", "content":"River"}));
+        let sent = agent.call("change", json!({"book":id, "revision":read["revision"], "operation_id":"add", "actions":[{"op":"add", "text":"River"}]}));
         drop(agent);
         let book = app.and_then(|app| app.join().unwrap()).unwrap_or_else(|| store.load(&id).unwrap().unwrap());
         assert_eq!(book.title, read["title"]);
-        assert_eq!(book.node(sent["node_id"].as_str().unwrap()).unwrap().markdown, "River");
+        assert_eq!(book.node(sent["added"][0].as_str().unwrap()).unwrap().markdown, "River");
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }
@@ -522,9 +524,11 @@ fn an_agent_looks_who_has_a_book_only_when_it_is_its_turn() {
     let mut agent = Agent::start(&store);
     let mut reader = Agent::start(&store);
     [&mut agent, &mut reader].into_iter().for_each(|agent| drop(agent.call("library", json!({}))));
+    let read = agent.call("read", json!({"book":id}));
+    assert!(asked.try_iter().any(|name| name == "read"));
     // Another agent is still saving when this one wants to add a card. The person opens the book in the meantime.
     let turn = store.wait_for_turn().unwrap();
-    agent.begin("send_to_book", json!({"book_id":id, "operation_id":"add", "content":"Wet"}));
+    agent.begin("change", json!({"book":id, "revision":read["revision"], "operation_id":"add", "actions":[{"op":"add", "text":"Wet"}]}));
     reader.begin("read", json!({"book":id}));
     std::thread::sleep(std::time::Duration::from_millis(300));
     // Reading a closed book writes its working copy, so that waits too.

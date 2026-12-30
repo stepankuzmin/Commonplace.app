@@ -154,3 +154,18 @@ fn references_are_the_connections_that_name_no_parent() {
     assert_eq!(map["links"], json!([["3", "c", "a", "see"], ["4", "a", "b", "see"]]));
     assert_eq!(read(&book, &json!({ "ids": ["c"] })).unwrap()["links"], json!([["3", "c", "a", "see"]]));
 }
+
+#[test]
+fn an_agent_can_read_only_what_has_changed() {
+    let mut book = plan();
+    let known = book.revision();
+    let since = json!({ "view": "changes", "since": known });
+    assert_eq!(read(&book, &since).unwrap_err().code, "stale_cursor");
+    book.remember(&known);
+    assert_eq!(read(&book, &since).unwrap()["total"], 0);
+    book.update("west", Update { title: Some("West, cheaper".into()), ..Default::default() });
+    book.take(&["why".into()]).unwrap();
+    let changes = read(&book, &since).unwrap();
+    assert_eq!((ids(&changes), &changes["gone"]), (vec!["west"], &json!(["why"])));
+    assert_eq!(read(&book, &json!({ "view": "changes" })).unwrap_err().code, "invalid_action");
+}

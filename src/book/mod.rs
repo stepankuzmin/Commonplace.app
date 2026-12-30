@@ -3,10 +3,12 @@
 pub mod anchor;
 pub mod assets;
 pub mod blocks;
+pub mod change;
 pub mod fold;
 pub mod json_canvas;
 pub mod ids;
 pub mod layout;
+pub mod log;
 pub mod loads;
 pub mod portable;
 pub mod read;
@@ -18,7 +20,7 @@ use anchor::number;
 use anyhow::{Result, bail};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 pub const ROOT_SIZE: (f32, f32) = (480., 580.);
 pub const CHILD_SIZE: (f32, f32) = (420., 460.);
@@ -149,6 +151,10 @@ pub struct Run {
 pub struct Live {
     /// How tall each card is with its text, by its id.
     pub heights: HashMap<String, f32>,
+    /// The cards that the person writes in or holds now, and those with an answer that is arriving.
+    pub busy: HashSet<String>,
+    /// The states that agents were told about lately, by their revisions. They share the nodes with the book.
+    pub seen: Vec<(String, IndexMap<String, Arc<Node>>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -178,12 +184,14 @@ pub struct Book {
     /// The latest attempt for each answer that is arriving, and the attempts it replaced.
     runs: HashMap<String, (Run, Vec<String>)>,
     pub live: Live,
+    /// The last changes that agents made, to undo them and to know them again.
+    pub log: log::Log,
 }
 
 impl PartialEq for Book {
     fn eq(&self, other: &Book) -> bool {
         let is_same_text = self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.nodes == other.nodes;
-        is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsent == other.unsent && self.unsettled == other.unsettled
+        is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsent == other.unsent && self.unsettled == other.unsettled && self.log == other.log
     }
 }
 
@@ -242,6 +250,7 @@ impl Book {
             unsettled: IndexMap::new(),
             runs: HashMap::new(),
             live: Live::default(),
+            log: Default::default(),
         }
     }
 

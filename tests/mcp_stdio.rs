@@ -21,17 +21,12 @@ fn saved_books_are_listed_read_and_published_over_stdio() {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
+    let add = json!({"book":book.id,"revision":book.revision(),"operation_id":"learn","actions":[{"op":"add","title":"Mars","text":"A rocky planet."}]});
     let calls = [
         ("library", json!({"query":"SOLAR"})),
         ("read", json!({"book":format!(" '{} '",book.id),"view":"ancestors","ids":[book.root_id]})),
-        (
-            "send_to_book",
-            json!({"book_id":book.id,"operation_id":"learn","title":"Mars","content":"A rocky planet."}),
-        ),
-        (
-            "send_to_book",
-            json!({"book_id":book.id,"operation_id":"learn","content":"This is a retry."}),
-        ),
+        ("change", add.clone()),
+        ("change", add),
         ("search", json!({"book":book.id,"query":"rocky"})),
     ];
     for (index, (name, args)) in calls.into_iter().enumerate() {
@@ -57,15 +52,15 @@ fn saved_books_are_listed_read_and_published_over_stdio() {
     assert_eq!(replies[4]["rows"][0]["title"], "Mars");
     assert_eq!((&replies[0]["rows"][0]["book"], &replies[0]["rows"][0]["open"]), (&json!(book.id), &json!(false)));
     assert_eq!(replies[1]["rows"][0]["text"], "# Planets\n\nThere are eight.");
-    assert_eq!(replies[2]["duplicate"], false);
+    assert_eq!(replies[2]["status"], "saved");
     assert_eq!(replies[3]["duplicate"], true);
-    assert_eq!(replies[2]["node_id"], replies[3]["node_id"]);
+    assert_eq!(replies[2]["added"], replies[3]["added"]);
     assert_eq!(
         store
             .load(&book.id)
             .unwrap()
             .unwrap()
-            .node(replies[2]["node_id"].as_str().unwrap())
+            .node(replies[2]["added"][0].as_str().unwrap())
             .unwrap()
             .markdown,
         "A rocky planet."

@@ -9,7 +9,7 @@ use super::{
     stored,
 };
 use crate::{
-    book::{Book, ids, tools},
+    book::{Book, change, ids, tools},
     store::Store,
 };
 use anyhow::{Result, anyhow};
@@ -36,6 +36,8 @@ pub enum Change {
     Text { book: String, node: String },
     /// A card is new, or its answer is complete.
     Card { book: String, node: String },
+    /// An agent changed these cards with one call.
+    Cards { book: String, nodes: Vec<String>, operation: String },
     /// An answer is complete, and questions below it may wait for it.
     Answered { book: String, node: String },
     Save(String),
@@ -151,7 +153,7 @@ impl Host {
                     "give_up_text" => Ok(self.pages_missing(&connection, &args, shown)),
                     "open_ids" => Ok(json!(shown.iter().map(|book| &book.id).chain(self.parked.keys()).collect::<Vec<_>>())),
                     "read" | "search" => Ok(self.look(&connection, &name, &args, shown)),
-                    "publish" => self.publish(&connection, &args, shown),
+                    "change" => Ok(self.change(&connection, &args, shown)),
                     "files_for" => Ok(self.files_for(&connection, &args, shown)),
                     "draw" | "drawn" => Ok(self.draw(&connection, &name, &args, shown)),
                     _ => Err(anyhow!("Unknown call {name}")),
@@ -281,30 +283,34 @@ impl Host {
         let id = stored::id(args, "book").unwrap_or_default();
         let Some(book) = find(&id, shown, &mut self.parked) else { return not_open() };
         let result = tools::look(book, name, args);
+        if let Some(revision) = result["revision"].as_str() {
+            book.remember(revision);
+        }
         if let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == id && session.connection.id == connection.id) {
             session.has_read(book, &result);
         }
         result
     }
 
-    fn publish(&mut self, connection: &Connection, args: &Value, shown: &mut [Book]) -> Result<Value> {
-        stored::check_publish(args)?;
-        let id = stored::required_id(args, "book_id")?;
-        let is_shown = shown.iter().any(|book| book.id == id);
-        let Some(book) = find(&id, shown, &mut self.parked) else { return Ok(not_open()) };
-        let (node, is_duplicate) = stored::publish(book, args)?;
-        if !is_duplicate {
-            self.changes.push(Change::Card { book: id.clone(), node: node.clone() });
-            self.changes.push(Change::Save(id.clone()));
+    fn change(&mut self, connection: &Connection, args: &Value, shown: &mut [Book]) -> Value {
+        let (sent, by) = (&args["sent"], args["by"].as_str().unwrap_or_default());
+        let id = stored::id(sent, "book").unwrap_or_default();
+        let Some(book) = find(&id, shown, &mut self.parked) else { return not_open() };
+        let result = change::change(book, sent, by, &ids::now()).unwrap_or_else(|refusal| refusal.write());
+        if result["error"].is_string() || result["duplicate"] == true {
+            return result;
         }
-        let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == id && session.connection.id == connection.id) else {
-            return Ok(stored::published(&id, &node, is_duplicate));
-        };
-        if !is_duplicate {
-            session.published(book.node(&node).expect("it was just added"));
+        let ids = |name: &str| result[name].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == id) {
+            session.changed(&ids("changed"));
+            // An agent knows what it wrote itself.
+            if session.connection.id == connection.id {
+                ids("added").iter().filter_map(|id| book.node(id)).for_each(|node| session.published(node));
+            }
         }
-        let status = if is_shown { "delivered" } else { "stored" };
-        Ok(json!({ "status": status, "book_id": id, "session_id": session.id, "node_id": node, "duplicate": is_duplicate }))
+        self.changes.push(Change::Cards { book: id.clone(), nodes: ids("changed"), operation: sent["operation_id"].as_str().unwrap_or_default().to_string() });
+        self.changes.push(Change::Save(id));
+        result
     }
 
     // What the person does.

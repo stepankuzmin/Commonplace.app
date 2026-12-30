@@ -1,0 +1,196 @@
+//! The last changes that agents made to a book, each with what was there before. They are saved together with the change, so a
+//! call that is repeated after a crash changes nothing, and undo works after the app has quit.
+
+use super::{
+    Book, Node,
+    read::{short_digest, state},
+    tools::Refusal,
+};
+use serde_json::{Value, json};
+use std::{collections::HashSet, sync::Arc};
+
+/// How many changes a book remembers.
+const MOST: usize = 20;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// The name that the agent gave to the change.
+    pub operation: String,
+    /// What the agent sent, to know a repeated call from a second change with the same name.
+    request: String,
+    /// The agent, as the person knows it.
+    pub by: String,
+    pub at: String,
+    /// What the agent did, for the person.
+    pub words: String,
+    /// What the agent got as the result.
+    pub result: Value,
+    title: Option<String>,
+    /// The cards that were changed or removed, with their places in the book.
+    before: Vec<(usize, Arc<Node>)>,
+    /// The cards that were changed or added, with the names of their new states.
+    after: Vec<(String, String)>,
+    /// The connections that were changed or removed, and those that were changed or added.
+    links_before: Vec<Value>,
+    links_after: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Log(Vec<Entry>);
+
+impl Log {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn find(&self, operation: &str) -> Option<&Entry> {
+        self.0.iter().find(|entry| entry.operation == operation)
+    }
+
+    /// The nodes that are only here.
+    pub(super) fn nodes(&self) -> impl Iterator<Item = &Arc<Node>> {
+        self.0.iter().flat_map(|entry| entry.before.iter().map(|(_, node)| node))
+    }
+
+    /// Writes the changes. `place` puts a node among the hidden ones of the file and says where.
+    pub(super) fn write(&self, mut place: impl FnMut(&Arc<Node>) -> usize) -> Vec<Value> {
+        let write = |entry: &Entry| {
+            let before: Vec<Value> = entry.before.iter().map(|(at, node)| json!([at, place(node)])).collect();
+            json!({ "operation": entry.operation, "request": entry.request, "by": entry.by, "at": entry.at, "words": entry.words, "result": entry.result, "title": entry.title,
+                "before": before, "after": entry.after, "links_before": entry.links_before, "links_after": entry.links_after })
+        };
+        self.0.iter().map(write).collect()
+    }
+
+    /// Reads the changes. One that is broken is left out, because the book is whole without it.
+    pub(super) fn read(value: &Value, nodes: &[Arc<Node>]) -> Log {
+        let read = |raw: &Value| {
+            let text = |name: &str| raw[name].as_str().map(str::to_string);
+            let before = raw["before"].as_array()?.iter().map(|pair| Some((pair[0].as_u64()? as usize, nodes.get(pair[1].as_u64()? as usize)?.clone())));
+            let after = raw["after"].as_array()?.iter().map(|pair| Some((pair[0].as_str()?.to_string(), pair[1].as_str()?.to_string())));
+            Some(Entry {
+                operation: text("operation")?,
+                request: text("request")?,
+                by: text("by")?,
+                at: text("at")?,
+                words: text("words")?,
+                result: raw["result"].clone(),
+                title: text("title"),
+                before: before.collect::<Option<_>>()?,
+                after: after.collect::<Option<_>>()?,
+                links_before: raw["links_before"].as_array()?.clone(),
+                links_after: raw["links_after"].as_array()?.clone(),
+            })
+        };
+        Log(value.as_array().into_iter().flatten().filter_map(read).collect())
+    }
+}
+
+/// Names what an agent sent.
+pub(super) fn digest(args: &Value) -> String {
+    short_digest([args.to_string()])
+}
+
+/// A change that is about to be written down.
+pub(super) struct Change<'a> {
+    pub operation: &'a str,
+    pub args: &'a Value,
+    pub by: &'a str,
+    pub at: &'a str,
+    pub words: String,
+}
+
+impl Book {
+    /// What an agent got for this call before, if it is repeated.
+    pub(super) fn repeated(&self, operation: &str, args: &Value) -> Result<Option<Value>, Refusal> {
+        let Some(entry) = self.log.find(operation) else { return Ok(None) };
+        if entry.request != digest(args) {
+            return Err(Refusal::new("invalid_action", format!("Another change already has the operation_id {operation}. Use a new one.")));
+        }
+        let mut result = entry.result.clone();
+        result["duplicate"] = true.into();
+        Ok(Some(result))
+    }
+
+    /// Takes over a changed copy of this book and writes down what is different. Returns the ids of the cards that are.
+    pub(super) fn take_over(&mut self, mut changed: Book, change: Change, result: impl FnOnce(&Book, &[String]) -> Value) -> Value {
+        let is_same = |node: &Arc<Node>, other: Option<&Arc<Node>>| other.is_some_and(|other| Arc::ptr_eq(node, other) || node == other);
+        let before: Vec<(usize, Arc<Node>)> = self.nodes.values().enumerate().filter(|(_, node)| !is_same(node, changed.nodes.get(&node.id))).map(|(at, node)| (at, node.clone())).collect();
+        let after: Vec<(String, String)> = changed.nodes.values().filter(|node| !is_same(node, self.nodes.get(&node.id))).map(|node| (node.id.clone(), state(node))).collect();
+        let only_in = |these: &Book, those: &Book| {
+            let known: HashSet<String> = those.edges().map(Value::to_string).collect();
+            these.edges().filter(|edge| !known.contains(&edge.to_string())).cloned().collect::<Vec<Value>>()
+        };
+        let mut ids: Vec<String> = before.iter().map(|(_, node)| node.id.clone()).collect();
+        ids.extend(after.iter().map(|(id, _)| id.clone()).filter(|id| !ids.contains(id)).collect::<Vec<_>>());
+        let entry = Entry {
+            operation: change.operation.to_string(),
+            request: digest(change.args),
+            by: change.by.to_string(),
+            at: change.at.to_string(),
+            words: change.words,
+            result: result(&changed, &ids),
+            title: (self.title != changed.title).then(|| self.title.clone()),
+            before,
+            after,
+            links_before: only_in(self, &changed),
+            links_after: only_in(&changed, self),
+        };
+        let result = entry.result.clone();
+        changed.log.0.push(entry);
+        let extra = changed.log.0.len().saturating_sub(MOST);
+        changed.log.0.drain(..extra);
+        *self = changed;
+        result
+    }
+
+    /// Puts everything back that one change of an agent has changed. Refuses if somebody has gone on from there.
+    pub(super) fn put_back_change(&mut self, operation: &str) -> Result<(), Refusal> {
+        let entry = self.log.find(operation).cloned().ok_or_else(|| Refusal::new("missing_source", format!("There is no change {operation} that can be undone.")))?;
+        let conflict = |what: String| Err(Refusal::new("conflict", format!("{what} has changed since. Undo would lose that.")));
+        if let Some((id, _)) = entry.after.iter().find(|(id, after)| self.node(id).is_none_or(|node| state(node) != *after)) {
+            return conflict(format!("Card {id}"));
+        }
+        let added: Vec<&String> = entry.after.iter().map(|(id, _)| id).filter(|id| !entry.before.iter().any(|(_, node)| node.id == **id)).collect();
+        for id in &added {
+            let has_words = self.draft(id).is_some() || self.has_unsent(id);
+            if has_words || self.children(id).any(|child| !added.contains(&&child.id)) {
+                return conflict(format!("What is below card {id}"));
+            }
+        }
+        let is_here = |link: &Value| self.edges().any(|edge| edge == link);
+        if !entry.links_after.iter().all(is_here) {
+            return conflict("A connection".into());
+        }
+        self.nodes.retain(|id, _| !added.contains(&id));
+        for (at, node) in &entry.before {
+            match self.nodes.get_mut(&node.id) {
+                Some(now) => *now = node.clone(),
+                None => drop(self.nodes.shift_insert((*at).min(self.nodes.len()), node.id.clone(), node.clone())),
+            }
+        }
+        if let Some(title) = entry.title {
+            self.title = title;
+        }
+        let edges = self.edges_mut();
+        edges.retain(|edge| !entry.links_after.contains(edge));
+        edges.extend(entry.links_before);
+        Ok(())
+    }
+
+    /// Takes back a change of an agent, because the person wants that. Returns the ids of the cards that are different now.
+    pub fn undo_for_person(&mut self, operation: &str) -> Result<Vec<String>, Refusal> {
+        let ids = self.log.find(operation).map(|entry| entry.before.iter().map(|(_, node)| &node.id).chain(entry.after.iter().map(|(id, _)| id)).cloned().collect::<Vec<_>>());
+        // The entry stays, so that the agent does not do the same again if it repeats the call.
+        self.put_back_change(operation)?;
+        Ok(ids.unwrap_or_default())
+    }
+
+    /// Forgets everything that only this app can say about agents, because the file comes from elsewhere.
+    pub fn forget_agents(&mut self) {
+        self.log = Log::default();
+        for node in self.nodes.values_mut().filter(|node| node.extensions.contains_key(super::change::WROTE)) {
+            Arc::make_mut(node).extensions.shift_remove(super::change::WROTE);
+        }
+    }
+}

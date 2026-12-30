@@ -2,6 +2,7 @@
 
 mod active;
 mod arrange;
+mod changes;
 mod keyboard;
 mod omnibox;
 mod shortcuts;

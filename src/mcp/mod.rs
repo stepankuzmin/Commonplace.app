@@ -48,6 +48,8 @@ const SETTINGS: Duration = Duration::from_secs(1);
 struct Server {
     store: Store,
     output: Mutex<Box<dyn Write + Send>>,
+    /// The name of the agent, for the person.
+    agent: Mutex<String>,
     app: Mutex<Option<Arc<App>>>,
     /// Calls without a result, by the text of their JSON-RPC ids.
     running: Mutex<HashMap<String, Stop>>,
@@ -128,7 +130,7 @@ impl Call {
 
 /// Runs until the input ends, and then tells the app that the agent is gone.
 pub fn run(store: Store, mut input: impl BufRead, output: impl Write + Send + 'static) -> io::Result<()> {
-    let server = Arc::new(Server { store, output: Mutex::new(Box::new(output)), app: Mutex::default(), running: Mutex::default(), has_images: AtomicBool::new(false), drawing: Mutex::default(), pictures: Pictures::new() });
+    let server = Arc::new(Server { store, output: Mutex::new(Box::new(output)), agent: Mutex::new(name_of(&Value::Null)), app: Mutex::default(), running: Mutex::default(), has_images: AtomicBool::new(false), drawing: Mutex::default(), pictures: Pictures::new() });
     server.check_images();
     server.clone().follow_settings();
     let mut line = vec![];
@@ -182,7 +184,10 @@ impl Server {
             "ping" => self.reply(id, json!({})),
             "tools/list" => self.reply(id, json!({ "tools": schema::tools(has_images) })),
             "initialize" => match schema::check_params(message, &[("protocolVersion", "string", true), ("capabilities", "object", true), ("clientInfo", "object", true)]) {
-                Ok(()) => self.reply(id, initialize(params, has_images)),
+                Ok(()) => {
+                    *self.agent.lock().unwrap() = name_of(&params["clientInfo"]);
+                    self.reply(id, initialize(params, has_images));
+                }
                 Err(problem) => self.refuse(id, -32603, &problem),
             },
             "tools/call" => match schema::check_params(message, &[("name", "string", true), ("arguments", "record", false)]) {
@@ -207,7 +212,7 @@ impl Server {
         match name {
             "library" => self.list(call, args),
             "read" | "search" => self.look(call, name, args),
-            "send_to_book" => self.publish(call, args),
+            "change" => self.change(call, args),
             "answer_branch" => open::answer(call, args),
             "open_book" => open::open(call, args.clone()),
             _ => draw::draw(call, args.clone()),
@@ -301,23 +306,21 @@ impl Server {
         self.open_or_saved(call, name, args, move |store, args| Ok(stored::look(store, &own_name, args)));
     }
 
-    fn publish(self: &Arc<Self>, call: Call, args: &Value) {
-        if let Err(error) = stored::check_publish(args) {
-            return call.end(Err(error));
-        }
-        self.open_or_saved(call, "publish", args, publish_saved);
+    /// Changes a book. The agent cannot say who it is, because that decides what it may change.
+    fn change(self: &Arc<Self>, call: Call, args: &Value) {
+        let args = json!({ "sent": args, "by": *self.agent.lock().unwrap() });
+        self.open_or_saved(call, "change", &args, stored::change);
     }
 }
 
-fn publish_saved(store: &Store, args: &Value) -> Result<Value> {
-    let mut book = stored::load(store, &stored::required_id(args, "book_id")?)?;
-    let (node, is_duplicate) = stored::publish(&mut book, args)?;
-    if is_duplicate {
-        store.finish_save(&book)?;
-    } else {
-        store.save(&book, &crate::book::ids::now().into())?;
+/// An agent as the person knows it.
+fn name_of(client: &Value) -> String {
+    match client["name"].as_str().unwrap_or_default().trim() {
+        "" => "An agent".into(),
+        "claude-code" => "Claude Code".into(),
+        name if name.starts_with("codex") => "Codex".into(),
+        name => name.chars().filter(|letter| !letter.is_control()).take(40).collect(),
     }
-    Ok(stored::published(&book.id, &node, is_duplicate))
 }
 
 fn initialize(params: &Value, has_images: bool) -> Value {
@@ -342,19 +345,19 @@ fn check_base_url(args: &Value) -> Result<()> {
 }
 
 #[test]
-fn a_repeated_publish_finishes_the_save_before_reporting_success() {
+fn a_repeated_change_finishes_the_save_before_reporting_success() {
     let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
     let path = store.folder().join("river.canvas");
     crate::store::write(&path, include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
     let book = store.open_file(&path).unwrap();
-    let args = json!({"book_id":book.id,"operation_id":"learn","content":"A rocky planet."});
+    let args = add(&book.id, &book.revision(), "learn", "A rocky planet.");
     let away = store.folder().join(".Trash/river.canvas");
     std::fs::create_dir(away.parent().unwrap()).unwrap();
     std::fs::rename(&path, &away).unwrap();
-    assert!(publish_saved(&store, &args).is_err());
-    assert!(publish_saved(&store, &args).is_err());
+    assert!(stored::change(&store, &args).is_err());
+    assert!(stored::change(&store, &args).is_err());
     std::fs::rename(&away, &path).unwrap();
-    assert_eq!(publish_saved(&store, &args).unwrap()["duplicate"], true);
+    assert_eq!(stored::change(&store, &args).unwrap()["duplicate"], true);
     assert!(store.is_safe(&book.id));
     assert_eq!(std::fs::read_to_string(path).unwrap().matches("A rocky planet.").count(), 1);
     std::fs::remove_dir_all(store.folder()).unwrap();
@@ -388,9 +391,16 @@ fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
 }
 
 #[cfg(test)]
-fn publish_in_turn(store: &Store, args: &Value) -> Result<Value> {
-    let _turn = store.wait_for_turn()?;
-    publish_saved(store, args)
+fn add(book: &str, revision: &str, operation: &str, text: &str) -> Value {
+    json!({ "sent": { "book": book, "revision": revision, "operation_id": operation, "actions": [{ "op": "add", "text": text }] }, "by": "Claude Code" })
+}
+
+/// Reads and changes a book as one step, as an agent does that reads again after a conflict.
+#[cfg(test)]
+fn change_in_turn(store: &Store, book: &str, agent: usize) -> Value {
+    let _turn = store.wait_for_turn().unwrap();
+    let revision = stored::look(store, "read", &json!({ "book": book }))["revision"].as_str().unwrap().to_string();
+    stored::change(store, &add(book, &revision, &format!("o{agent}"), &format!("Card {agent}"))).unwrap()
 }
 
 #[test]
@@ -403,7 +413,7 @@ fn agents_that_add_at_the_same_time_keep_the_cards_of_each_other() {
         for agent in 0..8 {
             // Each agent has a process of its own.
             let (store, id) = (Store::at(store.folder().to_owned()), book.id.clone());
-            scope.spawn(move || publish_in_turn(&store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap());
+            scope.spawn(move || change_in_turn(&store, &id, agent));
         }
     });
     let saved = std::fs::read_to_string(&path).unwrap();

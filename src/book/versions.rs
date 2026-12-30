@@ -258,9 +258,9 @@ impl Book {
         self.nodes.contains_key(id) || hidden_in(self.nodes.values()).iter().any(|node| node.id == id)
     }
 
-    /// Every file that a version needs.
+    /// Every file that a version needs, or a change of an agent that can still be undone.
     pub(super) fn hidden_assets(&self) -> BTreeSet<String> {
-        hidden_in(self.nodes.values()).into_iter().flat_map(|node| assets::references(node)).collect()
+        hidden_in(self.nodes.values().chain(self.log.nodes())).into_iter().chain(self.log.nodes()).flat_map(|node| assets::references(node)).collect()
     }
 
     pub fn asking(&self, id: &str) -> Option<Asking> {
@@ -282,6 +282,11 @@ impl Book {
     /// The words in a field that were not sent yet.
     pub fn unsent(&self, field: Field) -> &str {
         self.unsent.get(&field.key()).map_or("", String::as_str)
+    }
+
+    /// Whether somebody has begun to write something about a card.
+    pub(super) fn has_unsent(&self, id: &str) -> bool {
+        !self.unsent(Field::Below(id)).is_empty() || !self.unsent(Field::Passage(id)).is_empty()
     }
 
     /// Keeps the words in a field until they are sent. Returns whether they are other ones.
@@ -355,6 +360,18 @@ impl Book {
         }
     }
 
+    /// The same for a text that has no version from before. The passages are looked for by their words.
+    pub(super) fn unsettle_by_words(&mut self, id: &str) {
+        let is_about_text = |node: &&Node| node.origin["anchor"]["pdf"].is_null() && node.origin["selected_text"].as_str().is_some_and(|text| !text.is_empty());
+        let cards: Vec<String> = self.children(id).filter(is_about_text).map(|node| node.id.clone()).collect();
+        for card in cards {
+            if let Some(anchor) = self.node_mut(&card).and_then(|node| node.origin.get_mut("anchor")) {
+                *anchor = Value::Null;
+            }
+            self.look_by_words(&card);
+        }
+    }
+
     /// The same for cards that are not on the canvas for a moment while the text above them changes.
     pub fn unsettle_again(&mut self, id: &str) {
         if self.node(id).is_some_and(|node| !node.is_pending) {
@@ -363,7 +380,7 @@ impl Book {
     }
 
     /// Looks for a passage by its words when nobody knows its place.
-    fn look_by_words(&mut self, id: &str) {
+    pub(super) fn look_by_words(&mut self, id: &str) {
         if self.node(id).is_some_and(Node::lacks_passage) {
             self.unsettled.entry(id.to_string()).or_insert(Unsettled { anchor: Value::Null, version: None });
         }
@@ -627,8 +644,9 @@ impl Archive {
     }
 
     /// Everything about versions that belongs to no single node.
-    pub fn finish(self, book: &Book) -> Option<Value> {
-        if self.nodes.is_empty() && book.asking.is_empty() && book.drafts.is_empty() && book.unsent.is_empty() && book.unsettled.is_empty() {
+    pub fn finish(mut self, book: &Book) -> Option<Value> {
+        let changes = book.log.write(|node| self.place(book, node));
+        if self.nodes.is_empty() && book.log.is_empty() && book.asking.is_empty() && book.drafts.is_empty() && book.unsent.is_empty() && book.unsettled.is_empty() {
             return None;
         }
         let name = |state| match state {
@@ -640,7 +658,7 @@ impl Archive {
         let asking: Map<String, Value> = book.asking.iter().map(|(id, asking)| (id.clone(), json!({ "state": name(asking.state), "branch": asking.branch }))).collect();
         let (drafts, unsent) = (words(&book.drafts), words(&book.unsent));
         let unsettled: Map<String, Value> = book.unsettled.iter().map(|(id, unsettled)| (id.clone(), json!({ "anchor": unsettled.anchor, "version": unsettled.version }))).collect();
-        Some(json!({ "nodes": self.nodes, "edges": json_canvas::hidden_edges(book), "asking": asking, "drafts": drafts, "unsent": unsent, "unsettled": unsettled }))
+        Some(json!({ "nodes": self.nodes, "edges": json_canvas::hidden_edges(book), "asking": asking, "drafts": drafts, "unsent": unsent, "unsettled": unsettled, "changes": changes }))
     }
 }
 

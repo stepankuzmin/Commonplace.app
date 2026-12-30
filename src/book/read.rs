@@ -2,6 +2,7 @@
 
 use super::{
     Book, Node,
+    json_canvas::is_reference,
     layout::Rect,
     tools::{Refusal, clean_id},
     versions,
@@ -20,7 +21,7 @@ const NEAR: usize = 8;
 /// The names of the values in each row of a map.
 const COLUMNS: [&str; 9] = ["id", "parent", "title", "kind", "x", "y", "width", "height", "folded"];
 
-fn short_digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
+pub(super) fn short_digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
     let mut digest = Sha256::new();
     for part in parts {
         // The length keeps the end of one part from counting as the start of the next.
@@ -34,7 +35,22 @@ fn short_digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
 pub fn version(node: &Node) -> String {
     // The text of an answer that is still being written is no version yet.
     let text = if node.is_pending { "" } else { &node.markdown };
-    short_digest([node.title.as_str(), text, &node.origin.to_string()])
+    // Where the selected words are in the text above follows from the words. The app finds that by itself, also a moment later.
+    let mut origin = node.origin.clone();
+    if let Some(origin) = origin.as_object_mut().filter(|origin| origin.get("anchor").is_some_and(|anchor| anchor["pdf"].is_null() && anchor["block"].is_null())) {
+        origin.shift_remove("anchor");
+    }
+    short_digest([node.title.as_str(), text, &origin.to_string()])
+}
+
+/// Names the words of a node together with everything about its place and how it is shown.
+pub(super) fn state(node: &Node) -> String {
+    // A file has only whole numbers, and a docked note has no place of its own.
+    let rounded = |(a, b): (f64, f64)| (a.round() as i64, b.round() as i64);
+    let place = (!node.is_docked()).then(|| (rounded(node.position), node.size.map(rounded)));
+    let shown = [&node.extension("canvas")["pin"], &node.extension("canvas")["collapse_stack"], node.extension("learn")].map(Value::to_string);
+    let is = [node.collapsed, node.is_pending, node.is_docked(), node.is_reaction()];
+    short_digest([version(node), format!("{place:?} {is:?} {:?} {} {} {shown:?}", node.parent_id, node.history.count(), node.font_scale)])
 }
 
 fn title(node: &Node) -> &str {
@@ -44,14 +60,7 @@ fn title(node: &Node) -> &str {
 impl Book {
     /// Names everything that a book says and where it is. The same book has the same name in every process.
     pub fn revision(&self) -> String {
-        // A file has only whole numbers.
-        let rounded = |(a, b): (f64, f64)| (a.round() as i64, b.round() as i64);
-        let nodes = self.nodes.values().flat_map(|node| {
-            // A docked note has no place of its own.
-            let place = (!node.is_docked()).then(|| (rounded(node.position), node.size.map(rounded)));
-            let place = format!("{place:?} {} {:?} {}", node.collapsed, node.parent_id, node.history.count());
-            [node.id.clone(), version(node), place]
-        });
+        let nodes = self.nodes.values().map(|node| node.id.clone() + &state(node));
         let links = self.references().map(Value::to_string);
         short_digest([self.title.clone()].into_iter().chain(nodes).chain(links))
     }
@@ -63,7 +72,7 @@ impl Book {
             let (from, to) = (edge["fromNode"].as_str().unwrap_or_default(), edge["toNode"].as_str().unwrap_or_default());
             let (Some(_), Some(child)) = (self.node(from), self.node(to)) else { return false };
             // The first connection to a card from its parent is what makes it the parent.
-            child.parent_id.as_deref() != Some(from) || !seen.insert(to)
+            is_reference(edge) || child.parent_id.as_deref() != Some(from) || !seen.insert(to)
         })
     }
 
@@ -242,6 +251,7 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
     let revision = book.revision();
     let query = query_of(args);
     let start = read_cursor(args["cursor"].as_str(), &revision, &query)?;
+    let mut gone: Vec<String> = vec![];
     let nodes: Vec<&Node> = match view {
         "map" => {
             let [x, y, w, h] = ["x", "y", "width", "height"].map(|name| args["area"][name].as_f64().unwrap_or_default() as f32);
@@ -253,10 +263,16 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
         "ancestors" => book.lineage(&one()?.id),
         "branch" => book.subtree(&one()?.id).iter().filter_map(|id| book.node(id)).collect(),
         "versions" => vec![],
+        "changes" => {
+            let since = args["since"].as_str().ok_or_else(|| Refusal::new("invalid_action", "View changes needs since, the revision that you know."))?;
+            let changed = book.changed_since(&clean_id(since)).ok_or_else(|| Refusal::new("stale_cursor", "That state is not known any more. Read the map again."))?;
+            gone = changed.iter().filter(|id| book.node(id).is_none()).cloned().collect();
+            book.in_order().into_iter().filter(|node| changed.contains(&node.id)).collect()
+        }
         _ if ids.is_empty() => return Err(Refusal::new("invalid_action", format!("View {view} needs ids."))),
         _ => ids.clone(),
     };
-    let is_map = matches!(view, "map" | "near");
+    let is_map = matches!(view, "map" | "near" | "changes");
     let (rows, next, total) = if view == "versions" {
         if ids.is_empty() {
             return Err(Refusal::new("invalid_action", "View versions needs ids."));
@@ -293,6 +309,9 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
         result["columns"] = json!(COLUMNS);
     }
     result["rows"] = rows.into();
+    if !gone.is_empty() {
+        result["gone"] = gone.into();
+    }
     if !links.is_empty() {
         result["links"] = links.into();
     }

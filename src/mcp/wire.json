@@ -1,6 +1,6 @@
 {
  "on": {
-  "instructions": "Commonplace is an infinite canvas where the human reads a document and branches: they select text, ask, and your answer becomes a child card.\n\"Commonplace\" in a request means use this server. A book is a saved Commonplace document with its cards, not a PDF or an e-book.\n\nopen_book opens a new document ({title, content} or {file_path}) or resumes one ({book_id}; find it with library). The call blocks until the human acts and returns a branch_request. Answer it with answer_branch; your final answer_branch call blocks again as the listener for the next ask. The pending call is the listener: never poll or re-call while one is running, and never claim you are listening unless a blocking call is running. The host may move a blocked call to the background after 120s and deliver its result later as a task notification; that is normal — end your turn with at most one short line and wait.\n\nA branch_request carries the selection, the question, the lineage of titles, and a map of the whole canvas. It may include thread: lineage markdown this server never sent you; an entry marked omitted was too large to attach, so fetch it with read and its id if the ask needs it. Empty selected_text means a question about the parent document as a whole. notes are the human's margin notes: on_lineage ones are the text being replied to; others are context, not questions. Answer only with the parent's text in context: if you do not hold it verbatim (after a compaction, a fresh conversation, or a sub-agent's answer), call read with view ancestors first.\n\nThe card shows nothing until a call lands. answer_branch with partial:true renders at once and returns immediately; chunks concatenate verbatim. Send any visual fence in one chunk.\ngenerate_image draws a picture when the learner asks for one; answer_branch explains the workflow.\n\nsend_to_book publishes a document to a saved book without opening it; use it only when asked to save or send something there.",
+  "instructions": "Commonplace is an infinite canvas where the human reads a document and branches: they select text, ask, and your answer becomes a child card.\n\"Commonplace\" in a request means use this server. A book is a saved Commonplace document with its cards, not a PDF or an e-book.\n\nopen_book opens a new document ({title, content} or {file_path}) or resumes one ({book_id}; find it with library). The call blocks until the human acts and returns a branch_request. Answer it with answer_branch; your final answer_branch call blocks again as the listener for the next ask. The pending call is the listener: never poll or re-call while one is running, and never claim you are listening unless a blocking call is running. The host may move a blocked call to the background after 120s and deliver its result later as a task notification; that is normal — end your turn with at most one short line and wait.\n\nA branch_request carries the selection, the question, the lineage of titles, and a map of the whole canvas. It may include thread: lineage markdown this server never sent you; an entry marked omitted was too large to attach, so fetch it with read and its id if the ask needs it. Empty selected_text means a question about the parent document as a whole. notes are the human's margin notes: on_lineage ones are the text being replied to; others are context, not questions. Answer only with the parent's text in context: if you do not hold it verbatim (after a compaction, a fresh conversation, or a sub-agent's answer), call read with view ancestors first.\n\nThe card shows nothing until a call lands. answer_branch with partial:true renders at once and returns immediately; chunks concatenate verbatim. Send any visual fence in one chunk.\ngenerate_image draws a picture when the learner asks for one; answer_branch explains the workflow.\n\nlibrary, read, search and change work on every book, also one that is not open here, and never wait. Use change to add or arrange cards when the human asks for it, or to lay out your work on the canvas of the book you both work in.",
   "tools": [
    {
     "name": "open_book",
@@ -203,63 +203,11 @@
     "execution": {
      "taskSupport": "forbidden"
     }
-   },
-   {
-    "name": "send_to_book",
-    "description": "Publish a completed document to a saved book without opening it. Use a stable operation_id for retries, parent_node_id to place it below a node, and kind='note' only for an annotation.",
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "book_id": {
-       "type": "string",
-       "maxLength": 200,
-       "description": "Saved book id from library or prior context"
-      },
-      "operation_id": {
-       "type": "string",
-       "maxLength": 200,
-       "description": "Caller-chosen stable id for this one publish operation; reuse unchanged on retry"
-      },
-      "title": {
-       "type": "string",
-       "maxLength": 2000,
-       "description": "Short document title"
-      },
-      "content": {
-       "type": "string",
-       "maxLength": 10485760,
-       "description": "Markdown document content"
-      },
-      "parent_node_id": {
-       "type": "string",
-       "maxLength": 200,
-       "description": "Optional existing node id to attach the document beneath; omit for a standalone canvas document"
-      },
-      "kind": {
-       "type": "string",
-       "enum": [
-        "answer",
-        "note"
-       ],
-       "description": "Document presentation. Defaults to answer; use note only for an explicit annotation"
-      }
-     },
-     "required": [
-      "book_id",
-      "operation_id",
-      "content"
-     ],
-     "additionalProperties": false,
-     "$schema": "http://json-schema.org/draft-07/schema#"
-    },
-    "execution": {
-     "taskSupport": "forbidden"
-    }
    }
   ]
  },
  "off": {
-  "instructions": "Commonplace is an infinite canvas where the human reads a document and branches: they select text, ask, and your answer becomes a child card.\n\"Commonplace\" in a request means use this server. A book is a saved Commonplace document with its cards, not a PDF or an e-book.\n\nopen_book opens a new document ({title, content} or {file_path}) or resumes one ({book_id}; find it with library). The call blocks until the human acts and returns a branch_request. Answer it with answer_branch; your final answer_branch call blocks again as the listener for the next ask. The pending call is the listener: never poll or re-call while one is running, and never claim you are listening unless a blocking call is running. The host may move a blocked call to the background after 120s and deliver its result later as a task notification; that is normal — end your turn with at most one short line and wait.\n\nA branch_request carries the selection, the question, the lineage of titles, and a map of the whole canvas. It may include thread: lineage markdown this server never sent you; an entry marked omitted was too large to attach, so fetch it with read and its id if the ask needs it. Empty selected_text means a question about the parent document as a whole. notes are the human's margin notes: on_lineage ones are the text being replied to; others are context, not questions. Answer only with the parent's text in context: if you do not hold it verbatim (after a compaction, a fresh conversation, or a sub-agent's answer), call read with view ancestors first.\n\nThe card shows nothing until a call lands. answer_branch with partial:true renders at once and returns immediately; chunks concatenate verbatim. Send any visual fence in one chunk.\n\nsend_to_book publishes a document to a saved book without opening it; use it only when asked to save or send something there.",
+  "instructions": "Commonplace is an infinite canvas where the human reads a document and branches: they select text, ask, and your answer becomes a child card.\n\"Commonplace\" in a request means use this server. A book is a saved Commonplace document with its cards, not a PDF or an e-book.\n\nopen_book opens a new document ({title, content} or {file_path}) or resumes one ({book_id}; find it with library). The call blocks until the human acts and returns a branch_request. Answer it with answer_branch; your final answer_branch call blocks again as the listener for the next ask. The pending call is the listener: never poll or re-call while one is running, and never claim you are listening unless a blocking call is running. The host may move a blocked call to the background after 120s and deliver its result later as a task notification; that is normal — end your turn with at most one short line and wait.\n\nA branch_request carries the selection, the question, the lineage of titles, and a map of the whole canvas. It may include thread: lineage markdown this server never sent you; an entry marked omitted was too large to attach, so fetch it with read and its id if the ask needs it. Empty selected_text means a question about the parent document as a whole. notes are the human's margin notes: on_lineage ones are the text being replied to; others are context, not questions. Answer only with the parent's text in context: if you do not hold it verbatim (after a compaction, a fresh conversation, or a sub-agent's answer), call read with view ancestors first.\n\nThe card shows nothing until a call lands. answer_branch with partial:true renders at once and returns immediately; chunks concatenate verbatim. Send any visual fence in one chunk.\n\nlibrary, read, search and change work on every book, also one that is not open here, and never wait. Use change to add or arrange cards when the human asks for it, or to lay out your work on the canvas of the book you both work in.",
   "tools": [
    {
     "name": "open_book",
@@ -397,58 +345,6 @@
      "required": [
       "session_id",
       "request_id"
-     ],
-     "additionalProperties": false,
-     "$schema": "http://json-schema.org/draft-07/schema#"
-    },
-    "execution": {
-     "taskSupport": "forbidden"
-    }
-   },
-   {
-    "name": "send_to_book",
-    "description": "Publish a completed document to a saved book without opening it. Use a stable operation_id for retries, parent_node_id to place it below a node, and kind='note' only for an annotation.",
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "book_id": {
-       "type": "string",
-       "maxLength": 200,
-       "description": "Saved book id from library or prior context"
-      },
-      "operation_id": {
-       "type": "string",
-       "maxLength": 200,
-       "description": "Caller-chosen stable id for this one publish operation; reuse unchanged on retry"
-      },
-      "title": {
-       "type": "string",
-       "maxLength": 2000,
-       "description": "Short document title"
-      },
-      "content": {
-       "type": "string",
-       "maxLength": 10485760,
-       "description": "Markdown document content"
-      },
-      "parent_node_id": {
-       "type": "string",
-       "maxLength": 200,
-       "description": "Optional existing node id to attach the document beneath; omit for a standalone canvas document"
-      },
-      "kind": {
-       "type": "string",
-       "enum": [
-        "answer",
-        "note"
-       ],
-       "description": "Document presentation. Defaults to answer; use note only for an explicit annotation"
-      }
-     },
-     "required": [
-      "book_id",
-      "operation_id",
-      "content"
      ],
      "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"

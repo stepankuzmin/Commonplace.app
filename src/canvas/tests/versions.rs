@@ -9,7 +9,7 @@ use crate::{
 use gpui::{MouseButton, Pixels, Point};
 
 /// An imported document with the question `a`. Below it `b` is about "rabbits" and has `c`, `d` is about all of `a`, and `n` is a note on "dig".
-fn tree() -> Book {
+pub(super) fn tree() -> Book {
     let mut book = Book::new("Root", "Imported words.", None);
     let root = book.root_id.clone();
     let mut ask = |id: &str, parent: &str, words: Option<(&str, usize)>, x: f64| {
@@ -37,7 +37,7 @@ fn tree() -> Book {
     book
 }
 
-fn open_book(book: Book, cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
+pub(super) fn open_book(book: Book, cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, window, cx| {
         let cards = card::read_cards(&book, cx.text_system());
@@ -756,15 +756,15 @@ fn a_book_that_is_left_in_the_middle_has_its_old_answers_and_the_new_words(cx: &
 }
 
 /// An agent that has the open book, and what it hears.
-struct Agent {
+pub(super) struct Agent {
     connection: crate::mcp::Connection,
-    heard: std::sync::mpsc::Receiver<Value>,
+    pub(super) heard: std::sync::mpsc::Receiver<Value>,
     session: Value,
     calls: u64,
 }
 
 impl Agent {
-    fn open(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Agent {
+    pub(super) fn open(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Agent {
         let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
         Agent::open_saved(&book, cx)
     }
@@ -777,7 +777,7 @@ impl Agent {
         agent
     }
 
-    fn call(&mut self, name: &str, args: Value, cx: &mut VisualTestContext) {
+    pub(super) fn call(&mut self, name: &str, args: Value, cx: &mut VisualTestContext) {
         use crate::mcp::{Event, Message};
         self.calls += 1;
         let message = Message::Call { id: self.calls, name: name.into(), args };
