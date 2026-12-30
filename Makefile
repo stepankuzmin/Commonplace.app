@@ -1,7 +1,7 @@
 APP = build/Commonplace.app
 BENCH = build/CommonplaceBench.app
 
-.PHONY: app test warm bench bench-app check-edit check check-push check-ci hooks
+.PHONY: app test warm bench bench-app check-edit check check-push check-ci check-strength hooks
 app:
 	cargo build --release
 	scripts/bundle.sh target/release/commonplace $(APP) com.github.stepankuzmin.Commonplace
@@ -22,7 +22,7 @@ bench-app:
 bench: bench-app
 	cargo run --release -p commonplace-bench -- $(BENCH) $(TESTS)
 
-# The checks in CONSTRAINTS.md: after an edit, before work is handed back, before a push, and on GitHub.
+# The checks in CONSTRAINTS.md: after an edit, before work is handed back, before a push, on GitHub, and on GitHub every night.
 check-edit:
 	node scripts/check.mjs edit
 
@@ -34,6 +34,9 @@ check-push:
 
 check-ci:
 	node scripts/check.mjs ci
+
+check-strength:
+	node scripts/check.mjs strength
 
 # Runs check-push before each push from this clone.
 hooks:

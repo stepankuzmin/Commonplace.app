@@ -3,6 +3,7 @@
 //   node scripts/check.mjs handoff   before an agent hands work back
 //   node scripts/check.mjs push      before a push
 //   node scripts/check.mjs ci        on GitHub, after a push
+//   node scripts/check.mjs strength  on GitHub, every night
 // Add --hook when a hook of Codex or Claude Code starts it. Exit codes: 0 passed, 1 failed (2 with --hook, which makes the agent continue).
 // The limits, the allowed module links and the exceptions are read from CONSTRAINTS.md.
 import { spawn, execFileSync } from "node:child_process";
@@ -13,7 +14,7 @@ import { join } from "node:path";
 
 const stage = process.argv[2];
 const hook = process.argv.includes("--hook");
-if (!["edit", "handoff", "push", "ci"].includes(stage)) throw new Error("Say edit, handoff, push or ci.");
+if (!["edit", "handoff", "push", "ci", "strength"].includes(stage)) throw new Error("Say edit, handoff, push, ci or strength.");
 const pushes = stage === "push" || stage === "ci";
 process.chdir(join(import.meta.dirname, ".."));
 
@@ -129,7 +130,7 @@ if (before !== null && before !== contract) {
   }
   for (const line of now.filter((line) => /^\| *W\d+ *\|/.test(line) && !old.has(line))) approvals.push(`New exception: ${line}`);
 }
-for (const file of ["scripts/check.mjs", "scripts/hooks/pre-push", ".github/workflows/ci.yml", ".claude/settings.json", ".codex/hooks.json", "clippy.toml", ".clippy.toml"]) {
+for (const file of ["scripts/check.mjs", "scripts/hooks/pre-push", ".github/workflows/ci.yml", ".github/workflows/nightly.yml", ".claude/settings.json", ".codex/hooks.json", "clippy.toml", ".clippy.toml"]) {
   if (changed.includes(file) && atBase(file) !== null) approvals.push(`${file} runs or configures the checks and has changed`);
 }
 for (const file of [".gitleaks.toml", ".gitleaksignore", "osv-scanner.toml", ".cargo/mutants.toml", "clippy.toml", ".clippy.toml"]) {
@@ -270,7 +271,7 @@ async function testStrength() {
   if (listed.code !== 0) return problems.push(`test strength: cargo-mutants did not run\n${tail(listed.err)}`);
   const total = lines(listed.out).length;
   if (total === 0) return;
-  const parts = Math.max(1, Math.floor(total / limit("Breaks tried for each push")));
+  const parts = Math.max(1, Math.floor(total / limit("Breaks tried each night")));
   const data = mkdtempSync(join(tmpdir(), "commonplace-mutants-"));
   const profile = `(version 1)(allow default)(deny file-write* (subpath "${homedir()}"))(allow file-write* (subpath "${homedir()}/.cargo") (subpath "${process.cwd()}/target/mutants"))(allow process-exec* (with no-sandbox) (literal "/bin/ps"))`;
   const result = await run("sandbox-exec", ["-p", profile, "cargo", ...common, "--in-place", "--sharding", "round-robin", "--shard", `0/${parts}`, "-o", out], { cwd: copy, env: { ...process.env, COMMONPLACE_APP_DIR: data } });
@@ -298,17 +299,15 @@ const fingerprint = print.digest("hex");
 const passed = `target/checks-passed-${stage}`;
 const known = stage === "handoff" && existsSync(passed) && readFileSync(passed, "utf8") === fingerprint;
 
-if (!known) {
+if (stage === "strength") await testStrength();
+else if (!known) {
   await secrets();
   if (stage !== "edit" && compiled) {
     // One after the other: a few tests wait at most 5 seconds for an answer, and fail on a busy Mac.
     await clippy();
     await testsAndCoverage();
   }
-  if (stage === "ci") {
-    await packages();
-    await testStrength();
-  } else if (stage !== "edit" && changed.includes("Cargo.lock")) await packages();
+  if (stage === "ci" || (stage !== "edit" && changed.includes("Cargo.lock"))) await packages();
 }
 const accepted = process.env.CONSTRAINTS_APPROVED === "1";
 if (pushes && !accepted) problems.push(...approvals.map((text) => `needs a person's approval: ${text}`));
