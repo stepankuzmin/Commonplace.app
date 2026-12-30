@@ -26,6 +26,8 @@ pub struct Store {
     opening: std::sync::Arc<Mutex<()>>,
     /// Books the app still holds when it starts a read.
     kept: Vec<String>,
+    /// Damaged working copies with changes that no file has, until the person knows about them.
+    damaged: std::sync::Arc<Mutex<Vec<PathBuf>>>,
 }
 
 /// What the list of books shows.
@@ -167,7 +169,7 @@ impl Store {
     }
 
     pub fn at(folder: PathBuf) -> Store {
-        Store { books: folder.join("books"), folder, opening: Default::default(), kept: vec![] }
+        Store { books: folder.join("books"), folder, opening: Default::default(), kept: vec![], damaged: Default::default() }
     }
 
     pub(crate) fn keeping(&self, ids: Vec<String>) -> Store {
@@ -290,7 +292,7 @@ impl Store {
             return self.load_copy(id);
         }
         if (self.keeps_copy(id, &home) || home.stamp == stamp(&home.path))
-            && let Some(book) = self.load_copy_beside_file(id)?
+            && let Some(book) = self.load_copy_beside_file(id, &home)?
         {
             return Ok(Some(book));
         }
@@ -303,7 +305,7 @@ impl Store {
     }
 
     /// Reads the working copy of a book that has a file. A damaged one is put aside, so that the file opens.
-    fn load_copy_beside_file(&self, id: &str) -> Result<Option<Book>> {
+    fn load_copy_beside_file(&self, id: &str, home: &Home) -> Result<Option<Book>> {
         let copy = self.document(id)?;
         self.load_copy(id).or_else(|error| {
             // Then the copy itself may be fine.
@@ -311,9 +313,18 @@ impl Store {
                 return Err(error);
             }
             eprintln!("The working copy {} is damaged. {error:#}", copy.display());
-            fs::rename(&copy, copy.with_extension("damaged"))?;
+            let aside = copy.with_extension("damaged");
+            fs::rename(&copy, &aside)?;
+            if home.is_behind {
+                self.damaged.lock().expect("no thread panics with it").push(aside);
+            }
             Ok(None)
         })
+    }
+
+    /// A working copy with changes that could not be read. Each one is told once.
+    pub fn take_damaged(&self) -> Option<PathBuf> {
+        self.damaged.lock().expect("no thread panics with it").pop()
     }
 
     fn load_copy(&self, id: &str) -> Result<Option<Book>> {
@@ -385,7 +396,7 @@ impl Store {
         let known = self.homes().into_iter().find(|(_, home)| home.path == path);
         if let Some((id, home)) = &known
             && home.stamp == stamp
-            && let Some(book) = self.load_copy_beside_file(id)?
+            && let Some(book) = self.load_copy_beside_file(id, home)?
         {
             self.finish_save(&book)?;
             if let Some(home) = self.home(id)? {
@@ -1058,6 +1069,19 @@ mod tests {
         let before = folder.metadata().unwrap().modified().unwrap();
         assert!(store.save(&book, &ids::now().into()).unwrap_err().to_string().starts_with("Another app changed"));
         assert_eq!(folder.metadata().unwrap().modified().unwrap(), before, "not even for a moment");
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_reached_is_not_put_aside() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let book = store.open_file(&path).unwrap();
+        let copy = store.document(&book.id).unwrap();
+        fs::remove_file(&copy).unwrap();
+        fs::create_dir(&copy).unwrap();
+        assert!(store.load(&book.id).is_err() && store.open_file(&path).is_err());
+        assert!(copy.exists() && !copy.with_extension("damaged").exists());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 

@@ -393,6 +393,9 @@ impl Canvas {
         let (state, opened) = (book.view_state.clone(), book.id.clone());
         self.book = Some(book);
         self.show_latest(changed, cx);
+        if let Some(copy) = self.store.take_damaged() {
+            self.show_toast_with("Your last changes to this book could not be read. This is what its file has.", "Show in Finder", move |_, _, cx| cx.reveal_path(&copy), cx);
+        }
         self.look_for_recent(cx);
         self.undo_unfinished_texts(cx);
         self.restore_reader(&state, window, cx);
