@@ -503,3 +503,31 @@ fn a_book_opens_with_the_card_that_an_agent_is_still_saving() {
     }
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[gpui::test]
+fn a_book_shows_the_card_that_an_agent_adds_while_it_is_laid_out(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    let path = store.folder().join("river.canvas");
+    std::fs::write(&path, include_str!("../../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+    let (turn, agent) = (Arc::new(std::sync::Mutex::new(None)), store.clone());
+    let held = turn.clone();
+    // The agent has heard that nobody has the book, and is still writing when its cards are ready.
+    let read = move |store: &Store, _: &dyn Fn(String)| {
+        let book = store.open_file(&path)?;
+        let own_turn = store.wait_for_turn()?;
+        let mut newer = book.clone();
+        newer.title = "Newer".into();
+        *held.lock().unwrap() = Some(std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            agent.save(&newer, &ids::now().into()).unwrap();
+            drop(own_turn);
+        }));
+        Ok(book)
+    };
+    canvas.update_in(cx, |canvas, window, cx| canvas.load_now("Opening…", Origin::File, read, window, cx));
+    cx.run_until_parked();
+    turn.lock().unwrap().take().unwrap().join().unwrap();
+    assert_eq!(title(&canvas, cx).as_deref(), Some("Newer"));
+}

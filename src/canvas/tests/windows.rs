@@ -238,7 +238,7 @@ fn the_question_on_closing_says_why_the_file_does_not_have_everything(cx: &mut T
     };
     // More files than a book can have, so it cannot be saved.
     let id = store.book_at(&file).unwrap();
-    (0..201).for_each(|at| store.put_asset(&id, &format!("{at}.png"), b"picture").unwrap());
+    (0..201).for_each(|at| store.replace_asset(&id, &format!("{at}.png"), b"picture").unwrap());
     canvas.update(cx, |canvas, cx| canvas.save_soon(false, cx));
     assert!(ask(cx).starts_with("Its last changes could not be saved in its file."));
     std::fs::write(&file, "Theirs").unwrap();
@@ -922,4 +922,23 @@ fn words_typed_in_the_form_during_a_slow_save_still_need_an_answer(cx: &mut Test
         cx.run_until_parked();
         assert_eq!(futures::FutureExt::now_or_never(leaving).unwrap(), !types);
     }
+}
+
+#[gpui::test]
+fn a_picture_that_does_not_fit_in_the_file_leaves_the_note_open(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    (store.files(&id).unwrap().len()..200).for_each(|at| store.replace_asset(&id, &format!("{at}.png"), b"picture").unwrap());
+    let mut bytes = vec![];
+    image::DynamicImage::new_rgba8(8, 8).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+    let picture = pictures::prepare(&pictures::Raw::Bytes(bytes, false)).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.toasts.clear();
+        canvas.start_note_in_the_middle(window, cx);
+        assert!(!canvas.save_pictures(&[picture], cx) && canvas.writing_in().is_some());
+        assert!(canvas.toasts.iter().any(|toast| toast.starts_with("Couldn't save those images. A book can have at most 200 pictures")));
+    });
+    assert_eq!(store.files(&id).unwrap().len(), 200);
 }

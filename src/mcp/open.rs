@@ -149,15 +149,21 @@ fn new_document(store: &Store, args: &Value) -> Result<Book> {
     let files = check_files(args)?;
     if content.is_none() && is_pdf(path) {
         let book = new_pdf(store, path, title)?;
-        add_files(store, &book.id, &files)?;
+        add_files_to_new(store, &book, &files)?;
         return Ok(book);
     }
     let markdown = content.map_or_else(|| read_text(path), |text| Ok(text.to_string()))?;
     let mut book = Book::new(if title.is_empty() { "Document" } else { title }, &markdown, args["base_url"].as_str());
     book.id = new_id(store);
-    add_files(store, &book.id, &files)?;
+    // The document comes first, because its text takes room in the file too.
     store.save(&book, &book.updated_at)?;
+    add_files_to_new(store, &book, &files)?;
     Ok(book)
+}
+
+/// Without its files the agent starts again, so nothing of the book stays.
+fn add_files_to_new(store: &Store, book: &Book, files: &[(String, PathBuf)]) -> Result<()> {
+    add_files(store, &book.id, files).inspect_err(|_| drop(store.delete(&book.id)))
 }
 
 /// Starts the app and connects to it.
@@ -369,8 +375,8 @@ mod tests {
         let named = prepared_book(&store, &json!({"file_path":path, "title":"My title"}), false).unwrap();
         assert_eq!((named.id, store.load(&book.id).unwrap().unwrap().title), (book.id.clone(), "My title".to_string()));
         assert!(std::fs::read_to_string(&path).unwrap().contains("My title"));
-        // While the app has the file open, a change by another app is for the app to notice.
-        std::fs::write(&path, r#"{"nodes":[],"edges":[]}"#).unwrap();
+        // While the app has the file open, a change of the same book by another app is for the app to notice.
+        std::fs::write(&path, r#"{"commonplace":{"id":"corpus-deep"},"nodes":[],"edges":[]}"#).unwrap();
         let request = prepare_open(&store, &args, Some(vec![book.id.clone()])).unwrap();
         assert_eq!(request["book_id"], book.id);
         assert!(store.is_changed_elsewhere(&book.id));
@@ -465,12 +471,15 @@ mod tests {
         let path = store.folder().join("river.canvas");
         std::fs::create_dir_all(store.folder()).unwrap();
         std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
-        let shown = store.open_file(&path).unwrap().id;
-        std::fs::copy("tests/fixtures/corpus/05-deep-lineage.canvas", &path).unwrap();
-        let request = prepare_open(&store, &json!({"file_path":path}), Some(vec![shown.clone()])).unwrap();
-        assert_eq!(request["book_id"], "corpus-deep");
-        // The window keeps its own book, which has no file now.
-        assert!(store.load(&shown).unwrap().is_some() && store.file_of(&shown).is_none());
+        // Another book, and a canvas that no Commonplace has written.
+        for text in [include_str!("../../tests/fixtures/corpus/05-deep-lineage.canvas"), r#"{"nodes":[],"edges":[]}"#] {
+            let shown = store.open_file(&path).unwrap().id;
+            std::fs::write(&path, text).unwrap();
+            let request = prepare_open(&store, &json!({"file_path":path}), Some(vec![shown.clone()])).unwrap();
+            assert_ne!(request["book_id"], shown);
+            // The window keeps its own book, which has no file now.
+            assert!(store.load(&shown).unwrap().is_some() && store.file_of(&shown).is_none());
+        }
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 
@@ -509,6 +518,20 @@ mod tests {
         let Some(Change::Load(opening)) = host.take_changes().pop() else { panic!("The closed book must load first") };
         host.open(opening, store.load(&id).transpose(), &mut []);
         assert!(host.parked(&id).is_none() && host.is_empty());
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn the_text_of_a_new_book_counts_as_much_as_its_pictures() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        std::fs::create_dir_all(store.folder()).unwrap();
+        let (text, image) = (store.folder().join("sea.md"), store.folder().join("sea.png"));
+        std::fs::write(&text, "a".repeat(10 * MB)).unwrap();
+        std::fs::File::create(&image).unwrap().set_len(18 * MB as u64).unwrap();
+        let assets: Vec<Value> = (0..6).map(|at| json!({"name":format!("{at}.png"), "file_path":image})).collect();
+        assert!(new_document(&store, &json!({"title":"Sea", "file_path":text, "assets":assets})).unwrap_err().to_string().contains("150 MB"));
+        assert!(store.drafts().is_empty(), "nothing is left of it");
+        assert!(new_document(&store, &json!({"title":"Sea", "file_path":text, "assets":assets[..2]})).is_ok());
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 

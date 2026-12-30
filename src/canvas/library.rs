@@ -234,6 +234,9 @@ impl Canvas {
                     return;
                 }
             }
+            // An agent that has heard that nobody has this book may still be writing. Its turn ends before the window takes the book.
+            let Ok(store) = canvas.read_with(cx, |canvas, _| canvas.store.clone()) else { return };
+            let _turn = cx.background_spawn(async move { store.turn_soon() }).await;
             let _ = canvas.update_in(cx, |canvas, window, cx| match result {
                 Ok((book, cards, made)) => {
                     made.into_iter().for_each(Made::keep);

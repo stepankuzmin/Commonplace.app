@@ -284,14 +284,16 @@ impl Canvas {
     }
 
     /// Saves pictures with the document. Returns whether all of them are saved.
-    fn save_pictures(&mut self, pictures: &[Picture], cx: &mut Context<Self>) -> bool {
+    pub(super) fn save_pictures(&mut self, pictures: &[Picture], cx: &mut Context<Self>) -> bool {
         let Some(book) = &self.book else { return false };
-        let saved: Vec<bool> = pictures.iter().map(|picture| self.store.put_asset(&book.id, &picture.name, &picture.bytes).is_ok()).collect();
-        if saved.contains(&false) {
-            let names: Vec<String> = pictures.iter().zip(saved).filter(|(_, is_saved)| *is_saved).map(|(picture, _)| picture.name.clone()).collect();
-            self.delete_assets(&names);
-            self.show_toast("Couldn't save those images. Try again.", cx);
-            return false;
+        let mut saved = vec![];
+        for picture in pictures {
+            if let Err(error) = self.store.put_asset(&book.id, &picture.name, &picture.bytes) {
+                self.delete_assets(&saved);
+                self.show_toast(format!("Couldn't save those images. {error:#}"), cx);
+                return false;
+            }
+            saved.push(picture.name.clone());
         }
         true
     }

@@ -389,11 +389,11 @@ impl Store {
         Some(turn)
     }
 
-    /// Whether the file of an open book has another book now. Without an id in it, its window asks the person.
+    /// Whether the file of an open book has another book now.
     pub(crate) fn is_replaced(&self, id: &str) -> bool {
         let Some(home) = self.home(id).ok().flatten().filter(|home| stamp(&home.path).is_some_and(|now| home.stamp.as_ref() != Some(&now))) else { return false };
         let read = fs::read(&home.path).ok().and_then(|bytes| portable::import(&String::from_utf8_lossy(&bytes)).ok());
-        read.is_some_and(|(book, _)| book.file_id.is_some() && home.is_replaced_by(&book))
+        read.is_some_and(|(book, _)| home.is_replaced_by(&book))
     }
 
     /// Whether the file of a book could still be written with these pictures and PDFs in it.
@@ -622,6 +622,7 @@ impl Store {
         if path.exists() {
             bail!("Asset {name} already exists");
         }
+        self.check_room(id, &[(name, bytes.len())])?;
         write(&path, bytes)
     }
 
@@ -1290,7 +1291,7 @@ mod tests {
         let original = fs::read(&path).unwrap();
         let mut book = store.open_file(&path).unwrap();
         for i in 0..201 {
-            store.put_asset(&book.id, &format!("{i}.png"), b"picture").unwrap();
+            store.replace_asset(&book.id, &format!("{i}.png"), b"picture").unwrap();
         }
         for save_as in [true, false] {
             book.title = format!("New {save_as}");

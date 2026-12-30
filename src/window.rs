@@ -259,7 +259,10 @@ fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
         } else if let Some(Ok(reading)) = reading {
             // A long document may take longer. Then it appears when it is ready.
             match cx.foreground_executor().block_with_timeout(FIRST_FRAME, reading) {
-                Ok(result) => canvas.update(cx, |canvas, cx| show_contents(result, canvas, window, cx)),
+                Ok(result) => {
+                    let _turn = cx.global::<Desk>().store.turn_soon();
+                    canvas.update(cx, |canvas, cx| show_contents(result, canvas, window, cx));
+                }
                 Err(rest) => canvas.update(cx, |_, cx| show_later(rest, is_new, window, cx)),
             }
         }
@@ -372,6 +375,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Result<Readi
     })))
 }
 
+/// The caller holds the turn, because an agent that has heard that nobody has the book may still be writing.
 fn show_contents(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>) {
     match result {
         Ok((book, cards)) => {
@@ -395,6 +399,7 @@ fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static,
     cx.spawn_in(window, async move |canvas, cx| {
         let result = reading.await;
         let made = result.as_ref().ok().filter(|_| is_new).map(|(book, _)| library::Made::new(&store, book));
+        let _turn = cx.background_spawn(async move { store.turn_soon() }).await;
         let shown = canvas.update_in(cx, |canvas, window, cx| match result {
             Ok(contents) if !canvas.is_empty_for_opening() => open(Source::Ready(Box::new(contents)), cx).detach(),
             result => show_contents(result, canvas, window, cx),
