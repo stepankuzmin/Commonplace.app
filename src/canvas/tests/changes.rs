@@ -142,3 +142,15 @@ fn a_change_that_does_not_fit_any_more_is_shown_again(cx: &mut TestAppContext) {
     canvas.update(cx, |canvas, cx| canvas.discard_proposal(cx));
     assert!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().proposals().is_empty()));
 }
+
+#[gpui::test]
+fn a_question_that_an_agent_drafted_stands_in_the_field_below_the_card(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    let open = |cx: &mut VisualTestContext| canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("c").unwrap(), window, cx));
+    open(cx);
+    change(&mut agent, &canvas, "o1", json!([{ "op": "draft", "id": "c", "field": "followup", "text": "How deep?" }]), cx);
+    assert!(!canvas.update(cx, |canvas, cx| canvas.has_draft("c", cx)));
+    open(cx);
+    assert!(canvas.update(cx, |canvas, cx| canvas.has_draft("c", cx)));
+}

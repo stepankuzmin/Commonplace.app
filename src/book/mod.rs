@@ -569,6 +569,29 @@ impl Book {
         }
     }
 
+    /// Chooses an option of a quiz, or starts the quiz again. The first answer counts until then.
+    pub fn choose(&mut self, id: &str, quiz: &str, option: Option<usize>, answer: usize) {
+        let Some(node) = self.node(id) else { return };
+        let state = &node.extension("learn")[quiz];
+        if option.is_some() && state["revealed"] == true {
+            return;
+        }
+        let attempts = state["attempts"].as_u64().unwrap_or(0);
+        let next = match option {
+            Some(i) => json!({ "attempts": attempts.saturating_add(1), "last": { "option": i, "correct": i == answer }, "revealed": true }),
+            None => json!({ "attempts": attempts, "last": state["last"], "revealed": false }),
+        };
+        self.set_block_state(id, quiz, next.as_object().expect("it was written as an object"));
+    }
+
+    /// The same for a quiz whose answer the caller does not know. None if there is no such quiz or option.
+    pub(crate) fn answer_quiz(&mut self, id: &str, quiz: &str, option: Option<usize>) -> Option<()> {
+        let (_, source) = blocks::sources(&self.node(id)?.markdown).into_iter().find(|(known, _)| known == quiz)?;
+        let check = blocks::Check::parse(source.strip_prefix("check\n")?).ok().filter(|check| option.is_none_or(|option| option < check.options.len()))?;
+        self.choose(id, quiz, option, check.answer);
+        Some(())
+    }
+
     pub fn set_view_state(&mut self, state: &Value) {
         self.view_state = json_canvas::view_state(state);
     }

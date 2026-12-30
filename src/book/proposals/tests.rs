@@ -156,3 +156,30 @@ fn only_a_few_changes_wait() {
     book.forget_agents();
     assert!(book.proposals().is_empty(), "a file from elsewhere suggests nothing");
 }
+
+#[test]
+fn the_person_sees_every_field_that_changes() {
+    let mut book = plan();
+    book.ask(crate::book::Ask { node_id: "why".into(), parent_id: Some("east".into()), question: "Why?".into(), is_followup: true, ..Default::default() }, "4").unwrap();
+    book.answer("why", Some("Reason"), Some("```check id=sum1\n{\"question\":\"2 + 2?\",\"options\":[\"3\",\"4\"],\"answer\":1}\n```"), None);
+    run(&mut book, "o1", json!([
+        { "op": "revise", "target": "why", "field": "instruction", "value": "Be brief." },
+        { "op": "revise", "target": "why", "field": "base_url", "value": "https://a.example/" },
+        { "op": "revise", "target": "why", "field": "color", "value": "2" },
+        { "op": "quiz", "id": "why", "block": "sum1", "option": 1 },
+        { "op": "reanchor", "id": "why", "quote": "east" },
+        { "op": "revise", "target": "see", "field": "label", "value": "compares" },
+        { "op": "revise", "target": "see", "field": "toEnd", "value": "none" },
+    ]));
+    let expected = [
+        step("Change the color of “Reason”", "", "2"),
+        step("Change the instruction of “Reason”", "", "Be brief."),
+        step("Change the passage of “Reason”", "", "east"),
+        step("Change the base address of “Reason”", "", "https://a.example/"),
+        step("Change the quiz of “Reason”", "", "sum1: option 2"),
+        step("Change a connection", "“freight” to “west”, see", "“freight” to “west”, compares, toEnd none"),
+    ];
+    assert_eq!(book.preview("o1").unwrap(), expected);
+    run(&mut book, "o2", json!([{ "op": "revise", "target": "why", "field": "question", "value": "Why so cheap?" }]));
+    assert_eq!(book.preview("o2").unwrap(), [step("Rename “Reason”", "Reason", "Why so cheap?"), step("Change the question of “Why so cheap?”", "Why?", "Why so cheap?")]);
+}

@@ -1,12 +1,13 @@
 //! Changes that an agent makes to a book. It sends several actions at once, and either all of them happen or none.
 
 use super::{
-    Book, CHILD_SIZE, New, Node, Update, fold, json_canvas,
+    Book, CHILD_SIZE, New, Node, Update, anchor, assets, fold, json_canvas,
     layout::{NOTE_SIZE, Rect, arrange},
     loads,
     log::Change,
-    read::{short_digest, state},
+    read::{self, short_digest, state},
     tools::{Refusal, clean_id},
+    versions::Field,
 };
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, sync::Arc};
@@ -167,6 +168,55 @@ impl Work<'_> {
                 Ok(())
             }
             "reparent" => self.reparent(action),
+            "revise" => self.revise(action),
+            "fork" => self.fork(action),
+            "undock" => {
+                let id = self.id(action, "id")?;
+                if !self.node(&id).is_docked() {
+                    return Err(invalid(format!("Card {id} is no margin note.")));
+                }
+                self.book.set_extension(&id, "note", json!({}));
+                self.book.update(&id, Update { position: Some((number(action, "x"), number(action, "y"))), ..Default::default() });
+                Ok(())
+            }
+            "reanchor" => {
+                let id = self.id(action, "id")?;
+                let parent = self.node(&id).parent_id.clone().filter(|_| self.node(&id).origin.is_object()).ok_or_else(|| invalid(format!("Card {id} is about no other card.")))?;
+                self.is_own(&id, "text");
+                self.set_passage(&id, &parent, text(action, "quote").unwrap_or_default())
+            }
+            "version" => {
+                self.needs_approval = true;
+                let id = self.id(action, "id")?;
+                let wanted = clean_id(text(action, "version").unwrap_or_default());
+                let place = self.book.versions(&id).iter().position(|node| read::version(node) == wanted);
+                let place = place.ok_or_else(|| Refusal::new("missing_source", format!("Card {id} has no version {wanted}.")))?;
+                self.book.show_version(&id, place).map_err(|error| Refusal::new("conflict", error.to_string()))
+            }
+            "quiz" => {
+                self.needs_approval = true;
+                let id = self.id(action, "id")?;
+                let option = action["option"].as_u64().map(|option| option as usize);
+                self.book.answer_quiz(&id, text(action, "block").unwrap_or_default(), option).ok_or_else(|| Refusal::new("missing_source", "The card has no such quiz or option."))
+            }
+            "draft" => {
+                let id = self.id(action, "id")?;
+                let words = text(action, "text").unwrap_or_default();
+                let is_question = text(action, "field") == Some("question");
+                if is_question && !self.node(&id).is_ask() {
+                    return Err(invalid(format!("Card {id} is no question.")));
+                }
+                // Words that the person has begun to write stay.
+                if if is_question { self.book.draft(&id).is_some() } else { !self.book.unsent(Field::Below(&id)).is_empty() } {
+                    return Err(Refusal::new("busy", format!("The person has written something at card {id} that is not sent yet.")));
+                }
+                if is_question {
+                    self.book.set_draft(&id, Some(words));
+                } else {
+                    self.book.set_unsent(Field::Below(&id), words);
+                }
+                Ok(())
+            }
             "rename_book" => {
                 self.needs_approval = true;
                 self.book.title = text(action, "title").unwrap_or_default().trim().to_string();
@@ -274,6 +324,87 @@ impl Work<'_> {
         self.book.take(&ids).map_err(|error| invalid(error.to_string()))?;
         self.book.edges_mut().retain(|edge| !["fromNode", "toNode"].iter().any(|end| ids.iter().any(|id| edge[end] == **id)));
         self.book.forget_gone(&ids);
+        Ok(())
+    }
+
+    /// Makes a card from an older version, with other words. The version stays.
+    fn fork(&mut self, action: &Value) -> Result<(), Refusal> {
+        let id = self.id(action, "id")?;
+        let wanted = clean_id(text(action, "version").unwrap_or_default());
+        let version = self.book.versions(&id).into_iter().find(|node| read::version(node) == wanted).cloned();
+        let version = version.ok_or_else(|| Refusal::new("missing_source", format!("Card {id} has no version {wanted}.")))?;
+        let place = version.parent_id.as_ref().and_then(|parent| self.book.place_below(parent)).unwrap_or_else(|| self.book.place_beside_all());
+        let title = text(action, "title").unwrap_or(&version.title).to_string();
+        let new = New { title: Some(title), markdown: text(action, "text").unwrap_or_default().into(), parent_id: version.parent_id.clone(), position: place, size: version.size, ..Default::default() };
+        let new = self.insert(new, action)?;
+        self.book.set_extension(&new, "derived_from", json!({ "id": id, "version": wanted }));
+        Ok(())
+    }
+
+    /// Changes one field of a card or a connection that is not its text or its title.
+    fn revise(&mut self, action: &Value) -> Result<(), Refusal> {
+        let (field, value) = (text(action, "field").unwrap_or_default(), text(action, "value").unwrap_or_default().trim());
+        let target = clean_id(text(action, "target").unwrap_or_default());
+        let target = self.aliases.get(&target).cloned().unwrap_or(target);
+        let is_right = match field {
+            "color" => value.len() == 1 && ('1'..='6').contains(&value.chars().next().unwrap_or_default()) || value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "fromSide" | "toSide" => ["left", "right", "top", "bottom"].contains(&value),
+            "fromEnd" | "toEnd" => ["arrow", "none"].contains(&value),
+            "backgroundStyle" => ["cover", "ratio", "repeat"].contains(&value),
+            "url" | "base_url" => anchor::web_address(value).is_some(),
+            "file" | "background" => assets::check_name(value, "The file").is_ok(),
+            "subpath" => value.starts_with('#'),
+            "fromNode" | "toNode" => self.book.node(value).is_some(),
+            _ => true,
+        };
+        if !is_right {
+            return Err(invalid(format!("{value} is no value for {field}.")));
+        }
+        if self.book.node(&target).is_some() { self.revise_card(&target, field, value) } else { self.revise_link(&target, field, value) }
+    }
+
+    fn revise_card(&mut self, id: &str, field: &str, value: &str) -> Result<(), Refusal> {
+        let wrong = || invalid(format!("Card {id} has no field {field}."));
+        let fields: &[&str] = match self.book.json_type(id) {
+            "link" => &["url", "color"],
+            "file" => &["file", "subpath", "color"],
+            "group" => &["label", "background", "backgroundStyle", "color"],
+            _ if self.node(id).is_ask() => &["question", "instruction", "base_url", "color"],
+            _ => &["base_url", "color"],
+        };
+        if !fields.contains(&field) {
+            return Err(wrong());
+        }
+        // A color arranges cards and says nothing.
+        if field != "color" {
+            self.is_own(id, "text");
+        }
+        match field {
+            "question" => self.book.node_mut(id).ok_or_else(wrong)?.set_question(value),
+            "instruction" => drop(self.book.node_mut(id).and_then(|node| node.origin.as_object_mut()).ok_or_else(wrong)?.insert("instruction".into(), value.into())),
+            "base_url" => self.book.set_base(id, value),
+            _ => self.book.set_json_field(id, field, value),
+        }
+        Ok(())
+    }
+
+    fn revise_link(&mut self, id: &str, field: &str, value: &str) -> Result<(), Refusal> {
+        if !["label", "color", "fromNode", "toNode", "fromSide", "toSide", "fromEnd", "toEnd"].contains(&field) {
+            return Err(invalid(format!("A connection has no field {field}.")));
+        }
+        if !self.book.references().any(|edge| edge["id"] == id) {
+            return Err(Refusal::new("missing_source", format!("The book has no card or connection {id}.")));
+        }
+        let by = self.by;
+        let edge = self.book.edges_mut().iter_mut().find(|edge| edge["id"] == id).expect("it was just found");
+        let is_own = edge["commonplace"]["by"] == by;
+        edge[field] = value.into();
+        if !edge["commonplace"].is_object() {
+            edge["commonplace"] = json!({});
+        }
+        // With other ends, it must not begin to say which card is the parent.
+        edge["commonplace"]["role"] = "reference".into();
+        self.needs_approval |= !is_own && field != "color";
         Ok(())
     }
 
@@ -396,6 +527,9 @@ fn describe(actions: &[Value]) -> String {
             "unlink" => ("removed", "connection"),
             "reparent" => ("moved", "card"),
             "rename_book" => ("renamed", "book"),
+            "revise" | "reanchor" | "version" | "quiz" => ("changed", "card"),
+            "fork" => ("added", "card"),
+            "draft" => ("drafted", "question"),
             _ => ("arranged", "card"),
         };
         match counts.iter_mut().find(|(known, what, _)| *known == verb && *what == thing) {
@@ -413,7 +547,7 @@ fn actions_of(args: &Value) -> &[Value] {
 
 /// Whether the actions of a call are about this card, by its name or because it is in a branch that they change.
 pub(super) fn touched(book: &Book, args: &Value, id: &str) -> bool {
-    let is_wide = |action: &&Value| matches!(text(action, "op"), Some("tidy" | "remove" | "reparent")) || matches!(text(action, "scope"), Some("children" | "branch"));
+    let is_wide = |action: &&Value| matches!(text(action, "op"), Some("tidy" | "remove" | "reparent" | "version")) || matches!(text(action, "scope"), Some("children" | "branch"));
     let is_named = |action: &Value| named(action).any(|named| named == id);
     actions_of(args).iter().any(is_named) || actions_of(args).iter().filter(is_wide).any(|action| named(action).any(|named| book.lineage(id).iter().any(|above| above.id == named)))
 }

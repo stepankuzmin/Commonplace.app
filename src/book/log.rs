@@ -5,6 +5,7 @@ use super::{
     Book, Node,
     read::{short_digest, state},
     tools::Refusal,
+    versions::Field,
 };
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
@@ -35,6 +36,10 @@ pub struct Entry {
     /// The connections that were changed or removed, and those that were changed or added.
     links_before: Vec<Value>,
     links_after: Vec<Value>,
+    /// The fields of JSON Canvas that are different, by the ids of the cards: before and after.
+    fields: Vec<(String, Value, Value)>,
+    /// The words that the agent put into empty fields: whether it is a changed question, the card and the words.
+    drafts: Vec<(bool, String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,7 +64,8 @@ impl Log {
         let write = |entry: &Entry| {
             let before: Vec<Value> = entry.before.iter().map(|(at, node)| json!([at, place(node)])).collect();
             json!({ "operation": entry.operation, "request": entry.request, "by": entry.by, "at": entry.at, "words": entry.words, "result": entry.result, "is_approved": entry.is_approved, "title": entry.title,
-                "before": before, "after": entry.after, "links_before": entry.links_before, "links_after": entry.links_after })
+                "before": before, "after": entry.after, "links_before": entry.links_before, "links_after": entry.links_after,
+                "fields": entry.fields, "drafts": entry.drafts })
         };
         self.0.iter().map(write).collect()
     }
@@ -83,6 +89,8 @@ impl Log {
                 after: after.collect::<Option<_>>()?,
                 links_before: raw["links_before"].as_array()?.clone(),
                 links_after: raw["links_after"].as_array()?.clone(),
+                fields: raw["fields"].as_array().into_iter().flatten().map(|one| Some((one[0].as_str()?.to_string(), one[1].clone(), one[2].clone()))).collect::<Option<_>>()?,
+                drafts: raw["drafts"].as_array().into_iter().flatten().map(|one| Some((one[0].as_bool()?, one[1].as_str()?.to_string(), one[2].as_str()?.to_string()))).collect::<Option<_>>()?,
             })
         };
         Log(value.as_array().into_iter().flatten().filter_map(read).collect())
@@ -105,6 +113,11 @@ pub(super) struct Change<'a> {
 }
 
 impl Book {
+    /// Words at a card that were not sent: its changed question, or a new question below it.
+    fn written(&self, is_question: bool, id: &str) -> Option<&str> {
+        if is_question { self.draft(id) } else { Some(self.unsent(Field::Below(id))).filter(|words| !words.is_empty()) }
+    }
+
     /// What an agent got for this call before, if it is repeated.
     pub(super) fn repeated(&self, operation: &str, args: &Value) -> Result<Option<Value>, Refusal> {
         let Some(entry) = self.log.find(operation) else { return Ok(None) };
@@ -125,8 +138,12 @@ impl Book {
             let known: HashSet<String> = those.edges().map(Value::to_string).collect();
             these.edges().filter(|edge| !known.contains(&edge.to_string())).cloned().collect::<Vec<Value>>()
         };
+        let fields_of = |book: &Book, id: &str| book.json_fields().get(id).cloned().unwrap_or_default();
+        let fields: Vec<(String, Value, Value)> = changed.nodes.keys().map(|id| (id.clone(), fields_of(self, id), fields_of(&changed, id))).filter(|(_, before, after)| before != after).collect();
+        let is_new = |(is_question, id): &(bool, String)| changed.written(*is_question, id) != self.written(*is_question, id);
+        let drafts = changed.nodes.keys().flat_map(|id| [(true, id.clone()), (false, id.clone())]).filter(is_new).filter_map(|(is_question, id)| Some((is_question, changed.written(is_question, &id)?.to_string(), id))).map(|(is_question, words, id)| (is_question, id, words)).collect();
         let mut ids: Vec<String> = before.iter().map(|(_, node)| node.id.clone()).collect();
-        ids.extend(after.iter().map(|(id, _)| id.clone()).filter(|id| !ids.contains(id)).collect::<Vec<_>>());
+        ids.extend(after.iter().map(|(id, _)| id).chain(fields.iter().map(|(id, ..)| id)).filter(|id| !ids.contains(id)).cloned().collect::<std::collections::BTreeSet<_>>());
         let entry = Entry {
             operation: change.operation.to_string(),
             request: digest(change.args),
@@ -140,6 +157,8 @@ impl Book {
             after,
             links_before: only_in(self, &changed),
             links_after: only_in(&changed, self),
+            fields,
+            drafts,
         };
         let result = entry.result.clone();
         *self = changed;
@@ -172,6 +191,8 @@ impl Book {
             after: vec![],
             links_before: vec![],
             links_after: vec![],
+            fields: vec![],
+            drafts: vec![],
         });
     }
 
@@ -184,7 +205,8 @@ impl Book {
         }
         let added: Vec<&String> = entry.after.iter().map(|(id, _)| id).filter(|id| !entry.before.iter().any(|(_, node)| node.id == **id)).collect();
         for id in &added {
-            let has_words = self.draft(id).is_some() || self.has_unsent(id);
+            let is_agents = |is_question: bool, words: &str| entry.drafts.iter().any(|(question, card, known)| *question == is_question && card == *id && known == words);
+            let has_words = [true, false].into_iter().any(|is_question| self.written(is_question, id).is_some_and(|words| !is_agents(is_question, words)));
             if has_words || self.children(id).any(|child| !added.contains(&&child.id)) {
                 return conflict(format!("What is below card {id}"));
             }
@@ -192,6 +214,22 @@ impl Book {
         let is_here = |link: &Value| self.edges().any(|edge| edge == link);
         if !entry.links_after.iter().all(is_here) {
             return conflict("A connection".into());
+        }
+        if let Some((id, ..)) = entry.fields.iter().find(|(id, _, after)| self.json_fields().get(id).unwrap_or(&Value::Null) != after) {
+            return conflict(format!("Card {id}"));
+        }
+        if let Some((_, id, _)) = entry.drafts.iter().find(|(is_question, id, words)| self.written(*is_question, id) != Some(words)) {
+            return conflict(format!("What is written at card {id}"));
+        }
+        for (is_question, id, _) in &entry.drafts {
+            if *is_question {
+                self.set_draft(id, None);
+            } else {
+                self.set_unsent(Field::Below(id), "");
+            }
+        }
+        for (id, before, _) in &entry.fields {
+            self.set_json_fields(id, Some(before.clone()).filter(|before| !before.is_null()));
         }
         self.nodes.retain(|id, _| !added.contains(&id));
         for (at, node) in &entry.before {

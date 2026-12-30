@@ -192,6 +192,12 @@ impl Canvas {
         }
     }
 
+    /// Lets go of empty fields below cards for which an agent has written something, so that they open with its words.
+    pub(super) fn renew_drawers(&mut self, cx: &Context<Self>) {
+        let Some(book) = &self.book else { return };
+        self.drawers.retain(|id, drawer| book.unsent(Field::Below(id)).is_empty() || !drawer.composer.read(cx).draft(cx).is_empty());
+    }
+
     /// Whether something is written below a card that was not sent.
     pub(super) fn has_draft(&self, id: &str, cx: &Context<Self>) -> bool {
         self.is_writing_on(id) || self.drawers.get(id).is_some_and(|drawer| !drawer.composer.read(cx).draft(cx).is_empty())

@@ -1,6 +1,8 @@
 //! Quizzes, code and pictures in a window that exists only in memory. Nothing is drawn there, so the test brings the drawing.
 
 use super::*;
+use crate::book::Book;
+use serde_json::json;
 use crate::{
     canvas::{card::read_cards, tests::open},
     drawing::{Drawing, Letters},
@@ -123,13 +125,13 @@ fn a_quiz_keeps_its_answers_and_never_changes_the_text() {
         let Kind::Check { state, .. } = document.blocks[0].kind.clone() else { panic!("the block is a quiz") };
         state
     };
-    choose(&mut book, &id, "test1", Some(0), 1);
+    book.choose(&id, "test1", Some(0), 1);
     let mut book = json_canvas::read(json_canvas::write(&book, &book.updated_at)).unwrap();
     assert_eq!(state(&book), json!({ "attempts": 1, "last": { "option": 0, "correct": false }, "revealed": true }));
-    choose(&mut book, &id, "test1", None, 1);
-    choose(&mut book, &id, "test1", None, 1);
+    book.choose(&id, "test1", None, 1);
+    book.choose(&id, "test1", None, 1);
     assert_eq!((&state(&book)["last"]["correct"], &state(&book)["revealed"]), (&json!(false), &json!(false)));
-    choose(&mut book, &id, "test1", Some(1), 1);
+    book.choose(&id, "test1", Some(1), 1);
     assert_eq!(state(&book), json!({ "attempts": 2, "last": { "option": 1, "correct": true }, "revealed": true }));
 }
 

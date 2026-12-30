@@ -7,7 +7,6 @@ pub(super) mod visual;
 
 use super::{Canvas, paint::TextPainter, view::TextView};
 use crate::{
-    book::Book,
     text::{
         figure,
         layout::{Paint, Shape},
@@ -17,7 +16,6 @@ use crate::{
 };
 use gpui::{AnyElement, Bounds, ClipboardItem, Context, BoxShadow, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, bounds, div, point, px, size, svg};
 use pictures::Pictures;
-use serde_json::json;
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -283,7 +281,7 @@ impl Canvas {
         // A quiz without an id cannot keep its answer.
         let Some(Kind::Check { id: Some(quiz), check, .. }) = self.text_view(card).layout.document.blocks.get(block).map(|block| block.kind.clone()) else { return };
         if let Some(book) = &mut self.book {
-            choose(book, &id, &quiz, option, check.answer);
+            book.choose(&id, &quiz, option, check.answer);
             // On the canvas only a card that the keyboard has reached has options for the keyboard.
             if option.is_none() && (self.reader.is_shown || self.is_keyed(card)) {
                 self.content.restarted = Some((id.clone(), block));
@@ -316,21 +314,6 @@ impl Canvas {
         });
         controls.collect()
     }
-}
-
-fn choose(book: &mut Book, id: &str, quiz: &str, option: Option<usize>, answer: usize) {
-    let Some(node) = book.node(id) else { return };
-    let state = &node.extension("learn")[quiz];
-    let revealed = state["revealed"] == true;
-    if option.is_some() && revealed {
-        return;
-    }
-    let attempts = state["attempts"].as_u64().unwrap_or(0);
-    let next = match option {
-        Some(i) => json!({ "attempts": attempts.saturating_add(1), "last": { "option": i, "correct": i == answer }, "revealed": true }),
-        None => json!({ "attempts": attempts, "last": state["last"], "revealed": false }),
-    };
-    book.set_block_state(id, quiz, next.as_object().expect("it was written as an object"));
 }
 
 #[cfg(test)]

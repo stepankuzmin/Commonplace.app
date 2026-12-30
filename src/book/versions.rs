@@ -123,7 +123,7 @@ impl Node {
     }
 
     /// Asks something else. A quick question that was changed becomes the person's own.
-    fn set_question(&mut self, text: &str) {
+    pub(super) fn set_question(&mut self, text: &str) {
         let text = text.trim();
         if text == self.whole_question() {
             return;
@@ -282,11 +282,6 @@ impl Book {
     /// The words in a field that were not sent yet.
     pub fn unsent(&self, field: Field) -> &str {
         self.unsent.get(&field.key()).map_or("", String::as_str)
-    }
-
-    /// Whether somebody has begun to write something about a card.
-    pub(super) fn has_unsent(&self, id: &str) -> bool {
-        !self.unsent(Field::Below(id)).is_empty() || !self.unsent(Field::Passage(id)).is_empty()
     }
 
     /// Keeps the words in a field until they are sent. Returns whether they are other ones.

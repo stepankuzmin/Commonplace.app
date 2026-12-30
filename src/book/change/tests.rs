@@ -240,3 +240,134 @@ fn only_the_last_changes_are_kept() {
     assert!(read_again.log.find("o5").is_none() && read_again.log.find("o6").is_some());
     assert!(read::read(&read_again, &json!({})).is_ok());
 }
+
+/// A canvas of another app: a group, a link, a file, a text, and two connections.
+fn board() -> Book {
+    let node = |id: &str, kind: &str, field: &str, value: &str| json!({ "id": id, "type": kind, field: value, "x": 0, "y": 0, "width": 100, "height": 100 });
+    let nodes = vec![node("t", "text", "text", "Words"), node("g", "group", "label", "Bids"), node("l", "link", "url", "https://a.example/"), node("f", "file", "file", "a.png")];
+    let edges = vec![json!({ "id": "p", "fromNode": "t", "toNode": "l" }), json!({ "id": "r", "fromNode": "l", "toNode": "t", "label": "back" })];
+    json_canvas::read(json!({ "nodes": nodes, "edges": edges })).unwrap()
+}
+
+#[test]
+fn every_field_of_json_canvas_can_be_changed_and_comes_back_with_undo() {
+    let fields = [("g", "label", "Offers"), ("g", "background", "b.png"), ("g", "backgroundStyle", "cover"), ("l", "url", "https://b.example/"), ("f", "file", "b.png"), ("f", "subpath", "#top"), ("t", "base_url", "https://c.example/"),
+        ("r", "label", "see"), ("r", "fromSide", "left"), ("r", "toSide", "top"), ("r", "fromEnd", "arrow"), ("r", "toEnd", "none"), ("r", "fromNode", "f")];
+    for (target, field, value) in fields {
+        let mut book = board();
+        let before = json_canvas::write(&book, &Value::Null);
+        assert_eq!(run(&mut book, "o1", json!([{ "op": "revise", "target": target, "field": field, "value": value }])).unwrap()["status"], "needs_confirmation", "{field}");
+        book.approve("o1", "now").unwrap();
+        let file = json_canvas::write(&reopen(&book), &Value::Null);
+        let changed = |list: &str| file[list].as_array().unwrap().iter().find(|one| one["id"] == target).cloned();
+        let changed = changed("nodes").or(changed("edges")).unwrap();
+        assert_eq!(if field == "base_url" { &changed["commonplace"][field] } else { &changed[field] }, value, "{field}");
+        let mut book = reopen(&book);
+        book.undo_for_person("o1").unwrap();
+        let after = json_canvas::write(&book, &Value::Null);
+        for list in ["nodes", "edges"] {
+            let plain = |file: &Value| { let mut all = file[list].as_array().unwrap().clone(); all.iter_mut().for_each(|one| drop(one.as_object_mut().unwrap().shift_remove("commonplace"))); all.sort_by_key(|one| one["id"].to_string()); all };
+            assert_eq!(plain(&after), plain(&before), "{field}");
+        }
+    }
+    // A color only arranges.
+    let mut book = board();
+    for (target, color) in [("t", "3"), ("g", "#a0b1c2"), ("r", "5")] {
+        assert_eq!(run(&mut book, target, json!([{ "op": "revise", "target": target, "field": "color", "value": color }])).unwrap()["status"], "saved");
+    }
+    assert_eq!(json_canvas::write(&book, &Value::Null)["nodes"][0]["color"], "3");
+    book.undo_for_person("t").unwrap();
+    assert!(json_canvas::write(&book, &Value::Null)["nodes"][0].get("color").is_none());
+}
+
+#[test]
+fn a_wrong_field_or_value_changes_nothing() {
+    let mut book = board();
+    for (target, field, value, code) in [("t", "url", "https://a.example/", "invalid_action"), ("l", "url", "file:///etc/passwd", "invalid_action"), ("f", "file", "../secret", "invalid_action"), ("t", "color", "red", "invalid_action"),
+        ("r", "toSide", "up", "invalid_action"), ("r", "url", "https://a.example/", "invalid_action"), ("r", "toNode", "nothing", "invalid_action"), ("nothing", "label", "x", "missing_source"), ("p", "label", "x", "missing_source")] {
+        assert_eq!(run(&mut book, "o1", json!([{ "op": "revise", "target": target, "field": field, "value": value }])).unwrap_err().code, code, "{target} {field}");
+    }
+}
+
+/// The plan with an answered question that has two versions.
+fn answered() -> Book {
+    let mut book = plan();
+    book.ask(Ask { node_id: "why".into(), parent_id: Some("east".into()), question: "Why?".into(), is_followup: true, ..Default::default() }, "4").unwrap();
+    book.answer("why", Some("Reason"), Some("Because."), None);
+    assert!(book.edit_answer("why", "Because of freight.", "5"));
+    book
+}
+
+fn versions(book: &Book) -> Vec<String> {
+    book.versions("why").into_iter().map(read::version).collect()
+}
+
+#[test]
+fn an_older_version_can_be_shown_or_become_a_card() {
+    let mut book = answered();
+    let old = versions(&book)[0].clone();
+    let fork = run(&mut book, "o1", json!([{ "op": "fork", "id": "why", "version": old, "text": "Because, probably.", "alias": "f" }, { "op": "link", "source": "f", "target": "why" }])).unwrap();
+    let id = fork["aliases"]["f"].as_str().unwrap();
+    assert_eq!((fork["status"].as_str(), book.nodes[id].parent_id.as_deref(), book.nodes[id].title.as_str()), (Some("saved"), Some("east"), "Reason"));
+    assert_eq!(book.nodes[id].extension("derived_from"), &json!({ "id": "why", "version": old }));
+    assert_eq!(run(&mut book, "o2", json!([{ "op": "version", "id": "why", "version": old }])).unwrap()["status"], "needs_confirmation");
+    book.approve("o2", "now").unwrap();
+    assert_eq!((book.nodes["why"].markdown.as_str(), book.versions("why").len()), ("Because.", 2));
+    let mut book = reopen(&book);
+    book.undo_for_person("o2").unwrap();
+    assert_eq!(book.nodes["why"].markdown, "Because of freight.");
+    for action in [json!({ "op": "version", "id": "why", "version": "none" }), json!({ "op": "fork", "id": "why", "version": "none", "text": "x" })] {
+        assert_eq!(run(&mut book, "o3", json!([action])).unwrap_err().code, "missing_source");
+    }
+}
+
+#[test]
+fn a_question_and_its_passage_wait_for_the_person() {
+    let mut book = answered();
+    let actions = json!([{ "op": "revise", "target": "why", "field": "question", "value": "Why so cheap?" }, { "op": "reanchor", "id": "why", "quote": "18" }, { "op": "revise", "target": "why", "field": "instruction", "value": "Be brief." }]);
+    assert_eq!(run(&mut book, "o1", actions).unwrap()["status"], "needs_confirmation");
+    book.approve("o1", "now").unwrap();
+    let origin = &book.nodes["why"].origin;
+    assert_eq!((&origin["question"], &origin["selected_text"], &origin["instruction"]), (&json!("Why so cheap?"), &json!("18"), &json!("Be brief.")));
+    let root = book.root_id.clone();
+    assert_eq!(run(&mut book, "o2", json!([{ "op": "reanchor", "id": root, "quote": "x" }])).unwrap_err().code, "invalid_action");
+}
+
+#[test]
+fn a_margin_note_gets_a_card_of_its_own() {
+    let mut book = plan();
+    let note = run(&mut book, "o1", json!([{ "op": "add", "kind": "note", "text": "Check", "parent": "east", "dock": true }])).unwrap()["added"][0].clone();
+    let id = note.as_str().unwrap();
+    assert_eq!(run(&mut book, "o2", json!([{ "op": "undock", "id": id, "x": 5, "y": 6 }])).unwrap()["status"], "saved");
+    assert!(!book.nodes[id].is_docked() && book.nodes[id].position == (5., 6.));
+    assert_eq!(run(&mut book, "o3", json!([{ "op": "undock", "id": id, "x": 5, "y": 6 }])).unwrap_err().code, "invalid_action");
+}
+
+#[test]
+fn a_quiz_is_answered_only_with_the_person() {
+    let mut book = Book::new("Quiz", "```check id=sum1\n{\"question\":\"2 + 2?\",\"options\":[\"3\",\"4\"],\"answer\":1}\n```", None);
+    let root = book.root_id.clone();
+    assert_eq!(run(&mut book, "o1", json!([{ "op": "quiz", "id": root, "block": "sum1", "option": 1 }])).unwrap()["status"], "needs_confirmation");
+    book.approve("o1", "now").unwrap();
+    assert_eq!(book.nodes[&root].extension("learn")["sum1"]["last"], json!({ "option": 1, "correct": true }));
+    for action in [json!({ "op": "quiz", "id": root, "block": "sum1", "option": 2 }), json!({ "op": "quiz", "id": root, "block": "none" })] {
+        assert_eq!(run(&mut book, "o2", json!([action])).unwrap_err().code, "missing_source");
+    }
+}
+
+#[test]
+fn an_agent_writes_a_draft_only_where_the_person_has_none() {
+    let mut book = answered();
+    let draft = |field: &str, text: &str| json!([{ "op": "draft", "id": "why", "field": field, "text": text }]);
+    run(&mut book, "o1", draft("followup", "And freight?")).unwrap();
+    run(&mut book, "o2", draft("question", "Why so cheap?")).unwrap();
+    let mut book = reopen(&book);
+    assert_eq!((book.unsent(Field::Below("why")), book.draft("why")), ("And freight?", Some("Why so cheap?")));
+    assert_eq!(run(&mut book, "o3", draft("followup", "x")).unwrap_err().code, "busy");
+    assert_eq!(run(&mut book, "o3", draft("question", "x")).unwrap_err().code, "busy");
+    book.undo_for_person("o1").unwrap();
+    assert_eq!((book.unsent(Field::Below("why")), book.draft("why")), ("", Some("Why so cheap?")));
+    book.set_draft("why", Some("My own words"));
+    assert_eq!(book.undo_for_person("o2").unwrap_err().code, "conflict");
+    assert_eq!(run(&mut book, "o4", json!([{ "op": "draft", "id": "east", "field": "question", "text": "x" }])).unwrap_err().code, "invalid_action");
+}

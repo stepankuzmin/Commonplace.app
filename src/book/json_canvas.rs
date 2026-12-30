@@ -33,6 +33,36 @@ impl Book {
         &mut Arc::make_mut(&mut self.json_canvas).edges
     }
 
+    /// What the file says about a card in the words of JSON Canvas, such as its color.
+    pub(super) fn json_fields(&self) -> &HashMap<String, Value> {
+        &self.json_canvas.nodes
+    }
+
+    pub(super) fn set_json_fields(&mut self, id: &str, fields: Option<Value>) {
+        let nodes = &mut Arc::make_mut(&mut self.json_canvas).nodes;
+        match fields {
+            Some(fields) => drop(nodes.insert(id.to_string(), fields)),
+            None => drop(nodes.remove(id)),
+        }
+    }
+
+    /// Changes one of these fields, and the text that stands for the card.
+    pub(super) fn set_json_field(&mut self, id: &str, field: &str, value: &str) {
+        let mut fields = self.json_canvas.nodes.get(id).cloned().unwrap_or_else(|| json!({ "type": "text" }));
+        fields[field] = value.into();
+        let part = |name: &str| fields[name].as_str().unwrap_or_default();
+        let shown = match part("type") {
+            "link" => Some(part("url").to_string()),
+            "file" => Some(format!("{}{}", part("file"), part("subpath"))),
+            "group" => Some(part("label").to_string()),
+            _ => None,
+        };
+        if let (Some(shown), Some(node)) = (shown, self.node_mut(id)) {
+            node.markdown = shown;
+        }
+        self.set_json_fields(id, Some(fields));
+    }
+
     /// Whether a card is text, a link, a file or a group in the file.
     pub(super) fn json_type(&self, id: &str) -> &str {
         self.json_canvas.nodes.get(id).and_then(|raw| raw["type"].as_str()).unwrap_or("text")

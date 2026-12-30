@@ -36,6 +36,13 @@ fn named(node: &Node) -> String {
     format!("“{}”", if node.title.is_empty() { "Untitled" } else { &node.title })
 }
 
+/// What was chosen in each quiz of a card. Options count from 1.
+fn quiz_words(state: &Value) -> String {
+    let chosen = |quiz: &Value| quiz["last"]["option"].as_u64().filter(|_| quiz["revealed"] == true).map(|option| option + 1);
+    let words = state.as_object().into_iter().flatten().map(|(id, quiz)| format!("{id}: {}", chosen(quiz).map_or("no answer".into(), |option| format!("option {option}"))));
+    words.collect::<Vec<_>>().join(", ")
+}
+
 impl Book {
     pub fn proposals(&self) -> &IndexMap<String, Proposal> {
         &self.proposals
@@ -79,16 +86,31 @@ impl Book {
                 steps.push(Step { title: format!("Remove {}", named(node)), before: node.markdown.clone(), after: String::new() });
                 continue;
             };
+            let count = steps.len();
+            let (fields, new_fields) = (self.json_fields().get(id), after.json_fields().get(id));
+            if fields != new_fields {
+                // The text of these cards is one of the fields.
+                let names = ["background", "backgroundStyle", "color"];
+                let value = |fields: Option<&Value>, name: &str| fields.and_then(|fields| text(fields, name)).unwrap_or_default().to_string();
+                let changed = names.into_iter().filter(|name| value(fields, name) != value(new_fields, name));
+                steps.extend(changed.map(|name| Step { title: format!("Change the {} of {}", if name == "color" { name } else { "background" }, named(now)), before: value(fields, name), after: value(new_fields, name) }));
+            }
             if Arc::ptr_eq(node, now) {
                 continue;
             }
-            let count = steps.len();
             if node.title != now.title {
                 steps.push(Step { title: format!("Rename {}", named(node)), before: node.title.clone(), after: now.title.clone() });
             }
             if node.markdown != now.markdown {
                 steps.push(Step { title: format!("Rewrite {}", named(now)), before: node.markdown.clone(), after: now.markdown.clone() });
             }
+            let part = |node: &Node, name: &str| match name {
+                "base address" => node.base_url.clone().unwrap_or_default(),
+                "quiz" => Some(node.extension("learn")).filter(|state| !state.is_null()).map(quiz_words).unwrap_or_default(),
+                name => node.origin[if name == "passage" { "selected_text" } else { name }].as_str().unwrap_or_default().to_string(),
+            };
+            let parts = ["question", "instruction", "passage", "base address", "quiz"].into_iter().filter(|name| part(node, name) != part(now, name));
+            steps.extend(parts.map(|name| Step { title: format!("Change the {name} of {}", named(now)), before: part(node, name), after: part(now, name) }));
             if node.parent_id != now.parent_id {
                 let parent = |book: &Book, node: &Node| node.parent_id.as_deref().and_then(|parent| book.node(parent)).map(named).unwrap_or_default();
                 steps.push(Step { title: format!("Put {} below another card", named(now)), before: parent(self, node), after: parent(&after, now) });
@@ -103,6 +125,15 @@ impl Book {
             let stay = edges.filter(|edge| ["fromNode", "toNode"].iter().all(|end| edge[end].as_str().is_some_and(|id| those.node(id).is_some())));
             stay.map(|edge| Step { title: format!("{verb} the connection from {}", ends(these, edge)), before: String::new(), after: edge["label"].as_str().unwrap_or_default().to_string() }).collect::<Vec<_>>()
         };
+        let describe = |book: &Book, edge: &Value| {
+            let style = ["color", "fromSide", "toSide", "fromEnd", "toEnd"].into_iter().filter_map(|name| Some(format!("{name} {}", text(edge, name)?)));
+            [Some(ends(book, edge)), text(edge, "label").map(str::to_string)].into_iter().flatten().chain(style).collect::<Vec<_>>().join(", ")
+        };
+        for edge in self.references() {
+            if let Some(now) = after.references().find(|now| now["id"] == edge["id"]).filter(|now| describe(&after, now) != describe(self, edge)) {
+                steps.push(Step { title: "Change a connection".into(), before: describe(self, edge), after: describe(&after, now) });
+            }
+        }
         steps.extend(only_in(self, &after, "Remove"));
         steps.extend(only_in(&after, self, "Add"));
         if arranged > 0 {
