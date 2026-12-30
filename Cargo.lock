@@ -2393,7 +2393,7 @@ dependencies = [
  "bitflags 2.13.3",
  "bytemuck",
  "read-fonts 0.47.0",
- "smallvec",
+ "smallvec 1.16.7",
  "yoke",
 ]
 
