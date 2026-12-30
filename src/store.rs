@@ -351,14 +351,21 @@ impl Store {
         let mut book = json_canvas::read(serde_json::from_slice(&bytes)?)?;
         book.copy_stamp = copy_stamp;
         book.id = id.to_owned();
-        let view = fs::read(self.view(id)?).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-        if let Some(view) = view.filter(|view| view["book_id"] == id) {
+        self.restore_place(&mut book)?;
+        Ok(Some(book))
+    }
+
+    /// The place where the person was, and which pictures may load. Both are not in the file.
+    fn restore_place(&self, book: &mut Book) -> Result<()> {
+        let id = book.id.clone();
+        let view = fs::read(self.view(&id)?).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if let Some(view) = view.filter(|view| view["book_id"] == *id) {
             book.set_view_state(&view["view_state"]);
         }
-        if let Some(loads) = fs::read(self.loads(id)?).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+        if let Some(loads) = fs::read(self.loads(&id)?).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
             book.read_loads(&loads);
         }
-        Ok(Some(book))
+        Ok(())
     }
 
     /// A new book can change on disk before its first window is ready too.
@@ -485,19 +492,22 @@ impl Store {
             }
             None => portable::avoid_id(&mut book, |id| self.id_taken(id)),
         }
-        self.unpack(&book, &files)?;
+        self.unpack(&mut book, &files)?;
         self.write_home(&book.id, &Home { file_id: book.file_id.clone(), is_own, bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at: now() })?;
-        // The place where the person was, and which pictures may load, are not in the file.
-        self.load_copy(&book.id)?.context("The book is gone again.")
+        self.restore_place(&mut book)?;
+        Ok(book)
     }
 
     /// Writes the working copy of a book that was read from a file.
-    fn unpack(&self, book: &Book, files: &Files) -> Result<()> {
-        let updated_at = if book.updated_at.is_string() { book.updated_at.clone() } else { ids::now().into() };
-        let saved = self.write_copy(book, &updated_at).and_then(|()| files.iter().try_for_each(|(name, bytes)| self.replace_asset(&book.id, name, bytes)));
+    fn unpack(&self, book: &mut Book, files: &Files) -> Result<()> {
+        if !book.updated_at.is_string() {
+            book.updated_at = ids::now().into();
+        }
+        let saved = self.write_copy(book, &book.updated_at).and_then(|()| files.iter().try_for_each(|(name, bytes)| self.replace_asset(&book.id, name, bytes)));
         if saved.is_err() {
             let _ = self.delete(&book.id);
         }
+        book.copy_stamp = stamp(&self.document(&book.id)?);
         saved
     }
 
@@ -676,8 +686,7 @@ impl Store {
         portable::avoid_id(&mut book, |id| self.id_taken(id));
         // A file from elsewhere must not ask anything when it opens.
         book.cancel_imported_requests();
-        self.unpack(&book, &files)?;
-        book.copy_stamp = stamp(&self.document(&book.id)?);
+        self.unpack(&mut book, &files)?;
         Ok(book)
     }
 
@@ -1198,6 +1207,20 @@ mod tests {
         });
         assert!(store.files(&book.id).unwrap().is_empty());
         fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_was_just_opened_is_the_same_as_its_working_copy() {
+        for entry in fs::read_dir("tests/fixtures/corpus").unwrap() {
+            let store = temporary();
+            let Ok(text) = fs::read_to_string(entry.unwrap().path()) else { continue };
+            let path = file(&store, &text);
+            let Ok(book) = store.open_file(&path) else { continue };
+            assert!(store.is_current(&book));
+            let copy = store.load_copy(&book.id).unwrap().unwrap();
+            assert_eq!((&copy, &copy.updated_at), (&book, &book.updated_at));
+            fs::remove_dir_all(store.folder()).unwrap();
+        }
     }
 
     #[test]
