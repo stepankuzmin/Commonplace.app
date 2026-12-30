@@ -9,7 +9,7 @@ use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit, CGWarpMouseCursorPosition,
     CGWindowListCopyWindowInfo, CGWindowListOption,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSError, NSString, NSURL};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSString, NSURL};
 use objc2_quartz_core::CACurrentMediaTime;
 use std::{
     path::{Path, PathBuf},
@@ -116,6 +116,22 @@ fn open(bundle: &Path, file: Option<&Path>, environment: &[(&str, &str)], is_new
     Ok(unsafe { Retained::from_raw(app as *mut NSRunningApplication) }.expect("the app is not null"))
 }
 
+/// How many copies of the app are open, such as after a benchmark that was killed.
+pub fn count_open(bundle: &Path) -> Result<usize> {
+    let bundle = NSBundle::bundleWithPath(&NSString::from_str(&bundle.canonicalize()?.to_string_lossy())).context("There is no app at this place")?;
+    let id = bundle.bundleIdentifier().context("The app has no identifier")?;
+    Ok(NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).count())
+}
+
+/// A run that fails ends in the middle, and must not leave its app open.
+impl Drop for App {
+    fn drop(&mut self) {
+        if !self.process.isTerminated() {
+            self.process.forceTerminate();
+        }
+    }
+}
+
 impl App {
     /// Starts the app with its own folder in `store`. Returns the app and when it was asked to start.
     pub fn launch(bundle: &Path, store: &Path, folder: &Path, is_full: bool) -> Result<(App, f64)> {
@@ -217,7 +233,6 @@ impl App {
         let deadline = now() + 10.;
         while !self.process.isTerminated() {
             if now() > deadline {
-                self.process.forceTerminate();
                 bail!("The app did not quit within 10 s.");
             }
             pause(0.02);
@@ -295,4 +310,38 @@ impl App {
         CGEvent::set_flags(event.as_deref(), CGEventFlags(0));
         CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
     }
+}
+
+/// The app here has no window, no place in the Dock and no keyboard, so the test takes nothing away from the person at this Mac.
+#[test]
+fn a_run_that_fails_leaves_no_app_open() {
+    let folder = std::env::temp_dir().join(format!("commonplace-bench-test-{}", std::process::id()));
+    let bundle = folder.join("Sleeper.app");
+    std::fs::create_dir_all(&folder).unwrap();
+    let is_done = |program: &str, arguments: &[&str]| std::process::Command::new(program).args(arguments).output().unwrap().status.success();
+    let path = bundle.to_str().unwrap();
+    assert!(is_done("osacompile", &["-o", path, "-e", "delay 60"]));
+    assert!(is_done("plutil", &["-replace", "LSBackgroundOnly", "-bool", "YES", &format!("{path}/Contents/Info.plist")]));
+    assert!(is_done("plutil", &["-replace", "CFBundleIdentifier", "-string", "com.github.stepankuzmin.Commonplace.Sleeper", &format!("{path}/Contents/Info.plist")]));
+    assert!(is_done("codesign", &["--force", "--sign", "-", path]));
+    // Every run has another folder but the same identifier, as the builds of two worktrees do.
+    assert_eq!(count_open(&bundle).unwrap(), 0);
+    let process = open(&bundle, None, &[], true).unwrap();
+    assert_eq!(count_open(&bundle).unwrap(), 1);
+    let id = process.processIdentifier().to_string();
+    let is_running = || is_done("ps", &["-p", &id]);
+    assert!(is_running());
+    let fail = || -> Result<()> {
+        let _app = App { process, bundle, log: folder.join("log"), frame: CGRect::default() };
+        bail!("The app lost focus")
+    };
+    assert!(fail().is_err());
+    let deadline = now() + 5.;
+    while is_running() && now() < deadline {
+        pause(0.02);
+    }
+    let is_left = is_running();
+    is_done("kill", &["-9", &id]);
+    std::fs::remove_dir_all(folder).unwrap();
+    assert!(!is_left);
 }

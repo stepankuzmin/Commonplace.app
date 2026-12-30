@@ -14,7 +14,7 @@ use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGEvent, CGEventType, CGMainDisplayID, CGPreflightPostEventAccess, CGWarpMouseCursorPosition};
 use score::Motion;
 use server::Server;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 /// "stream" watches an answer arrive, and "pan-stream" pans meanwhile. "pan-save" pans while the app saves a change, "pan-far" starts from a view of as many cards as fit, and "zoom-full" uses a window that fills the display.
 const TESTS: [&str; 12] = ["launch", "open", "pan", "pan-save", "pan-far", "zoom", "zoom-full", "drag", "scroll", "select", "stream", "pan-stream"];
@@ -68,6 +68,10 @@ fn run() -> Result<bool> {
     }
     if !CGPreflightPostEventAccess() {
         bail!("Allow your terminal app in System Settings > Privacy & Security > Accessibility, then restart it.");
+    }
+    let open = app::count_open(Path::new(&bundle))?;
+    if open > 0 {
+        bail!("Copies of the benchmark app that are open: {open}. Quit them first, because they would slow the Mac down.");
     }
     let is_selected = |test: &str| selected.is_empty() || selected.iter().any(|name| name == test);
     let rate = refresh_rate();
