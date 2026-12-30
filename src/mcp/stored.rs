@@ -4,16 +4,12 @@ use crate::{
     book::{change, ids, read, tools::{self, Refusal, clean_id}},
     store::Store,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{Value, json};
 
 /// An id among the arguments of a tool. An empty one counts as none.
 pub fn id(args: &Value, name: &str) -> Option<String> {
     args[name].as_str().map(clean_id).filter(|id| !id.is_empty())
-}
-
-pub fn required_id(args: &Value, name: &str) -> Result<String> {
-    id(args, name).with_context(|| format!("{name} is required"))
 }
 
 /// The books that match, the latest first. `open` are the ones that the app has open.

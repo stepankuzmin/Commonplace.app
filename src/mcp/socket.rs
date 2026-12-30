@@ -108,6 +108,8 @@ impl Reply {
 pub enum Message {
     Call { id: u64, name: String, args: Value },
     Cancel(u64),
+    /// The agent did not want to wait longer.
+    Expire(u64),
     Usage(Value),
     Gone,
 }
@@ -169,6 +171,7 @@ fn receive(id: u64, stream: UnixStream, sender: &events::UnboundedSender<Event>)
         let message = match (line["id"].as_u64(), line["call"].take()) {
             (Some(id), Value::String(name)) => Message::Call { id, name, args: line["args"].take() },
             (Some(id), _) if line["cancel"] == true => Message::Cancel(id),
+            (Some(id), _) if line["expire"] == true => Message::Expire(id),
             _ if line["usage"].is_object() => Message::Usage(line["usage"].take()),
             _ => break,
         };
@@ -269,6 +272,10 @@ impl App {
 
     pub fn cancel(&self, call: u64) {
         let _ = self.write(&json!({ "id": call, "cancel": true }));
+    }
+
+    pub fn expire(&self, call: u64) {
+        let _ = self.write(&json!({ "id": call, "expire": true }));
     }
 
     pub fn tell_usage(&self, usage: &Value) {

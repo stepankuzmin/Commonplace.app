@@ -44,11 +44,11 @@ impl Pictures {
 
     /// Draws every page of the PDF that an event wants the text of, and puts the places of the files into the event.
     pub fn draw_pages(&self, store: &Store, event: &mut Value) -> Result<()> {
-        let request = event["request_id"].as_str().unwrap_or_default().to_string();
+        let request = event["request"].as_str().unwrap_or_default().to_string();
         // It may be sent again.
         self.forget(&request);
         let asset = event.as_object_mut().and_then(|event| event.shift_remove("asset")).unwrap_or_default();
-        let document = Document::open(&store.asset(event["book_id"].as_str().unwrap_or_default(), asset.as_str().unwrap_or_default())?)?;
+        let document = Document::open(&store.asset(event["book"].as_str().unwrap_or_default(), asset.as_str().unwrap_or_default())?)?;
         for page in event["pages"].as_array_mut().into_iter().flatten() {
             let drawn = Page::read(page).context("The PDF has a page that cannot be drawn.")?;
             let path = self.keep(&request, &format!("page-{:03}-{}", drawn.number, ids::short()), &convert::picture(&document, &drawn)?)?;
@@ -61,7 +61,7 @@ impl Pictures {
     /// Draws the part of a page that a question is about, and puts the place of the file into the event.
     pub fn draw_region(&self, store: &Store, mut event: Value) -> Value {
         let text = |name: &str| event[name].as_str().unwrap_or_default().to_string();
-        let (book, request) = (text("book_id"), text("request_id"));
+        let (book, request) = (text("book"), text("request"));
         let draw = || -> Option<Value> {
             let region = Region::read(&event["region"])?;
             let file = region.picture(store, &book).and_then(|bytes| self.keep(&request, &format!("region-{}", ids::short()), &bytes));

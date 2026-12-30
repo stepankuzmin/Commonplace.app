@@ -20,7 +20,7 @@ pub use session::{Away, QUIET, Work};
 pub use socket::{Connection, connection};
 pub use socket::{Event, Message, serve};
 
-use crate::{ai::Stop, book::tools as book_tools, store::Store};
+use crate::{ai::Stop, book::tools::{self, Refusal}, store::Store};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use pictures::Pictures;
@@ -100,11 +100,10 @@ impl Call {
         }
     }
 
-    /// Sends the call to the app. It ends when the app has a result.
-    fn forward(self, app: &Arc<App>, name: &str, args: &Value) {
+    /// Sends the call to the app. It ends when the app has a result. The number is the one that the app knows it by.
+    fn forward(self, app: &Arc<App>, name: &str, args: &Value) -> u64 {
         let (stop, canceller) = (self.stop.clone(), app.clone());
-        let session = stored::id(args, "session_id");
-        let book = stored::id(args, "book_id");
+        let book = stored::id(args, "book");
         let lost = app.clone();
         let call = app.call(name, args, move |result| {
             // Drawing takes a while, and other results must not wait for it.
@@ -118,13 +117,14 @@ impl Call {
                 return;
             }
             // The app went away with this book.
-            let session = session.or_else(|| lost.sessions().into_iter().find(|(_, open)| Some(open) == book.as_ref()).map(|(session, _)| session));
+            let session = lost.sessions().into_iter().find(|(_, open)| Some(open) == book.as_ref()).map(|(session, _)| session);
             self.end(match (result, session) {
                 (Err(error), Some(session)) if error.is::<Lost>() => Ok(json!({ "status": "session_closed", "session_id": session, "reason": "server_error" })),
                 (result, _) => result,
             });
         });
         stop.set(move || canceller.cancel(call));
+        call
     }
 }
 
@@ -182,11 +182,11 @@ impl Server {
         let has_images = self.has_images.load(Ordering::SeqCst);
         match method {
             "ping" => self.reply(id, json!({})),
-            "tools/list" => self.reply(id, json!({ "tools": schema::tools(has_images) })),
+            "tools/list" => self.reply(id, json!({ "tools": tools::for_agent(has_images) })),
             "initialize" => match schema::check_params(message, &[("protocolVersion", "string", true), ("capabilities", "object", true), ("clientInfo", "object", true)]) {
                 Ok(()) => {
                     *self.agent.lock().unwrap() = name_of(&params["clientInfo"]);
-                    self.reply(id, initialize(params, has_images));
+                    self.reply(id, initialize(params));
                 }
                 Err(problem) => self.refuse(id, -32603, &problem),
             },
@@ -200,21 +200,28 @@ impl Server {
 
     fn call(self: &Arc<Self>, id: &Value, params: &Value, has_images: bool) {
         let name = params["name"].as_str().unwrap_or_default();
-        let args = &params["arguments"];
-        if let Err(problem) = schema::check(name, params.get("arguments"), has_images) {
-            return self.reply(id, failed(problem));
+        let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let checked = match tools::check(name, &args) {
+            Some(_) if name == "generate_image" && !has_images => Err(Refusal::new("forbidden", "The person has not turned AI images on.")),
+            Some(checked) => checked,
+            None => Err(Refusal::new("invalid_action", format!("There is no tool {name}."))),
+        };
+        if let Err(refusal) = checked {
+            return self.reply(id, failed(refusal.write().to_string()));
         }
+        let args = &args;
         let stop = Stop::default();
         self.running.lock().unwrap().insert(id.to_string(), stop.clone());
-        let is_waiting = matches!(name, "open_book" | "answer_branch");
+        let is_waiting = name == "next_question";
         let progress = is_waiting.then(|| self.report_progress(&params["_meta"]["progressToken"])).flatten();
         let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, _progress: progress };
         match name {
             "library" => self.list(call, args),
             "read" | "search" => self.look(call, name, args),
-            "change" | "compact" => self.change(call, &book_tools::as_change(name, args)),
-            "answer_branch" => open::answer(call, args),
-            "open_book" => open::open(call, args.clone()),
+            "change" | "compact" => self.change(call, &tools::as_change(name, args)),
+            "answer" => open::answer(call, args, &self.agent.lock().unwrap().clone()),
+            "open_book" => open::open(call, args),
+            "next_question" => self.next(call, args),
             _ => draw::draw(call, args.clone()),
         }
     }
@@ -306,6 +313,18 @@ impl Server {
         self.open_or_saved(call, name, args, move |store, args| Ok(stored::look(store, &own_name, args)));
     }
 
+    /// Waits for the next question, or as long as the agent wants.
+    fn next(&self, call: Call, args: &Value) {
+        let Some(app) = self.app() else { return call.end(Ok(Refusal::new("session_closed", "Commonplace does not run. Call open_book first.").write())) };
+        let number = call.forward(&app, "next", args);
+        if let Some(seconds) = args["seconds"].as_u64() {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(seconds));
+                app.expire(number);
+            });
+        }
+    }
+
     /// Changes a book. The agent cannot say who it is, because that decides what it may change.
     fn change(self: &Arc<Self>, call: Call, args: &Value) {
         let args = json!({ "sent": args, "by": *self.agent.lock().unwrap() });
@@ -323,7 +342,7 @@ fn name_of(client: &Value) -> String {
     }
 }
 
-fn initialize(params: &Value, has_images: bool) -> Value {
+fn initialize(params: &Value) -> Value {
     let wanted = params["protocolVersion"].as_str().unwrap_or_default();
     let known = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
     let version = known.iter().find(|version| **version == wanted).unwrap_or(&known[0]);
@@ -331,7 +350,7 @@ fn initialize(params: &Value, has_images: bool) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": true } },
         "serverInfo": { "name": "commonplace", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": schema::instructions(has_images),
+        "instructions": schema::INSTRUCTIONS,
     })
 }
 

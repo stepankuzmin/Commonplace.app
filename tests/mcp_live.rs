@@ -89,6 +89,24 @@ impl Agent {
     }
 }
 
+impl Agent {
+    /// Opens a book and waits for its first question.
+    fn listen_to(&mut self, args: Value) -> u64 {
+        let opened = self.call("open_book", args);
+        assert_eq!(opened["status"], "open", "{opened}");
+        self.begin("next_question", json!({ "book": opened["book"] }))
+    }
+
+    /// Sends a whole answer.
+    fn answer(&mut self, event: &Value, title: &str, text: &str) -> Value {
+        self.call("answer", json!({ "book": event["book"], "request": event["request"], "sequence": 0, "text": text, "final": true, "title": title }))
+    }
+
+    fn next(&mut self, event: &Value) -> u64 {
+        self.begin("next_question", json!({ "book": event["book"] }))
+    }
+}
+
 /// The code of a call that did nothing.
 fn code(result: &Value) -> Value {
     serde_json::from_str::<Value>(result.as_str().expect("the call failed")).unwrap()["error"].take()
@@ -122,8 +140,9 @@ fn ask(id: &str, parent: &Value, question: &str) -> Value {
     json!({ "type": "branch_request", "node_id": id, "parent_id": parent, "question": question, "branch_type": "followup" })
 }
 
-fn ids_of(entries: &Value) -> Vec<&str> {
-    entries.as_array().into_iter().flatten().map(|entry| entry["id"].as_str().unwrap()).collect()
+/// The ids in the rows of a map.
+fn ids_in(rows: &Value) -> Vec<&str> {
+    rows.as_array().into_iter().flatten().map(|row| row[0].as_str().unwrap()).collect()
 }
 
 #[test]
@@ -131,37 +150,74 @@ fn an_agent_opens_a_document_and_answers_question_after_question() {
     let store = store();
     let app = App::start(&store);
     let mut agent = Agent::start(&store);
-    let waiting = agent.begin("open_book", json!({ "title": "Trees", "content": "Trees grow." }));
+    let waiting = agent.listen_to(json!({ "title": "Trees", "content": "Trees grow." }));
     let state = wait_until(&app, |state| !state.is_null());
-    let root = &state["root_id"];
+    let (book, root) = (&state["book_id"], &state["root_id"]);
     assert!(agent.is_waiting(waiting));
     assert_eq!(app.person(ask("one", root, "Why?"))["nodes"]["one"]["work"], "Thinking");
     let event = agent.end(waiting);
-    let (session, first) = (&event["session_id"], &event["request_id"]);
-    assert_eq!((&event["status"], &event["question"], &event["lineage"]), (&json!("branch_request"), &json!("Why?"), &json!(["Trees"])));
-    assert_eq!(event["map"]["nodes"][1], json!({ "id": "one", "parent": root, "title": "Why?", "status": "pending" }));
+    assert_eq!((&event["status"], &event["question"], &event["way"], &event["card"]), (&json!("question"), &json!("Why?"), &json!(["Trees"]), &json!("one")));
+    assert_eq!(ids_in(&event["near"]), [root.as_str().unwrap(), "one"]);
     // The agent wrote the document itself, so it does not get it again.
     assert!(event.get("thread").is_none() && event.get("notes").is_none());
     // A second question waits in a queue.
     assert_eq!(app.person(ask("two", root, "How?"))["nodes"]["two"]["work"], "Queued");
-    let part = agent.call("answer_branch", json!({ "session_id": session, "request_id": first, "content": "Because ", "partial": true }));
-    assert_eq!(part, json!({ "ok": true, "node_id": "one", "request_id": first, "partial": true }));
-    assert_eq!(app.person(json!({ "type": "look" }))["nodes"]["one"]["markdown"], "Because ");
-    let next = agent.call("answer_branch", json!({ "session_id": session, "request_id": first, "title": "Light", "content": "Because of light." }));
-    assert_eq!((&next["question"], &next["node_id"]), (&json!("How?"), &json!("two")));
+    let part = |number: u64, text: &str, is_final: bool| json!({ "book": book, "request": event["request"], "sequence": number, "text": text, "final": is_final, "title": "Light" });
+    let text = |app: &App| app.person(json!({ "type": "look" }))["nodes"]["one"]["markdown"].clone();
+    assert_eq!(agent.call("answer", part(0, "Because ", false)), json!({ "status": "received", "card": "one" }));
+    assert_eq!(text(&app), "Because ");
+    // A part that comes twice is there once, and a part cannot be left out.
+    assert_eq!(agent.call("answer", part(0, "Because ", false))["duplicate"], true);
+    assert_eq!(code(&agent.call("answer", part(2, "light.", true))), "conflict");
+    assert_eq!(text(&app), "Because ");
+    let saved = agent.call("answer", part(1, "of light.", true));
+    assert_eq!((&saved["status"], &saved["card"]), (&json!("saved"), &json!("one")));
     let state = app.person(json!({ "type": "look" }));
     assert_eq!(state["nodes"]["one"], json!({ "title": "Light", "markdown": "Because of light.", "is_pending": false, "base_url": null, "work": null }));
-    let again = agent.call("answer_branch", json!({ "session_id": session, "request_id": first, "content": "x" }));
-    assert_eq!((&again["duplicate"], &again["node_id"]), (&json!(true), &json!("one")));
-    assert_eq!(agent.call("answer_branch", json!({ "session_id": session, "request_id": "nope", "content": "x" })), "Error: No pending branch request nope");
+    assert_eq!(agent.call("answer", part(1, "of light.", true))["duplicate"], true);
+    assert_eq!(code(&agent.call("answer", json!({ "book": book, "request": "nope", "sequence": 0, "text": "x", "final": true }))), "missing_source");
+    // The agent wrote this answer, so it may rewrite it at once.
+    let edit = json!({ "book": book, "revision": saved["revision"], "operation_id": "better", "actions": [{ "op": "edit", "id": "one", "text": "Because of sunlight." }] });
+    assert_eq!(agent.call("change", edit)["status"], "saved");
+    let waiting = agent.next(&event);
+    let next = agent.end(waiting);
+    assert_eq!((&next["question"], &next["card"]), (&json!("How?"), &json!("two")));
     // The person ends the session, and the waiting call learns why.
-    let waiting = agent.begin("answer_branch", json!({ "session_id": session, "request_id": next["request_id"], "title": "Water", "content": "With water." }));
-    wait_until(&app, |state| state["nodes"]["two"]["is_pending"] == false);
+    agent.answer(&next, "Water", "With water.");
+    let waiting = agent.next(&event);
+    assert!(agent.is_waiting(waiting));
     app.person(json!({ "type": "node_create", "id": "n1", "parent_id": "two", "markdown": "Nice", "origin": { "kind": "note" } }));
     app.person(json!({ "type": "done" }));
     let end = agent.end(waiting);
     assert_eq!((&end["status"], &end["reason"], &end["notes"][0]["content"]), (&json!("session_closed"), &json!("done"), &json!("Nice")));
-    assert_eq!(store.load(state["book_id"].as_str().unwrap()).unwrap().unwrap().node("two").unwrap().markdown, "With water.");
+    let waiting = agent.next(&event);
+    assert_eq!(code(&agent.end(waiting)), "session_closed");
+    assert_eq!(store.load(book.as_str().unwrap()).unwrap().unwrap().node("two").unwrap().markdown, "With water.");
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn an_agent_waits_only_as_long_as_it_wants() {
+    let store = store();
+    let app = App::start(&store);
+    let mut agent = Agent::start(&store);
+    let opened = agent.call("open_book", json!({ "title": "Trees", "content": "Trees grow." }));
+    let wait = |seconds: u64| json!({ "book": opened["book"], "seconds": seconds });
+    assert_eq!(agent.call("next_question", wait(0))["status"], "timeout");
+    let long = agent.begin("next_question", wait(1));
+    assert_eq!(agent.call("next_question", wait(5))["status"], "already_listening");
+    assert_eq!(agent.end(long)["status"], "timeout");
+    // A question that comes while nobody listens waits, and the person sees no banner yet.
+    let state = app.person(ask("one", &opened["root"], "Why?"));
+    assert!(state["away"].is_null());
+    assert_eq!(agent.call("next_question", wait(5))["question"], "Why?");
+    // Until it has an answer, the agent gets it again.
+    assert_eq!(agent.call("next_question", wait(5))["question"], "Why?");
+    for (args, says) in [(json!({}), "Give exactly one"), (json!({ "book": "a", "content": "b" }), "Give exactly one"), (json!({ "content": "b" }), "title is required")] {
+        assert!(agent.call("open_book", args).as_str().unwrap().contains(says));
+    }
     drop(agent);
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();
@@ -174,10 +230,11 @@ fn questions_wait_for_an_agent_that_left() {
     let mut agent = Agent::start(&store);
     let file = store.folder().join("text.md");
     std::fs::write(&file, "# Rivers\n\nThey flow.").unwrap();
-    let waiting = agent.begin("open_book", json!({ "title": "Rivers", "file_path": file }));
+    let waiting = agent.listen_to(json!({ "title": "Rivers", "path": file }));
     let state = wait_until(&app, |state| !state.is_null());
     let (book, root) = (&state["book_id"], &state["root_id"]);
     // A cancelled call gets no result, but the canvas shows that nobody listens.
+    assert!(agent.is_waiting(waiting));
     agent.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": waiting } }));
     wait_until(&app, |state| state["away"] == "Cancelled");
     app.person(ask("one", root, "First"));
@@ -186,23 +243,25 @@ fn questions_wait_for_an_agent_that_left() {
     app.person(ask("two", root, "Second"));
 
     let mut agent = Agent::start(&store);
-    let event = agent.call("open_book", json!({ "book_id": book }));
+    let waiting = agent.listen_to(json!({ "book": book }));
+    let event = agent.end(waiting);
     assert_eq!((&event["question"], &event["saved"]), (&json!("First"), &json!(true)));
     // This agent has never seen the document, which came from a file.
     assert_eq!(event["thread"][0]["markdown"], "# Rivers\n\nThey flow.");
-    let next = agent.call("answer_branch", json!({ "session_id": event["session_id"], "request_id": event["request_id"], "title": "One", "content": "1" }));
+    agent.answer(&event, "One", "1");
+    let waiting = agent.next(&event);
+    let next = agent.end(waiting);
     assert_eq!((&next["question"], next.get("thread")), (&json!("Second"), None));
     // Another agent works on a part of it, and the first one listens again.
-    let delegated = agent.call("answer_branch", json!({ "session_id": next["session_id"], "request_id": next["request_id"], "delegated": true }));
-    assert_eq!(delegated["delegated"], true);
+    let delegated = agent.call("answer", json!({ "book": book, "request": next["request"], "delegate": true }));
+    assert_eq!(delegated["status"], "delegated");
     assert_eq!(app.person(json!({ "type": "look" }))["nodes"]["two"]["work"], "Delegated");
-    let waiting = agent.begin("open_book", json!({ "book_id": book }));
+    let waiting = agent.next(&event);
     assert!(agent.is_waiting(waiting));
-    assert_eq!(agent.call("open_book", json!({ "book_id": book }))["status"], "already_listening");
-    let done = agent.call("answer_branch", json!({ "session_id": next["session_id"], "request_id": next["request_id"], "title": "Two", "content": "2" }));
-    assert_eq!((&done["completed"], &done["delegated"]), (&json!(true), &json!(true)));
+    let done = agent.answer(&next, "Two", "2");
+    assert_eq!((&done["status"], &done["card"]), (&json!("saved"), &json!("two")));
     app.person(ask("three", &json!("two"), "Third"));
-    assert_eq!(ids_of(&agent.end(waiting)["thread"]), ["two"]);
+    assert!(agent.end(waiting).get("thread").is_none(), "it sent this text itself");
     app.person(json!({ "type": "wait_long" }));
     assert_eq!(app.person(json!({ "type": "look" }))["away"], "Quiet");
     drop(agent);
@@ -215,9 +274,9 @@ fn two_agents_work_at_once_and_one_book_has_one_agent() {
     let store = store();
     let app = App::start(&store);
     let (mut first, mut second) = (Agent::start(&store), Agent::start(&store));
-    let on_first = first.begin("open_book", json!({ "title": "A", "content": "a" }));
+    let on_first = first.listen_to(json!({ "title": "A", "content": "a" }));
     let a = wait_until(&app, |state| !state.is_null());
-    let on_second = second.begin("open_book", json!({ "title": "B", "content": "b" }));
+    let on_second = second.listen_to(json!({ "title": "B", "content": "b" }));
     let b = wait_until(&app, |state| state["book_id"] != a["book_id"]);
     // The first document is off the screen, but its agent can still add to it, and so can others.
     let add = |operation: &str, read: &Value| json!({ "book": a["book_id"], "revision": read["revision"], "operation_id": operation, "actions": [{ "op": "add", "title": "Leaf", "text": "Green." }] });
@@ -234,14 +293,15 @@ fn two_agents_work_at_once_and_one_book_has_one_agent() {
     assert_eq!(read["rows"][0]["text"], "Green.");
     assert_eq!(second.call("read", json!({ "book": a["book_id"] }))["total"], 3);
     // The second agent takes the first document over, and the first one learns it.
-    let taken = second.begin("open_book", json!({ "book_id": a["book_id"] }));
+    let taken = second.listen_to(json!({ "book": a["book_id"] }));
     assert_eq!(first.end(on_first)["reason"], "superseded");
     wait_until(&app, |state| state["book_id"] == a["book_id"] && state["ended"].is_null());
     assert!(second.is_waiting(taken) && second.is_waiting(on_second));
     // Listening again does not change the screen, unless the person asked to see the book.
-    assert_eq!(second.call("open_book", json!({ "book_id": b["book_id"] }))["status"], "already_listening");
+    assert_eq!(second.call("open_book", json!({ "book": b["book_id"] }))["status"], "open");
+    assert_eq!(second.call("next_question", json!({ "book": b["book_id"] }))["status"], "already_listening");
     assert_eq!(app.person(json!({ "type": "look" }))["book_id"], a["book_id"]);
-    second.call("open_book", json!({ "book_id": b["book_id"], "focus": true }));
+    second.call("open_book", json!({ "book": b["book_id"], "show": true }));
     assert_eq!(wait_until(&app, |state| state["book_id"] == b["book_id"])["nodes"].as_object().unwrap().len(), 1);
     // The app quits.
     drop(app);
@@ -260,7 +320,8 @@ fn a_waiting_call_reports_progress_and_files_are_copied() {
     let picture = store.folder().join("p.png");
     std::fs::write(&picture, "png").unwrap();
     let args = json!({ "title": "A", "content": "![x](asset:one.png)", "assets": [{ "name": "one.png", "file_path": picture }] });
-    agent.send(json!({ "jsonrpc": "2.0", "id": "o", "method": "tools/call", "params": { "name": "open_book", "arguments": args, "_meta": { "progressToken": "p" } } }));
+    let opened = agent.call("open_book", args);
+    agent.send(json!({ "jsonrpc": "2.0", "id": "o", "method": "tools/call", "params": { "name": "next_question", "arguments": { "book": opened["book"] }, "_meta": { "progressToken": "p" } } }));
     for step in 1..3 {
         let params = json!({ "progressToken": "p", "progress": step, "message": "Waiting for canvas activity." });
         assert_eq!(agent.receive(), json!({ "method": "notifications/progress", "params": params, "jsonrpc": "2.0" }));
@@ -274,12 +335,13 @@ fn a_waiting_call_reports_progress_and_files_are_copied() {
             break serde_json::from_str::<Value>(message["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         }
     };
-    let part = json!({ "session_id": event["session_id"], "request_id": event["request_id"], "content": "x", "partial": true, "base_url": "https://example.com/a", "assets": [{ "name": "two.png", "file_path": picture }] });
-    agent.call("answer_branch", part);
+    let part = json!({ "book": book, "request": event["request"], "sequence": 0, "text": "x", "final": false, "base_url": "https://example.com/a", "assets": [{ "name": "two.png", "file_path": picture }] });
+    agent.call("answer", part);
     assert_eq!(store.files(book).unwrap().keys().collect::<Vec<_>>(), ["one.png", "two.png"]);
     // The person removes the card. The rest of the answer is dropped, and the call waits for the next question.
     app.person(json!({ "type": "delete_node", "node_id": "one" }));
-    let waiting = agent.begin("answer_branch", json!({ "session_id": event["session_id"], "request_id": event["request_id"], "title": "T", "content": "y" }));
+    assert_eq!(agent.answer(&event, "T", "y")["status"], "removed");
+    let waiting = agent.next(&event);
     assert!(agent.is_waiting(waiting));
     drop(agent);
     drop(app);
@@ -291,11 +353,11 @@ fn an_agent_draws_when_the_person_allows_it() {
     let store = store();
     let app = App::start(&store);
     let mut agent = Agent::start(&store);
-    let picture = |event: &Value| json!({ "session_id": event["session_id"], "request_id": event["request_id"], "prompt": "A tree. Large." });
-    assert_eq!(agent.call("generate_image", picture(&Value::Null)), "MCP error -32602: Tool generate_image disabled");
+    let picture = |event: &Value| json!({ "book": event["book"], "request": event["request"], "prompt": "A tree. Large." });
+    assert_eq!(code(&agent.call("generate_image", json!({ "book": "a", "request": "b", "prompt": "c" }))), "forbidden");
     store.set_preference("ai-images", Some("on")).unwrap();
     assert_eq!(agent.receive()["method"], "notifications/tools/list_changed");
-    let waiting = agent.begin("open_book", json!({ "title": "A", "content": "a" }));
+    let waiting = agent.listen_to(json!({ "title": "A", "content": "a" }));
     let state = wait_until(&app, |state| !state.is_null());
     app.person(ask("one", &state["root_id"], "Draw"));
     let event = agent.end(waiting);
@@ -328,7 +390,7 @@ fn the_canvas_knows_how_full_the_memory_of_claude_code_is() {
     let mut command = Command::new(claude);
     command.args(["-c", r#"echo '{"sessionId":"talk"}' > "$HOME/.claude/sessions/$$.json"; "$0" mcp; true"#, env!("CARGO_BIN_EXE_commonplace")]);
     let mut agent = Agent::start_with(&store, command);
-    let waiting = agent.begin("open_book", json!({ "title": "A", "content": "a" }));
+    let waiting = agent.listen_to(json!({ "title": "A", "content": "a" }));
     let state = wait_until(&app, |state| state["usage"].is_array());
     assert_eq!(state["usage"], json!([25., false]));
     // While the agent works, the count is from before.
@@ -356,9 +418,9 @@ fn only_the_owner_reaches_the_app_and_nonsense_ends_the_connection() {
         writeln!(stream, "{}", json!({ "id": 1, "call": name, "args": args })).unwrap();
         lines.next().unwrap()
     };
-    assert_eq!(call("open", json!({ "book_id": "../../secret" }))["error"], "Invalid book id: \"../../secret\"");
+    assert_eq!(call("open", json!({ "book": "../../secret" }))["error"], "Invalid book id: \"../../secret\"");
     assert_eq!(call("open", json!({}))["error"], "Invalid book id: \"\"");
-    assert_eq!(call("answer", json!({ "session_id": "x", "request_id": 5 }))["value"]["status"], "session_closed");
+    assert_eq!(call("answer", json!({ "sent": { "book": "x", "request": 5 } }))["value"]["error"], "session_closed");
     assert_eq!(call("format disk", json!(null))["error"], "Unknown call format disk");
     writeln!(stream, "nonsense").unwrap();
     assert!(lines.next().is_none());
@@ -373,16 +435,17 @@ fn an_agent_writes_the_text_of_a_pdf() {
     let app = App::start(&store);
     let mut agent = Agent::start(&store);
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pdfs/mixed.pdf");
-    let waiting = agent.begin("open_book", json!({ "file_path": file }));
+    let waiting = agent.listen_to(json!({ "path": file }));
     let state = wait_until(&app, |state| !state.is_null());
     let root = state["root_id"].as_str().unwrap();
     app.person(json!({ "type": "convert_pdf", "node_id": root }));
     let event = agent.end(waiting);
     let pictures = |event: &Value| event["pages"].as_array().unwrap().iter().filter(|page| std::path::Path::new(page["image_path"].as_str().unwrap()).is_file()).count();
-    assert_eq!((&event["status"], &event["page_count"], pictures(&event)), (&json!("convert_request"), &json!(4), 4));
-    let part = |content: &str, is_partial: bool| json!({ "session_id": event["session_id"], "request_id": event["request_id"], "content": content, "partial": is_partial });
-    agent.call("answer_branch", part("# Guide\n\n", true));
-    let last = agent.begin("answer_branch", part("![Tree](figure:page-001:0.1,0.1,0.5,0.5) ![Lost](figure:page-099:0,0,1,1)", false));
+    assert_eq!((&event["status"], &event["page_count"], pictures(&event)), (&json!("transcribe"), &json!(4), 4));
+    let part = |number: u64, text: &str, is_final: bool| json!({ "book": event["book"], "request": event["request"], "sequence": number, "text": text, "final": is_final });
+    agent.call("answer", part(0, "# Guide\n\n", false));
+    agent.call("answer", part(1, "![Tree](figure:page-001:0.1,0.1,0.5,0.5) ![Lost](figure:page-099:0,0,1,1)", true));
+    let last = agent.next(&event);
     let state = wait_until(&app, |state| state["nodes"][root]["work"].is_null());
     assert_eq!(state["nodes"][root]["markdown"], "# Guide\n\n![Tree](asset:fig-p001-1.png) *Lost*");
     assert_eq!(pictures(&event), 0);
@@ -414,7 +477,7 @@ fn the_canvas_knows_how_full_the_memory_of_codex_is() {
     let mut command = Command::new(codex);
     command.args(["-c", r#"exec 9>> "$HOME/.codex/sessions/2026/rollout-1.jsonl"; "$0" mcp 9>&-; true"#, env!("CARGO_BIN_EXE_commonplace")]);
     let mut agent = Agent::start_with(&store, command);
-    agent.begin("open_book", json!({ "title": "A", "content": "a" }));
+    agent.listen_to(json!({ "title": "A", "content": "a" }));
     assert_eq!(wait_until(&app, |state| state["usage"].is_array())["usage"], json!([30., false]));
     assert_eq!(std::fs::read_to_string(folder.join("rollout-1.jsonl")).unwrap(), transcript);
     drop(agent);
@@ -477,9 +540,9 @@ fn an_agent_finds_a_parked_book_by_its_own_title_after_the_file_changes() {
     std::fs::write(&path, include_bytes!("fixtures/corpus/01-empty-root.canvas")).unwrap();
     let id = store.open_file(&path).unwrap().id;
     let mut agent = Agent::start(&store);
-    agent.begin("open_book", json!({"book_id":id}));
+    agent.listen_to(json!({"book":id}));
     wait_until(&app, |state| state["book_id"] == id);
-    agent.begin("open_book", json!({"title":"Other","content":"Another book."}));
+    agent.listen_to(json!({"title":"Other","content":"Another book."}));
     wait_until(&app, |state| state["book_id"] != id);
     std::fs::write(&path, include_bytes!("fixtures/corpus/05-deep-lineage.canvas")).unwrap();
     let listed = agent.call("library", json!({"query":"Empty root"}));

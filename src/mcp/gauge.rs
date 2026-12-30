@@ -132,7 +132,7 @@ fn mentions(kind: Kind, line: &str, sessions: &[String]) -> bool {
         return false;
     }
     let Ok(record) = serde_json::from_str::<Value>(line) else { return false };
-    let is_tool = |name: &str| matches!(name, "open_book" | "answer_branch");
+    let is_tool = |name: &str| matches!(name, "open_book" | "next_question");
     match kind {
         Kind::Claude => record["message"]["content"].as_array().into_iter().flatten().any(|block| {
             let name = block["name"].as_str().unwrap_or_default().to_lowercase();
@@ -367,7 +367,7 @@ mod tests {
     fn a_transcript_must_use_a_book_and_not_only_name_it() {
         let sessions = ["ab12cd34".to_string()];
         let line = |block: Value| json!({ "message": { "content": [block] } }).to_string();
-        assert!(mentions(Kind::Claude, &line(json!({ "type": "tool_use", "name": "mcp__commonplace__answer_branch", "input": "ab12cd34" })), &sessions));
+        assert!(mentions(Kind::Claude, &line(json!({ "type": "tool_use", "name": "mcp__commonplace__next_question", "input": "ab12cd34" })), &sessions));
         assert!(!mentions(Kind::Claude, &line(json!({ "type": "text", "text": "ab12cd34" })), &sessions));
         assert!(!mentions(Kind::Claude, &line(json!({ "type": "tool_result", "content": "other" })), &sessions));
     }

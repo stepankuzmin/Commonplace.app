@@ -4,10 +4,10 @@
 use super::{
     Call, check_base_url,
     socket::{App, Lost},
-    stored::{id, required_id},
+    stored::id,
 };
 use crate::{
-    book::{Book, assets, ids},
+    book::{Book, assets, ids, tools::Refusal},
     pdf::{Source, convert, draw::Document, page::Page},
     store::Store,
 };
@@ -228,7 +228,7 @@ fn prepare_open(store: &Store, args: &Value, open: Option<Vec<String>>) -> Resul
             _ => store.keeping(open.unwrap_or_default()).open_file(path)?.id,
         }
     } else {
-        request["book_id"] = new_document(store, args)?.id.into();
+        request["book"] = new_document(store, args)?.id.into();
         return Ok(request);
     };
     let files = check_files(args)?;
@@ -247,12 +247,16 @@ fn prepare_open(store: &Store, args: &Value, open: Option<Vec<String>>) -> Resul
             store.save(&book, &ids::now().into())?;
         }
     }
-    request["book_id"] = book.into();
+    request["book"] = book.into();
     Ok(request)
 }
 
 /// Opens a new or a saved document. It takes a while, so it has its own thread.
-pub fn open(call: Call, args: Value) {
+pub fn open(call: Call, sent: &Value) {
+    if ["book", "path", "content"].iter().filter(|name| sent.get(**name).is_some()).count() != 1 {
+        return call.end(Ok(Refusal::new("invalid_action", "Give exactly one of book, path and content.").write()));
+    }
+    let args = json!({ "book_id": sent["book"], "file_path": sent["path"], "content": sent["content"], "title": sent["title"], "base_url": sent["base_url"], "assets": sent["assets"], "focus": sent["show"] });
     if let Err(error) = check_open(&args) {
         return call.end(Err(error));
     }
@@ -265,11 +269,13 @@ pub fn open(call: Call, args: Value) {
             let open = app.as_ref().map(|app| Ok::<_, anyhow::Error>(serde_json::from_value(app.ask("open_ids", &Value::Null)?)?)).transpose()?;
             let request = prepare_open(&call.server.store, &args, open)?;
             drop(turn);
-            let app = app.map_or_else(|| start_app(&call, request["book_id"].as_str().unwrap()), Ok)?;
+            let app = app.map_or_else(|| start_app(&call, request["book"].as_str().unwrap()), Ok)?;
             Ok((request, app))
         };
         match prepare() {
-            Ok((request, app)) => call.forward(&app, "open", &request),
+            Ok((request, app)) => {
+                call.forward(&app, "open", &request);
+            }
             Err(error) => call.end(Err(error)),
         }
     });
@@ -288,66 +294,65 @@ pub fn with_pictures(call: Call, app: &Arc<App>, mut event: Value) {
             // Without its pages the agent can do nothing. The person sees the PDF again, and the agent waits for the next question.
             eprintln!("[commonplace] the pages of a PDF could not be drawn: {error}");
             let _ = app.ask("give_up_text", &event);
-            call.forward(app, "open", &json!({ "book_id": event["book_id"] }));
+            call.forward(app, "next", &json!({ "book": event["book"] }));
         }
     }
 }
 
+/// Says what is wrong with an answer that fits the schema.
 fn check_answer(args: &Value) -> Result<()> {
-    required_id(args, "session_id")?;
-    required_id(args, "request_id")?;
-    if args["delegated"].is_boolean() {
-        let is_alone = ["title", "content", "base_url", "assets", "partial"].iter().all(|name| args.get(*name).is_none());
-        ensure!(is_alone, "delegated is a state-only update; omit title, content, base_url, assets, and partial");
+    if args["delegate"].is_boolean() {
+        let is_alone = ["sequence", "text", "final", "title", "base_url", "assets"].iter().all(|name| args.get(*name).is_none());
+        ensure!(is_alone, "delegate goes only with book and request");
         return Ok(());
     }
-    ensure!(args.get("content").is_some(), "content is required when answering a branch");
+    ensure!(["sequence", "text", "final"].iter().all(|name| args.get(*name).is_some()), "sequence, text and final are required");
     check_base_url(args)?;
     check_files(args).map(drop)
 }
 
-/// Sends an answer to the app. Parts arrive in the order in which the agent wrote them.
-pub fn answer(call: Call, args: &Value) {
-    if let Err(error) = check_answer(args) {
-        return call.end(Err(error));
+/// Sends an answer to the app. Parts arrive in the order in which the agent wrote them. `by` is the agent.
+pub fn answer(call: Call, sent: &Value, by: &str) {
+    if let Err(error) = check_answer(sent) {
+        return call.end(Ok(Refusal::new("invalid_action", format!("{error}.")).write()));
     }
-    let request = id(args, "request_id").unwrap_or_default();
-    let is_end = args["partial"] != true && !args["delegated"].is_boolean();
+    let request = id(sent, "request").unwrap_or_default();
+    let is_end = sent["final"] == true;
     let is_text = is_end && call.server.pictures.is_text(&request);
     if is_end {
         call.server.pictures.forget(&request);
     }
     let Some(app) = call.server.app() else {
-        return call.end(Ok(json!({ "status": "session_closed", "session_id": id(args, "session_id"), "reason": "session_closed" })));
+        return call.end(Ok(Refusal::new("session_closed", "Commonplace was closed. Call open_book again.").write()));
     };
-    if !is_text && args["assets"].as_array().is_none_or(Vec::is_empty) {
-        return call.forward(&app, "answer", args);
+    if !is_text && sent["assets"].as_array().is_none_or(Vec::is_empty) {
+        call.forward(&app, "answer", &json!({ "sent": sent, "by": by }));
+        return;
     }
-    let mut args = args.clone();
+    let (mut sent, by) = (sent.clone(), by.to_string());
     std::thread::spawn(move || {
         let mut copy = || -> Result<()> {
             // Files are only copied for a question that still waits.
-            let target = match app.ask("files_for", &args) {
+            let target = match app.ask("files_for", &sent) {
                 Err(error) if error.is::<Lost>() => return Ok(()),
                 target => target?,
             };
-            let Some(book) = target["book_id"].as_str() else { return Ok(()) };
+            let Some(book) = target["book"].as_str() else { return Ok(()) };
             let store = &call.server.store;
             if !is_text {
-                return add_files(store, book, &check_files(&args)?);
+                return add_files(store, book, &check_files(&sent)?);
             }
-            let text = format!("{}{}", target["text"].as_str().unwrap_or_default(), args["content"].as_str().unwrap_or_default());
+            let text = format!("{}{}", target["text"].as_str().unwrap_or_default(), sent["text"].as_str().unwrap_or_default());
             let pages: Vec<Page> = target["pages"].as_array().into_iter().flatten().filter_map(Page::read).collect();
             let source = Source { asset: target["asset"].as_str().unwrap_or_default().to_string(), sha256: String::new(), pages, is_scan: false };
             let document = Document::open(&store.asset(book, &source.asset)?)?;
-            let whole = convert::with_figures(&document, &source, store, book, &text, 0, &mut 0);
-            (args["content"], args["is_whole"]) = (whole.into(), true.into());
+            sent["whole"] = convert::with_figures(&document, &source, store, book, &text, 0, &mut 0).into();
             Ok(())
         };
         match copy() {
             Ok(()) => {
-                args["assets"] = Value::Null;
-                call.forward(&app, "answer", &args);
+                sent["assets"] = Value::Null;
+                call.forward(&app, "answer", &json!({ "sent": sent, "by": by }));
             }
             Err(error) => call.end(Err(error)),
         }
@@ -360,7 +365,7 @@ mod tests {
 
     fn prepared_book(store: &Store, args: &Value, is_running: bool) -> Result<Book> {
         let request = prepare_open(store, args, is_running.then(Vec::new))?;
-        store.load(request["book_id"].as_str().unwrap())?.context("Missing book")
+        store.load(request["book"].as_str().unwrap())?.context("Missing book")
     }
 
     #[test]
@@ -380,7 +385,7 @@ mod tests {
         // While the app has the file open, a change of the same book by another app is for the app to notice.
         std::fs::write(&path, r#"{"commonplace":{"id":"corpus-deep"},"nodes":[],"edges":[]}"#).unwrap();
         let request = prepare_open(&store, &args, Some(vec![book.id.clone()])).unwrap();
-        assert_eq!(request["book_id"], book.id);
+        assert_eq!(request["book"], book.id);
         assert!(store.is_changed_elsewhere(&book.id));
         let app = store.keeping(vec![book.id.clone()]);
         assert_eq!(app.load(&book.id).unwrap().unwrap().nodes.len(), 7);
@@ -478,7 +483,7 @@ mod tests {
             let shown = store.open_file(&path).unwrap().id;
             std::fs::write(&path, text).unwrap();
             let request = prepare_open(&store, &json!({"file_path":path}), Some(vec![shown.clone()])).unwrap();
-            assert_ne!(request["book_id"], shown);
+            assert_ne!(request["book"], shown);
             // The window keeps its own book, which has no file now.
             assert!(store.load(&shown).unwrap().is_some() && store.file_of(&shown).is_none());
         }

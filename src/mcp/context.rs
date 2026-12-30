@@ -18,21 +18,6 @@ pub fn lineage_titles(book: &Book, id: &str) -> Vec<String> {
     book.lineage(id).into_iter().map(|node| title(node).to_string()).collect()
 }
 
-/// Every card, a branch at a time and older ones first, and the start of every note.
-pub fn map(book: &Book, sent: &SentNotes) -> Value {
-    let cards = book.in_order().into_iter().filter(|node| !node.is_note());
-    let nodes: Vec<Value> = cards.map(|node| json!({ "id": node.id, "parent": node.parent_id, "title": title(node), "status": if node.is_pending { "pending" } else { "answered" } })).collect();
-    let notes: Vec<Value> = notes(book, None)
-        .into_iter()
-        .map(|node| {
-            let text = note_text(node);
-            let preview = text.split_whitespace().collect::<Vec<_>>().join(" ").encode_utf16().take(60).collect::<Vec<_>>();
-            json!({ "id": node.id, "on": node.parent_id, "preview": String::from_utf16_lossy(&preview), "new": is_new(node, sent) })
-        })
-        .collect();
-    json!({ "nodes": nodes, "notes": notes })
-}
-
 /// Notes on the canvas first, then notes on cards, older ones first.
 pub fn notes<'a>(book: &'a Book, on: Option<&str>) -> Vec<&'a Node> {
     let mut notes: Vec<&Node> = book.nodes.values().map(|node| &**node).filter(|node| node.is_note() && on.is_none_or(|on| node.parent_id.as_deref() == Some(on))).collect();

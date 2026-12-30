@@ -475,6 +475,13 @@ impl Work<'_> {
 }
 
 impl Book {
+    /// Remembers that an agent wrote the words of a card, so that it can change them later.
+    pub fn wrote(&mut self, id: &str, by: &str) {
+        if let Some(node) = self.node_mut(id) {
+            mark(node, by);
+        }
+    }
+
     /// Puts everything below a card in order. The card itself stays where it is.
     pub fn tidy_branch(&mut self, root: &str) {
         let ids: Vec<String> = self.subtree(root).into_iter().filter(|id| !self.nodes[id].is_docked()).collect();

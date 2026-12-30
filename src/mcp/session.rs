@@ -10,12 +10,11 @@ use super::{
     stored,
 };
 use crate::{
-    book::{Book, Node, Run, anchor::web_address, assets, ids},
+    book::{Book, Node, Run, anchor::web_address, assets, ids, tools},
     ai::prompts::TRANSCRIBE,
     pdf::{Region, convert, page::Page},
     store::Store,
 };
-use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{
@@ -61,10 +60,10 @@ struct Request {
     /// The event the agent got. It gets it again if it asks for the next one before it answers.
     sent: Option<Value>,
     is_delegated: bool,
-    /// The last part of the answer does not wait for the next question.
-    returns_at_once: bool,
-    /// The person removed the card. Holds whether the last part of the answer returns at once.
-    cancelled: Option<bool>,
+    /// The number of the next part of the answer.
+    next_part: u64,
+    /// The person removed the card.
+    is_removed: bool,
     /// The card that has the answer.
     answered: Option<String>,
     quiet_at: Option<Instant>,
@@ -90,41 +89,36 @@ fn text<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().unwrap_or_default()
 }
 
-/// What the agent gets for a question. The map, the texts and the notes come later, when it is sent.
+/// What the agent gets for a question. What is around it, the texts and the notes come later, when it is sent.
 fn question(session: &str, request: &str, book: &Book, node: &Node, is_saved: bool) -> Value {
     let parent = node.parent_id.as_deref().unwrap_or(&book.root_id);
     let origin = &node.origin;
     let mut event = json!({
-        "status": "branch_request",
+        "status": "question",
         "session_id": session,
-        "request_id": request,
-        "node_id": node.id,
-        "parent_node_id": parent,
-        "parent_node_title": book.node(parent).map_or("Untitled", context::title),
-        "selected_text": if node.parent_id.is_none() { "" } else { text(origin, "selected_text") },
-        "question": text(origin, "question"),
-        "lens": origin["lens"],
+        "request": request,
+        "card": node.id,
+        "parent": parent,
+        "on_words": if node.parent_id.is_none() { "" } else { text(origin, "selected_text") },
+        "question": node.whole_question(),
     });
-    if !text(origin, "instruction").is_empty() {
-        event["instruction"] = origin["instruction"].clone();
-    }
     if origin["anchor"]["block"].is_object() {
-        event["anchor"] = json!({ "block": origin["anchor"]["block"] });
+        event["on_block"] = origin["anchor"]["block"]["block_id"].clone();
     }
-    event["lineage"] = context::lineage_titles(book, parent).into();
+    event["way"] = context::lineage_titles(book, parent).into();
     if is_saved {
         event["saved"] = true.into();
     }
     event
 }
 
-/// Something that is wrong with a picture, as the agent hears it.
+/// Why nothing happened, as the agent hears it.
 pub fn problem(code: &str, message: &str) -> Value {
-    json!({ "status": "error", "code": code, "message": message })
+    json!({ "error": code, "message": message })
 }
 
 fn not_pending() -> Value {
-    problem("request_not_pending", "The request is no longer pending.")
+    problem("missing_source", "The question does not wait for an answer any more.")
 }
 
 /// Whether this can be the id of a conversation. It comes from a file, and it becomes an argument of a command and part of a path.
@@ -242,7 +236,7 @@ impl Session {
         Some(match request {
             _ if request.is_drawing => Work::Drawing,
             _ if request.is_delegated => Work::Delegated,
-            _ if self.queue.iter().any(|event| event["request_id"] == **id) => Work::Queued,
+            _ if self.queue.iter().any(|event| event["request"] == **id) => Work::Queued,
             _ => Work::Thinking,
         })
     }
@@ -275,7 +269,7 @@ impl Session {
         let pages: Vec<Value> = source.pages.iter().map(Page::write).collect();
         // The other side draws the pages of this file and puts the places of the pictures here.
         let mut event = json!({
-            "status": "convert_request", "session_id": self.id, "request_id": id, "node_id": node,
+            "status": "transcribe", "session_id": self.id, "request": id, "card": node,
             "page_count": pages.len(), "pages": pages, "rules": TRANSCRIBE, "asset": source.asset,
         });
         if is_saved {
@@ -290,8 +284,8 @@ impl Session {
         for request in self.requests.values_mut().filter(|request| request.is_text) {
             let has_begun = request.draft.as_ref().is_some_and(|draft| !draft.text.is_empty());
             let Some(node) = request.node.take_if(|node| card.map_or(has_begun, |card| node == card)) else { continue };
-            *request = Request { cancelled: Some(false), ..Default::default() };
-            self.queue.retain(|event| event["node_id"] != *node);
+            *request = Request { is_removed: true, ..Default::default() };
+            self.queue.retain(|event| event["card"] != *node);
             show_pages(book, &node, changes);
         }
     }
@@ -302,7 +296,13 @@ impl Session {
                 let event = self.deliver(event, book);
                 reply.send(Ok(event));
             }
-            None => self.queue.push_back(event),
+            None => {
+                // Nobody listens. If that stays so for a while, the person should know.
+                if let Some(request) = self.requests.get_mut(text(&event, "request")).filter(|_| self.queue.is_empty()) {
+                    request.quiet_at = Some(Instant::now() + QUIET);
+                }
+                self.queue.push_back(event);
+            }
         }
         changes.push(Change::Status(book.id.clone()));
     }
@@ -310,13 +310,15 @@ impl Session {
     /// Completes an event with what the agent does not know yet.
     fn deliver(&mut self, bare: Value, book: &Book) -> Value {
         let mut event = bare.clone();
-        let is_question = event["status"] == "branch_request";
-        if is_question || event["status"] == "convert_request" {
-            event["book_id"] = book.id.clone().into();
-        }
-        if is_question {
-            event["map"] = context::map(book, &self.sent_notes);
-            let parent = text(&bare, "parent_node_id");
+        event["book"] = book.id.clone().into();
+        if event["status"] == "question" {
+            let parent = text(&bare, "parent");
+            // Only the cards around it. The agent reads the others when it needs them.
+            let near = tools::look(book, "read", &json!({ "view": "near", "ids": [parent] }));
+            for name in ["revision", "columns"] {
+                event[name] = near[name].clone();
+            }
+            event["near"] = near["rows"].clone();
             // A document that was too long to send is offered again with the next question.
             let thread = context::unsent_thread(book, parent, &self.sent);
             let whole: Vec<Value> = thread.iter().filter(|entry| entry["omitted"] != true).cloned().collect();
@@ -332,7 +334,7 @@ impl Session {
                 event["notes"] = notes.into();
             }
         }
-        if let Some(request) = self.requests.get_mut(text(&bare, "request_id")) {
+        if let Some(request) = self.requests.get_mut(text(&bare, "request")) {
             request.quiet_at = Some(Instant::now() + QUIET);
             request.sent = Some(bare);
         }
@@ -353,12 +355,18 @@ impl Session {
             return reply.send(Ok(json!({
                 "status": "already_listening",
                 "session_id": self.id,
-                "book_id": self.book_id,
-                "instruction": "This session already has an active background listener. Do not attach another one; \
-                    the existing call will receive the next canvas event.",
+                "book": self.book_id,
+                "message": "Another call of next_question already waits and gets the next question.",
             })));
         }
         self.waiting = Some(reply);
+    }
+
+    /// The time that the agent wanted to wait is over. It comes back soon, so the person need not know.
+    pub fn expire(&mut self, call: u64) {
+        if let Some(reply) = self.waiting.take_if(|reply| reply.id == call) {
+            reply.send(Ok(json!({ "status": "timeout", "session_id": self.id })));
+        }
     }
 
     /// The agent gave up a call. Returns whether it was the waiting one.
@@ -387,16 +395,16 @@ impl Session {
 
     // Answers, from the agent to the canvas.
 
-    fn pending<'a>(&self, book: &'a Book, request: &str) -> Result<&'a Node> {
-        let node = self.requests.get(request).and_then(|request| request.node.as_deref()).with_context(|| format!("No pending branch request {request}"))?;
-        book.node(node).filter(|node| node.is_pending).with_context(|| format!("Node {node} is not pending"))
+    fn pending<'a>(&self, book: &'a Book, request: &str) -> Option<&'a Node> {
+        let node = self.requests.get(request).and_then(|request| request.node.as_deref())?;
+        book.node(node).filter(|node| node.is_pending)
     }
 
     /// What the other side needs to prepare the files of an answer: the document if the question still waits, and for the text
     /// of a PDF also what has arrived so far.
     pub fn files_for(&self, book: &Book, request: &str) -> Value {
         let Some((request, node)) = self.requests.get(request).and_then(|request| Some((request, book.node(request.node.as_deref()?)?))) else { return json!({}) };
-        let mut answer = json!({ "book_id": book.id });
+        let mut answer = json!({ "book": book.id });
         if request.is_text {
             let pdf = node.extension("pdf");
             answer["text"] = request.draft.as_ref().map(|draft| draft.text.as_str()).unwrap_or_default().into();
@@ -405,11 +413,13 @@ impl Session {
         answer
     }
 
-    fn delegate(&mut self, book: &Book, id: &str, is_delegated: bool, changes: &mut Vec<Change>) -> Result<Value> {
-        ensure!(self.requests.get(id).is_none_or(|request| !request.is_text), "PDF conversion requests cannot be delegated");
-        let node = self.pending(book, id)?.id.clone();
+    fn delegate(&mut self, book: &Book, id: &str, is_delegated: bool, changes: &mut Vec<Change>) -> Value {
+        if self.requests.get(id).is_some_and(|request| request.is_text) {
+            return problem("invalid_action", "The text of a PDF cannot be delegated.");
+        }
+        let Some(node) = self.pending(book, id).map(|node| node.id.clone()) else { return not_pending() };
         let request = self.requests.get_mut(id).expect("it is pending");
-        (request.is_delegated, request.returns_at_once) = (is_delegated, is_delegated);
+        request.is_delegated = is_delegated;
         if is_delegated {
             request.quiet_at = None;
         }
@@ -419,44 +429,39 @@ impl Session {
         if let Some(event) = sent {
             self.push(event, book, changes);
         }
-        Ok(json!({ "ok": true, "node_id": node, "request_id": id, "delegated": is_delegated }))
+        json!({ "status": if is_delegated { "delegated" } else { "taken_back" }, "card": node })
     }
 
-    pub fn answer(&mut self, reply: Reply, book: &mut Book, args: &Value, changes: &mut Vec<Change>) {
-        match self.take_answer(book, args, changes) {
-            Ok(Some(result)) => reply.send(Ok(result)),
-            Ok(None) => self.wait(reply, book, changes),
-            Err(error) => reply.send(Err(error)),
-        }
-    }
-
-    /// Puts an answer or a part of it on the canvas. Without a result, the call now waits for the next question.
-    fn take_answer(&mut self, book: &mut Book, args: &Value, changes: &mut Vec<Change>) -> Result<Option<Value>> {
+    /// Puts an answer or a part of it on the canvas. `by` is the agent.
+    pub fn answer(&mut self, book: &mut Book, args: &Value, by: &str, changes: &mut Vec<Change>) -> Value {
         self.change_away(None, changes);
-        let id = stored::required_id(args, "request_id")?;
-        let is_partial = args["partial"] == true;
+        let id = stored::id(args, "request").unwrap_or_default();
+        let is_final = args["final"] == true;
         if let Some(node) = self.requests.get(&id).and_then(|request| request.answered.as_ref()) {
-            return Ok(Some(json!({ "ok": true, "node_id": node, "request_id": id, "duplicate": true, "completed": true })));
+            return json!({ "status": "saved", "card": node, "duplicate": true });
         }
-        if let Some(is_delegated) = args["delegated"].as_bool() {
-            return self.delegate(book, &id, is_delegated, changes).map(Some);
+        if let Some(is_delegated) = args["delegate"].as_bool() {
+            return self.delegate(book, &id, is_delegated, changes);
         }
-        let Some(request) = self.requests.get_mut(&id) else { bail!("No pending branch request {id}") };
+        let Some(request) = self.requests.get_mut(&id) else { return not_pending() };
         (request.is_delegated, request.sent, request.quiet_at) = (false, None, None);
-        if let Some(returns_at_once) = request.cancelled {
-            if is_partial {
-                return Ok(Some(json!({ "ok": true, "node_id": null, "request_id": id, "partial": true, "cancelled": true })));
-            }
-            request.cancelled = None;
-            return Ok(returns_at_once.then(|| json!({ "ok": true, "node_id": null, "request_id": id, "cancelled": true, "completed": true, "delegated": true })));
+        if request.is_removed {
+            return json!({ "status": "removed", "message": "The person does not want this answer any more. Go on with the next question." });
         }
-        let Some(node) = request.node.clone() else { bail!("No pending branch request {id}") };
-        let Some(title) = book.node(&node).map(|node| node.title.clone()) else { bail!("Node {node} not found") };
+        let Some((node, title)) = request.node.as_ref().and_then(|node| Some((node.clone(), book.node(node)?.title.clone()))) else { return not_pending() };
+        let part = args["sequence"].as_u64().unwrap_or_default();
+        if part > request.next_part {
+            return problem("conflict", &format!("Part {} is missing. Send it first.", request.next_part));
+        }
         let draft = request.draft.get_or_insert_with(|| Draft { run: Run { id: ids::short(), step: 0 }, text: String::new() });
-        let content = text(args, "content");
+        if part == request.next_part {
+            request.next_part += 1;
+            draft.text += text(args, "text");
+        } else if !is_final {
+            return json!({ "status": "received", "card": node, "duplicate": true });
+        }
         let base_url = args["base_url"].as_str().and_then(web_address);
-        if is_partial {
-            draft.text += content;
+        if !is_final {
             draft.run.step += 1;
             book.progress(&node, &draft.text, Some(draft.run.clone()));
             if let Some(base_url) = base_url.as_ref().filter(|_| !request.is_text) {
@@ -464,33 +469,25 @@ impl Session {
             }
             request.quiet_at = Some(Instant::now() + QUIET);
             changes.push(Change::Text { book: book.id.clone(), node: node.clone() });
-            return Ok(Some(json!({ "ok": true, "node_id": node, "request_id": id, "partial": true })));
+            return json!({ "status": "received", "card": node });
         }
         if request.is_text {
             // The other side has cut out the figures and sends the whole text.
-            book.progress(&node, if args["is_whole"] == true { content } else { &draft.text }, None);
+            book.progress(&node, args["whole"].as_str().unwrap_or(&draft.text), None);
             convert::finish(book, &node, true);
             set_wanted(book, &node, false);
-            *request = Request { answered: Some(node.clone()), ..Default::default() };
-            changes.push(Change::Card { book: book.id.clone(), node: node.clone() });
-            changes.push(Change::Save(book.id.clone()));
-            self.sent.insert(node);
-            return Ok(None);
+        } else {
+            book.answer(&node, Some(args["title"].as_str().unwrap_or(&title)), Some(&draft.text), base_url.as_deref());
+            book.wrote(&node, by);
+            changes.push(Change::Answered { book: book.id.clone(), node: node.clone() });
         }
-        // The last part is either the rest of the answer or all of it again.
-        let whole = if !draft.text.is_empty() && content.starts_with(&draft.text) { content.to_string() } else { format!("{}{content}", draft.text) };
-        book.answer(&node, Some(args["title"].as_str().unwrap_or(&title)), Some(&whole), base_url.as_deref());
-        let returns_at_once = request.returns_at_once;
         *request = Request { answered: Some(node.clone()), ..Default::default() };
         changes.push(Change::Card { book: book.id.clone(), node: node.clone() });
-        changes.push(Change::Answered { book: book.id.clone(), node: node.clone() });
         changes.push(Change::Save(book.id.clone()));
-        if returns_at_once {
-            return Ok(Some(json!({ "ok": true, "node_id": node, "request_id": id, "completed": true, "delegated": true })));
-        }
-        // The text of another agent stays new to this one, which gets the next question about it.
-        self.sent.insert(node);
-        Ok(None)
+        self.sent.insert(node.clone());
+        let revision = book.revision();
+        book.remember(&revision);
+        json!({ "status": "saved", "card": node, "revision": revision })
     }
 
     // Pictures that the agent draws for an answer.
@@ -498,34 +495,34 @@ impl Session {
     /// Prepares a picture: the card it is for, the earlier picture it changes and the file it starts from.
     /// Something that is missing comes back as a code and a message for the agent.
     pub fn draw(&mut self, book: &Book, store: &Store, args: &Value, changes: &mut Vec<Change>) -> Value {
-        let id = stored::id(args, "request_id").unwrap_or_default();
-        let Ok(node) = self.pending(book, &id).map(|node| node.id.clone()) else { return not_pending() };
-        let mut plan = json!({ "book_id": book.id });
+        let id = stored::id(args, "request").unwrap_or_default();
+        let Some(node) = self.pending(book, &id).map(|node| node.id.clone()) else { return not_pending() };
+        let mut plan = json!({ "book": book.id });
         if let Some(name) = args["edit_of"].as_str().filter(|name| !name.is_empty()) {
             let thread = book.nodes.values().find_map(|node| node.extension("generated_images")[name]["thread_id"].as_str()).filter(|thread| is_thread(thread));
-            let Some(thread) = thread else { return problem("bad_reference", &format!("Generated image {name} was not found in this book.")) };
+            let Some(thread) = thread else { return problem("missing_source", &format!("Generated image {name} was not found in this book.")) };
             plan["thread_id"] = thread.into();
         }
         if let Some(name) = args["reference"].as_str().filter(|name| !name.is_empty()) {
             let file = if assets::is_image(name) { store.asset(&book.id, name).ok() } else { None };
-            let Some(file) = file.filter(|file| file.is_file()) else { return problem("bad_reference", "The image reference is not available in this session.") };
+            let Some(file) = file.filter(|file| file.is_file()) else { return problem("missing_source", "The image reference is not available in this session.") };
             plan["reference"] = file.to_string_lossy().into();
         }
         self.requests.get_mut(&id).expect("it is pending").is_drawing = true;
         changes.push(Change::Status(book.id.clone()));
-        plan["node_id"] = node.into();
+        plan["card"] = node.into();
         plan
     }
 
     /// Ends a picture. With a name and a record, the card remembers where the picture came from.
     pub fn drawn(&mut self, book: &mut Book, args: &Value, changes: &mut Vec<Change>) -> Value {
-        let id = stored::id(args, "request_id").unwrap_or_default();
+        let id = stored::id(args, "request").unwrap_or_default();
         if let Some(request) = self.requests.get_mut(&id) {
             request.is_drawing = false;
             changes.push(Change::Status(book.id.clone()));
         }
         let Some(name) = args["asset"].as_str() else { return json!({}) };
-        let Ok(node) = self.pending(book, &id) else { return not_pending() };
+        let Some(node) = self.pending(book, &id) else { return not_pending() };
         let mut images = Some(node.extension("generated_images")).filter(|images| images.is_object()).cloned().unwrap_or_else(|| json!({}));
         images[name] = args["record"].clone();
         let node = node.id.clone();
@@ -542,9 +539,9 @@ impl Session {
     /// The person removed these cards. A late answer to one of them is accepted and dropped.
     pub fn removed(&mut self, nodes: &[String]) {
         for request in self.requests.values_mut().filter(|request| request.node.as_ref().is_some_and(|node| nodes.contains(node))) {
-            *request = Request { cancelled: Some(request.returns_at_once), ..Default::default() };
+            *request = Request { is_removed: true, ..Default::default() };
         }
-        self.queue.retain(|event| !nodes.iter().any(|node| event["node_id"] == *node));
+        self.queue.retain(|event| !nodes.iter().any(|node| event["card"] == *node));
     }
 
     // Reading and publishing by the agent that this book belongs to.

@@ -31,10 +31,12 @@ createInterface({ input: server.stdout }).on("line", (line) => {
 });
 
 await call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "1" } });
-let event = await tool("open_book", { title: "From the agent", content: "# From the agent\n\nThe agent wrote about glaciers." });
-while (event.request_id) {
+const { book } = await tool("open_book", { title: "From the agent", content: "# From the agent\n\nThe agent wrote about glaciers." });
+let event = await tool("next_question", { book });
+while (event.request) {
   console.log(`question: ${event.question}`);
-  event = await tool("answer_branch", { session_id: event.session_id, request_id: event.request_id, title: "Agent answer", content: "The agent answered this question." });
+  await tool("answer", { book, request: event.request, sequence: 0, text: "The agent answered this question.", final: true, title: "Agent answer" });
+  event = await tool("next_question", { book });
 }
 console.log(`end: ${JSON.stringify(event)}`);
 server.stdin.end();

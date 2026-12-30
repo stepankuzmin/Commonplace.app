@@ -175,9 +175,83 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     ]
 });
 
-/// Every tool, as MCP describes one.
+/// The tools that every model gets, as MCP describes one.
 pub fn tools() -> &'static [Value] {
     &TOOLS
+}
+
+fn assets() -> Value {
+    let file = object([("name", text("The name in Markdown after asset:, such as diagram-1.png")), ("file_path", text("The image on this Mac"))]);
+    json!({ "type": "array", "items": file, "maxItems": 50, "description": "Images to copy into the book. Markdown shows one with ![words](asset:diagram-1.png)" })
+}
+
+/// The tools of an agent that answers the person's questions in a book.
+static SESSION: LazyLock<Vec<Value>> = LazyLock::new(|| {
+    let request = || text("The request of the question");
+    let yes = |about: &str| json!({ "type": "boolean", "description": about });
+    vec![
+        tool(
+            "open_book",
+            "Show a book in Commonplace and become the agent that answers the person's questions in it. Give exactly one of book, path and content. path takes Markdown, PDF or JSON Canvas. It \
+            returns at once: call next_question to wait for the person. read, search and change need no open book.",
+            object([
+                ("book?", text("The id of a saved book, from library")),
+                ("path?", text("A Markdown, PDF or .canvas file")),
+                ("content?", text("The first document of a new book, in Markdown")),
+                ("title?", text("The title of a new book. Needed with content and with a Markdown file")),
+                ("base_url?", text("The http address that the text came from, for its relative links and images")),
+                ("assets?", assets()),
+                ("show?", yes("Bring the book to the front again. Only when the person asks for it")),
+            ]),
+        ),
+        tool(
+            "next_question",
+            "Wait for the next question of the person in a book that you opened. It returns when there is one, so let it run in the background if you can, and never call it twice at once. status \
+            question has the question with what you need to know: parent is the card it is about, on_words are the words that were selected, thread has the texts on the way there that you do not \
+            have yet, notes are the person's notes, near are the cards around it as rows of a map, and region.image_path and attachments[].image_path are pictures to look at first. An entry of \
+            thread with omitted was too long: read it. status transcribe asks for the text of a PDF: read pages[].image_path in order, follow its rules and send the text with answer. Other ends are \
+            timeout, already_listening, cancelled and session_closed.",
+            object([("book", text("The id of the book")), ("seconds?", json!({ "type": "integer", "minimum": 0, "maximum": 3600, "description": "How long to wait. Without it, until something happens" }))]),
+        ),
+        tool(
+            "answer",
+            concat!("Answer a question from next_question. The card shows each part as soon as it is here. Send the parts in order with sequence 0, 1, 2 and so on, and the last one with final true. A part that \
+            you send again is not added twice. It returns at once: call next_question for the next question.\n\n", include_str!("../../assets/prompts/answer.txt")),
+            object([
+                ("book", text("The id of the book")),
+                ("request", request()),
+                ("sequence?", json!({ "type": "integer", "minimum": 0, "description": "The number of this part, from 0" })),
+                ("text?", json!({ "type": "string", "description": "This part of the answer, in Markdown" })),
+                ("final?", yes("Whether this is the last part")),
+                ("title?", text("A few words for the card, with the last part")),
+                ("base_url?", text("The http address that the text came from, for its relative links and images")),
+                ("assets?", assets()),
+                ("delegate?", yes("Send only book and request with it. true right after you gave the question to another agent, false to take it back")),
+            ]),
+        ),
+    ]
+});
+
+/// The tool that draws. Codex must be there, and the person must want it.
+static DRAWING: LazyLock<Value> = LazyLock::new(|| {
+    tool(
+        "generate_image",
+        concat!("Draw one PNG for a question that you are answering.\n\n", include_str!("../../assets/prompts/images.txt")),
+        object([
+            ("book", text("The id of the book")),
+            ("request", text("The request of the question that the picture is for")),
+            ("prompt", text("The whole art direction. The image generator gets it as it is")),
+            ("aspect?", one_of(&["square", "landscape", "portrait"], "The shape. The model chooses without it")),
+            ("caption?", text("Words for people who do not see the picture. Without it, the first sentence of the prompt")),
+            ("edit_of?", text("The name of an earlier picture to change")),
+            ("reference?", text("The name of an image in the book, or a region.image_path, to start from")),
+        ]),
+    )
+});
+
+/// The tools of an agent on the other side of MCP.
+pub fn for_agent(has_images: bool) -> Vec<&'static Value> {
+    SESSION.iter().chain(has_images.then_some(&*DRAWING)).chain(TOOLS.iter()).collect()
 }
 
 /// The arguments of `change` that do the same as a call of another tool that writes.
@@ -203,7 +277,7 @@ pub fn clean_id(raw: &str) -> String {
 
 /// Checks the arguments of a tool. None if there is no tool with this name.
 pub fn check(name: &str, arguments: &Value) -> Option<Result<(), Refusal>> {
-    let tool = TOOLS.iter().find(|tool| tool["name"] == name)?;
+    let tool = for_agent(true).into_iter().find(|tool| tool["name"] == name)?;
     Some(check_value(&tool["inputSchema"], arguments, name).map_err(|problem| Refusal::new("invalid_action", problem)))
 }
 
