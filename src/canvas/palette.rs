@@ -85,7 +85,7 @@ pub(super) struct Palette {
     /// Everything that could be done when the palette was opened.
     commands: Vec<Command>,
     /// What had the keyboard then. The commands are about it.
-    before: Option<WeakFocusHandle>,
+    pub(super) before: Option<WeakFocusHandle>,
     found: Vec<Found>,
     chosen: usize,
     rows: ScrollHandle,

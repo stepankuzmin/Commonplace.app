@@ -195,6 +195,13 @@ pub(super) struct Shortcuts {
 }
 
 impl Canvas {
+    /// What has the keyboard, or had it before the panel that is open now.
+    pub(super) fn had_keyboard(&self, window: &Window, cx: &App) -> Option<WeakFocusHandle> {
+        let panel = self.palette.as_ref().map(|palette| &palette.before).or(self.shortcuts.as_ref().map(|shortcuts| &shortcuts.before));
+        panel.cloned().unwrap_or_else(|| window.focused(cx).map(|focus| focus.downgrade()))
+    }
+
+    /// Closes the search and the shortcuts for something that takes the keyboard. Returns false if words could not be kept.
     pub(super) fn dismiss_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.palette.is_none() && self.shortcuts.is_none() {
             return true;

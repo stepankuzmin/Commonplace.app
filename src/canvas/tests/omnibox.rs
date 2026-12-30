@@ -177,3 +177,30 @@ fn the_palette_keeps_the_caret_and_words_when_editing_again(cx: &mut TestAppCont
     cx.simulate_keystrokes("cmd-right enter");
     assert_eq!(keyboard::node("docked", &canvas, cx).markdown, "Why now?");
 }
+
+#[gpui::test]
+fn settings_give_the_keyboard_back_to_a_docked_note(cx: &mut TestAppContext) {
+    let (canvas, cx) = edit_docked_note(cx);
+    canvas.update(cx, |canvas, _| canvas.active = Some("answer".into()));
+    cx.simulate_keystrokes("cmd-, escape backspace");
+    assert!(ids(&canvas, cx).contains(&"answer".to_string()), "the card behind the note is still there");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(keyboard::node("docked", &canvas, cx).markdown, "Why");
+}
+
+#[gpui::test]
+fn settings_give_the_keyboard_back_to_the_field_below_a_card(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("answer").unwrap(), window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("Why?");
+    canvas.update(cx, |canvas, _| canvas.active = Some("answer".into()));
+    cx.simulate_keystrokes("cmd-, escape backspace");
+    assert!(ids(&canvas, cx).contains(&"answer".to_string()), "the card above the field is still there");
+    let words = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().unsent(crate::book::versions::Field::Below("answer")).to_string());
+    assert_eq!(words, "Why");
+    // Search that was open is gone, so the keyboard goes to what had it before the search.
+    cx.simulate_keystrokes("cmd-f cmd-, escape backspace");
+    let words = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().unsent(crate::book::versions::Field::Below("answer")).to_string());
+    assert_eq!(words, "Wh");
+}

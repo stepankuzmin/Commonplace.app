@@ -8,7 +8,7 @@ use crate::{
     text::layout::set_dark,
     theme::Theme,
 };
-use gpui::{AnyWindowHandle, AppContext, Context, Entity, Focusable, Subscription, Window};
+use gpui::{AnyWindowHandle, AppContext, Context, Entity, Focusable, Subscription, WeakFocusHandle, Window};
 use std::collections::HashSet;
 
 /// What waits until somebody can answer.
@@ -24,6 +24,8 @@ pub(super) struct Setup {
     _appearance: Option<Subscription>,
     sheet: Option<(Entity<Sheet>, Subscription)>,
     after: Vec<After>,
+    /// What had the keyboard before the settings opened.
+    before: Option<WeakFocusHandle>,
     /// Whether somebody can answer. It is known after a look into the Keychain.
     pub is_ready: Option<bool>,
     /// Whether the images here were laid out for the dark theme.
@@ -136,12 +138,14 @@ impl Canvas {
     }
 
     fn open_sheet(&mut self, section: Section, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.had_keyboard(window, cx);
         if !self.dismiss_panels(window, cx) {
             return;
         }
         if let Some((sheet, _)) = &self.setup.sheet {
             return sheet.clone().update(cx, |sheet, cx| sheet.show_model(purpose, window, cx));
         }
+        self.setup.before = before;
         let store = self.store.clone();
         let sheet = cx.new(|cx| Sheet::new(store, section, purpose, window, cx));
         window.focus(&sheet.focus_handle(cx), cx);
@@ -171,7 +175,9 @@ impl Canvas {
         self.dismiss_panels(window, cx);
         self.setup.sheet = None;
         self.setup.after.clear();
-        self.restore_focus(window, cx);
+        // A field that stayed open, such as the one below a card, goes on where it was.
+        let before = self.setup.before.take();
+        if self.library.has_entry() { self.restore_focus(window, cx) } else { self.give_back(before, window, cx) }
         self.look_if_ready(cx);
         self.forget_page_reader();
         cx.notify();
