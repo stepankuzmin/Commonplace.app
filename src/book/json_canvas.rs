@@ -84,7 +84,8 @@ pub fn read(file: Value) -> Result<Book> {
     let first = || starts().find(|id| extras[*id]["type"] != "group").or_else(|| starts().next());
     let root_id = meta["root"].as_str().filter(|id| nodes.contains_key(*id)).or_else(first).unwrap_or_default().to_owned();
     let title = meta["title"].as_str().map(str::to_owned).unwrap_or_else(|| nodes.get(&root_id).map(|node| node.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Untitled").to_owned());
-    let id = meta["id"].as_str().map(str::to_owned).unwrap_or_else(ids::whimsical);
+    let file_id = meta["id"].as_str().map(str::to_owned);
+    let id = file_id.clone().unwrap_or_else(ids::whimsical);
     edges.append(&mut array(&mut archive, "edges")?);
     let entries = |name: &str| archive.get(name).and_then(Value::as_object).into_iter().flatten();
     // An answer that was running gives way to the version before it, so without one there is nothing to go back to.
@@ -94,7 +95,7 @@ pub fn read(file: Value) -> Result<Book> {
     let (drafts, unsent) = (words("drafts"), words("unsent"));
     let unsettled = entries("unsettled").map(|(id, unsettled)| (id.clone(), versions::read_unsettled(unsettled))).collect();
     let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });
-    Ok(Book { id, title, root_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new() })
+    Ok(Book { id, title, root_id, file_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new() })
 }
 
 /// Takes the versions out of the nodes that keep them. Returns the rest of what the first document keeps about versions.

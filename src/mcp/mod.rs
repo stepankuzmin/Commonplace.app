@@ -370,7 +370,7 @@ fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
     store.tidy();
     std::fs::write(
         &path,
-        include_bytes!("../../tests/fixtures/corpus/05-deep-lineage.canvas"),
+        include_str!("../../tests/fixtures/corpus/05-deep-lineage.canvas").replace("corpus-deep", "corpus-empty"),
     )
     .unwrap();
     assert_eq!(

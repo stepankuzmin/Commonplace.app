@@ -195,7 +195,9 @@ pub(super) fn apply_changes(store: &Store, book: &mut Book, changes: &Value) -> 
 }
 
 /// The running app owns changes to a saved book. Otherwise save them before the app tidies its working copies.
-fn prepare_open(store: &Store, args: &Value, is_running: bool) -> Result<Value> {
+/// `open` has the books that the app holds, if it runs.
+fn prepare_open(store: &Store, args: &Value, open: Option<Vec<String>>) -> Result<Value> {
+    let is_running = open.is_some();
     let saved = id(args, "book_id");
     let has_content = saved.is_none() && args["content"].as_str().is_some_and(|text| !text.is_empty());
     let path = args["file_path"].as_str().unwrap_or_default();
@@ -209,8 +211,9 @@ fn prepare_open(store: &Store, args: &Value, is_running: bool) -> Result<Value> 
         ensure!(path.metadata()?.len() <= 160 * MB as u64, "Import failed: file exceeds 160 MB.");
         title = args["title"].as_str().filter(|title| !title.is_empty());
         match store.book_at(path) {
-            Some(id) if is_running => id,
-            _ => store.open_file(path)?.id,
+            // Another book may have taken the place of the file since the app closed it.
+            Some(id) if open.as_ref().is_some_and(|open| open.contains(&id) || !store.is_changed_elsewhere(&id)) => id,
+            _ => store.keeping(open.unwrap_or_default()).open_file(path)?.id,
         }
     } else {
         request["book_id"] = new_document(store, args)?.id.into();
@@ -244,7 +247,8 @@ pub fn open(call: Call, args: Value) {
     std::thread::spawn(move || {
         let app = call.server.app();
         let prepare = || -> Result<_> {
-            let request = prepare_open(&call.server.store, &args, app.is_some())?;
+            let open = app.as_ref().map(|app| Ok::<_, anyhow::Error>(serde_json::from_value(app.ask("open_ids", &Value::Null)?)?)).transpose()?;
+            let request = prepare_open(&call.server.store, &args, open)?;
             let app = app.map_or_else(|| start_app(&call, request["book_id"].as_str().unwrap()), Ok)?;
             Ok((request, app))
         };
@@ -339,7 +343,7 @@ mod tests {
     use super::*;
 
     fn prepared_book(store: &Store, args: &Value, is_running: bool) -> Result<Book> {
-        let request = prepare_open(store, args, is_running)?;
+        let request = prepare_open(store, args, is_running.then(Vec::new))?;
         store.load(request["book_id"].as_str().unwrap())?.context("Missing book")
     }
 
@@ -359,13 +363,17 @@ mod tests {
         assert!(std::fs::read_to_string(&path).unwrap().contains("My title"));
         // While the app has the file open, a change by another app is for the app to notice.
         std::fs::write(&path, r#"{"nodes":[],"edges":[]}"#).unwrap();
-        let request = prepare_open(&store, &args, true).unwrap();
+        let request = prepare_open(&store, &args, Some(vec![book.id.clone()])).unwrap();
         assert_eq!(request["book_id"], book.id);
         assert!(store.is_changed_elsewhere(&book.id));
         let app = store.keeping(vec![book.id.clone()]);
         assert_eq!(app.load(&book.id).unwrap().unwrap().nodes.len(), 7);
         let agent = Store::at(store.folder().to_owned());
         assert!(prepared_book(&agent, &args, false).unwrap().nodes.is_empty());
+        // Another book in its place opens as itself, also while the app runs without it.
+        std::fs::write(&path, include_str!("../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+        assert_eq!(prepared_book(&agent, &args, true).unwrap().id, "corpus-empty");
+        assert!(prepared_book(&agent, &json!({"book_id":book.id}), true).is_err());
         // Text of an agent starts a book without a file.
         let new = prepared_book(&store, &json!({"title":"Rivers", "content":"Wet"}), false).unwrap();
         assert!(store.file_of(&new.id).is_none());
@@ -431,7 +439,7 @@ mod tests {
         let mut book = store.open_file(&path).unwrap();
         Arc::make_mut(book.nodes.get_mut(&book.root_id).unwrap()).markdown = "New words".into();
         let original = std::fs::read(&path).unwrap();
-        let args = prepare_open(&store, &json!({"file_path":path,"title":"Water"}), true).unwrap();
+        let args = prepare_open(&store, &json!({"file_path":path,"title":"Water"}), Some(vec![])).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let mut host = Host::new(store.clone());
         let (connection, _heard) = connection(1);
@@ -457,7 +465,7 @@ mod tests {
             store.tidy();
             let bytes = if running { b"one" } else { b"two" };
             std::fs::write(&image, bytes).unwrap();
-            let request = prepare_open(&store, &args, running).unwrap();
+            let request = prepare_open(&store, &args, running.then(Vec::new)).unwrap();
             if running {
                 use crate::mcp::{Change, Event, Host, Message, connection};
                 let mut host = Host::new(store.clone());

@@ -97,6 +97,8 @@ fn stamp(path: &Path) -> Option<String> {
 /// The file of the person that a book belongs to.
 struct Home {
     path: PathBuf,
+    /// The id in the file, if it has one. Another id is another book, such as after someone put a file in its place.
+    file_id: Option<String>,
     /// The file as the app read or wrote it last.
     stamp: Option<String>,
     /// Whether the app has changes that are not in the file.
@@ -108,6 +110,10 @@ struct Home {
 }
 
 impl Home {
+    fn is_replaced_by(&self, book: &Book) -> bool {
+        book.file_id.is_some() && book.file_id != self.file_id
+    }
+
     fn check_file(&self) -> Result<()> {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         let Some(now) = stamp(&self.path) else { bail!("{name} was moved or deleted. Choose Save As to keep this book in a file.") };
@@ -267,6 +273,9 @@ impl Store {
             if current.is_some() && current != home.stamp && !self.keeps_copy(id, &home) {
                 // Leave the cached summary with its stamp in case the original returns.
                 let (mut book, _) = portable::import(&String::from_utf8_lossy(&fs::read(&home.path).ok()?)).ok()?;
+                if home.is_replaced_by(&book) {
+                    return None;
+                }
                 book.id = id.to_owned();
                 return read_summary(&summary(&book, &book.updated_at));
             }
@@ -296,7 +305,8 @@ impl Store {
         {
             return Ok(Some(book));
         }
-        self.open_file(&home.path).map(Some)
+        // A book that took the place of this one has its own id.
+        Ok(Some(self.open_file(&home.path)?).filter(|book| book.id == id))
     }
 
     /// A closed book loses its working copy. Opening it again then reads the file.
@@ -383,7 +393,7 @@ impl Store {
         let mut book = book.clone();
         book.updated_at = updated_at.clone();
         replace(&home, portable::export(&book, &self.files(&book.id)?)?.as_bytes())?;
-        self.write_home(&book.id, &Home { stamp: stamp(&home.path), bookmark: bookmark(&home.path), is_behind: false, ..home })
+        self.write_home(&book.id, &Home { file_id: Some(book.id.clone()), stamp: stamp(&home.path), bookmark: bookmark(&home.path), is_behind: false, ..home })
     }
 
     /// Opens a `.canvas` file of the person. From now on, changes to the book go to this file.
@@ -410,8 +420,12 @@ impl Store {
             book.cancel_imported_requests();
         }
         match known {
-            Some((id, home)) if home.stamp != stamp && self.keeps_copy(&id, &home) => {
+            Some((id, home)) if home.stamp != stamp && self.keeps_copy(&id, &home) && self.has_copy(&id)? => {
                 remove(&self.home_file(&id)?)?;
+                portable::avoid_id(&mut book, |id| self.id_taken(id));
+            }
+            Some((id, home)) if home.stamp != stamp && home.is_replaced_by(&book) => {
+                self.delete(&id)?;
                 portable::avoid_id(&mut book, |id| self.id_taken(id));
             }
             Some((id, home)) => {
@@ -423,7 +437,7 @@ impl Store {
             None => portable::avoid_id(&mut book, |id| self.id_taken(id)),
         }
         self.unpack(&book, &files)?;
-        self.write_home(&book.id, &Home { bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at: now() })?;
+        self.write_home(&book.id, &Home { file_id: book.file_id.clone(), bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at: now() })?;
         // The place where the person was, and which pictures may load, are not in the file.
         self.load_copy(&book.id)?.context("The book is gone again.")
     }
@@ -477,7 +491,7 @@ impl Store {
         if let Some(other) = self.book_at(&path).filter(|other| *other != book.id) {
             remove(&self.home_file(&other)?)?;
         }
-        self.write_home(&book.id, &Home { stamp: stamp(&path), bookmark: bookmark(&path), path, is_behind: false, opened_at: now() })
+        self.write_home(&book.id, &Home { file_id: Some(book.id.clone()), stamp: stamp(&path), bookmark: bookmark(&path), path, is_behind: false, opened_at: now() })
     }
 
     /// The file that a book belongs to. A new book has none.
@@ -513,13 +527,13 @@ impl Store {
         Ok(saved.and_then(|saved| {
             let (path, bookmark) = (PathBuf::from(text(&saved, "path")?), text(&saved, "bookmark"));
             let path = if path.exists() { path } else { bookmark.as_deref().and_then(follow).unwrap_or(path) };
-            Some(Home { path, bookmark, stamp: text(&saved, "stamp"), is_behind: saved["is_behind"] == true, opened_at: saved["opened_at"].as_u64().unwrap_or_default() })
+            Some(Home { path, bookmark, file_id: text(&saved, "file_id"), stamp: text(&saved, "stamp"), is_behind: saved["is_behind"] == true, opened_at: saved["opened_at"].as_u64().unwrap_or_default() })
         }))
     }
 
     fn write_home(&self, id: &str, home: &Home) -> Result<()> {
         let path = home.path.to_str().context("The name of the file has letters that cannot be saved.")?;
-        write(&self.home_file(id)?, json!({ "path": path, "stamp": home.stamp, "is_behind": home.is_behind, "opened_at": home.opened_at, "bookmark": home.bookmark }).to_string().as_bytes())
+        write(&self.home_file(id)?, json!({ "path": path, "file_id": home.file_id, "stamp": home.stamp, "is_behind": home.is_behind, "opened_at": home.opened_at, "bookmark": home.bookmark }).to_string().as_bytes())
     }
 
     fn save_copy(&self, book: &Book, updated_at: &Value) -> Result<()> {
@@ -774,7 +788,7 @@ mod tests {
         let modified = path.metadata().unwrap().modified().unwrap();
         fs::write(
             &path,
-            include_bytes!("../tests/fixtures/corpus/05-deep-lineage.canvas"),
+            include_str!("../tests/fixtures/corpus/05-deep-lineage.canvas").replace("corpus-deep", "corpus-empty"),
         )
         .unwrap();
         let listed = store.list();
@@ -873,13 +887,33 @@ mod tests {
         store.release(&id).unwrap();
         let agent = Store::at(store.folder().to_owned());
         agent.load(&id).unwrap().unwrap();
-        fs::write(&path, include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas")).unwrap();
+        let same_id = include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas").replace("corpus-assets", "corpus-empty");
+        assert!(same_id.contains("corpus-empty"));
+        fs::write(&path, same_id).unwrap();
         assert!(store.drafts().is_empty());
         let read = agent.load(&id).unwrap().unwrap();
         assert_eq!((read.id, agent.files(&id).unwrap().len()), (id.clone(), 2));
         fs::write(&path, include_str!("../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
         assert_eq!(store.open_file(&path).unwrap().id, id);
         assert!(store.drafts().is_empty() && store.files(&id).unwrap().is_empty());
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn another_book_in_the_place_of_a_file_gets_its_own_id() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let old = store.open_file(&path).unwrap();
+        store.tidy();
+        // An app that knows nothing about ids has changed the same book.
+        fs::write(&path, r#"{"nodes":[],"edges":[]}"#).unwrap();
+        assert!(store.load(&old.id).unwrap().unwrap().nodes.is_empty());
+        store.tidy();
+        fs::write(&path, include_str!("../tests/fixtures/corpus/05-deep-lineage.canvas")).unwrap();
+        assert!(store.list().is_empty(), "nobody has opened the new book yet");
+        assert!(store.load(&old.id).unwrap().is_none());
+        assert_eq!(store.open_file(&path).unwrap().id, "corpus-deep");
+        assert!(!store.exists(&old.id) && store.load("corpus-deep").unwrap().is_some());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 
@@ -968,7 +1002,7 @@ mod tests {
     fn only_closed_files_opened_long_ago_are_forgotten() {
         let store = temporary();
         let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
-        let home = |opened_at: usize, is_behind| Home { path: path.clone(), stamp: stamp(&path), is_behind, opened_at: opened_at as u64, bookmark: None };
+        let home = |opened_at: usize, is_behind| Home { path: path.clone(), file_id: None, stamp: stamp(&path), is_behind, opened_at: opened_at as u64, bookmark: None };
         for at in 0..MOST_KNOWN + 3 {
             store.write_home(&format!("b{at}"), &home(at, at == 1)).unwrap();
         }
