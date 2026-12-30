@@ -68,6 +68,8 @@ impl Global for Desk {}
 
 pub fn prepare(store: Store, cx: &mut App) {
     store.tidy();
+    let known = store.clone();
+    cx.background_spawn(async move { known.forget_oldest() }).detach();
     let (sender, mut results) = mpsc::unbounded();
     let saver = Saver::new(store.clone(), move |error| {
         #[cfg(feature = "bench")]

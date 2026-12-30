@@ -135,6 +135,8 @@ fn now() -> u64 {
 
 /// How many files `Open Recent` has.
 const MOST_RECENT: usize = 10;
+/// How many closed files the app remembers. All of them are looked at each time a window comes to the front.
+const MOST_KNOWN: usize = 500;
 
 fn remove(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
@@ -245,15 +247,8 @@ impl Store {
     /// Every book that is open or was opened before, the one that changed last first.
     pub fn list(&self) -> Vec<Summary> {
         let mut homes: HashMap<_, _> = self.homes().into_iter().collect();
-        let mut found: Vec<_> = self
-            .copies()
-            .filter_map(|id| self.summarize(&id, homes.remove(&id)))
-            .collect();
-        found.extend(
-            homes
-                .into_iter()
-                .filter_map(|(id, home)| self.summarize(&id, Some(home))),
-        );
+        let mut found: Vec<_> = self.copies().filter_map(|id| self.summarize(&id, homes.remove(&id))).collect();
+        found.extend(homes.into_iter().filter_map(|(id, home)| self.summarize(&id, Some(home))));
         found.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         found
     }
@@ -266,8 +261,7 @@ impl Store {
             }
             if current.is_some() && current != home.stamp && !self.keeps_copy(id, &home) {
                 // Leave the cached summary with its stamp in case the original returns.
-                let (mut book, _) =
-                    portable::import(&String::from_utf8_lossy(&fs::read(&home.path).ok()?)).ok()?;
+                let (mut book, _) = portable::import(&String::from_utf8_lossy(&fs::read(&home.path).ok()?)).ok()?;
                 book.id = id.to_owned();
                 return read_summary(&summary(&book, &book.updated_at));
             }
@@ -428,6 +422,19 @@ impl Store {
         // Only these can have something to remove. Everything that was ever opened would make the start slower.
         for id in self.copies().collect::<Vec<_>>() {
             let _ = self.release(&id);
+        }
+    }
+
+    /// Forgets the place where the person was in the files that were opened longest ago. The files stay, and so does every book that is open or not saved.
+    pub fn forget_oldest(&self) {
+        let mut homes = self.homes();
+        homes.sort_by_key(|(_, home)| std::cmp::Reverse(home.opened_at));
+        for (id, old) in homes.into_iter().skip(MOST_KNOWN) {
+            let _opening = self.opening.lock();
+            let is_same = self.home(&id).ok().flatten().is_some_and(|home| home.opened_at == old.opened_at && !home.is_behind);
+            if is_same && self.has_copy(&id).is_ok_and(|has_copy| !has_copy) {
+                let _ = self.delete(&id);
+            }
         }
     }
 
@@ -1063,6 +1070,24 @@ mod tests {
         names.push("5.canvas".into());
         let expected: Vec<PathBuf> = names.iter().rev().take(10).map(|name| place(name)).collect();
         assert_eq!(store.recent(), expected);
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn only_closed_files_opened_long_ago_are_forgotten() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let home = |opened_at: usize, is_behind| Home { path: path.clone(), stamp: stamp(&path), is_behind, opened_at: opened_at as u64, bookmark: None };
+        for at in 0..MOST_KNOWN + 3 {
+            store.write_home(&format!("b{at}"), &home(at, at == 1)).unwrap();
+        }
+        // The second one was not saved, and the third one is open.
+        let mut book = Book::new("Open", "Text", None);
+        book.id = "b2".into();
+        store.write_copy(&book, &ids::now().into()).unwrap();
+        store.forget_oldest();
+        assert_eq!(["b0", "b1", "b2", "b3"].map(|id| store.file_of(id).is_some()), [false, true, true, true]);
+        assert!(path.exists());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 
