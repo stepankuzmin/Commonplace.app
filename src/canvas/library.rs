@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{window, book::Book, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
 pub(super) use recent::ago;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use futures::StreamExt;
 use gpui::{
     AnyElement, AppContext, Context, Div, ExternalPaths, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, StatefulInteractiveElement, Styled, Task, Window, actions,
@@ -83,6 +83,15 @@ impl Library {
 pub fn first(store: &Store) -> Option<String> {
     let last = store.preferences().get(LAST).and_then(|id| id.as_str()).map(str::to_string);
     last.filter(|id| store.exists(id)).or_else(|| store.list().into_iter().next().map(|summary| summary.id))
+}
+
+/// Ends the opening of a book that is not wanted any more. A new one without a file would come back at the next start.
+fn check_wanted(store: &Store, book: &Book, is_new: bool, is_wanted: bool) -> Result<()> {
+    if !is_wanted && is_new && store.file_of(&book.id).is_none() {
+        store.delete(&book.id)?;
+    }
+    ensure!(is_wanted, "Something else was opened.");
+    Ok(())
 }
 
 pub fn note_opening(store: &Store, id: &str) -> Result<()> {
@@ -172,9 +181,14 @@ impl Canvas {
         self.library.status = Some(Status::Busy(busy.to_string()));
         let (store, saver, text_system) = (super::agent::store_for_opening(&self.store, cx), self.saver.clone(), cx.text_system().clone());
         let (sender, mut said) = futures::channel::mpsc::unbounded();
+        let is_new = from != Origin::Known;
         let work = cx.background_spawn(async move {
             saver.flush();
-            let book = read(&store, &move |words| drop(sender.unbounded_send(words)))?;
+            let words = sender.clone();
+            let book = read(&store, &move |said| drop(words.unbounded_send(said)))?;
+            // Nobody listens any more after something else was opened.
+            check_wanted(&store, &book, is_new, !sender.is_closed())?;
+            drop(sender);
             note_opening(&store, &book.id)?;
             let cards = read_cards(&book, &text_system);
             anyhow::Ok((book, cards))

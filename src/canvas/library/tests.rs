@@ -411,3 +411,16 @@ fn dialogs_replace_search_and_shortcuts_and_get_the_keyboard_back(cx: &mut TestA
     cx.simulate_keystrokes("enter");
     assert!(canvas.read_with(cx, |canvas, _| canvas.setup.is_open() && canvas.palette.is_none()));
 }
+
+#[test]
+fn only_a_new_book_without_a_file_is_deleted_when_something_else_was_opened() {
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    let made = || ingest::save(&store, Book::new("Title", "Text", None)).unwrap();
+    let (new, draft, wanted) = (made(), made(), made());
+    std::fs::write(store.folder().join("river.canvas"), include_str!("../../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+    let file = store.open_file(&store.folder().join("river.canvas")).unwrap();
+    let checked = [check_wanted(&store, &new, true, false), check_wanted(&store, &draft, false, false), check_wanted(&store, &file, true, false), check_wanted(&store, &wanted, true, true)];
+    assert_eq!(checked.map(|result| result.is_ok()), [false, false, false, true]);
+    assert_eq!([&new, &draft, &file, &wanted].map(|book| store.exists(&book.id)), [false, true, true, true]);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
