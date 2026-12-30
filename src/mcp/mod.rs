@@ -307,6 +307,7 @@ impl Server {
 }
 
 fn publish_saved(store: &Store, args: &Value) -> Result<Value> {
+    let _turn = store.wait_for_turn()?;
     let mut book = stored::load(store, &stored::required_id(args, "book_id")?)?;
     let (node, is_duplicate) = stored::publish(&mut book, args)?;
     if is_duplicate {
@@ -381,5 +382,23 @@ fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
         stored::list(&store, &json!({"query":"Deep lineage"}))["books"][0]["book_id"],
         book.id
     );
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn agents_that_add_at_the_same_time_keep_the_cards_of_each_other() {
+    let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+    let path = store.folder().join("river.canvas");
+    crate::store::write(&path, include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+    let book = store.open_file(&path).unwrap();
+    std::thread::scope(|scope| {
+        for agent in 0..8 {
+            // Each agent has a process of its own.
+            let (store, id) = (Store::at(store.folder().to_owned()), book.id.clone());
+            scope.spawn(move || publish_saved(&store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap());
+        }
+    });
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!((0..8).all(|agent| saved.contains(&format!("Card {agent}"))));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }

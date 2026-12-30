@@ -97,7 +97,7 @@ fn stamp(path: &Path) -> Option<String> {
 /// The file of the person that a book belongs to.
 struct Home {
     path: PathBuf,
-    /// The id in the file, if it has one. Another id is another book, such as after someone put a file in its place.
+    /// The id in the file, if it has one. A file with another id or none is another book, such as after someone put it in this place.
     file_id: Option<String>,
     /// The file as the app read or wrote it last.
     stamp: Option<String>,
@@ -111,7 +111,7 @@ struct Home {
 
 impl Home {
     fn is_replaced_by(&self, book: &Book) -> bool {
-        book.file_id.is_some() && book.file_id != self.file_id
+        book.file_id != self.file_id
     }
 
     fn check_file(&self) -> Result<()> {
@@ -362,6 +362,14 @@ impl Store {
         self.save(book, &book.updated_at)?;
         book.copy_stamp = stamp(&self.document(&book.id)?);
         Ok(())
+    }
+
+    /// Lets one agent at a time change books that the app does not hold, until the answer is dropped. Every agent has a process of its own.
+    pub(crate) fn wait_for_turn(&self) -> Result<fs::File> {
+        fs::create_dir_all(&self.books)?;
+        let turn = fs::File::create(self.books.join("turn"))?;
+        turn.lock()?;
+        Ok(turn)
     }
 
     /// Saves a book in the folder of the app, and then in the file it belongs to.
@@ -905,15 +913,20 @@ mod tests {
         let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
         let old = store.open_file(&path).unwrap();
         store.tidy();
-        // An app that knows nothing about ids has changed the same book.
-        fs::write(&path, r#"{"nodes":[],"edges":[]}"#).unwrap();
-        assert!(store.load(&old.id).unwrap().unwrap().nodes.is_empty());
-        store.tidy();
         fs::write(&path, include_str!("../tests/fixtures/corpus/05-deep-lineage.canvas")).unwrap();
         assert!(store.list().is_empty(), "nobody has opened the new book yet");
         assert!(store.load(&old.id).unwrap().is_none());
         assert_eq!(store.open_file(&path).unwrap().id, "corpus-deep");
         assert!(!store.exists(&old.id) && store.load("corpus-deep").unwrap().is_some());
+        // So does one that no Commonplace has written.
+        store.tidy();
+        fs::write(&path, r#"{"nodes":[],"edges":[]}"#).unwrap();
+        assert!(store.load("corpus-deep").unwrap().is_none());
+        let plain = store.open_file(&path).unwrap().id;
+        // Only the place tells such files apart, so a change by its own app keeps the id.
+        store.tidy();
+        fs::write(&path, r#"{"nodes":[{"id":"a","type":"text","text":"Sea","x":0,"y":0,"width":300,"height":200}],"edges":[]}"#).unwrap();
+        assert_eq!(store.load(&plain).unwrap().unwrap().nodes.len(), 1);
         fs::remove_dir_all(store.folder()).unwrap();
     }
 

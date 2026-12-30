@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{window, book::Book, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
 pub(super) use recent::ago;
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, bail, ensure};
 use futures::StreamExt;
 use gpui::{
     AnyElement, AppContext, Context, Div, ExternalPaths, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, StatefulInteractiveElement, Styled, Task, Window, actions,
@@ -121,7 +121,13 @@ pub fn note_opened(store: &Store, id: &str) {
 }
 
 pub fn open_saved(store: &Store, id: &str) -> Result<Book> {
-    let mut book = store.load(id)?.context("That book no longer exists.")?;
+    let file = store.file_of(id).filter(|file| file.exists());
+    let mut book = match (store.load(id)?, file) {
+        (Some(book), _) => book,
+        // Another book took its place. The person chose the file, whatever is in it.
+        (None, Some(file)) => store.open_file(&file)?,
+        (None, None) => bail!("That book no longer exists."),
+    };
     // The app may have ended in the middle of an answer.
     book.give_up_unfinished();
     Ok(book)

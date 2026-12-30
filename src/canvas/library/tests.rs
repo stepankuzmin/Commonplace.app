@@ -471,3 +471,16 @@ fn a_book_that_is_not_wanted_any_more_while_it_is_read_is_forgotten(cx: &mut Tes
     assert_eq!(left(Origin::File, file, true), (false, true));
     assert_eq!(left(Origin::File, new, false), (true, true));
 }
+
+#[test]
+fn a_person_sees_the_file_even_if_another_book_took_its_place() {
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    let path = store.folder().join("river.canvas");
+    crate::store::write(&path, include_bytes!("../../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+    let old = store.open_file(&path).unwrap().id;
+    store.tidy();
+    std::fs::write(&path, include_str!("../../../tests/fixtures/corpus/05-deep-lineage.canvas")).unwrap();
+    assert_eq!(open_saved(&store, &old).unwrap().title, "Deep lineage");
+    assert!(open_saved(&store, "nobody").is_err());
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
