@@ -24,7 +24,7 @@ Preconditions:
 - The baseline launch.
 
 - **Open.** Run `$V agent NAME > build/verify/NAME/evidence/agent.txt &` and `u wait glaciers`. The card is `From the agent`, and `End the session (the book stays saved)` is at the top right.
-- **Ask.** Run `u press "Ask or note about this document"`, `u type "How cold?"` and `u key cmd-enter`. Then `u wait "agent answered"`. A card `Agent answer` shows `“How cold?”`. `agent.txt` has `question: How cold?`, and `provider.jsonl` has no new question.
+- **Ask.** Click the text of the card, run `u key tab`, `u type "How cold?"` and `u key cmd-enter`. Then `u wait "agent answered"`. A card `Agent answer` shows `“How cold?”`. `agent.txt` has `question: How cold?`, and `provider.jsonl` has no new question.
 - **End.** Run `u press "End the session (the book stays saved)"`. `agent.txt` ends with `"status":"session_closed"` and `"reason":"done"`, and the script ends by itself. `u read` shows `Session ended`.
 
 ## Gotchas

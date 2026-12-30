@@ -21,8 +21,8 @@ use crate::{
     theme::{Theme, between},
 };
 use gpui::{
-    App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Style, TransformationMatrix, Window, bounds, fill, linear_color_stop,
+    App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Style, Styled, TransformationMatrix, Window, bounds, fill, linear_color_stop,
     linear_gradient, point, px, quad, relative, rgb, size,
 };
 use std::{
@@ -98,6 +98,18 @@ impl Element for Surface {
     }
 }
 
+/// Follows the pointer. It lies over the cards with their fields and buttons and under every other window, so what covers it also covers the cards.
+pub(super) fn pointer(canvas: Entity<Canvas>) -> impl IntoElement {
+    let listen = move |_, area: Hitbox, window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase.bubble() {
+                canvas.update(cx, |canvas, cx| canvas.mouse_moved(event, !area.is_hovered(window), window, cx));
+            }
+        });
+    };
+    gpui::canvas(|area, window, _| window.insert_hitbox(area, HitboxBehavior::Normal), listen).absolute().size_full()
+}
+
 impl Surface {
     fn listen(&self, hitbox: &Hitbox, window: &mut Window) {
         let (canvas, area) = (self.0.clone(), hitbox.clone());
@@ -106,12 +118,6 @@ impl Surface {
                 canvas.update(cx, |canvas, cx| canvas.fold_at(event.position, cx));
             } else if phase.bubble() && event.button == MouseButton::Left && area.is_hovered(window) {
                 canvas.update(cx, |canvas, cx| canvas.mouse_down(event, window, cx));
-            }
-        });
-        let canvas = self.0.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase.bubble() {
-                canvas.update(cx, |canvas, cx| canvas.mouse_moved(event, window, cx));
             }
         });
         let canvas = self.0.clone();

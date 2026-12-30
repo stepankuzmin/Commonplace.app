@@ -1,6 +1,6 @@
 # Ask
 
-A person selects a passage or uses the field below a card, and the answer becomes a new card while it arrives. The passage stays marked and leads to the answer.
+A person selects a passage or presses Tab on a card, and the answer becomes a new card while it arrives. The passage stays marked and leads to the answer.
 
 ## Sub-features
 
@@ -19,7 +19,7 @@ A person selects a passage or uses the field below a card, and the answer become
 ## How to get to it (user POV)
 
 - Select words on a card or in the reader. Dragging over words selects them only on an active card. On a document that is no answer, a double-click selects a word and a triple-click a paragraph. A field appears at the selection.
-- Choose `+ Ask or note` below a card, or the field at the end of a document in the reader.
+- Press Tab on a selected card, or use the field at the end of a document in the reader.
 - Double-click the empty canvas, write, and choose `Ask`.
 - Double-click a question, on its card or at the top of its document in the reader, or choose `Edit question` in the card menu. Command-Enter or `Rewrite` asks again. Escape changes nothing.
 - Double-click an answer. Enter or `Save` keeps the change. Escape changes nothing.
@@ -27,7 +27,7 @@ A person selects a passage or uses the field below a card, and the answer become
 - Click the edges above a card, or choose `Versions` in its menu, or the button `2 versions` at the top of a document in the reader.
 - Choose `Select again` below a question that has lost its passage, and select words in the document above it.
 
-In a field, Command-Enter or `Ask` asks. The keys 1, 2 and 3 ask a quick question while the field is empty.
+In a field, Command-Enter or `Ask` asks. The keys 1, 2 and 3 ask a quick question while the field is empty. A field on the empty canvas has no quick questions, because there is no document they could be about.
 
 ## Driving it with verify
 
@@ -39,12 +39,12 @@ Preconditions:
 - **Ask.** Run `u type "Why there?"` and `u key cmd-enter`, then `u wait "stand-in answered"`. A card `Stand-in answer` shows `“Why there?”`, and `tour` has a link `Answer: Stand-in answer`. The last line of `provider.jsonl` contains `delta` and `Why there?`.
 - **Drag.** Run `u click-words "River tour"` and `u select carries land`. The same field appears. Run `u key escape` twice.
 - **Quick question.** Run `u click-words land 2`, `u wait "Thumbs up"` and `u key 1`. Another answer card appears.
-- **Follow-up.** Run `u press "Ask or note about this document"`, `u type "And then?"` and `u key cmd-enter`. A card appears below `tour`.
+- **Follow-up.** Press Escape until no card has a blue edge. Click the text of `tour`, run `u key tab`, `u type "And then?"` and `u key cmd-enter`. A card that branches from `tour` appears.
 - **Stop.** Ask `SLOW please` in the same way and run `u wait Stop`. Run `u press Stop`. The button becomes `Retry`, and the text that had arrived stays.
 - **Failure.** Ask `FAIL please`. The new card has a button `Retry` and no answer.
 - **From the canvas.** Run `u click X Y 2` on an empty place, `u shot field.png`, `u type Third`, `u press Ask` and `u wait "“Third”"`. A card `Stand-in answer` is at that place.
 
-The next steps start from a book that begins with a question. Run `u key cmd-n`, `u press "Ask a question"`, `u type "What is a fjord?"` and `u key enter`. Ask `Why there?` about `harbour` in its answer, and `And then?` below the card.
+The next steps start from a book that begins with a question. Run `u key cmd-n`, `u press "Ask a question"`, `u type "What is a fjord?"` and `u key enter`. Ask `Why there?` about `harbour` in its answer, and `And then?` about the card with `u key tab`.
 
 - **Rewrite a branch.** Run `u press "Card menu" 1` and `u shot menu.png`, then `u press "Rewrite branch"`. `provider.jsonl` gets the first question again, and the other two after it. Each card has a button `2 versions`.
 - **Change an answer.** Click a word of the first answer with a count of 2, run `u type " Edited."` and `u key enter`. The card has `3 versions`, and the cards below it stay.
@@ -55,7 +55,6 @@ The next steps start from a book that begins with a question. Run `u key cmd-n`,
 
 ## Gotchas
 
-- `Ask or note about this document` is there once for each card. Take the number of the card in `u tree` for the second argument of `press`.
 - New cards can be outside the window. `u key cmd-f`, `u type "Zoom to fit"` and `u key enter` show all of them.
 - Enter alone saves a note instead of asking.
 - `Rewrite` takes the cards below away with the old version. They come back with it. `Rewrite branch` and a change by hand leave them there.

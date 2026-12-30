@@ -49,6 +49,19 @@ fn tab_writes_a_branch_and_goes_on_from_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_quick_question_starts_a_branch(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    select("answer", &canvas, cx);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("2");
+    let asked = last(&canvas, cx);
+    assert_eq!((&asked.origin["lens"], asked.parent_id.as_deref(), asked.is_pending), (&json!("eli5"), Some("answer"), true));
+    assert_eq!(selected(&canvas, cx), Some(asked.id));
+    assert!(canvas.read_with(cx, |canvas, _| canvas.writing.is_none()));
+}
+
+#[gpui::test]
 fn a_branch_can_be_read_while_it_is_written(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     canvas.update(cx, |canvas, _| canvas.camera.scale = 0.1);
@@ -62,7 +75,7 @@ fn a_branch_can_be_read_while_it_is_written(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn arrows_select_space_writes_and_delete_deletes(cx: &mut TestAppContext) {
+fn arrows_select_tab_writes_and_delete_deletes(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     let root = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().root_id.clone());
     select(&root, &canvas, cx);
@@ -72,7 +85,7 @@ fn arrows_select_space_writes_and_delete_deletes(cx: &mut TestAppContext) {
     assert_eq!(selected(&canvas, cx).as_deref(), Some("placed"));
     cx.simulate_keystrokes("right left");
     assert_eq!(selected(&canvas, cx).as_deref(), Some("answer"));
-    cx.simulate_keystrokes("space");
+    cx.simulate_keystrokes("tab");
     cx.simulate_input("Below");
     cx.simulate_keystrokes("enter");
     assert_eq!((last(&canvas, cx).markdown.as_str(), last(&canvas, cx).parent_id.as_deref()), ("Below", Some("answer")));
@@ -97,6 +110,35 @@ fn arrows_select_space_writes_and_delete_deletes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn space_does_nothing_on_a_selected_card(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    select("answer", &canvas, cx);
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("space").unwrap() });
+    canvas.read_with(cx, |canvas, _| assert!(canvas.writing.is_none() && canvas.palette.is_none() && !canvas.reader.is_shown));
+    assert_eq!(selected(&canvas, cx).as_deref(), Some("answer"));
+}
+
+#[gpui::test]
+fn escape_in_the_reader_always_returns_to_the_canvas(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let root = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().root_id.clone());
+    for is_alone in [false, true] {
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.open_in_reader(&root, window, cx);
+            canvas.open_in_reader("answer", window, cx);
+            if is_alone {
+                canvas.toggle_alone(1, window, cx);
+            }
+            assert_eq!((canvas.reader.panes.len(), canvas.reader.stage.is_alone), (2, is_alone));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        canvas.read_with(cx, |canvas, _| assert!(!canvas.reader.is_shown, "alone: {is_alone}"));
+    }
+}
+
+#[gpui::test]
 fn typing_starts_a_search_where_nobody_writes(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     let typed = |cx: &mut VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.palette.as_ref().map(|palette| palette.words.clone()));
@@ -110,7 +152,7 @@ fn typing_starts_a_search_where_nobody_writes(cx: &mut TestAppContext) {
     cx.simulate_input("placed");
     cx.simulate_keystrokes("enter");
     assert_eq!(selected(&canvas, cx).as_deref(), Some("placed"), "the card that was found is the one that Return opens");
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("answer").unwrap(), window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_branch(canvas.index_of("answer").unwrap(), window, cx));
     cx.run_until_parked();
     cx.simulate_input("answer");
     assert_eq!(typed(cx), None);

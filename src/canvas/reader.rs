@@ -516,19 +516,14 @@ impl Canvas {
         self.save_soon(true, cx);
     }
 
-    /// Escape takes back one step at a time: reading alone, then the last pane, then the reader. On the canvas it leaves the active card.
+    /// Escape in the reader always returns to the canvas. On the canvas it puts away a tool, or else leaves the active card.
     pub(super) fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stop_area(cx) || self.stop_selecting(cx) {
-            return;
-        }
-        if !self.reader.is_shown {
+        let had_tool = self.stop_area(cx) | self.stop_selecting(cx);
+        if self.reader.is_shown {
+            self.close_reader(window, cx);
+        } else if !had_tool {
             self.active = None;
-            return cx.notify();
-        }
-        match self.current_pane() {
-            Some(current) if self.reader.stage.is_alone => self.toggle_alone(current, window, cx),
-            _ if self.reader.panes.len() > 1 => self.close_pane(self.reader.panes.len() - 1, window, cx),
-            _ => self.close_reader(window, cx),
+            cx.notify();
         }
     }
 

@@ -175,7 +175,7 @@ impl Canvas {
         self.dismiss_panels(window, cx);
         self.setup.sheet = None;
         self.setup.after.clear();
-        // A field that stayed open, such as the one below a card, goes on where it was.
+        // A field that stayed open, such as the one in the reader, goes on where it was.
         let before = self.setup.before.take();
         self.give_back(before, window, cx);
         self.look_if_ready(cx);

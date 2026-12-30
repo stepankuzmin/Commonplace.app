@@ -323,7 +323,7 @@ impl Sheet {
             .child(controls::icon("chevron", 12., theme.faint));
         let list = open.map(|picker| {
             controls::bare_field(&picker.query, theme, cx);
-            let search = div().flex().items_center().gap(px(8.)).px(px(10.)).py(px(8.)).border_b_1().border_color(theme.border).child(controls::icon("search", 13., theme.faint)).child(div().flex_1().child(Input::new(&picker.query))).child(controls::key_hint("esc", theme));
+            let search = div().flex().items_center().gap(px(8.)).px(px(10.)).py(px(8.)).border_b_1().border_color(theme.border).child(controls::icon("search", 13., theme.faint)).child(div().flex_1().child(Input::new(&picker.query))).child(controls::key_hint("esc", 1., theme));
             let body = controls::popover(theme)
                 .id("picker")
                 .key_context("Picker")

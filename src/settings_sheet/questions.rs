@@ -155,7 +155,7 @@ impl Sheet {
                 .tooltip(controls::tip(instruction))
                 .on_click(cx.listener(move |sheet, _, window, cx| sheet.open_editor(is_selection, key, window, cx)))
                 .child(label)
-                .child(key_hint(hint, theme))
+                .child(key_hint(hint, 1., theme))
         };
         let visible: Vec<Question> = questions.visible(is_selection).cloned().collect();
         let count = visible.len();
@@ -180,8 +180,8 @@ impl Sheet {
         });
         let thumbs = thumbs.collect::<Vec<_>>();
         let has_actions = !pills.is_empty() || add.is_some() || !thumbs.is_empty();
-        let thumbs = (!thumbs.is_empty()).then(|| div().flex().gap(px(2.)).children(thumbs));
-        let actions = div().flex().flex_wrap().items_center().justify_between().gap(px(2.)).p(px(5.)).border_t_1().border_color(theme.border).bg(theme.text.opacity(0.025)).children(pills).children(add).children(thumbs);
+        let thumbs = (!thumbs.is_empty()).then(|| div().ml_auto().flex().gap(px(2.)).children(thumbs));
+        let actions = div().flex().flex_wrap().items_center().gap(px(2.)).p(px(5.)).border_t_1().border_color(theme.border).bg(theme.text.opacity(0.025)).children(pills).children(add).children(thumbs);
         let field = div()
             .rounded(px(12.))
             .border_1()

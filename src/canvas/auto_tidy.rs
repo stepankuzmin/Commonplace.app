@@ -151,7 +151,7 @@ impl Canvas {
         let is_needed = |card: usize| {
             let shown = &self.cards[card];
             let node = self.book.as_ref().and_then(|book| book.node(&shown.id));
-            node.is_none_or(|node| node.needs_reading() || node.is_pending) || shown.pin.is_some() || self.hovered == Some(card) || self.has_draft(&shown.id, cx)
+            node.is_none_or(|node| node.needs_reading() || node.is_pending) || shown.pin.is_some() || self.hovered == Some(card) || self.has_draft(&shown.id)
         };
         let is_due = |card: &usize| {
             let since = self.auto_tidy.cold_since.get(&self.cards[*card].id);

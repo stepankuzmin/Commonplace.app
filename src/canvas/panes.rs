@@ -34,7 +34,7 @@ impl Canvas {
             return None;
         }
         let theme = *cx.global::<Theme>();
-        let hint = if self.is_agent_away(cx) { "The agent is away. It will answer your questions when it returns…" } else { crate::composer::HINT };
+        let hint = self.field_hint(cx);
         if let Some((composer, _)) = &self.reader.composer {
             composer.update(cx, |composer, cx| composer.set_hint(hint, window, cx));
         }
@@ -155,7 +155,7 @@ impl Canvas {
                         let (icon, label, hint) = if is_alone { ("contract", "Show the whole trail".to_string(), "Show the trail · ⌘D") } else { ("expand", format!("Read {title} alone"), "Read alone · ⌘D") };
                         bar.child(button("alone", icon, label, hint, is_alone).on_click(cx.listener(move |canvas, _, window, cx| canvas.toggle_alone(index, window, cx))))
                     })
-                    .when(index > 0, |bar| bar.child(button("close", "close", format!("Close {title}"), "Close · Esc", false).on_click(cx.listener(move |canvas, _, window, cx| canvas.close_pane(index, window, cx))))),
+                    .when(index > 0, |bar| bar.child(button("close", "close", format!("Close {title}"), "Close", false).on_click(cx.listener(move |canvas, _, window, cx| canvas.close_pane(index, window, cx))))),
             )
     }
 

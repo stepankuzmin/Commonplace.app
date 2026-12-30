@@ -280,7 +280,7 @@ impl App {
         CGEvent::post(CGEventTapLocation::HIDEventTap, event);
     }
 
-    /// Only an active card can be dragged and scrolled, and a click makes it active.
+    /// Only an active card can be scrolled, and a click makes it active.
     pub fn activate(&self, at: CGPoint) -> Result<()> {
         self.point(at);
         self.click(at);
