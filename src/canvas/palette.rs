@@ -16,7 +16,7 @@ use gpui::{
     Action, AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MenuItem, MouseButton, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledText, Subscription, WeakFocusHandle, Window, actions, div, point, prelude::FluentBuilder, px, svg,
 };
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{Copy, Cut, Input, InputEvent, InputState, Paste, Redo, SelectAll, Undo};
 use std::rc::Rc;
 
 actions!(palette, [Find, Commands, Next, Last, Choose, Close]);
@@ -68,6 +68,7 @@ struct Command {
     also: &'static str,
     keys: String,
     deletes: bool,
+    keeps_editor: bool,
     run: toast::Action,
 }
 
@@ -117,7 +118,9 @@ impl Canvas {
         if self.book.is_none() && lead == Lead::Documents {
             return;
         }
-        let (commands, before) = (self.commands_now(window, cx), window.focused(cx).map(|focus| focus.downgrade()));
+        self.close_shortcuts(window, cx);
+        let before = window.focused(cx).map(|focus| focus.downgrade());
+        let commands = self.commands_now(window, cx);
         self.card_menu = None;
         self.close_versions(window, cx);
         let theme = *cx.global::<Theme>();
@@ -166,6 +169,9 @@ impl Canvas {
             }
             let (keys, is_help) = (joined(&keys_of(&[&*action], cx)), action.partial_eq(&Help));
             let deletes = action.partial_eq(&note::Delete) || action.partial_eq(&Delete);
+            // Copy, Select All and Undo can belong to both the field and the canvas.
+            let editing: &[&dyn Action] = &[&composer::Bold, &composer::Italic, &Copy, &Cut, &Paste, &SelectAll, &Undo, &Redo];
+            let keeps_editor = is_help || action.partial_eq(&Find) || (is_here && editing.iter().any(|edit| action.partial_eq(*edit)));
             let run = move |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| {
                 if !is_here {
                     window.focus(&canvas.focus, cx);
@@ -173,7 +179,7 @@ impl Canvas {
                 window.dispatch_action(action.boxed_clone(), cx);
             };
             let also = if is_help { "hotkeys" } else { "" };
-            Some(Command { name, also, keys, deletes, run: Rc::new(run) })
+            Some(Command { name, also, keys, deletes, keeps_editor, run: Rc::new(run) })
         };
         let of_places = OF_PLACES.iter().filter(|_| !is_behind);
         let mut commands: Vec<Command> = of_places.filter_map(|(name, action)| of_action((*name).into(), action.boxed_clone())).collect();
@@ -221,7 +227,7 @@ impl Canvas {
                 (_, Some(Item::Again(versions::Scope::Branch))) => &[&RewriteBranch],
                 _ => &[],
             };
-            Command { name: titled(name).into(), also: "", keys: joined(&keys_of(key, cx)), deletes: item == Some(Item::Delete), run: Rc::new(run) }
+            Command { name: titled(name).into(), also: "", keys: joined(&keys_of(key, cx)), deletes: item == Some(Item::Delete), keeps_editor: false, run: Rc::new(run) }
         };
         let run_item = |canvas: &mut Canvas, card, item: Option<Item>, window: &mut Window, cx: &mut Context<Canvas>| canvas.run_item(card, item.expect("it is given"), window, cx);
         let mut commands = vec![];
@@ -297,7 +303,14 @@ impl Canvas {
 
     fn choose_found(&mut self, is_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = self.palette.as_ref().and_then(|palette| palette.found.get(palette.chosen)).cloned() else { return };
-        self.close_palette(window, cx);
+        if self.writing.is_some() && !matches!(&found, Found::Command(command) if command.keeps_editor) {
+            if !self.dismiss_panels(window, cx) {
+                return;
+            }
+            window.focus(&self.focus, cx);
+        } else {
+            self.close_palette(window, cx);
+        }
         match found {
             Found::Command(command) => (command.run)(self, window, cx),
             Found::Card(id) => {

@@ -203,7 +203,7 @@ impl Server {
         let progress = is_waiting.then(|| self.report_progress(&params["_meta"]["progressToken"])).flatten();
         let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, _progress: progress };
         match name {
-            "list_books" => call.end(Ok(stored::list(&self.store, args))),
+            "list_books" => self.list(call, args),
             "read_book" => self.read(call, args),
             "send_to_book" => self.publish(call, args),
             "answer_branch" => open::answer(call, args),
@@ -270,6 +270,20 @@ impl Server {
         app.call(name, args, move |result| {
             let is_open = !matches!(&result, Ok(value) if value["is_open"] == false) && !matches!(&result, Err(error) if error.is::<Lost>());
             let result = if is_open { result } else { saved(&call.server.store, &own_args) };
+            call.end(result);
+        });
+    }
+
+    fn list(&self, call: Call, args: &Value) {
+        let Some(app) = self.app() else { return call.end(Ok(stored::list(&self.store, args))) };
+        let args = args.clone();
+        app.call("open_ids", &Value::Null, move |result| {
+            let store = &call.server.store;
+            let result = match result {
+                Ok(ids) => serde_json::from_value(ids).map(|ids| stored::list(&store.keeping(ids), &args)).map_err(Into::into),
+                Err(error) if error.is::<Lost>() => Ok(stored::list(store, &args)),
+                Err(error) => Err(error),
+            };
             call.end(result);
         });
     }

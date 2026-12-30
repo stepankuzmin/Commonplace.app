@@ -93,7 +93,7 @@ impl Canvas {
         let Ok(saved) = std::fs::read_to_string(&path) else { return };
         let Some((way, text)) = saved.split_once('\n') else { return };
         self.open_entry(window, cx);
-        let entry = self.library.entry.as_mut().unwrap();
+        let Some(entry) = self.library.entry.as_mut() else { return };
         entry.saved = Some(path);
         entry.words = text.to_owned().into();
         match way {
@@ -105,6 +105,9 @@ impl Canvas {
     }
 
     pub(super) fn open_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dismiss_panels(window, cx) {
+            return;
+        }
         let words = self.entry_text(cx);
         let entry = self.library.entry.get_or_insert_with(|| Entry { focus: cx.focus_handle(), field: None, words: Default::default(), saved: None });
         entry.words = words;

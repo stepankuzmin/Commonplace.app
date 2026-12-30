@@ -13,7 +13,7 @@ use crate::{
     theme::Theme,
 };
 use gpui::{
-    Action, AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement, Role, ScrollHandle, StatefulInteractiveElement, Styled,
+    Action, AnyElement, App, Context, Div, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement, Role, ScrollHandle, StatefulInteractiveElement, Styled,
     Subscription, WeakFocusHandle, Window, div, point, px,
 };
 use gpui_base::input::{Copy, Cut, Enter, Paste, Redo, SelectAll, Undo};
@@ -195,23 +195,40 @@ pub(super) struct Shortcuts {
 }
 
 impl Canvas {
+    pub(super) fn dismiss_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.palette.is_none() && self.shortcuts.is_none() {
+            return true;
+        }
+        self.palette = None;
+        self.shortcuts = None;
+        cx.notify();
+        // The field already lost focus. It will not get a second blur when the panel goes away.
+        if let Some(field) = self.writing_in()
+            && !self.keep_all_text(window, cx)
+        {
+            window.focus(&field.focus_handle(cx), cx);
+            return false;
+        }
+        true
+    }
+
     pub(super) fn toggle_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shortcuts.is_some() {
             return self.close_shortcuts(window, cx);
         }
+        self.close_palette(window, cx);
         let before = window.focused(cx).map(|focus| focus.downgrade());
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         // Another command that takes the keyboard, such as the search, also takes the place of the panel.
-        let left = cx.on_focus_out(&focus, window, |canvas, _, _, cx| {
-            canvas.shortcuts = None;
-            cx.notify();
+        let left = cx.on_focus_out(&focus, window, |canvas, _, window, cx| {
+            canvas.dismiss_panels(window, cx);
         });
         self.shortcuts = Some(Shortcuts { focus, before, scroll: ScrollHandle::new(), _left: left });
         cx.notify();
     }
 
-    fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shortcuts) = self.shortcuts.take() else { return };
         self.give_back(shortcuts.before, window, cx);
         cx.notify();

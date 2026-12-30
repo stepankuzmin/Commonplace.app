@@ -411,3 +411,70 @@ fn the_canvas_knows_how_full_the_memory_of_codex_is() {
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn an_agent_reads_and_adds_to_the_book_it_saw_in_the_list_after_a_file_changed() {
+    use commonplace::mcp::{Host, serve};
+    use futures::StreamExt;
+
+    for (running, open) in [(false, false), (true, false), (true, true)] {
+        let store = store();
+        std::fs::create_dir_all(store.folder()).unwrap();
+        let path = store.folder().join("river.canvas");
+        std::fs::write(&path, include_bytes!("fixtures/corpus/01-empty-root.canvas")).unwrap();
+        let book = store.open_file(&path).unwrap();
+        if running && !open {
+            store.tidy();
+        }
+        std::fs::write(&path, include_bytes!("fixtures/corpus/05-deep-lineage.canvas")).unwrap();
+        let id = book.id.clone();
+        let app = running.then(|| {
+            let mut events = serve(&store).unwrap();
+            let mut host = Host::new(store.clone());
+            std::thread::spawn(move || {
+                let mut shown = open.then_some(book);
+                while let Some(event) = futures::executor::block_on(events.next()) {
+                    let gone = matches!(event.message, commonplace::mcp::Message::Gone);
+                    host.receive(event, shown.as_mut_slice());
+                    if gone {
+                        break;
+                    }
+                }
+                shown
+            })
+        });
+        let mut agent = Agent::start(&store);
+        let listed = agent.call("list_books", json!({}))["books"][0].clone();
+        assert_eq!(listed["book_id"], id);
+        let read = agent.call("read_book", json!({"book_id":id}));
+        assert_eq!(read["title"], if open { "Empty root" } else { "Deep lineage" });
+        assert_eq!(listed["title"], read["title"]);
+        let sent = agent.call("send_to_book", json!({"book_id":id, "operation_id":"add", "content":"River"}));
+        drop(agent);
+        let book = app.and_then(|app| app.join().unwrap()).unwrap_or_else(|| store.load(&id).unwrap().unwrap());
+        assert_eq!(book.title, read["title"]);
+        assert_eq!(book.node(sent["node_id"].as_str().unwrap()).unwrap().markdown, "River");
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+}
+
+#[test]
+fn an_agent_finds_a_parked_book_by_its_own_title_after_the_file_changes() {
+    let store = store();
+    let app = App::start(&store);
+    let path = store.folder().join("river.canvas");
+    std::fs::write(&path, include_bytes!("fixtures/corpus/01-empty-root.canvas")).unwrap();
+    let id = store.open_file(&path).unwrap().id;
+    let mut agent = Agent::start(&store);
+    agent.begin("open_book", json!({"book_id":id}));
+    wait_until(&app, |state| state["book_id"] == id);
+    agent.begin("open_book", json!({"title":"Other","content":"Another book."}));
+    wait_until(&app, |state| state["book_id"] != id);
+    std::fs::write(&path, include_bytes!("fixtures/corpus/05-deep-lineage.canvas")).unwrap();
+    let listed = agent.call("list_books", json!({"query":"Empty root"}));
+    assert_eq!(listed["books"][0]["book_id"], id);
+    assert_eq!(agent.call("read_book", json!({"book_id":id}))["title"], "Empty root");
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

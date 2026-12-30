@@ -128,13 +128,17 @@ impl Canvas {
     pub(super) fn open_setup(&mut self, purpose: Purpose, after: Option<After>, window: &mut Window, cx: &mut Context<Self>) {
         let wants_key = matches!(&purpose, Purpose::Recovery(_)) && settings::chosen(&self.store).has_key();
         self.open_sheet(Section::Model, purpose, window, cx);
+        let Some((sheet, _)) = &self.setup.sheet else { return };
         self.setup.after.extend(after);
-        if let Some((sheet, _)) = self.setup.sheet.as_ref().filter(|_| wants_key) {
+        if wants_key {
             sheet.update(cx, |sheet, cx| sheet.focus_key(window, cx));
         }
     }
 
     fn open_sheet(&mut self, section: Section, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dismiss_panels(window, cx) {
+            return;
+        }
         if let Some((sheet, _)) = &self.setup.sheet {
             return sheet.clone().update(cx, |sheet, cx| sheet.show_model(purpose, window, cx));
         }
@@ -164,6 +168,7 @@ impl Canvas {
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_panels(window, cx);
         self.setup.sheet = None;
         self.setup.after.clear();
         self.restore_focus(window, cx);

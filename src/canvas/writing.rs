@@ -204,7 +204,13 @@ impl Canvas {
         };
         let field = cx.new(|cx| Composer::with_words(text, rows, purpose, pictures, window, cx));
         window.focus(&field.focus_handle(cx), cx);
-        let events = cx.subscribe_in(&field, window, |canvas, field, event, window, cx| canvas.writing_event(field.clone(), event, window, cx));
+        let events = cx.subscribe_in(&field, window, |canvas, field, event, window, cx| {
+            // A panel borrows the keyboard. An explicit save must still be able to finish the edit.
+            if matches!(event, composer::Event::Left) && (canvas.palette.is_some() || canvas.shortcuts.is_some()) {
+                return;
+            }
+            canvas.writing_event(field.clone(), event, window, cx);
+        });
         self.writing = Some(Writing { what, parent: None, field, saved: vec![], _events: events });
         cx.notify();
     }
@@ -345,7 +351,10 @@ impl Canvas {
 
     fn end_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(writing) = self.writing.take() {
-            if writing.field.focus_handle(cx).contains_focused(window, cx) {
+            // Saving can end the edit while a panel still offers commands for it.
+            if self.palette.is_some() || self.shortcuts.is_some() || writing.field.focus_handle(cx).contains_focused(window, cx) {
+                self.palette = None;
+                self.shortcuts = None;
                 window.focus(&self.focus, cx);
             }
             cx.notify();

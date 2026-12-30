@@ -377,3 +377,37 @@ fn the_new_book_gets_the_keyboard_back_when_a_focused_control_disappears(cx: &mu
     canvas.update_in(cx, |canvas, window, cx| canvas.keep_keyboard(window, cx));
     assert!(cx.update(|window, _| field.is_focused(window)));
 }
+
+#[gpui::test]
+fn dialogs_replace_search_and_shortcuts_and_get_the_keyboard_back(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    TestAppContext::update(cx, crate::menu_bar::install);
+    canvas.update(cx, |canvas, _| canvas.active = Some("placed".into()));
+    for dialog in ["cmd-,", "cmd-n"] {
+        for panel in ["cmd-f", "cmd-/"] {
+            canvas.update(cx, |canvas, _| canvas.setup.is_ready = Some(true));
+            cx.simulate_keystrokes(panel);
+            if panel == "cmd-f" {
+                cx.simulate_input("words");
+            }
+            cx.simulate_keystrokes(dialog);
+            canvas.read_with(cx, |canvas, _| {
+                assert!(canvas.palette.is_none() && canvas.shortcuts.is_none(), "{panel} stayed over {dialog}");
+                assert!(if dialog == "cmd-," { canvas.setup.is_open() } else { canvas.library.has_entry() });
+            });
+            let focus = cx.update(|window, cx| window.focused(cx).unwrap());
+            for keys in ["cmd-shift-p", "cmd-/ cmd-shift-p", "cmd-shift-p cmd-/"] {
+                cx.simulate_keystrokes(keys);
+                assert!(canvas.read_with(cx, |canvas, _| canvas.palette.is_some() ^ canvas.shortcuts.is_some()));
+                cx.simulate_keystrokes("escape");
+                assert!(cx.update(|window, _| focus.is_focused(window)), "{keys} over {dialog}");
+            }
+            cx.simulate_keystrokes("escape");
+            assert!(canvas.read_with(cx, |canvas, _| !canvas.is_behind() && canvas.palette.is_none() && canvas.shortcuts.is_none()));
+        }
+    }
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("Settings");
+    cx.simulate_keystrokes("enter");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.setup.is_open() && canvas.palette.is_none()));
+}

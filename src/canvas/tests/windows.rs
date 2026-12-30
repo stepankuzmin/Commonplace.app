@@ -634,3 +634,24 @@ fn a_form_from_the_last_run_comes_back_in_the_empty_window(cx: &mut TestAppConte
     assert_eq!(cx.update(|_, cx| window::all(cx).len()), 1);
     assert!(canvas.read_with(cx, |canvas, cx| canvas.has_entry_text(cx)));
 }
+
+#[gpui::test]
+fn an_edit_that_cannot_be_saved_gets_the_keyboard_back_after_search(cx: &mut TestAppContext) {
+    for dialog in ["cmd-,", "cmd-n"] {
+        let (canvas, cx) = open(cx);
+        let field = canvas.update_in(cx, |canvas, window, cx| {
+            canvas.setup.is_ready = Some(true);
+            start_note_with_unsaved_picture(canvas, window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Keep these words");
+        cx.simulate_keystrokes("cmd-f");
+        assert!(canvas.read_with(cx, |canvas, _| canvas.palette.is_some()));
+        cx.simulate_keystrokes(dialog);
+        canvas.update_in(cx, |canvas, window, cx| {
+            assert!(field.focus_handle(cx).contains_focused(window, cx));
+            assert_eq!(field.read(cx).draft(cx), "Keep these words");
+            assert!(!canvas.is_behind() && canvas.palette.is_none());
+        });
+    }
+}

@@ -1384,3 +1384,156 @@ fn opening_a_changed_file_keeps_the_agents_book_separate(cx: &mut TestAppContext
     assert!(canvas.read_with(cx, |canvas, _| canvas.has_book(&reopened)));
     assert!(store.file_of(&id).is_none());
 }
+
+fn edit_in_place(canvas: &Entity<Canvas>, id: &str, answer: bool, cx: &mut VisualTestContext) {
+    canvas.update_in(cx, |canvas, window, cx| {
+        let card = canvas.index_of(id).unwrap();
+        canvas.active = Some(id.into());
+        if answer { canvas.edit_whole_answer(card, window, cx) } else { canvas.edit_own_words(card, window, cx) }
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Fresh words");
+    cx.simulate_keystrokes("cmd-a");
+}
+
+#[gpui::test]
+fn the_palette_formats_the_selected_answer_and_escape_keeps_the_selection(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    for (command, expected) in [("Bold", "**Fresh words**"), ("Italic", "*Fresh words*"), ("", "Replaced")] {
+        edit_in_place(&canvas, "a", true, cx);
+        cx.simulate_keystrokes("cmd-/ escape cmd-shift-p");
+        assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+        if command.is_empty() {
+            cx.simulate_keystrokes("escape");
+            cx.simulate_input("Replaced");
+        } else {
+            cx.simulate_input(command);
+            cx.simulate_keystrokes("enter");
+        }
+        canvas.update_in(cx, |canvas, window, cx| {
+            let field = canvas.writing_in().unwrap();
+            assert!(field.focus_handle(cx).contains_focused(window, cx));
+            assert_eq!(field.read(cx).draft(cx), expected);
+        });
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn leaving_the_palette_for_a_command_or_card_keeps_the_answer(cx: &mut TestAppContext) {
+    for command in ["Tidy Up", "Imported words", "Settings", "Copy Document as Markdown", "Edit Answer"] {
+        let (canvas, cx) = open_book(tree(), cx);
+        edit_in_place(&canvas, "a", true, cx);
+        cx.simulate_keystrokes("cmd-shift-p");
+        cx.simulate_input(command);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+        cx.simulate_keystrokes("enter");
+        if command == "Edit Answer" {
+            // The new answer moves the passages below it. Editing again must wait for them.
+            assert!(canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.starts_with("Still looking for the passages"))));
+            assert_eq!(text(&canvas, "a", cx), "Fresh words");
+            cx.simulate_keystrokes("cmd-shift-p");
+            cx.simulate_input(command);
+            cx.simulate_keystrokes("enter");
+        }
+        canvas.read_with(cx, |canvas, cx| {
+            assert_eq!(canvas.book.as_ref().unwrap().node("a").unwrap().markdown, "Fresh words", "{command}");
+            assert_eq!(canvas.writing_in().is_some(), command == "Edit Answer", "{command}");
+            if let Some(field) = canvas.writing_in() {
+                assert_eq!(field.read(cx).draft(cx), "Fresh words");
+            }
+            if command == "Imported words" {
+                assert_eq!(canvas.active.as_ref(), Some(&canvas.book.as_ref().unwrap().root_id));
+            }
+            assert_eq!(canvas.setup.is_open(), command == "Settings");
+        });
+        if command == "Copy Document as Markdown" {
+            assert!(cx.read_from_clipboard().unwrap().text().unwrap().contains("Fresh words"));
+        }
+    }
+}
+
+#[gpui::test]
+fn settings_over_a_panel_keeps_the_note_and_the_question_draft(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    edit_in_place(&canvas, "placed", false, cx);
+    cx.simulate_keystrokes("cmd-/");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("placed")));
+    cx.simulate_keystrokes("cmd-,");
+    assert_eq!(keyboard::node("placed", &canvas, cx).markdown, "Fresh words");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.writing_in().is_none() && canvas.setup.is_open()));
+    let (canvas, cx) = open_book(tree(), cx);
+    edit_in_place(&canvas, "a", false, cx);
+    cx.simulate_keystrokes("cmd-f");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+    cx.simulate_keystrokes("cmd-,");
+    canvas.read_with(cx, |canvas, _| {
+        assert!(canvas.writing_in().is_none() && canvas.setup.is_open());
+        assert_eq!(canvas.book.as_ref().unwrap().draft("a"), Some("Fresh words"));
+    });
+}
+
+#[gpui::test]
+fn closing_or_replacing_a_book_with_the_palette_open_keeps_the_answer(cx: &mut TestAppContext) {
+    for close in [true, false] {
+        let (canvas, cx) = open_book(tree(), cx);
+        let store = store_of(&canvas, cx);
+        let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+        edit_in_place(&canvas, "a", true, cx);
+        cx.simulate_keystrokes("cmd-shift-p");
+        assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+        canvas.update_in(cx, |canvas, window, cx| {
+            if close {
+                canvas.close(window, cx);
+            } else {
+                let book = example();
+                let cards = card::read_cards(&book, cx.text_system());
+                canvas.show(book, cards, window, cx);
+            }
+            assert!(canvas.writing_in().is_none() && canvas.saver.flush().is_none());
+        });
+        assert_eq!(store.load(&id).unwrap().unwrap().node("a").unwrap().markdown, "Fresh words");
+    }
+}
+
+#[gpui::test]
+fn the_new_book_form_drops_an_empty_edit_under_search(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update(cx, |canvas, _| canvas.setup.is_ready = Some(true));
+    edit_in_place(&canvas, "a", true, cx);
+    cx.simulate_keystrokes("backspace cmd-f");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+    cx.simulate_keystrokes("cmd-n");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.library.has_entry() && canvas.writing_in().is_none()));
+    assert_eq!(text(&canvas, "a", cx), "All rabbits can dig.");
+}
+
+#[gpui::test]
+fn copying_selected_words_in_the_palette_leaves_the_answer_open(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    edit_in_place(&canvas, "a", true, cx);
+    cx.simulate_keystrokes("cmd-/ cmd-shift-p");
+    cx.simulate_input("Copy");
+    cx.simulate_keystrokes("enter");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "Fresh words");
+    cx.simulate_keystrokes("cmd-f cmd-,");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.setup.is_open() && canvas.writing_in().is_none()));
+    assert_eq!(text(&canvas, "a", cx), "Fresh words");
+}
+
+#[gpui::test]
+fn saving_an_answer_under_search_closes_the_commands_for_that_field(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    give_file(&canvas, cx);
+    edit_in_place(&canvas, "a", true, cx);
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.found_commands().iter().any(|name| name == "Bold")));
+    cx.simulate_keystrokes("cmd-s");
+    canvas.update_in(cx, |canvas, window, _| {
+        assert!(canvas.writing_in().is_none() && canvas.palette.is_none());
+        assert!(canvas.focus.is_focused(window));
+    });
+    assert_eq!(text(&canvas, "a", cx), "Fresh words");
+}

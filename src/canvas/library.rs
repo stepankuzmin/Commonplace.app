@@ -115,6 +115,7 @@ impl Canvas {
     /// Starts another book, or first the setup without which nobody could answer in it.
     pub fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library.has_entry() {
+            self.dismiss_panels(window, cx);
             return self.focus_entry(window, cx);
         }
         if self.setup.is_ready == Some(true) {

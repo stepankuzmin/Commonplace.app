@@ -150,6 +150,7 @@ impl Host {
                     "open" => return self.ask_to_open(reply, &args, shown),
                     "answer" => return self.answer(reply, &args, shown),
                     "give_up_text" => Ok(self.pages_missing(&connection, &args, shown)),
+                    "open_ids" => Ok(json!(shown.iter().map(|book| &book.id).chain(self.parked.keys()).collect::<Vec<_>>())),
                     "read" => self.read(&connection, &args, shown),
                     "publish" => self.publish(&connection, &args, shown),
                     "files_for" => Ok(self.files_for(&connection, &args, shown)),
