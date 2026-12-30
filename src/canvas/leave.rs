@@ -70,17 +70,24 @@ impl Canvas {
                     return Task::ready(false);
                 }
                 match answer {
-                    Ok(0) => canvas.save_with_panel(window, cx),
+                    Ok(0) => {
+                        let saving = canvas.save_with_panel(window, cx);
+                        canvas.settled_after(saving, id, cx)
+                    }
                     Ok(1) => {
                         canvas.discard_book(window, cx);
-                        Task::ready(true)
+                        Task::ready(canvas.book.is_none())
                     }
                     _ => Task::ready(false),
                 }
             }) else { return false };
-            // A web page is a copy, so the book still needs an answer.
-            settled.await && canvas.update(cx, |canvas, _| canvas.book.is_none() || (canvas.has_book(&id) && !canvas.needs_answer())).unwrap_or(false)
+            settled.await
         })
+    }
+
+    /// Whether a file has all of a book after a save. A web page is only a copy, so the book still needs an answer.
+    pub(super) fn settled_after(&self, saving: Task<bool>, id: String, cx: &mut Context<Self>) -> Task<bool> {
+        cx.spawn(async move |canvas, cx| saving.await && canvas.update(cx, |canvas, _| canvas.has_book(&id) && !canvas.needs_answer()).unwrap_or(false))
     }
 
     /// Deletes the open book, which no file has.

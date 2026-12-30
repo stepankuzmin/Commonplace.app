@@ -655,3 +655,85 @@ fn an_edit_that_cannot_be_saved_gets_the_keyboard_back_after_search(cx: &mut Tes
         });
     }
 }
+
+#[gpui::test]
+fn command_s_finishes_a_save_that_failed_before(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    let own = store.folder().join("own.canvas");
+    let id = store.book_at(&own).unwrap();
+    // A file is not a folder, so nothing can be saved in it.
+    canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(own.join("x.canvas"), window, cx).detach());
+    cx.run_until_parked();
+    assert!(!store.is_safe(&id));
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.toasts.clear();
+        canvas.save_book(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(store.is_safe(&id));
+    assert!(canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.starts_with("Saved own.canvas"))));
+}
+
+#[gpui::test]
+fn deleting_deletes_only_the_book_that_the_question_was_about(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    save("other", &canvas, cx);
+    let store = store_of(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.let_go(window, cx).detach());
+    assert!(cx.has_pending_prompt());
+    canvas.update_in(cx, |canvas, window, cx| {
+        let other = store.load("other").unwrap().unwrap();
+        let cards = card::read_cards(&other, cx.text_system());
+        canvas.show(other, cards, window, cx);
+    });
+    cx.simulate_prompt_answer("Delete");
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| assert!(canvas.has_book("other") && canvas.saver.flush().is_none()));
+    assert!(store.exists("other"));
+}
+
+#[gpui::test]
+fn a_book_saved_as_a_web_page_still_needs_an_answer(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let folder = store_of(&canvas, cx).folder().to_path_buf();
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut leave = |name: &str| {
+        let leaving = canvas.update_in(cx, |canvas, window, cx| {
+            let id = canvas.book.as_ref().unwrap().id.clone();
+            let saving = canvas.save_book_to(folder.join(name), window, cx);
+            canvas.settled_after(saving, id, cx)
+        });
+        cx.run_until_parked();
+        futures::FutureExt::now_or_never(leaving).unwrap()
+    };
+    assert_eq!(["page.html", "book.canvas"].map(&mut leave), [false, true]);
+}
+
+#[gpui::test]
+fn a_book_that_leaves_the_screen_stays_for_its_agent(cx: &mut TestAppContext) {
+    use crate::mcp::{Event, Message, connection};
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    let id = store.book_at(&store.folder().join("own.canvas")).unwrap();
+    let copy = store.folder().join(format!("books/{id}.canvas"));
+    let (connection, _calls) = connection(1);
+    let message = Message::Call { id: 1, name: "open".into(), args: json!({ "book_id": id }) };
+    TestAppContext::update(cx, |cx| agent::receive(Event { connection, message }, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.show_nothing(window, cx));
+    canvas.read_with(cx, |canvas, _| assert!(canvas.book.is_none() && canvas.saver.flush().is_none()));
+    assert!(copy.exists());
+}
+
+#[gpui::test]
+fn cancel_ends_quitting(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    TestAppContext::update(cx, window::quit);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt() && canvas.read_with(cx, |canvas, _| canvas.book.is_some()));
+}

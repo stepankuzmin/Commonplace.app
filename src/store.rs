@@ -343,6 +343,16 @@ impl Store {
         self.save_file(book, &book.updated_at)
     }
 
+    /// Writes a working copy to its file if an earlier save did not get that far, such as before a crash.
+    fn catch_up(&self, id: &str) -> Result<()> {
+        if self.home(id)?.is_some_and(|home| home.is_behind && home.check_file().is_ok())
+            && let Some(book) = self.load_copy(id)?
+        {
+            self.finish_save(&book)?;
+        }
+        Ok(())
+    }
+
     /// Writes a book to the file it belongs to, unless something else has happened to the file.
     fn save_file(&self, book: &Book, updated_at: &Value) -> Result<()> {
         let Some(home) = self.home(&book.id)?.filter(|home| home.is_behind) else { return Ok(()) };
@@ -718,7 +728,8 @@ fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow:
                 let _ = store.delete(&id);
             }
             Ok(Job::Flush(id, done)) => {
-                let _ = done.send(save(&mut waiting, id.as_deref(), true));
+                let failure = save(&mut waiting, id.as_deref(), true);
+                let _ = done.send(failure.or_else(|| Some(format!("{:#}", store.catch_up(&id?).err()?))));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => drop(save(&mut waiting, None, false)),
             Err(mpsc::RecvTimeoutError::Disconnected) => return drop(save(&mut waiting, None, true)),
@@ -1112,6 +1123,23 @@ mod tests {
         store.save_copy(&book, &ids::now().into()).unwrap();
         let again = store.open_file(&path).unwrap();
         assert_eq!((again.id.as_str(), root_x(&path)), (book.id.as_str(), 70.));
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_flush_writes_what_a_crash_kept_from_the_file_but_not_over_another_app() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let mut book = store.open_file(&path).unwrap();
+        let saver = Saver::new(store.clone(), |_| {});
+        move_root(&mut book, 70.);
+        store.save_copy(&book, &ids::now().into()).unwrap();
+        assert_eq!(saver.flush_for(Some(book.id.clone())), None);
+        assert_eq!((root_x(&path), store.is_safe(&book.id)), (70., true));
+        store.save_copy(&book, &ids::now().into()).unwrap();
+        fs::write(&path, "Theirs").unwrap();
+        saver.flush_for(Some(book.id.clone()));
+        assert_eq!((fs::read_to_string(&path).unwrap().as_str(), store.is_safe(&book.id)), ("Theirs", false));
         fs::remove_dir_all(store.folder()).unwrap();
     }
 
