@@ -111,6 +111,8 @@ pub struct Composer {
     /// What the empty field says.
     hint: &'static str,
     pub selection: bool,
+    /// Whether there is a document that a quick question can be about.
+    pub has_source: bool,
     /// Words in a diagram or a page can only be asked about.
     pub can_note: bool,
     purpose: Purpose,
@@ -178,7 +180,7 @@ impl Composer {
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, styled: None, scale: 1., can_ask: true, hint: HINT, selection: false, can_note: true, purpose, least: 0., place: Place::Alone, letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: vec![], passes_scroll: false, height: px(0.), _events: events }
+        Self { text, styled: None, scale: 1., can_ask: true, hint: HINT, selection: false, has_source: true, can_note: true, purpose, least: 0., place: Place::Alone, letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: vec![], passes_scroll: false, height: px(0.), _events: events }
     }
 
     /// A field that holds the words of a note, an answer or a question.
@@ -343,7 +345,7 @@ impl Composer {
     }
 
     fn quick(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.purpose != Purpose::New {
+        if self.purpose != Purpose::New || !self.has_source {
             return cx.propagate();
         }
         let key = cx.global::<Questions>().visible(self.selection).nth(index).map(|p| p.key);
@@ -457,6 +459,7 @@ impl Render for Composer {
         // Clipping leaves the corners square, so the buttons have round ones that fit inside the edge.
         let buttons = div().rounded_b((radius - line).max(px(0.))).flex().gap(px(2. * scale)).p(px(5. * scale)).border_t(px(scale)).border_color(theme.border).bg(theme.text.opacity(0.025));
         let is_new = self.purpose == Purpose::New;
+        let has_presets = self.has_source && cx.global::<Questions>().visible(self.selection).next().is_some();
         let buttons = if self.purpose == Purpose::Question {
             buttons.child(self.button("ask", "Rewrite", "⌘↵", self.can_ask, &theme).flex_1().tooltip(tip("Rewrite the answer (Command+Enter)")).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx))))
         } else if self.purpose == Purpose::Answer {
@@ -478,7 +481,7 @@ impl Render for Composer {
             }))))
         };
         // Without quick questions there is nothing to press until something is written.
-        let has_buttons = has_draft || !is_new || self.selection || cx.global::<Questions>().visible(false).next().is_some();
+        let has_buttons = has_draft || !is_new || self.selection || has_presets;
         let this = cx.entity();
         let text = div().flex_1().text_color(theme.text).child(Textarea::new(&self.text));
         let text = if self.purpose.is_text() {
@@ -499,7 +502,7 @@ impl Render for Composer {
                     composer.take_pictures(pictures::in_files(paths.paths()), cx);
                 }))
             })
-            .when(self.purpose.is_text(), |field| {
+            .when(self.purpose != Purpose::Question, |field| {
                 field.on_action(cx.listener(|composer, _: &Bold, window, cx| composer.mark("**", window, cx))).on_action(cx.listener(|composer, _: &Italic, window, cx| composer.mark("*", window, cx)))
             })
             .on_action(cx.listener(|composer, _: &First, _, cx| composer.number(0, cx)))

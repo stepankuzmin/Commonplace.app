@@ -27,7 +27,7 @@ A person selects a passage or uses the field below a card, and the answer become
 - Click the edges above a card, or choose `Versions` in its menu, or the button `2 versions` at the top of a document in the reader.
 - Choose `Select again` below a question that has lost its passage, and select words in the document above it.
 
-In a field, Command-Enter or `Ask` asks. The keys 1, 2 and 3 ask a quick question while the field is empty.
+In a field, Command-Enter or `Ask` asks. The keys 1, 2 and 3 ask a quick question while the field is empty. A field on the empty canvas has no quick questions, because there is no document they could be about.
 
 ## Driving it with verify
 

@@ -122,6 +122,36 @@ fn a_note_is_written_on_the_empty_canvas(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_new_note_on_the_empty_canvas_has_no_quick_questions_and_shows_all_its_words(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_note(point(px(300.), px(700.)), window, cx));
+    cx.run_until_parked();
+    // There is no document that a quick question could be about, so a number is a letter like any other.
+    cx.simulate_keystrokes("1");
+    cx.simulate_input(&" word".repeat(80));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        let note = canvas.book.as_ref().unwrap().nodes.values().last().unwrap().clone();
+        assert!(note.is_note() && note.markdown.starts_with("1 word word"), "{}", note.markdown);
+        assert_eq!(canvas.cards[canvas.index_of(&note.id).unwrap()].overflow(), 0.);
+    });
+}
+
+#[gpui::test]
+fn bold_works_in_every_field_for_a_note(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_note(point(px(300.), px(700.)), window, cx));
+    cx.simulate_input("One");
+    cx.simulate_keystrokes("cmd-a cmd-b end enter");
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.book.as_ref().unwrap().nodes.values().last().unwrap().markdown, "**One**"));
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("answer").unwrap(), window, cx));
+    cx.simulate_input("Two");
+    cx.simulate_keystrokes("cmd-a cmd-b end enter");
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.book.as_ref().unwrap().nodes.values().last().unwrap().markdown, "**Two**"));
+}
+
+#[gpui::test]
 fn a_picture_that_is_dropped_on_a_new_note_is_saved_with_it(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     let file = std::env::temp_dir().join(format!("{}.png", crate::book::ids::uuid()));

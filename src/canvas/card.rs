@@ -468,7 +468,12 @@ impl Card {
         if self.is_root || self.is_window || self.is_pdf || (self.is_note && self.parent.is_none()) {
             return self.max_h;
         }
-        (HEAD + self.bar() + 1. + self.content_height() + 2. * INSET.2 + self.foot()).min(self.max_h)
+        self.full_height().min(self.max_h)
+    }
+
+    /// How tall it would be with all of its text in sight.
+    pub fn full_height(&self) -> f32 {
+        HEAD + self.bar() + 1. + self.content_height() + 2. * INSET.2 + self.foot()
     }
 
     /// How tall the question is, if it is on the card.

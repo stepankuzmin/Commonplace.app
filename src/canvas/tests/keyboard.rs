@@ -49,6 +49,19 @@ fn tab_writes_a_branch_and_goes_on_from_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_quick_question_starts_a_branch(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    select("answer", &canvas, cx);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("2");
+    let asked = last(&canvas, cx);
+    assert_eq!((&asked.origin["lens"], asked.parent_id.as_deref(), asked.is_pending), (&json!("eli5"), Some("answer"), true));
+    assert_eq!(selected(&canvas, cx), Some(asked.id));
+    assert!(canvas.read_with(cx, |canvas, _| canvas.writing.is_none()));
+}
+
+#[gpui::test]
 fn a_branch_can_be_read_while_it_is_written(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     canvas.update(cx, |canvas, _| canvas.camera.scale = 0.1);
