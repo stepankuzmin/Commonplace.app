@@ -146,3 +146,23 @@ fn the_newest_answer_stops_unless_another_is_selected(cx: &mut TestAppContext) {
     cx.simulate_input("hotkeys");
     assert_eq!(canvas.read_with(cx, |canvas, _| canvas.found_commands()), ["Keyboard Shortcuts"]);
 }
+
+#[gpui::test]
+fn tab_goes_on_from_every_button_on_the_canvas(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.focus, cx));
+    let mut buttons = 0;
+    for _ in 0..16 {
+        cx.simulate_keystrokes("ctrl-tab");
+        let focus = cx.update(|window, cx| window.focused(cx));
+        if canvas.update_in(cx, |canvas, window, _| canvas.is_on_card(window)) {
+            continue;
+        }
+        buttons += 1;
+        cx.simulate_keystrokes("tab");
+        assert_ne!(cx.update(|window, cx| window.focused(cx)), focus);
+        cx.simulate_keystrokes("shift-tab");
+        assert!(canvas.read_with(cx, |canvas, _| canvas.writing_in().is_none()));
+    }
+    assert!(buttons > 3);
+}

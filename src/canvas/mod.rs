@@ -361,13 +361,15 @@ impl Canvas {
 
     /// Replaces everything on the canvas and returns to where the person was.
     pub fn show(&mut self, book: Book, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
+        // Someone may be typing in the settings while a book arrives.
+        let before = self.had_keyboard(window, cx).filter(|_| self.setup.is_open());
         if !self.leave(window, cx) {
             return;
         }
         crate::window::opened(&book.id, cx);
         self.library.end();
         self.close_entry(window, cx);
-        window.focus(&self.focus, cx);
+        self.give_back(before, window, cx);
         if !self.has_book(&book.id) {
             self.release_book(cx);
         }

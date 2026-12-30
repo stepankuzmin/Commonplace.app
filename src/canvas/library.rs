@@ -152,9 +152,18 @@ impl Canvas {
     fn can_replace(&mut self, from: &Origin, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         match from {
             Origin::Entry(sent) if *sent == self.entry_text(cx) => self.let_go_of_book(window, cx),
-            Origin::Changed(seen) if !self.has_entry_text(cx) && self.keep_all_text(window, cx) && self.book.as_ref() == Some(&**seen) => Task::ready(true),
+            Origin::Changed(seen) if !self.has_entry_text(cx) && self.keep_all_text(window, cx) && self.has_same_words(seen) => Task::ready(true),
             _ => self.let_go(window, cx),
         }
+    }
+
+    /// Whether nothing but the place of the person has changed since then.
+    fn has_same_words(&self, seen: &Book) -> bool {
+        let mut seen = seen.clone();
+        self.book.as_ref().is_some_and(|book| {
+            seen.view_state = book.view_state.clone();
+            *book == seen
+        })
     }
 
     fn load_now(&mut self, busy: &str, from: Origin, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {

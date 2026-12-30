@@ -17,7 +17,7 @@ fn every_shortcut_is_on_the_panel_with_its_key(cx: &mut TestAppContext) {
             assert!(actions.iter().all(|action| !keys_of(&[*action], cx).is_empty()), "{name} has no key");
         }
         // Lists and the field of a title have the usual keys of macOS, such as the arrows and Escape.
-        let is_usual = |binding: &KeyBinding| binding.predicate().is_some_and(|place| ["Palette", "Rail", "Title"].iter().any(|name| place.to_string().starts_with(name)));
+        let is_usual = |binding: &KeyBinding| binding.predicate().is_some_and(|place| ["Palette", "Title"].iter().any(|name| place.to_string().starts_with(name)));
         let own = crate::composer::keys().into_iter().chain(keys());
         for binding in own.filter(|binding| !is_usual(binding)) {
             assert!(listed().any(|(_, actions)| actions.iter().any(|action| action.partial_eq(binding.action()))), "{} is not on the panel", binding.action().name());

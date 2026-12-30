@@ -824,3 +824,51 @@ fn the_window_that_shows_a_changed_file_asks(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!((shown(second, cx), canvas.read_with(cx, |canvas, _| (canvas.has_book(&first), canvas.is_asking))), (None, (true, true)));
 }
+
+#[gpui::test]
+fn a_book_that_arrives_leaves_the_keyboard_in_the_settings(cx: &mut TestAppContext) {
+    for palette in [false, true] {
+        let (canvas, cx) = open(cx);
+        give_file(&canvas, cx);
+        let path = store_of(&canvas, cx).folder().join("other.md");
+        std::fs::write(&path, "Other").unwrap();
+        cx.simulate_keystrokes("cmd-, tab");
+        let field = cx.update(|window, cx| window.focused(cx));
+        canvas.update_in(cx, |canvas, window, cx| assert!(!canvas.setup.sheet().unwrap().focus_handle(cx).is_focused(window)));
+        if palette {
+            cx.simulate_keystrokes("cmd-shift-p");
+        }
+        canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
+        cx.run_until_parked();
+        canvas.update_in(cx, |canvas, window, cx| {
+            assert_eq!(canvas.book.as_ref().unwrap().title, "other");
+            assert_eq!(window.focused(cx), field, "the same field has it");
+            // So does the sheet itself if that field is gone.
+            canvas.give_back(None, window, cx);
+            assert!(canvas.setup.sheet().unwrap().focus_handle(cx).is_focused(window));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!canvas.read_with(cx, |canvas, _| canvas.setup.is_open()));
+    }
+}
+
+#[gpui::test]
+fn the_new_version_of_a_file_without_changes_here_belongs_to_the_file(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let (file, first, _) = open_after_a_change(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    // Moving the canvas while the file is read changes no words, so nobody is asked again.
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.show_new_version(file.clone(), window, cx);
+        canvas.camera.x += 40.;
+        canvas.save_soon(true, cx);
+        canvas.save();
+    });
+    cx.run_until_parked();
+    let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    assert_eq!((root_text(&canvas, cx).as_str(), cx.has_pending_prompt()), ("Ocean", false));
+    assert_eq!((store.file_of(&id), store.is_safe(&id), store.exists(&first)), (Some(file.canonicalize().unwrap()), true, false));
+}

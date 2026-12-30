@@ -28,9 +28,9 @@ impl Canvas {
         true
     }
 
-    /// Returns the keyboard to what had it before something opened over it. If that is gone, it goes to the form for a new book, the open note or the canvas.
+    /// Returns the keyboard to what had it before something opened over it. If that is gone, it goes to the settings, the form for a new book, the open note or the canvas.
     pub(in crate::canvas) fn give_back(&self, before: Option<WeakFocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
-        let before = before.and_then(|focus| focus.upgrade()).or_else(|| self.entry_focus(cx));
+        let before = before.and_then(|focus| focus.upgrade()).or_else(|| self.setup.sheet().map(|sheet| sheet.focus_handle(cx))).or_else(|| self.entry_focus(cx));
         // The field of a note is gone after a save, but the note is still open.
         let rest = || self.note.as_ref().map_or_else(|| self.focus.clone(), NotePanel::focus);
         window.focus(&before.unwrap_or_else(rest), cx);

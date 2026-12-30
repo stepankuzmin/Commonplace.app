@@ -133,6 +133,9 @@ impl Canvas {
 
     /// Tab on a card starts a branch. On a button it goes to the next one.
     pub(super) fn branch_or_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_on_card(window) {
+            return self.step_stop(false, window, cx);
+        }
         self.with_selected(Self::start_branch, window, cx);
     }
 
