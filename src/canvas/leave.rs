@@ -2,6 +2,7 @@
 
 use super::{Canvas, agent::Agents};
 use gpui::{Context, PromptButton, PromptLevel, Task, Window};
+use std::path::PathBuf;
 
 impl Canvas {
     /// Whether only the person can say what happens to the open book, because no file has all of it.
@@ -90,8 +91,39 @@ impl Canvas {
         cx.spawn(async move |canvas, cx| saving.await && canvas.update(cx, |canvas, _| canvas.has_book(&id) && !canvas.needs_answer()).unwrap_or(false))
     }
 
-    /// Deletes the open book, which no file has.
-    fn discard_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks before the version of another app takes the place of the one that is open here.
+    pub(super) fn offer_new_version(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.book.as_ref().map(|book| book.id.clone()) else { return };
+        if std::mem::replace(&mut self.is_asking, true) {
+            return;
+        }
+        let question = format!("Another app changed “{}”. Do you want to show the new version?", path.file_name().unwrap_or_default().to_string_lossy());
+        let detail = "It takes the place of the version in this window. You can’t undo that. To keep your version too, save it in another file first.";
+        let buttons = [PromptButton::ok("Save Mine First…"), PromptButton::new("Show New Version"), PromptButton::cancel("Cancel")];
+        let answer = window.prompt(PromptLevel::Warning, &question, Some(detail), &buttons, cx);
+        cx.spawn_in(window, async move |canvas, cx| {
+            let answer = answer.await;
+            let saving = canvas.update_in(cx, |canvas, window, cx| {
+                canvas.is_asking = false;
+                match answer {
+                    Ok(0) if canvas.has_book(&id) => {
+                        let saving = canvas.save_with_panel(window, cx);
+                        return canvas.settled_after(saving, id, cx);
+                    }
+                    Ok(1) if canvas.has_book(&id) => canvas.show_new_version(path.clone(), window, cx),
+                    _ => {}
+                }
+                Task::ready(false)
+            });
+            if let Ok(saving) = saving && saving.await {
+                let _ = canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Deletes the open book, which no file has or which the person does not want any more.
+    pub(super) fn discard_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.book.as_ref().map(|book| book.id.clone()) else { return };
         self.end_for_deleted(&id, cx);
         self.saving = None;

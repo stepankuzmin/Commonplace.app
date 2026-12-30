@@ -737,3 +737,90 @@ fn cancel_ends_quitting(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt() && canvas.read_with(cx, |canvas, _| canvas.book.is_some()));
 }
+
+/// Opens a file, lets another app change it, and opens it again. Returns the file, the first id and the question.
+fn open_after_a_change(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> (std::path::PathBuf, String, String) {
+    give_file(canvas, cx);
+    let file = store_of(canvas, cx).folder().join("sea.canvas");
+    std::fs::write(&file, r#"{"nodes":[{"id":"a","type":"text","text":"Sea","x":0,"y":0,"width":300,"height":200}],"edges":[]}"#).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(file.clone(), window, cx));
+    cx.run_until_parked();
+    let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    std::fs::write(&file, r#"{"nodes":[{"id":"a","type":"text","text":"Ocean","x":0,"y":0,"width":300,"height":200}],"edges":[]}"#).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(file.clone(), window, cx));
+    cx.run_until_parked();
+    (file, id, cx.pending_prompt().unwrap().0)
+}
+
+fn root_text(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> String {
+    canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes["a"].markdown.clone())
+}
+
+fn retitle(canvas: &mut Canvas, title: &str, cx: &mut Context<Canvas>) {
+    canvas.book.as_mut().unwrap().title = title.into();
+    canvas.save_soon(false, cx);
+    canvas.save();
+}
+
+#[gpui::test]
+fn opening_a_file_that_another_app_changed_asks_before_it_shows_the_new_version(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let (file, first, question) = open_after_a_change(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    assert_eq!(question, "Another app changed “sea.canvas”. Do you want to show the new version?");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!((root_text(&canvas, cx).as_str(), cx.has_pending_prompt()), ("Sea", false));
+    // Words that could not reach the changed file go with the old version, because the person said so.
+    canvas.update(cx, |canvas, cx| retitle(canvas, "Mine", cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(file.clone(), window, cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Show New Version");
+    cx.run_until_parked();
+    assert_eq!((root_text(&canvas, cx).as_str(), cx.has_pending_prompt()), ("Ocean", false));
+    canvas.read_with(cx, |canvas, _| assert!(canvas.saver.flush().is_none()));
+    assert!(!store.exists(&first) && store.drafts().is_empty());
+    // It is an ordinary open file from now on.
+    canvas.update(cx, |canvas, cx| retitle(canvas, "Later", cx));
+    canvas.read_with(cx, |canvas, _| assert!(canvas.saver.flush().is_none()));
+    assert!(std::fs::read_to_string(file).unwrap().contains("Later"));
+}
+
+#[gpui::test]
+fn words_written_while_the_new_version_is_read_still_need_an_answer(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let (file, first, _) = open_after_a_change(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.is_asking = false;
+        canvas.show_new_version(file.clone(), window, cx);
+        retitle(canvas, "Typed meanwhile", cx);
+    });
+    cx.run_until_parked();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Ocean"), "the old version never gets into the changed file");
+    canvas.read_with(cx, |canvas, _| assert!(canvas.has_book(&first)));
+    assert_eq!((canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().title.clone()).as_str(), cx.has_pending_prompt()), ("Typed meanwhile", true));
+}
+
+#[gpui::test]
+fn a_new_version_that_cannot_be_read_leaves_the_old_one_open(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let (file, first, _) = open_after_a_change(&canvas, cx);
+    std::fs::write(&file, "Not a canvas").unwrap();
+    cx.simulate_prompt_answer("Show New Version");
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| assert!(canvas.has_book(&first) && canvas.saver.flush().is_none()));
+    assert!(store_of(&canvas, cx).exists(&first));
+    assert_eq!((root_text(&canvas, cx).as_str(), std::fs::read_to_string(file).unwrap().as_str()), ("Sea", "Not a canvas"));
+}
+
+#[gpui::test]
+fn the_window_that_shows_a_changed_file_asks(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let second = another(&canvas, None, cx);
+    let (file, first, _) = open_after_a_change(&canvas, cx);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    TestAppContext::update(cx, |cx| second.update(cx, |canvas, window, cx| canvas.open_path(file, window, cx))).unwrap();
+    cx.run_until_parked();
+    assert_eq!((shown(second, cx), canvas.read_with(cx, |canvas, _| (canvas.has_book(&first), canvas.is_asking))), (None, (true, true)));
+}

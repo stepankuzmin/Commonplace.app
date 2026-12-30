@@ -34,6 +34,8 @@ pub(super) const SETTLED: std::time::Duration = std::time::Duration::from_secs(1
 enum Origin {
     Entry(gpui::SharedString),
     File,
+    /// A file that another app changed, in place of this version of it. The person agreed that the version goes away.
+    Changed(Box<Book>),
     Library,
 }
 
@@ -149,6 +151,7 @@ impl Canvas {
     fn can_replace(&mut self, from: &Origin, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         match from {
             Origin::Entry(sent) if *sent == self.entry_text(cx) => self.let_go_of_book(window, cx),
+            Origin::Changed(seen) if !self.has_entry_text(cx) && self.keep_all_text(window, cx) && self.book.as_ref() == Some(&**seen) => Task::ready(true),
             _ => self.let_go(window, cx),
         }
     }
@@ -201,7 +204,11 @@ impl Canvas {
                         return canvas.reload(book.id, from, window, cx);
                     }
                     let root = book.root_id.clone();
-                    let asks = from != Origin::File && book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
+                    let is_file = matches!(from, Origin::File | Origin::Changed(_));
+                    let asks = !is_file && book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
+                    if matches!(from, Origin::Changed(_)) {
+                        canvas.discard_book(window, cx);
+                    }
                     canvas.show(book, cards, window, cx);
                     if asks {
                         canvas.start_answer(&root, cx);
@@ -226,10 +233,34 @@ impl Canvas {
             if !self.has_entry_text(cx) {
                 self.close_entry(window, cx);
             }
-            return self.open_from_library(&id, window, cx);
+            if !self.store.is_changed_elsewhere(&id) {
+                return self.open_from_library(&id, window, cx);
+            }
+            if self.has_book(&id) {
+                return self.offer_new_version(path, window, cx);
+            }
+            if let Some(other) = window::showing(&id, cx) {
+                let _ = other.update(cx, |canvas, window, cx| {
+                    window.activate_window();
+                    canvas.offer_new_version(path, window, cx);
+                });
+            }
+            return;
         }
         // A file from elsewhere has the questions of someone else.
         self.load("Opening the file…", Origin::File, move |store, say| ingest::open(store, &path, say), window, cx);
+    }
+
+    /// Reads a file again that another app changed while it was open here.
+    pub(super) fn show_new_version(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.keep_all_text(window, cx) {
+            return;
+        }
+        self.save();
+        let Some(seen) = self.book.clone() else { return };
+        // The version here keeps its own id until it goes away, so that nothing of it gets into the changed file.
+        let id = seen.id.clone();
+        self.load("Opening the file…", Origin::Changed(Box::new(seen)), move |store, say| ingest::open(&store.keeping(vec![id]), &path, say), window, cx);
     }
 
     /// Only the person can retry a book that ended the app while it was opening.
