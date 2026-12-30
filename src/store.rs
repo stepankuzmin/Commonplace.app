@@ -101,6 +101,8 @@ struct Home {
     file_id: Option<String>,
     /// The file as the app read or wrote it last.
     stamp: Option<String>,
+    /// Whether this app has written the file as it is now, and not someone else.
+    is_own: bool,
     /// Whether the app has changes that are not in the file.
     is_behind: bool,
     /// When the person opened it last, in nanoseconds since 1970.
@@ -401,7 +403,7 @@ impl Store {
         let mut book = book.clone();
         book.updated_at = updated_at.clone();
         replace(&home, portable::export(&book, &self.files(&book.id)?)?.as_bytes())?;
-        self.write_home(&book.id, &Home { file_id: Some(book.id.clone()), stamp: stamp(&home.path), bookmark: bookmark(&home.path), is_behind: false, ..home })
+        self.write_home(&book.id, &Home { file_id: Some(book.id.clone()), is_own: true, stamp: stamp(&home.path), bookmark: bookmark(&home.path), is_behind: false, ..home })
     }
 
     /// Opens a `.canvas` file of the person. From now on, changes to the book go to this file.
@@ -424,7 +426,8 @@ impl Store {
         }
         let (mut book, files) = portable::import(&String::from_utf8_lossy(&fs::read(&path)?))?;
         // What the person left waiting in this app waits again. A file that someone else has written must not ask anything.
-        if known.as_ref().is_none_or(|(_, home)| home.stamp != stamp) {
+        let is_own = known.as_ref().is_some_and(|(_, home)| home.is_own && home.stamp == stamp);
+        if !is_own {
             book.cancel_imported_requests();
         }
         match known {
@@ -445,7 +448,7 @@ impl Store {
             None => portable::avoid_id(&mut book, |id| self.id_taken(id)),
         }
         self.unpack(&book, &files)?;
-        self.write_home(&book.id, &Home { file_id: book.file_id.clone(), bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at: now() })?;
+        self.write_home(&book.id, &Home { file_id: book.file_id.clone(), is_own, bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at: now() })?;
         // The place where the person was, and which pictures may load, are not in the file.
         self.load_copy(&book.id)?.context("The book is gone again.")
     }
@@ -499,7 +502,7 @@ impl Store {
         if let Some(other) = self.book_at(&path).filter(|other| *other != book.id) {
             remove(&self.home_file(&other)?)?;
         }
-        self.write_home(&book.id, &Home { file_id: Some(book.id.clone()), stamp: stamp(&path), bookmark: bookmark(&path), path, is_behind: false, opened_at: now() })
+        self.write_home(&book.id, &Home { file_id: Some(book.id.clone()), is_own: true, stamp: stamp(&path), bookmark: bookmark(&path), path, is_behind: false, opened_at: now() })
     }
 
     /// The file that a book belongs to. A new book has none.
@@ -535,13 +538,13 @@ impl Store {
         Ok(saved.and_then(|saved| {
             let (path, bookmark) = (PathBuf::from(text(&saved, "path")?), text(&saved, "bookmark"));
             let path = if path.exists() { path } else { bookmark.as_deref().and_then(follow).unwrap_or(path) };
-            Some(Home { path, bookmark, file_id: text(&saved, "file_id"), stamp: text(&saved, "stamp"), is_behind: saved["is_behind"] == true, opened_at: saved["opened_at"].as_u64().unwrap_or_default() })
+            Some(Home { path, bookmark, file_id: text(&saved, "file_id"), is_own: saved["is_own"] == true, stamp: text(&saved, "stamp"), is_behind: saved["is_behind"] == true, opened_at: saved["opened_at"].as_u64().unwrap_or_default() })
         }))
     }
 
     fn write_home(&self, id: &str, home: &Home) -> Result<()> {
         let path = home.path.to_str().context("The name of the file has letters that cannot be saved.")?;
-        write(&self.home_file(id)?, json!({ "path": path, "file_id": home.file_id, "stamp": home.stamp, "is_behind": home.is_behind, "opened_at": home.opened_at, "bookmark": home.bookmark }).to_string().as_bytes())
+        write(&self.home_file(id)?, json!({ "path": path, "file_id": home.file_id, "is_own": home.is_own, "stamp": home.stamp, "is_behind": home.is_behind, "opened_at": home.opened_at, "bookmark": home.bookmark }).to_string().as_bytes())
     }
 
     fn save_copy(&self, book: &Book, updated_at: &Value) -> Result<()> {
@@ -883,7 +886,18 @@ mod tests {
         store.release(&book.id).unwrap();
         assert!(is_waiting(&store.open_file(&path).unwrap()), "the person can still select the passage");
         let other = temporary();
-        assert!(!is_waiting(&other.open_file(&path).unwrap()), "someone else did not ask for it");
+        for _ in 0..2 {
+            let read = other.open_file(&path).unwrap();
+            assert!(!is_waiting(&read), "someone else did not ask for it, also when they open it again");
+            other.release(&read.id).unwrap();
+        }
+        // After a change of their own, a question that waits is theirs.
+        let mut theirs = other.open_file(&path).unwrap();
+        theirs.ask_again("b", false);
+        other.save(&theirs, &ids::now().into()).unwrap();
+        other.release(&theirs.id).unwrap();
+        let is_kept = |book: &Book| book.asking("b").is_some();
+        assert_eq!(is_kept(&other.open_file(&path).unwrap()), is_kept(&theirs));
         [store, other].iter().for_each(|store| fs::remove_dir_all(store.folder()).unwrap());
     }
 
@@ -1015,7 +1029,7 @@ mod tests {
     fn only_closed_files_opened_long_ago_are_forgotten() {
         let store = temporary();
         let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
-        let home = |opened_at: usize, is_behind| Home { path: path.clone(), file_id: None, stamp: stamp(&path), is_behind, opened_at: opened_at as u64, bookmark: None };
+        let home = |opened_at: usize, is_behind| Home { path: path.clone(), file_id: None, is_own: false, stamp: stamp(&path), is_behind, opened_at: opened_at as u64, bookmark: None };
         for at in 0..MOST_KNOWN + 3 {
             store.write_home(&format!("b{at}"), &home(at, at == 1)).unwrap();
         }
