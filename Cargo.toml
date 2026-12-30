@@ -18,7 +18,7 @@ block2 = "0.6"
 futures = "0.3"
 getrandom = "0.4"
 gpui = "=0.3.0"
-gpui-base = "=1.1.0"
+gpui-base = "=1.2.0"
 gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
 html5ever = "=0.40.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
