@@ -394,15 +394,14 @@ fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static,
     let store = cx.global::<Desk>().store.clone();
     cx.spawn_in(window, async move |canvas, cx| {
         let result = reading.await;
-        let made = result.as_ref().ok().filter(|_| is_new).map(|(book, _)| book.id.clone());
+        let made = result.as_ref().ok().filter(|_| is_new).map(|(book, _)| library::Made::new(&store, book));
         let shown = canvas.update_in(cx, |canvas, window, cx| match result {
             Ok(contents) if !canvas.is_empty_for_opening() => open(Source::Ready(Box::new(contents)), cx).detach(),
             result => show_contents(result, canvas, window, cx),
         });
-        // The person has closed the window that waited for it.
-        if let (Err(_), Some(id)) = (shown, made) {
-            library::note_opened(&store, &id);
-            library::forget_new(&store, &id);
+        // Otherwise the person has closed the window that waited for it.
+        if shown.is_ok() {
+            made.into_iter().for_each(library::Made::keep);
         }
     })
     .detach();

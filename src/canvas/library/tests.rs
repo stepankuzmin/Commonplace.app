@@ -413,6 +413,26 @@ fn dialogs_replace_search_and_shortcuts_and_get_the_keyboard_back(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_new_book_is_forgotten_when_its_window_closes_before_it_is_shown(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    let path = store.folder().join("late.md");
+    std::fs::write(&path, "Late").unwrap();
+    let count = || std::fs::read_dir(store.folder().join("books")).unwrap().flatten().filter(|file| file.path().extension().is_some_and(|ending| ending == "canvas")).count();
+    let before = count();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path, window, cx));
+    // The file is read and laid out, and the canvas has not taken it yet.
+    while count() == before {
+        assert!(cx.executor().tick());
+    }
+    canvas.update(cx, |canvas, _| canvas.library.end());
+    cx.run_until_parked();
+    assert_eq!((count(), store.drafts()), (before, vec![]));
+    assert!(store.preferences().get(OPENING).is_none());
+}
+
+#[gpui::test]
 fn a_book_that_is_not_wanted_any_more_while_it_is_read_is_forgotten(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     give_file(&canvas, cx);

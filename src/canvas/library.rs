@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{window, book::Book, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
 pub(super) use recent::ago;
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, ensure};
 use futures::StreamExt;
 use gpui::{
     AnyElement, AppContext, Context, Div, ExternalPaths, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, StatefulInteractiveElement, Styled, Task, Window, actions,
@@ -86,10 +86,26 @@ pub fn first(store: &Store) -> Option<String> {
     last.filter(|id| store.exists(id)).or_else(|| store.list().into_iter().next().map(|summary| summary.id))
 }
 
-/// Forgets a book that was just made and is not wanted any more. Without a file it would come back at the next start.
-pub fn forget_new(store: &Store, id: &str) {
-    if store.file_of(id).is_none() {
-        let _ = store.delete(id);
+/// A book that was just made and that no window has taken yet. If none does, it is forgotten, because without a file it would come back at the next start.
+pub struct Made(Option<(Store, String)>);
+
+impl Made {
+    pub fn new(store: &Store, book: &Book) -> Made {
+        Made(Some((store.clone(), book.id.clone())))
+    }
+
+    pub fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        let Some((store, id)) = self.0.take() else { return };
+        note_opened(&store, &id);
+        if store.file_of(&id).is_none() {
+            let _ = store.delete(&id);
+        }
     }
 }
 
@@ -185,15 +201,11 @@ impl Canvas {
         let work = cx.background_spawn(async move {
             saver.flush();
             let book = read(&store, &move |words| drop(sender.unbounded_send(words)))?;
-            if is_wanted.strong_count() == 0 {
-                if is_new {
-                    forget_new(&store, &book.id);
-                }
-                bail!("Something else was opened.");
-            }
+            let made = is_new.then(|| Made::new(&store, &book));
+            ensure!(is_wanted.strong_count() > 0, "Something else was opened.");
             note_opening(&store, &book.id)?;
             let cards = read_cards(&book, &text_system);
-            anyhow::Ok((book, cards))
+            anyhow::Ok((book, cards, made))
         });
         let loading = cx.spawn_in(window, async move |canvas, cx| {
             while let Some(words) = said.next().await {
@@ -204,14 +216,11 @@ impl Canvas {
             }
             let result = work.await;
             // A save may have failed or someone may have written more during the read.
-            if let Ok((book, _)) = &result {
+            if let Ok((book, ..)) = &result {
                 let Ok(answer) = canvas.update_in(cx, |canvas, window, cx| canvas.can_replace(&from, window, cx)) else { return };
                 if !answer.await {
                     let _ = canvas.update(cx, |canvas, cx| {
                         note_opened(&canvas.store, &book.id);
-                        if from != Origin::Known {
-                            forget_new(&canvas.store, &book.id);
-                        }
                         canvas.library.end();
                         cx.notify();
                     });
@@ -219,7 +228,8 @@ impl Canvas {
                 }
             }
             let _ = canvas.update_in(cx, |canvas, window, cx| match result {
-                Ok((book, cards)) => {
+                Ok((book, cards, made)) => {
+                    made.into_iter().for_each(Made::keep);
                     if window::activate_book(&book.id, cx) {
                         canvas.library.end();
                         cx.notify();
