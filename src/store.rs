@@ -287,7 +287,7 @@ impl Store {
             return self.load_copy(id);
         }
         if (self.keeps_copy(id, &home) || home.stamp == stamp(&home.path))
-            && let Some(book) = self.load_copy(id)?
+            && let Some(book) = self.load_copy_beside_file(id)?
         {
             return Ok(Some(book));
         }
@@ -297,6 +297,20 @@ impl Store {
     /// A closed book loses its working copy. Opening it again then reads the file.
     pub(crate) fn is_current(&self, book: &Book) -> bool {
         book.copy_stamp == self.document(&book.id).ok().and_then(|path| stamp(&path))
+    }
+
+    /// Reads the working copy of a book that has a file. A damaged one is put aside, so that the file opens.
+    fn load_copy_beside_file(&self, id: &str) -> Result<Option<Book>> {
+        let copy = self.document(id)?;
+        self.load_copy(id).or_else(|error| {
+            // Then the copy itself may be fine.
+            if error.is::<io::Error>() {
+                return Err(error);
+            }
+            eprintln!("The working copy {} is damaged. {error:#}", copy.display());
+            fs::rename(&copy, copy.with_extension("damaged"))?;
+            Ok(None)
+        })
     }
 
     fn load_copy(&self, id: &str) -> Result<Option<Book>> {
@@ -339,7 +353,7 @@ impl Store {
 
     /// Writes a working copy to its file if an earlier save did not get that far, such as before a crash.
     fn catch_up(&self, id: &str) -> Result<()> {
-        if self.home(id)?.is_some_and(|home| home.is_behind && home.check_file().is_ok())
+        if self.home(id)?.is_some_and(|home| home.is_behind)
             && let Some(book) = self.load_copy(id)?
         {
             self.finish_save(&book)?;
@@ -350,6 +364,8 @@ impl Store {
     /// Writes a book to the file it belongs to, unless something else has happened to the file.
     fn save_file(&self, book: &Book, updated_at: &Value) -> Result<()> {
         let Some(home) = self.home(&book.id)?.filter(|home| home.is_behind) else { return Ok(()) };
+        // A save that failed is tried again every two seconds, and a book can be large.
+        home.check_file()?;
         let mut book = book.clone();
         book.updated_at = updated_at.clone();
         replace(&home, portable::export(&book, &self.files(&book.id)?)?.as_bytes())?;
@@ -366,7 +382,7 @@ impl Store {
         let known = self.homes().into_iter().find(|(_, home)| home.path == path);
         if let Some((id, home)) = &known
             && home.stamp == stamp
-            && let Some(book) = self.load_copy(id)?
+            && let Some(book) = self.load_copy_beside_file(id)?
         {
             self.finish_save(&book)?;
             if let Some(home) = self.home(id)? {
@@ -1166,6 +1182,41 @@ mod tests {
         saver.flush_for(Some(book.id.clone()));
         assert_eq!((fs::read_to_string(&path).unwrap().as_str(), store.is_safe(&book.id)), ("Theirs", false));
         fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_save_that_must_not_reach_the_file_leaves_its_folder_alone() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+        let book = store.open_file(&path).unwrap();
+        fs::write(&path, "Theirs").unwrap();
+        let folder = path.parent().unwrap();
+        let before = folder.metadata().unwrap().modified().unwrap();
+        assert!(store.save(&book, &ids::now().into()).unwrap_err().to_string().starts_with("Another app changed"));
+        assert_eq!(folder.metadata().unwrap().modified().unwrap(), before, "not even for a moment");
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_working_copy_does_not_keep_the_file_from_opening() {
+        for changed_elsewhere in [false, true] {
+            let store = temporary();
+            let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
+            let mut book = store.open_file(&path).unwrap();
+            store.save_copy(&book, &ids::now().into()).unwrap();
+            // The Mac lost power while the copy was written.
+            let copy = store.document(&book.id).unwrap();
+            fs::write(&copy, "{\"nodes\":[{").unwrap();
+            if changed_elsewhere {
+                move_root(&mut book, 70.);
+                fs::write(&path, portable::export(&book, &Files::new()).unwrap()).unwrap();
+            }
+            assert!(store.load(&book.id).unwrap().is_some());
+            assert!(store.open_file(&path).is_ok());
+            assert_eq!(fs::read_to_string(copy.with_extension("damaged")).unwrap(), "{\"nodes\":[{");
+            assert!(store.drafts().is_empty());
+            fs::remove_dir_all(store.folder()).unwrap();
+        }
     }
 
     #[test]
