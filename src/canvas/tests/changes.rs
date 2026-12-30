@@ -313,3 +313,28 @@ fn the_menu_shows_what_the_model_may_use(cx: &mut TestAppContext) {
     cx.simulate_click(button.center(), Default::default());
     assert!(canvas.read_with(cx, |canvas, _| canvas.menu.is_none()));
 }
+
+#[gpui::test]
+fn the_person_changes_the_words_of_a_finding_before_applying_it(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    change(&mut agent, &canvas, "o1", json!([{ "op": "compact", "target": "a", "sources": ["b"], "text": "Rabbits dig" }]), cx);
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.edit_finding(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input(" deep");
+    // The words count although nobody finished the field.
+    canvas.update_in(cx, |canvas, window, cx| canvas.apply_proposal(false, window, cx));
+    cx.run_until_parked();
+    let finding = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().children("a").find(|child| child.is_finding()).unwrap().markdown.clone());
+    assert_eq!(finding, "Rabbits dig deep");
+    // Enter ends the field, and the panel shows the new words.
+    change(&mut agent, &canvas, "o2", json!([{ "op": "compact", "target": "a", "sources": ["d"], "text": "Moles" }]), cx);
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.edit_finding(window, cx));
+    cx.run_until_parked();
+    cx.simulate_input(" too");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.book.as_ref().unwrap().preview("o2").unwrap()[0].after, "Moles too"));
+}

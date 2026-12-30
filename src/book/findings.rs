@@ -119,6 +119,24 @@ mod tests {
     }
 
     #[test]
+    fn the_person_can_change_the_words_before_they_apply() {
+        let mut book = plan();
+        let root = book.root_id.clone();
+        let args = json!({ "book": book.id, "revision": book.revision(), "operation_id": "o1", "target": root, "sources": ["east"], "text": "East is cheaper." });
+        let sent = tools::as_change("compact", &args);
+        change(&mut book, &sent, "Codex", "now").unwrap();
+        book.edit_proposed_finding("o1", " East is cheaper before freight. ");
+        book.edit_proposed_finding("o1", " ");
+        let mut book = json_canvas::read(json_canvas::write(&book, &book.updated_at)).unwrap();
+        assert_eq!((book.proposed_finding("o1").as_deref(), book.preview("o1").unwrap()[0].after.as_str()), (Some("East is cheaper before freight."), "East is cheaper before freight."));
+        assert_eq!(change(&mut book, &sent, "Codex", "now").unwrap()["status"], "needs_confirmation", "the agent's call is still the same one");
+        book.approve("o1", "now").unwrap();
+        assert_eq!(book.nodes[&finding_on(&book, &root)].markdown, "East is cheaper before freight.");
+        assert_eq!(change(&mut book, &sent, "Codex", "now").unwrap()["status"], "saved");
+        assert_eq!(book.proposed_finding("o1"), None);
+    }
+
+    #[test]
     fn the_question_that_asked_for_a_finding_is_no_part_of_it() {
         let mut book = plan();
         let root = book.root_id.clone();

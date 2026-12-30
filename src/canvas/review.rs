@@ -3,10 +3,11 @@
 use super::{Canvas, taskbar::button, versions::Scope};
 use crate::{
     book::{ids, proposals::Step, tools::{Refusal, clean_id}},
+    composer::{self, Composer, Pictures, Purpose},
     controls,
     theme::Theme,
 };
-use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
+use gpui::{AnyElement, AppContext, Context, Entity, Focusable, FontWeight, Subscription, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -25,6 +26,10 @@ struct Shown {
 #[derive(Default)]
 pub(super) struct Review {
     shown: Option<Shown>,
+    /// The words of a finding while the person changes them.
+    field: Option<(Entity<Composer>, Subscription)>,
+    /// The change that the field belongs to.
+    field_of: Option<String>,
     /// The person has put the panel away. A button brings it back.
     is_closed: bool,
 }
@@ -47,12 +52,39 @@ impl Canvas {
     pub(super) fn prepare_review(&mut self) {
         let first = self.book.as_ref().and_then(|book| book.proposals().first().map(|(operation, proposal)| (book, operation, proposal)));
         let Some((book, operation, proposal)) = first else {
-            self.review.shown = None;
+            (self.review.shown, self.review.field) = (None, None);
             return;
         };
         if self.review.shown.as_ref().is_none_or(|shown| shown.book != book.id || shown.operation != *operation) {
+            // An open field belongs to the change that was shown before, unless that one is only shown anew.
+            if self.review.field_of.as_ref() != Some(operation) {
+                self.review.field = None;
+            }
             self.review.shown = Some(Shown { book: book.id.clone(), operation: operation.clone(), by: proposal.by.clone(), steps: book.preview(operation), can_fold: !book.compacted(operation).is_empty() });
         }
+    }
+
+    /// Opens the words of a suggested finding. Every letter counts at once, so nothing is lost when the panel goes away.
+    pub(super) fn edit_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(operation) = self.review.shown.as_ref().map(|shown| shown.operation.clone()) else { return };
+        let Some(words) = self.book.as_ref().and_then(|book| book.proposed_finding(&operation)) else { return };
+        let field = cx.new(|cx| Composer::with_words(&words, 8, Purpose::Note { can_ask: false }, Pictures::Ignored, window, cx));
+        let own = operation.clone();
+        let events = cx.subscribe_in(&field, window, move |canvas, field, event, window, cx| {
+            let words = field.read(cx).draft(cx);
+            if let Some(book) = &mut canvas.book {
+                book.edit_proposed_finding(&own, &words);
+                canvas.save_soon(false, cx);
+            }
+            if matches!(event, composer::Event::Note { .. } | composer::Event::Close) {
+                (canvas.review.field, canvas.review.shown) = (None, None);
+                window.focus(&canvas.focus, cx);
+            }
+            cx.notify();
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        (self.review.field, self.review.field_of) = (Some((field, events)), Some(operation));
+        cx.notify();
     }
 
     /// Does what the agent suggested, and lets the person take it back.
@@ -141,7 +173,8 @@ impl Canvas {
     pub(super) fn review_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shown = self.review.shown.as_ref().filter(|_| !self.review.is_closed)?;
         let theme = *cx.global::<Theme>();
-        let step = |step: &Step| {
+        let field = self.review.field.as_ref().map(|(field, _)| field.clone());
+        let step = |(at, step): (usize, &Step)| {
             let part = |text: &str| div().rounded(px(6.)).px(px(8.)).py(px(6.)).whitespace_normal().child(text.to_string());
             div()
                 .flex()
@@ -149,10 +182,12 @@ impl Canvas {
                 .gap(px(4.))
                 .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.heading).child(step.title.clone()))
                 .when(!step.before.is_empty(), |view| view.child(part(&step.before).bg(theme.code).text_color(theme.dim).line_through()))
-                .when(!step.after.is_empty(), |view| view.child(part(&step.after).bg(theme.highlight).text_color(theme.text)))
+                // The words of a finding come first.
+                .children(field.clone().filter(|_| at == 0))
+                .when(!step.after.is_empty() && !(at == 0 && field.is_some()), |view| view.child(part(&step.after).bg(theme.highlight).text_color(theme.text)))
         };
         let steps: Vec<_> = match &shown.steps {
-            Ok(steps) => steps.iter().map(step).collect(),
+            Ok(steps) => steps.iter().enumerate().map(step).collect(),
             Err(refusal) => vec![div().child(format!("This change cannot happen any more. {}", refusal.message))],
         };
         let close = button("close-review", "Decide later", &theme).child("×").on_click(cx.listener(|canvas, _, _, cx| canvas.toggle_review(cx)));
@@ -160,6 +195,8 @@ impl Canvas {
         let discard = controls::quiet("discard-change", "Discard", &theme).on_click(cx.listener(|canvas, _, _, cx| canvas.discard_proposal(cx)));
         let apply = shown.steps.is_ok().then(|| controls::primary("apply-change", "Apply", true, &theme).h(px(28.)).on_click(cx.listener(|canvas, _, window, cx| canvas.apply_proposal(false, window, cx))));
         let fold = (shown.can_fold && shown.steps.is_ok()).then(|| controls::quiet("apply-and-fold", "Apply and fold the branch", &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.apply_proposal(true, window, cx))));
+        let can_edit = shown.steps.is_ok() && self.review.field.is_none() && self.book.as_ref().is_some_and(|book| book.proposed_finding(&shown.operation).is_some());
+        let edit = can_edit.then(|| controls::quiet("edit-finding", "Edit", &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.edit_finding(window, cx))));
         let panel = controls::popover(&theme)
             .id("review-panel")
             .role(gpui::Role::Group)
@@ -174,7 +211,7 @@ impl Canvas {
             .line_height(px(18.))
             .child(title)
             .child(div().id("review-steps").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(10.)).children(steps))
-            .child(div().flex_none().flex().justify_end().gap(px(8.)).child(discard).children(fold).children(apply));
+            .child(div().flex_none().flex().justify_end().gap(px(8.)).child(discard).children(edit).children(fold).children(apply));
         Some(div().absolute().top(px(64.)).right(px(14.)).child(panel).into_any_element())
     }
 }

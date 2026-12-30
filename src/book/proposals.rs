@@ -25,6 +25,19 @@ pub struct Proposal {
     base: BTreeMap<String, String>,
     /// The questions that had no answer when the agent suggested this.
     waiting: Vec<String>,
+    /// The words that the person gave a finding before applying it.
+    edited: Option<String>,
+}
+
+impl Proposal {
+    /// What happens if the person agrees: what the agent sent, with the person's own words for a finding.
+    fn wanted(&self) -> Value {
+        let mut args = self.args.clone();
+        if let (Some(words), Some(action)) = (&self.edited, args["actions"].as_array_mut().and_then(|actions| actions.iter_mut().find(|action| action["op"] == "compact"))) {
+            action["text"] = words.clone().into();
+        }
+        args
+    }
 }
 
 /// One thing that a change does, for the person: what it is about, and the words before and after.
@@ -65,7 +78,7 @@ impl Book {
         }
         let waiting: Vec<String> = self.nodes.values().filter(|node| node.is_pending).map(|node| node.id.clone()).collect();
         let base = self.states_for(args, &waiting);
-        self.proposals.insert(operation.to_string(), Proposal { args: args.clone(), by: by.to_string(), base, waiting });
+        self.proposals.insert(operation.to_string(), Proposal { args: args.clone(), by: by.to_string(), base, waiting, edited: None });
         Ok(told(operation))
     }
 
@@ -137,7 +150,7 @@ impl Book {
         if proposal.args["action"].is_object() {
             return Ok(vec![self.describe_for_app(&proposal.args["action"])]);
         }
-        let Work { book: after, .. } = prepare(self, &proposal.args, &proposal.by, "", proposal.waiting.clone())?;
+        let Work { book: after, .. } = prepare(self, &proposal.wanted(), &proposal.by, "", proposal.waiting.clone())?;
         let mut steps = vec![];
         if self.title != after.title {
             steps.push(Step { title: "Rename the book".into(), before: self.title.clone(), after: after.title.clone() });
@@ -231,6 +244,19 @@ impl Book {
         self.approve_with(operation, now, |book| branches.iter().for_each(|id| fold::set_folded(book, id, fold::Scope::Branch, true)))
     }
 
+    /// The words of a finding that waits. None for every other change.
+    pub fn proposed_finding(&self, operation: &str) -> Option<String> {
+        let wanted = self.proposals.get(operation)?.wanted();
+        wanted["actions"].as_array()?.iter().find(|action| action["op"] == "compact").and_then(|action| text(action, "text")).map(str::to_string)
+    }
+
+    /// Takes the person's own words for a finding that waits. Without any words, the ones before stay.
+    pub fn edit_proposed_finding(&mut self, operation: &str, words: &str) {
+        if let Some(proposal) = self.proposals.get_mut(operation).filter(|_| !words.trim().is_empty()) {
+            proposal.edited = Some(words.trim().to_string());
+        }
+    }
+
     /// The first cards of the branches that a waiting change brings back into a card above them.
     pub fn compacted(&self, operation: &str) -> Vec<String> {
         let actions = self.proposals.get(operation).and_then(|proposal| proposal.args["actions"].as_array());
@@ -249,7 +275,7 @@ impl Book {
         if let Some(id) = self.live.busy.iter().find(|id| touched(self, &proposal.args, id)) {
             return Err(Refusal::new("busy", format!("Finish what you do with {} first.", self.node(id).map(named).unwrap_or_default())));
         }
-        let mut work = prepare(self, &proposal.args, &proposal.by, now, proposal.waiting.clone())?;
+        let mut work = prepare(self, &proposal.wanted(), &proposal.by, now, proposal.waiting.clone())?;
         work.book.proposals.shift_remove(operation);
         more(&mut work.book);
         let result = finish(self, work, &proposal.args, now, true);
@@ -264,14 +290,15 @@ impl Book {
     }
 
     pub(super) fn write_proposals(&self) -> Map<String, Value> {
-        self.proposals.iter().map(|(operation, proposal)| (operation.clone(), json!({ "args": proposal.args, "by": proposal.by, "base": proposal.base, "waiting": proposal.waiting }))).collect()
+        self.proposals.iter().map(|(operation, proposal)| (operation.clone(), json!({ "args": proposal.args, "by": proposal.by, "base": proposal.base, "waiting": proposal.waiting, "edited": proposal.edited }))).collect()
     }
 }
 
 pub(super) fn read(value: &Value) -> IndexMap<String, Proposal> {
     let read = |raw: &Value| {
         let base = raw["base"].as_object()?.iter().map(|(id, state)| Some((id.clone(), state.as_str()?.to_string()))).collect::<Option<_>>()?;
-        Some(Proposal { args: Some(&raw["args"]).filter(|args| args["actions"].is_array() || args["action"].is_object())?.clone(), by: text(raw, "by")?.to_string(), base, waiting: raw["waiting"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() })
+        let edited = text(raw, "edited").map(str::to_string);
+        Some(Proposal { edited, args: Some(&raw["args"]).filter(|args| args["actions"].is_array() || args["action"].is_object())?.clone(), by: text(raw, "by")?.to_string(), base, waiting: raw["waiting"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() })
     };
     value.as_object().into_iter().flatten().filter_map(|(operation, raw)| Some((operation.clone(), read(raw)?))).collect()
 }
