@@ -60,6 +60,11 @@ impl NotePanel {
         self.field.is_some()
     }
 
+    /// The note and the words in its field.
+    pub(super) fn typed(&self, cx: &App) -> Option<(String, String)> {
+        self.field.as_ref().map(|(field, _)| (self.note.clone(), field.read(cx).draft(cx)))
+    }
+
     pub(super) fn is_about(&self, note: &str) -> bool {
         self.note == note
     }

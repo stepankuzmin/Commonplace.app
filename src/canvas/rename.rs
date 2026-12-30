@@ -2,7 +2,7 @@
 
 use super::Canvas;
 use crate::{book::Update, theme::Theme};
-use gpui::{AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Point, Pixels, Styled, Subscription, Window, actions, div, px};
+use gpui::{AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Point, Pixels, Styled, Subscription, Window, actions, div, px};
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 
 actions!(rename, [KeepTitle]);
@@ -15,6 +15,13 @@ pub(super) struct Rename {
     card: String,
     field: Entity<InputState>,
     _events: Subscription,
+}
+
+impl Rename {
+    /// The card and the words in its title.
+    pub(super) fn typed(&self, cx: &App) -> (String, String) {
+        (self.card.clone(), self.field.read(cx).value().to_string())
+    }
 }
 
 impl Canvas {

@@ -197,8 +197,7 @@ impl Canvas {
 
     /// Asks every question that waits for nothing any more.
     pub(super) fn ask_ready(&mut self, cx: &mut Context<Self>) {
-        let Some(book) = &mut self.book else { return };
-        let ready = book.begin_ready(&ids::now());
+        let Some(ready) = self.change_cards(|book| book.begin_ready(&ids::now()), cx) else { return };
         self.sync_cards(&ready, cx);
         ready.iter().for_each(|id| self.start_answer(id, cx));
         self.save_soon(false, cx);
@@ -389,11 +388,11 @@ impl Canvas {
         }
         self.drop_toast(true);
         self.finish_removal(cx);
-        let Some(book) = &mut self.book else { return };
-        let before = book.nodes.clone();
-        if let Err(error) = book.show_version(id, version) {
+        let Some(before) = self.book.as_ref().map(|book| book.nodes.clone()) else { return };
+        if let Some(Err(error)) = self.change_cards(|book| book.show_version(id, version), cx) {
             return self.show_toast(error.to_string(), cx);
         }
+        let Some(book) = &self.book else { return };
         // Both versions can have the same card, with another text in each.
         let is_same = |node: &Arc<Node>| before.get(&node.id).is_some_and(|before| Arc::ptr_eq(before, node));
         let changed: Vec<String> = book.nodes.values().filter(|node| !is_same(node)).map(|node| node.id.clone()).collect();

@@ -1537,3 +1537,102 @@ fn saving_an_answer_under_search_closes_the_commands_for_that_field(cx: &mut Tes
     });
     assert_eq!(text(&canvas, "a", cx), "Fresh words");
 }
+
+/// Whether the document or one of its versions has these words.
+fn has_words(canvas: &Entity<Canvas>, words: &str, cx: &VisualTestContext) -> bool {
+    canvas.read_with(cx, |canvas, _| format!("{:?}", canvas.book.as_ref().unwrap()).contains(words))
+}
+
+fn edit_docked_note(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.active = Some("a".into());
+        canvas.open_note(canvas.index_of("n").unwrap(), true, true, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("A long new thought");
+}
+
+#[gpui::test]
+fn words_in_an_open_note_go_with_the_answer_that_is_rewritten(cx: &mut TestAppContext) {
+    for how in ["cmd-r", "cmd-shift-r", "cmd-e cmd-enter", "palette"] {
+        let (canvas, cx) = open_book(tree(), cx);
+        TestAppContext::update(cx, crate::menu_bar::install);
+        edit_docked_note(&canvas, cx);
+        assert!(!has_words(&canvas, "A long new thought", cx));
+        if how == "palette" {
+            cx.simulate_keystrokes("cmd-shift-p");
+            cx.simulate_input("rewrite");
+            cx.simulate_keystrokes("enter");
+        } else {
+            how.split(' ').for_each(|keys| cx.simulate_keystrokes(keys));
+        }
+        cx.run_until_parked();
+        assert_eq!(running(&canvas, cx), ["a"], "{how}");
+        // With its branch the note stays open, and Return keeps it as usual.
+        cx.simulate_keystrokes("enter");
+        assert!(has_words(&canvas, "A long new thought", cx), "{how}");
+    }
+}
+
+#[gpui::test]
+fn words_in_an_open_note_are_there_after_undo(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    edit_docked_note(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.remove_branch(canvas.index_of("a").unwrap(), window, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.undo(window, cx));
+    cx.run_until_parked();
+    assert!(text(&canvas, "n", cx).contains("A long new thought"));
+}
+
+#[gpui::test]
+fn words_in_an_open_note_go_with_the_version_that_is_put_away(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    regenerate(&canvas, "a", Scope::One, cx);
+    answer(&canvas, "a", "New answer.", cx);
+    canvas.update(cx, |canvas, cx| canvas.show_version("a", 0, cx));
+    cx.run_until_parked();
+    edit_docked_note(&canvas, cx);
+    canvas.update(cx, |canvas, cx| canvas.show_version("a", 1, cx));
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.index_of("n").is_none()) && has_words(&canvas, "A long new thought", cx));
+}
+
+/// `a` is asked again with its branch, and `b` waits for it. When `a` has its answer, `b` begins and `c` below it goes into the old version.
+fn let_b_wait(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
+    regenerate(canvas, "a", Scope::Branch, cx);
+    canvas.update(cx, |canvas, cx| canvas.stop("b", cx));
+    regenerate(canvas, "b", Scope::One, cx);
+    assert_eq!(running(canvas, cx), ["a"]);
+}
+
+#[gpui::test]
+fn words_on_a_card_stay_when_a_question_above_it_begins(cx: &mut TestAppContext) {
+    // A new branch, the question, the answer and the title of `c`.
+    for keys in ["tab", "cmd-e", "cmd-shift-e", "title"] {
+        let (canvas, cx) = open_book(tree(), cx);
+        let_b_wait(&canvas, cx);
+        canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("c").unwrap(), window, cx));
+        cx.run_until_parked();
+        match keys {
+            "title" => canvas.update_in(cx, |canvas, window, cx| canvas.rename(canvas.index_of("c").unwrap(), window, cx)),
+            keys => cx.simulate_keystrokes(keys),
+        }
+        cx.simulate_input("A long new thought");
+        answer(&canvas, "a", "All rabbits can dig.", cx);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.index_of("c").is_none()), "{keys}");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(has_words(&canvas, "A long new thought", cx), "{keys}");
+    }
+}
+
+#[gpui::test]
+fn escape_still_takes_back_the_words_on_a_card_that_stays(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    edit_docked_note(&canvas, cx);
+    regenerate(&canvas, "b", Scope::One, cx);
+    assert_eq!(running(&canvas, cx), ["b"]);
+    cx.simulate_keystrokes("escape");
+    assert_eq!((has_words(&canvas, "A long new thought", cx), text(&canvas, "n", cx).as_str()), (false, "A note."));
+}

@@ -10,13 +10,13 @@ use super::{
 };
 use crate::{
     composer::{self, Composer, Pictures, Place, Purpose, QUESTION},
-    book::{Ask, New, assets, ids},
+    book::{Ask, Book, New, Update, assets, ids},
     pictures::Picture,
     text::markdown::PLAIN_LINE,
     theme::Theme,
 };
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, px,
 };
 use std::time::Duration;
 
@@ -49,6 +49,14 @@ impl What {
             What::Note(id) | What::Answer(id) | What::Question(id) => Some(id),
         }
     }
+}
+
+/// The part of a card that someone changes.
+enum Open {
+    Title(String),
+    Note(String),
+    Answer(String),
+    Question(String),
 }
 
 pub(super) struct Writing {
@@ -301,10 +309,10 @@ impl Canvas {
             }
             return;
         }
-        if let Some(parent) = &writing.parent {
-            let (parent, has_keyboard) = (self.index_of(parent), writing.field.focus_handle(cx).contains_focused(window, cx));
+        // Without the card it came from, a branch becomes a card of its own in the same place.
+        if let Some(parent) = writing.parent.as_ref().and_then(|parent| self.index_of(parent)) {
+            let has_keyboard = writing.field.focus_handle(cx).contains_focused(window, cx);
             self.end_writing(window, cx);
-            let Some(parent) = parent else { return };
             let count = self.cards.len();
             if asks && !self.cards[parent].is_busy() { self.ask(parent, None, text, None, window, cx) } else { self.add_note(parent, None, text, true, cx) }
             // The new card is selected, so that the next key goes on from it.
@@ -340,6 +348,49 @@ impl Canvas {
         if asks {
             self.start_answer(&id, cx);
         }
+    }
+
+    /// Changes the document in a way that can take cards off the canvas. Words that someone still writes on such a card go with it.
+    /// On a card that stays they wait for the end of the edit, because Escape takes them back.
+    pub(super) fn change_cards<T>(&mut self, change: impl Fn(&mut Book) -> T, cx: &App) -> Option<T> {
+        let words = self.open_words(cx);
+        let book = self.book.as_mut()?;
+        if words.is_empty() {
+            return Some(change(book));
+        }
+        let mut with_words = book.clone();
+        for (what, text) in &words {
+            match what {
+                Open::Title(id) => with_words.update(id, Update { title: Some(text.clone()), ..Default::default() }),
+                Open::Note(id) => with_words.update(id, Update { markdown: Some(text.clone()), ..Default::default() }),
+                Open::Question(id) if with_words.node(id).is_some_and(|node| node.whole_question() == *text) => {}
+                Open::Question(id) => with_words.set_draft(id, Some(text)),
+                Open::Answer(id) => drop(with_words.edit_answer(id, text, &ids::now())),
+            }
+        }
+        let result = change(&mut with_words);
+        let stays = |(Open::Title(id) | Open::Note(id) | Open::Question(id) | Open::Answer(id), _): &(Open, String)| with_words.node(id).is_some();
+        if words.iter().all(stays) {
+            return Some(change(book));
+        }
+        *book = with_words;
+        Some(result)
+    }
+
+    /// What someone writes on cards at the moment.
+    fn open_words(&self, cx: &App) -> Vec<(Open, String)> {
+        let writing = self.writing.as_ref().and_then(|writing| {
+            let what = match writing.what.clone() {
+                What::New(_) => return None,
+                What::Note(id) => Open::Note(id),
+                What::Answer(id) => Open::Answer(id),
+                What::Question(id) => Open::Question(id),
+            };
+            Some((what, writing.field.read(cx).draft(cx)))
+        });
+        let note = self.note.as_ref().and_then(|note| note.typed(cx)).map(|(id, text)| (Open::Note(id), text));
+        let title = self.renaming.as_ref().map(|renaming| renaming.typed(cx)).map(|(id, text)| (Open::Title(id), text));
+        [writing, note, title].into_iter().flatten().collect()
     }
 
     /// Takes nothing over.

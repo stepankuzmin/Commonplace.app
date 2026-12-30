@@ -37,6 +37,8 @@ fn closed_up(count: usize, gone: &[usize]) -> Vec<Option<usize>> {
 impl Canvas {
     pub(super) fn remove_branch(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.book.as_ref().map(|book| book.root_id.clone()).filter(|root| *root != self.cards[card].id) else { return };
+        // Undo brings back what was still being written too.
+        self.keep_note(window, cx);
         self.drop_toast(true);
         self.finish_removal(cx);
         let (id, parent) = (self.cards[card].id.clone(), self.cards[card].parent.clone());
