@@ -52,6 +52,10 @@ pub(super) struct NotePanel {
 }
 
 impl NotePanel {
+    pub(super) fn focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     pub(super) fn is_editing(&self) -> bool {
         self.field.is_some()
     }
@@ -145,11 +149,12 @@ impl Canvas {
         self.end_edit(window, cx);
     }
 
-    /// Shows the note as it is saved. The keyboard stays with the note.
+    /// Shows the note as it is saved. The keyboard stays with the note, or with a search or Settings over it.
     fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.note {
-            open.field = None;
-            window.focus(&open.focus, cx);
+            if open.field.take().is_some_and(|(field, _)| field.focus_handle(cx).contains_focused(window, cx)) {
+                window.focus(&open.focus, cx);
+            }
             cx.notify();
         }
     }

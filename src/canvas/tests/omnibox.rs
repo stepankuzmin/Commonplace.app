@@ -204,3 +204,22 @@ fn settings_give_the_keyboard_back_to_the_field_below_a_card(cx: &mut TestAppCon
     let words = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().unsent(crate::book::versions::Field::Below("answer")).to_string());
     assert_eq!(words, "Wh");
 }
+
+#[gpui::test]
+fn saving_during_a_search_leaves_the_keyboard_in_the_search(cx: &mut TestAppContext) {
+    for panel in ["cmd-f", "cmd-shift-p", "cmd-,"] {
+        let (canvas, cx) = edit_docked_note(cx);
+        cx.simulate_keystrokes(panel);
+        let field = cx.update(|window, cx| window.focused(cx).unwrap());
+        // Command-S does this before it saves.
+        assert!(canvas.update_in(cx, |canvas, window, cx| canvas.keep_all_text(window, cx)));
+        assert!(cx.update(|window, _| field.is_focused(window)), "{panel}");
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(keyboard::node("docked", &canvas, cx).markdown, "Why?", "{panel}");
+        // The note is still open, so the keyboard goes back to it.
+        cx.simulate_keystrokes("escape enter");
+        cx.simulate_input("!");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(keyboard::node("docked", &canvas, cx).markdown, "Why?!", "{panel}");
+    }
+}

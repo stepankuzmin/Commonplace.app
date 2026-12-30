@@ -243,7 +243,9 @@ impl Canvas {
 
     /// Returns the keyboard to what had it before a panel opened, if that is still there.
     pub(super) fn give_back(&self, before: Option<WeakFocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
-        let before = before.and_then(|focus| focus.upgrade()).unwrap_or(self.focus.clone());
+        // The field of a note is gone after a save, but the note is still open.
+        let rest = || self.note.as_ref().map_or_else(|| self.focus.clone(), note::NotePanel::focus);
+        let before = before.and_then(|focus| focus.upgrade()).unwrap_or_else(rest);
         window.focus(&before, cx);
     }
 
