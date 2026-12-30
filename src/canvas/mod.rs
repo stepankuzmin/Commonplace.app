@@ -477,6 +477,11 @@ impl Canvas {
         self.book.is_none() && !self.library.is_busy() && !self.library.has_entry() && !self.is_asking && self.writing.is_none() && !self.setup.is_open()
     }
 
+    #[cfg(test)]
+    pub(crate) fn shown_title(&self) -> Option<String> {
+        self.book.as_ref().map(|book| book.title.clone())
+    }
+
     pub fn has_book(&self, id: &str) -> bool {
         self.book.as_ref().is_some_and(|book| book.id == id)
     }

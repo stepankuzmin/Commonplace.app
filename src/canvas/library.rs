@@ -224,7 +224,7 @@ impl Canvas {
             let result = work.await;
             // Nothing may come between the last question to the person and the book, so the window waits for an agent before.
             let Ok(store) = canvas.read_with(cx, |canvas, _| canvas.store.clone()) else { return };
-            cx.background_spawn(async move { drop(store.turn_soon()) }).await;
+            let is_quiet = cx.background_spawn(async move { store.turn_soon().is_some() }).await;
             // A save may have failed or someone may have written more during the read.
             if let Ok((book, ..)) = &result {
                 let Ok(answer) = canvas.update_in(cx, |canvas, window, cx| canvas.can_replace(&from, window, cx)) else { return };
@@ -240,14 +240,15 @@ impl Canvas {
             let _ = canvas.update_in(cx, |canvas, window, cx| match result {
                 Ok((book, cards, made)) => {
                     // An agent that has heard that nobody has this book may still be writing. It is done by now, unless it has just begun.
-                    let _turn = canvas.store.turn_soon();
+                    let turn = canvas.store.turn_now();
                     made.into_iter().for_each(Made::keep);
                     if window::activate_book(&book.id, cx) {
                         canvas.library.end();
                         cx.notify();
                         return;
                     }
-                    if !canvas.store.is_current(&book) {
+                    // The main thread never waits for an agent, because the agent may wait for the main thread. One that hangs keeps nobody from the book.
+                    if !canvas.store.is_current(&book) || is_quiet && turn.is_none() {
                         return canvas.reload(book.id, from, window, cx);
                     }
                     let root = book.root_id.clone();

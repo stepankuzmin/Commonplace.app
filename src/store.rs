@@ -309,8 +309,8 @@ impl Store {
         {
             return Ok(Some(book));
         }
-        // A book that took the place of this one has its own id.
-        Ok(Some(self.open_file(&home.path)?).filter(|book| book.id == id))
+        // A book that took the place of this one has its own id. Reading it is not yet opening it for the person.
+        Ok(Some(self.read_file(&home.path, home.opened_at)?).filter(|book| book.id == id))
     }
 
     /// A closed book loses its working copy. Opening it again then reads the file.
@@ -453,6 +453,10 @@ impl Store {
 
     /// Opens a `.canvas` file of the person. From now on, changes to the book go to this file.
     pub fn open_file(&self, path: &Path) -> Result<Book> {
+        self.read_file(path, now())
+    }
+
+    fn read_file(&self, path: &Path, opened_at: u64) -> Result<Book> {
         let path = path.canonicalize()?;
         // Two windows opening the same file must find the same book id.
         let _opening = self.opening.lock();
@@ -465,7 +469,7 @@ impl Store {
         {
             self.finish_save(&book)?;
             if let Some(home) = self.home(id)? {
-                self.write_home(id, &Home { opened_at: now(), ..home })?;
+                self.write_home(id, &Home { opened_at, ..home })?;
             }
             return Ok(book);
         }
@@ -493,7 +497,7 @@ impl Store {
             None => portable::avoid_id(&mut book, |id| self.id_taken(id)),
         }
         self.unpack(&mut book, &files)?;
-        self.write_home(&book.id, &Home { file_id: book.file_id.clone(), is_own, bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at: now() })?;
+        self.write_home(&book.id, &Home { file_id: book.file_id.clone(), is_own, bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at })?;
         self.restore_place(&mut book)?;
         Ok(book)
     }
@@ -513,8 +517,8 @@ impl Store {
 
     /// Removes the working copy of a book that is closed and whose file has everything.
     fn release(&self, id: &str) -> Result<()> {
-        // An agent may have read it already and still be writing.
-        match self.turn_soon() {
+        // An agent may have read it already and still be writing. Then the next start removes the copy, because waiting here could stop the main thread.
+        match self.turn_now() {
             Some(_turn) => self.release_now(id),
             None => Ok(()),
         }
@@ -1200,20 +1204,27 @@ mod tests {
         store.tidy();
         assert_eq!(store.files(&book.id).unwrap().len(), 2);
         std::thread::scope(|scope| {
-            scope.spawn(|| store.release(&book.id).unwrap());
-            std::thread::sleep(Duration::from_millis(100));
-            assert_eq!(store.files(&book.id).unwrap().len(), 2);
-            drop(turn);
+            // The thread that saves must not wait either, because the main thread can wait for it.
+            let start = Instant::now();
+            scope.spawn(|| store.release(&book.id).unwrap()).join().unwrap();
+            assert!(start.elapsed() < Duration::from_secs(1));
         });
+        assert_eq!(store.files(&book.id).unwrap().len(), 2);
+        drop(turn);
+        assert_eq!(store.load(&book.id).unwrap().unwrap(), book);
+        store.tidy();
         assert!(store.files(&book.id).unwrap().is_empty());
         fs::remove_dir_all(store.folder()).unwrap();
     }
 
     #[test]
     fn a_file_that_was_just_opened_is_the_same_as_its_working_copy() {
-        for entry in fs::read_dir("tests/fixtures/corpus").unwrap() {
+        // The last one is what other apps write. It has neither an id nor a date.
+        let plain = std::env::temp_dir().join(format!("{}.canvas", ids::uuid()));
+        fs::write(&plain, r#"{"nodes":[{"id":"a","type":"text","text":"Sea","x":0,"y":0,"width":300,"height":200}],"edges":[]}"#).unwrap();
+        for entry in fs::read_dir("tests/fixtures/corpus").unwrap().map(|entry| entry.unwrap().path()).chain([plain.clone()]) {
             let store = temporary();
-            let Ok(text) = fs::read_to_string(entry.unwrap().path()) else { continue };
+            let Ok(text) = fs::read_to_string(entry) else { continue };
             let path = file(&store, &text);
             let Ok(book) = store.open_file(&path) else { continue };
             assert!(store.is_current(&book));
@@ -1221,6 +1232,23 @@ mod tests {
             assert_eq!((&copy, &copy.updated_at), (&book, &book.updated_at));
             fs::remove_dir_all(store.folder()).unwrap();
         }
+    }
+
+    #[test]
+    fn a_file_that_only_an_agent_reads_does_not_come_first_in_open_recent() {
+        let store = temporary();
+        let ids = [0, 1].map(|at| {
+            let path = store.folder().join(format!("{at}.canvas"));
+            write(&path, include_str!("../tests/fixtures/corpus/01-empty-root.canvas").replace("corpus-empty", &format!("b{at}")).as_bytes()).unwrap();
+            store.open_file(&path).unwrap().id
+        });
+        store.tidy();
+        let before = store.recent();
+        store.load(&ids[0]).unwrap().unwrap();
+        assert_eq!(store.recent(), before);
+        store.open_file(&before[1]).unwrap();
+        assert_eq!(store.recent()[0], before[1]);
+        fs::remove_dir_all(store.folder()).unwrap();
     }
 
     #[test]

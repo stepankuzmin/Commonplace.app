@@ -979,3 +979,92 @@ fn a_card_added_at_any_moment_of_an_agents_opening_stays(cx: &mut TestAppContext
         }
     }
 }
+
+/// Someone who holds the turn until the app has answered, as an agent does. The app answers on its main thread.
+fn hold_turn(store: &Store) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (answer, answered) = std::sync::mpsc::channel();
+    let (hold, held) = std::sync::mpsc::channel();
+    let store = store.clone();
+    let agent = std::thread::spawn(move || {
+        let _turn = store.wait_for_turn().unwrap();
+        hold.send(()).unwrap();
+        let _ = answered.recv();
+    });
+    held.recv().unwrap();
+    (answer, agent)
+}
+
+#[gpui::test]
+fn closing_a_window_does_not_wait_for_an_agent(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let (answer, agent) = hold_turn(&store_of(&canvas, cx));
+    let start = Instant::now();
+    canvas.update_in(cx, |canvas, window, cx| canvas.close(window, cx));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    drop(answer);
+    agent.join().unwrap();
+}
+
+#[gpui::test]
+fn a_new_window_does_not_wait_for_an_agent(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    cx.update(|_, cx| window::prepare_windows(store.clone(), Saver::new(store.clone(), |_| {}), cx));
+    let file = store.folder().join("river.canvas");
+    std::fs::write(&file, include_str!("../../../tests/fixtures/corpus/12-very-wide.canvas")).unwrap();
+    let id = store.open_file(&file).unwrap().id;
+    // The agent takes its turn while the window lays out the cards.
+    let (own, own_id) = (store.clone(), id.clone());
+    let agent = std::thread::spawn(move || {
+        while own.preferences().get(library::OPENING).is_none_or(|opening| *opening != *own_id) {
+            std::thread::yield_now();
+        }
+        let _turn = own.wait_for_turn().unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+    });
+    cx.update(|_, cx| window::open(window::Source::Book(id.clone()), cx).detach());
+    // The test runs the background on the same thread, so only the opening of the window itself counts.
+    while cx.update(|_, cx| window::all(cx).len()) < 2 {
+        let start = Instant::now();
+        cx.executor().tick();
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+    cx.run_until_parked();
+    agent.join().unwrap();
+    assert!(cx.update(|_, cx| window::showing(&id, cx).is_some()));
+}
+
+#[gpui::test]
+fn a_book_that_opens_right_after_a_window_left_it_keeps_its_pictures(cx: &mut TestAppContext) {
+    use crate::mcp::{Event, Message, connection};
+    for by_agent in [true, false] {
+        let (canvas, cx) = open(cx);
+        give_file(&canvas, cx);
+        let store = store_of(&canvas, cx);
+        let saver = canvas.read_with(cx, |canvas, _| canvas.saver.clone());
+        cx.update(|_, cx| window::prepare_windows(store.clone(), saver.clone(), cx));
+        let (file, id) = (store.folder().join("river.canvas"), format!("river-{by_agent}"));
+        std::fs::write(&file, include_str!("../../../tests/fixtures/corpus/04-assets-png-svg.canvas").replace("corpus-assets", &id)).unwrap();
+        canvas.update_in(cx, |canvas, window, cx| canvas.open_path(file.clone(), window, cx));
+        cx.run_until_parked();
+        // The saver is still busy with something large when the window lets go of the book.
+        let large = Book::new("Large", &"Many words. ".repeat(3_000_000), None);
+        canvas.update_in(cx, |canvas, window, cx| {
+            saver.save(large, false);
+            canvas.show_nothing(window, cx);
+        });
+        let (connection, _calls) = connection(1);
+        if by_agent {
+            let message = Message::Call { id: 1, name: "open".into(), args: json!({ "book_id": id, "changes": { "title": "Renamed" } }) };
+            TestAppContext::update(cx, |cx| agent::receive(Event { connection, message }, cx));
+        } else {
+            cx.update(|_, cx| window::open(window::Source::Book(id.clone()), cx).detach());
+        }
+        cx.run_until_parked();
+        assert!(saver.flush().is_none());
+        let (book, pictures) = crate::book::portable::import(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!((book.title == "Renamed", pictures.len(), store.files(&id).unwrap().len()), (by_agent, 2, 2));
+    }
+}

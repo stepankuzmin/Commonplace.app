@@ -92,7 +92,12 @@ fn follow(cx: &mut App) {
         match change {
             Change::Load(opening) => {
                 let (store, id) = (cx.global::<Agents>().2.clone(), opening.book_id.clone());
+                let saver = window::saver(cx);
                 let loading = cx.background_spawn(async move {
+                    // A window may just have let go of it, and that must not happen after the reading.
+                    if let Some(saver) = saver {
+                        saver.flush();
+                    }
                     let turn = store.turn_soon();
                     (store.load(&id).transpose(), turn)
                 });

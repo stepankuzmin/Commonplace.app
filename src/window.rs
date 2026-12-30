@@ -104,7 +104,7 @@ pub fn prepare(store: Store, cx: &mut App) {
     .detach();
 }
 
-fn prepare_windows(store: Store, saver: Saver, cx: &mut App) {
+pub(crate) fn prepare_windows(store: Store, saver: Saver, cx: &mut App) {
     let (requests, mut pending) = mpsc::unbounded();
     let forms = std::fs::read_dir(store.folder().join("forms")).into_iter().flatten().flatten()
         .map(|file| file.path()).filter(|path| path.extension().is_some_and(|ext| ext == "form") && path.is_file()).collect();
@@ -124,6 +124,10 @@ pub(crate) fn opened(id: &str, cx: &mut App) {
     if cx.has_global::<Desk>() && cx.global::<Desk>().skipped.as_deref() == Some(id) {
         cx.global_mut::<Desk>().skipped = None;
     }
+}
+
+pub fn saver(cx: &App) -> Option<Saver> {
+    cx.try_global::<Desk>().map(|desk| desk.saver.clone())
 }
 
 /// Saves a document that no window shows.
@@ -259,10 +263,11 @@ fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
         } else if let Some(Ok(reading)) = reading {
             // A long document may take longer. Then it appears when it is ready.
             match cx.foreground_executor().block_with_timeout(FIRST_FRAME, reading) {
-                Ok(result) => {
-                    let _turn = cx.global::<Desk>().store.turn_soon();
-                    canvas.update(cx, |canvas, cx| show_contents(result, canvas, window, cx));
-                }
+                // The main thread never waits for an agent, because the agent may wait for the main thread.
+                Ok(result) => match cx.global::<Desk>().store.turn_now() {
+                    Some(_turn) => canvas.update(cx, |canvas, cx| show_contents(result, canvas, window, cx)),
+                    None => canvas.update(cx, |_, cx| show_later(Task::ready(result), is_new, window, cx)),
+                },
                 Err(rest) => canvas.update(cx, |_, cx| show_later(rest, is_new, window, cx)),
             }
         }
@@ -362,7 +367,10 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Result<Readi
     if let Some(id) = &last && cx.global::<Desk>().skipped.as_ref() == Some(id) {
         return Some(Err(id.clone()));
     }
+    let saver = cx.global::<Desk>().saver.clone();
     Some(Ok(cx.background_executor().spawn(async move {
+        // Another window may just have let go of it, and that must not happen after the reading.
+        saver.flush();
         let book = match (source, last) {
             (Source::File(file), _) => crate::ingest::open(&store, &file, &|_| {})?,
             (_, last) => library::open_saved(&store, &last.unwrap_or_default())?,
@@ -471,6 +479,38 @@ mod tests {
             assert!(window.read(cx).unwrap().has_book(&first.id));
             assert!(showing(&id, cx).is_some());
         });
+    }
+
+    #[gpui::test]
+    fn a_window_shows_the_card_that_an_agent_is_still_adding(cx: &mut gpui::TestAppContext) {
+        let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+        cx.update(|cx| {
+            cx.set_global(Theme::light());
+            cx.set_global(Questions::default());
+            gpui_base::init(cx);
+            crate::canvas::agent::prepare(&store, cx);
+            prepare_windows(store.clone(), Saver::new(store.clone(), |_| {}), cx);
+        });
+        let window = cx.add_window(|_, cx| Canvas::new(store.clone(), Saver::new(store.clone(), |_| {}), cx));
+        let mut newer = crate::ingest::save(&store, Book::new("Older", "Text", None)).unwrap();
+        // The cards are ready, and the agent has its turn and saves a moment later.
+        let read = store.load(&newer.id).unwrap().unwrap();
+        let (turn, agent) = (store.wait_for_turn().unwrap(), store.clone());
+        let saving = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            newer.title = "Newer".into();
+            agent.save(&newer, &newer.updated_at).unwrap();
+            drop(turn);
+        });
+        window.update(cx, |_, window, cx| {
+            let cards = read_cards(&read, cx.text_system());
+            show_later(Task::ready(Ok((read, cards))), false, window, cx);
+        }).unwrap();
+        cx.run_until_parked();
+        saving.join().unwrap();
+        let title = window.read_with(cx, |canvas, _| canvas.shown_title()).unwrap();
+        assert_eq!(title.as_deref(), Some("Newer"));
+        std::fs::remove_dir_all(store.folder()).unwrap();
     }
 
     #[gpui::test]
