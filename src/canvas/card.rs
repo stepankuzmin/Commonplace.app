@@ -591,9 +591,9 @@ pub fn set_reading_scale(scale: f32) {
     READING_SCALE.store((scale * 100.).round() as u32, Ordering::Relaxed);
 }
 
-/// The size of a text whose usual size is `base`, in whole pixels as in the original.
+/// The size of a text whose usual size is `base`, in whole pixels.
 pub fn em_for(base: f32, text_scale: f64) -> f32 {
-    // The limits are the original's. A file from elsewhere can ask for any size, and very large letters take all the memory.
+    // A file from elsewhere can ask for any size, and very large letters take all the memory.
     (f64::from(base) * f64::from(reading_scale()) * text_scale.clamp(0.7, 2.4)).round() as f32
 }
 

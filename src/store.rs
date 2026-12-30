@@ -700,7 +700,7 @@ impl Store {
     }
 }
 
-/// Choices that are not part of a document, in the form of the original: a name and a text for each.
+/// Choices that are not part of a document: a name and a text for each.
 impl Store {
     pub fn preferences(&self) -> Map<String, Value> {
         let saved = fs::read(self.folder.join("preferences.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());

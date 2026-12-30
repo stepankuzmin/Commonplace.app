@@ -1,4 +1,4 @@
-// Shows one diagram or page of HTML large and alive, by the rules of the original (src/ui/lightbox.js).
+// Shows one diagram or page of HTML large and alive.
 // It tells the app what happened: { close }, or { text, area } when words were selected.
 const tell = (news) => webkit.messageHandlers.app.postMessage(JSON.stringify(news));
 const CLOSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';

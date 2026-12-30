@@ -33,7 +33,7 @@ pub fn in_page(source: &str) -> bool {
     })
 }
 
-/// An address in a block. The page of the original has an address with https, so `//site` means that too.
+/// An address in a block. `//site` means https too.
 fn is_remote(address: &str) -> bool {
     address.starts_with("//") || address.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("https://"))
 }

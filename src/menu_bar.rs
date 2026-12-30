@@ -11,24 +11,30 @@ use crate::{
 };
 use gpui::{Action, App, Context, Entity, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
 use gpui_base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
-use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::{NSAboutPanelOptionVersion, NSApplication};
+use objc2_foundation::{NSDictionary, NSString};
 use std::{cell::RefCell, path::{Path, PathBuf}, rc::Rc};
 
-actions!(app, [About, Quit, Hide, HideOthers, ShowAll, CloseWindow, Minimize, Zoom, Project, NewWindow]);
+actions!(app, [About, Quit, Hide, HideOthers, ShowAll, CloseWindow, Minimize, Zoom, NewWindow]);
 
 /// Opens one of the files that were opened last.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = app, no_json)]
 pub struct OpenRecent(PathBuf);
 
-/// The original project, from which this app is rebuilt.
-pub const PROJECT: &str = "https://github.com/shlokkhemani/rabbithole";
-
-/// Shows the usual window with the name, the version and the license.
+/// Shows the usual window with the name, the version, the commit and the license.
 pub fn about() {
     let Some(main) = MainThreadMarker::new() else { return };
-    NSApplication::sharedApplication(main).orderFrontStandardAboutPanel(None);
+    // SAFETY: The value of the option is a string, as macOS expects.
+    unsafe { NSApplication::sharedApplication(main).orderFrontStandardAboutPanelWithOptions(&about_options(option_env!("COMMONPLACE_COMMIT").unwrap_or_default())) };
+}
+
+/// macOS shows the commit in brackets after the version.
+fn about_options(commit: &str) -> Retained<NSDictionary<NSString, AnyObject>> {
+    let commit = NSString::from_str(commit);
+    // SAFETY: AppKit defines this name.
+    NSDictionary::from_slices(&[unsafe { NSAboutPanelOptionVersion }], &[commit.as_ref() as &AnyObject])
 }
 
 pub fn install(cx: &mut App) {
@@ -41,7 +47,6 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, None),
     ]);
     cx.on_action(|_: &About, _| about());
-    cx.on_action(|_: &Project, cx| cx.open_url(PROJECT));
     cx.on_action(|_: &Quit, cx| cx.defer(window::quit));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -134,7 +139,7 @@ pub fn menus(shown: &Shown) -> [Menu; 6] {
             MenuItem::separator(),
         ]),
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
-        Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", Help), MenuItem::action("The Original on GitHub", Project)]),
+        Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", Help)]),
     ]
 }
 
@@ -171,4 +176,11 @@ fn reopen<A: Action>(cx: &mut App, act: fn(&mut Canvas, &mut Window, &mut Contex
         })
         .detach();
     });
+}
+
+#[test]
+fn about_shows_the_commit() {
+    // SAFETY: AppKit defines this name.
+    let commit = about_options("203468e").objectForKey(unsafe { NSAboutPanelOptionVersion }).unwrap();
+    assert_eq!(commit.downcast::<NSString>().unwrap().to_string(), "203468e");
 }

@@ -67,7 +67,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn titles_are_found_as_in_the_original() {
+    fn titles_are_found() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/prompts.json")).unwrap();
         for case in fixture["titles"].as_array().unwrap() {
             let mut reader = TitleReader::new("Fallback");

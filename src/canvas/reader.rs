@@ -41,7 +41,7 @@ const BEFORE_STRIP: f32 = 13.;
 const STRIP_PAD: f32 = 2.;
 /// The space above the field at the end of a document, and below it.
 const FOOT: (f32, f32) = (48., 36.);
-/// The original keeps this much room for the scroll bar at the right of a text.
+/// The room for the scroll bar at the right of a text.
 pub(super) const GUTTER: f32 = 10.;
 /// The question is cut after this many lines.
 const STRIP_LINES: usize = 4;
@@ -811,7 +811,7 @@ impl Pane {
     }
 }
 
-/// `From “passage” — question` or `Follow-up question`, in one paragraph. A passage with a quick question shows only its name, as in the original.
+/// `From “passage” — question` or `Follow-up question`, in one paragraph. A passage with a quick question shows only its name.
 fn strip(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
     let selected = node.origin["selected_text"].as_str().unwrap_or_default();
     let words = Style { face: Face::Ui, ink: Ink::Dim, ..BODY };

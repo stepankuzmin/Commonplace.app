@@ -1,4 +1,4 @@
-//! The original's icons, inside the app. GPUI asks for them by path, such as `zoom-in`.
+//! The icons, inside the app. GPUI asks for them by path, such as `zoom-in`.
 
 use anyhow::Result;
 use gpui::{AssetSource, SharedString};

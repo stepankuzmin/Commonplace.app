@@ -11,7 +11,7 @@ pub fn short() -> String {
     random::<4>().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A random UUID, as the original gives to cards.
+/// A random UUID.
 pub fn uuid() -> String {
     let mut bytes = random::<16>();
     (bytes[6], bytes[8]) = (bytes[6] & 0x0f | 0x40, bytes[8] & 0x3f | 0x80);
@@ -54,7 +54,7 @@ pub fn whimsical() -> String {
     format!("{}-{}-{}", ADJECTIVES[bytes[0] as usize % 64], NOUNS[bytes[1] as usize % 64], spell(&bytes[2..]))
 }
 
-/// The time now, written as the original does: `2026-01-02T03:04:05.678Z`.
+/// The time now, such as `2026-01-02T03:04:05.678Z`.
 pub fn now() -> String {
     jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }

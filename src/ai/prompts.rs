@@ -1,4 +1,4 @@
-//! What the model is told. The texts are the original's, and so is the way context is packed when it is too long.
+//! What the model is told, and how context is packed when it is too long.
 
 use crate::book::{Book, LENSES, Node, shorten};
 use serde_json::{Value, json};
@@ -230,7 +230,7 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Lengths count as in JavaScript, so that both apps cut at the same place.
+/// Lengths count as in JavaScript, in UTF-16 units.
 fn units(text: &str) -> usize {
     if text.is_ascii() { text.len() } else { text.encode_utf16().count() }
 }
@@ -251,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn context_is_packed_as_in_the_original() {
+    fn context_is_packed_as_expected() {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
         let optional = |value: &Value| value.as_str().map(str::to_string);
         for (at, case) in fixture()["contexts"].as_array().unwrap().iter().enumerate() {
@@ -272,10 +272,10 @@ mod tests {
                 block: optional(&context["anchor"]["block"]["block_id"]),
                 ..Default::default()
             };
-            let (ours, original) = (question.pack(), text(&case["packed"]));
-            let same = ours.bytes().zip(original.bytes()).take_while(|(a, b)| a == b).count();
+            let (ours, expected) = (question.pack(), text(&case["packed"]));
+            let same = ours.bytes().zip(expected.bytes()).take_while(|(a, b)| a == b).count();
             let near = |text: &str| text.char_indices().filter(|(i, _)| i + 60 > same && *i < same + 60).map(|(_, c)| c).collect::<String>();
-            assert!(ours == original, "context {at} differs at {same} of {} and {}\n  ours     {:?}\n  original {:?}", ours.len(), original.len(), near(&ours), near(&original));
+            assert!(ours == expected, "context {at} differs at {same} of {} and {}\n  ours     {:?}\n  expected {:?}", ours.len(), expected.len(), near(&ours), near(&expected));
         }
     }
 

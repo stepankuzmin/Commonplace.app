@@ -1,4 +1,4 @@
-// Bundle the same grammars as the original from a checkout with npm dependencies installed.
+// Bundles the same grammars as the web viewer, from a checkout of the viewer's source with npm dependencies installed.
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";

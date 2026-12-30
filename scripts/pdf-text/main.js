@@ -1,10 +1,10 @@
-// Reads the text of a PDF with pdf.js and the original's own code, so that both apps store the same text.
+// Reads the text of a PDF with pdf.js and the web viewer's own code, so that both read the same text.
 // The app calls `start`, then `runJobs` until `state()` is "done". When it is "needs NAME", the app calls `give`.
 import "./host.js";
 import "pdfjs-dist/build/pdf.worker.mjs";
 import "pdfjs-dist/build/pdf.mjs";
-import { buildPdfDocument, describePdfOpenError, extractPdfPageLines, normalizePdfTitle, pdfPageMetadata, resolvePagesToProcess } from "original/src/core/pdf-shared.js";
-import { exactTextItemMetrics } from "original-metrics";
+import { buildPdfDocument, describePdfOpenError, extractPdfPageLines, normalizePdfTitle, pdfPageMetadata, resolvePagesToProcess } from "viewer/src/core/pdf-shared.js";
+import { exactTextItemMetrics } from "viewer-metrics";
 
 let pdfjs = null;
 let opened = null;
@@ -111,7 +111,7 @@ function letterWidths({ fnArray, argsArray }) {
   return fonts;
 }
 
-/** Where each letter ends when the original would measure the text on the screen: pieces that pdf.js has joined, and text from right to left. */
+/** Where each letter ends, by the widths in the font, for text whose letters have no exact places: pieces that pdf.js has joined, and text from right to left. */
 function measuredBounds(item, widths = {}) {
   const known = Object.values(widths);
   const usual = known.reduce((sum, width) => sum + width, 0) / known.length || 500;

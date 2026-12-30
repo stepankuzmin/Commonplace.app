@@ -183,7 +183,7 @@ fn open_rollouts(home: &Path, id: i32) -> HashSet<PathBuf> {
     for line in output("/usr/sbin/lsof", &["-a", "-p", &id.to_string(), "-F", "fan"]).lines() {
         match line.split_at_checked(1) {
             Some(("f", _)) => is_written = false,
-            // The original looks for this letter in the line before, where macOS never puts it.
+            // macOS puts this letter on a line of its own.
             Some(("a", access)) => is_written = matches!(access, "w" | "u"),
             Some(("n", path)) if is_written && Path::new(path).starts_with(&folder) && is_rollout(path.rsplit('/').next().unwrap_or_default()) => drop(found.insert(path.into())),
             _ => {}

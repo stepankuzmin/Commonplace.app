@@ -50,7 +50,7 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
-/// Documents may come over both. Images load by themselves, so they come only over https, as in the original.
+/// Documents may come over both. Images load by themselves, so they come only over https.
 const PAGES: &[&str] = &["http", "https"];
 const IMAGES: &[&str] = &["https"];
 

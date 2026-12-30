@@ -125,7 +125,7 @@ fn clean_attachments(node: &mut Value) {
     }
 }
 
-/// A page that shows the book in any browser, with the viewer of the original inside.
+/// A page that shows the book in any browser, with a viewer inside.
 pub fn snapshot(book: &Book, files: &Files) -> String {
     let needed: std::collections::BTreeSet<String> = book.nodes.values().flat_map(|node| assets::references(node)).collect();
     let files: Files = files.iter().filter(|(name, _)| needed.contains(*name)).map(|(name, bytes)| (name.clone(), bytes.clone())).collect();

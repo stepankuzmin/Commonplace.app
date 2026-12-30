@@ -1,5 +1,5 @@
 //! The app without a window: it answers agents through the socket, shows one document at a time and saves like the real one.
-//! A test acts as the person with the events the original's page sends.
+//! A test acts as the person by sending events.
 
 use futures::StreamExt;
 use commonplace::{

@@ -1,4 +1,4 @@
-//! Checks the arguments of a tool against its schema and reports what is wrong in the words of the original's validator.
+//! Checks the arguments of a tool against its schema and reports what is wrong.
 
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
@@ -18,7 +18,7 @@ pub fn tools(has_images: bool) -> &'static Value {
     &wire(has_images)["tools"]
 }
 
-/// A list of problems, as the original prints it.
+/// A list of problems, as JSON.
 fn print(problems: &[Value]) -> String {
     serde_json::to_string_pretty(problems).expect("problems are plain JSON")
 }
@@ -83,7 +83,7 @@ fn check_value(schema: &Value, value: Option<&Value>, path: &mut Vec<Value>, pro
 
 fn check_fields(schema: &Value, fields: &Map<String, Value>, path: &mut Vec<Value>, problems: &mut Vec<Value>) {
     let required = schema["required"].as_array().map_or(&[][..], Vec::as_slice);
-    // The original accepts every limit and corrects it.
+    // Every limit is accepted here and corrected later.
     for (name, field) in schema["properties"].as_object().into_iter().flatten().filter(|(name, _)| *name != "limit") {
         if fields.contains_key(name) || required.contains(&json!(name)) {
             path.push(name.as_str().into());

@@ -1,5 +1,5 @@
-// Bundles pdf.js and the original's reading of PDFs from a checkout with npm dependencies installed:
-//   node scripts/make-pdf-text.mjs PATH-TO-ORIGINAL
+// Bundles pdf.js and the web viewer's reading of PDFs, from a checkout of the viewer's source with npm dependencies installed:
+//   node scripts/make-pdf-text.mjs PATH-TO-CHECKOUT
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -11,11 +11,11 @@ const require = createRequire(`${dir}/package.json`);
 await require("esbuild").build({
   entryPoints: ["scripts/pdf-text/main.js"],
   plugins: [{
-    name: "original",
+    name: "viewer",
     setup(build) {
       build.onResolve({ filter: /^pdfjs-dist\// }, ({ path }) => ({ path: `${dir}/node_modules/${path}` }));
-      build.onResolve({ filter: /^original\// }, ({ path }) => ({ path: dir + path.slice("original".length) }));
-      build.onResolve({ filter: /^original-metrics$/ }, ({ path }) => ({ path, namespace: "metrics" }));
+      build.onResolve({ filter: /^viewer\// }, ({ path }) => ({ path: dir + path.slice("viewer".length) }));
+      build.onResolve({ filter: /^viewer-metrics$/ }, ({ path }) => ({ path, namespace: "metrics" }));
       // The last lines wait for the module and name its parts again. A plain script cannot wait, so `open` does.
       build.onLoad({ filter: /build\/pdf\.mjs$/ }, ({ path }) => ({ contents: readFileSync(path, "utf8").replace(/__webpack_exports__ = globalThis\.pdfjsLib = await[\s\S]*/, "globalThis.pdfjsLibPromise = __webpack_exports__;") }));
       build.onLoad({ filter: /./, namespace: "metrics" }, () => ({ contents: `export ${taken("exactTextItemMetrics")}\n${taken("glyphBoundaryMetrics")}\n${taken("compactText")}` }));

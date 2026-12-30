@@ -1,4 +1,3 @@
-/* From src/design/canvas/base.css of the original. */
 html.lightbox, html.lightbox body { height: 100%; overflow: hidden; background: var(--card-bg); }
 html.lightbox body { font: var(--text-base)/var(--leading-body) var(--font-ui); }
 .cp-lightbox { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
