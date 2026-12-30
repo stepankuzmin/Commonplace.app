@@ -1,6 +1,6 @@
 # Ask
 
-A person selects a passage or uses the field below a card, and the answer becomes a new card while it arrives. The passage stays marked and leads to the answer.
+A person selects a passage or presses Tab on a card, and the answer becomes a new card while it arrives. The passage stays marked and leads to the answer.
 
 ## Sub-features
 

@@ -265,7 +265,7 @@ fn nothing_below_a_card_opens_a_field(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(on(&canvas, LONG, x, y - 5., cx), None, Modifiers::none());
     cx.run_until_parked();
     cx.simulate_click(on(&canvas, LONG, x, y + 12., cx), Modifiers::none());
-    canvas.update_in(cx, |canvas, window, _| assert!(canvas.drawers.is_empty() && canvas.focus.is_focused(window)));
+    canvas.update_in(cx, |canvas, window, _| assert!(canvas.writing.is_none() && canvas.focus.is_focused(window)));
 }
 
 #[gpui::test]

@@ -107,9 +107,10 @@ pub fn icon(name: &'static str, size: f32, color: gpui::Hsla) -> impl IntoElemen
     svg().path(name).size(px(size)).flex_none().text_color(color)
 }
 
-/// A key of the keyboard beside the words of a button.
-pub fn key_hint(key: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().flex_none().min_w(px(16.)).h(px(16.)).px(px(4.)).flex().items_center().justify_center().rounded(px(4.)).bg(theme.text.opacity(0.08)).text_size(px(9.)).text_color(theme.faint).child(key.into())
+/// A key of the keyboard beside the words of a button. `scale` is the zoom of the canvas, or 1.
+pub fn key_hint(key: impl Into<SharedString>, scale: f32, theme: &Theme) -> Div {
+    let size = px(16. * scale);
+    div().flex_none().min_w(size).h(size).px(px(4. * scale)).flex().items_center().justify_center().rounded(px(4. * scale)).bg(theme.text.opacity(0.08)).text_size(px(9. * scale)).text_color(theme.dim).child(key.into())
 }
 
 pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, is_on: bool, theme: &Theme) -> Stateful<Div> {

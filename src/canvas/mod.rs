@@ -247,7 +247,6 @@ pub struct Canvas {
     /// The card or passage that stands out since then.
     flash: Option<(usize, Instant)>,
     glows: HashMap<usize, Glow>,
-    drawers: HashMap<String, asking::Drawer>,
     /// Cards slide or appear until then.
     moves_until: Option<Instant>,
     auto_tidy: auto_tidy::AutoTidy,
@@ -321,7 +320,6 @@ impl Canvas {
             glide: None,
             flash: None,
             glows: HashMap::new(),
-            drawers: HashMap::new(),
             moves_until: None,
             auto_tidy: Default::default(),
             keyboard_lost: None,
@@ -353,7 +351,6 @@ impl Canvas {
         self.content.clear();
         self.attached.clear();
         self.layouts.clear();
-        self.drawers.clear();
         (self.selection, self.active, self.hovered, self.drag) = (None, None, None, Drag::None);
         self.scroll.end();
         true
@@ -798,25 +795,17 @@ impl Canvas {
             self.drag = Drag::None; // The button may have been released outside the window.
         }
         if matches!(self.drag, Drag::None) {
-            // The field below a card belongs to it.
-            let below = self.hovered.filter(|card| {
-                let (x, y) = self.camera_of(*card).to_canvas(event.position.x.into(), event.position.y.into());
-                self.below_card(*card, cx).is_some_and(|below| below.contains(x, y))
-            });
             let corner = self.hit(event.position).filter(|(card, part)| !is_covered && *part == Part::Corner && self.is_active(*card)).map(|(card, _)| card);
             if std::mem::replace(&mut self.hovered_corner, corner) != corner {
                 cx.notify();
             }
-            let hovered = below.or_else(|| self.card_at(event.position).map(|(card, _)| card)).filter(|_| !is_covered);
+            let hovered = self.card_at(event.position).map(|(card, _)| card).filter(|_| !is_covered);
             let before = std::mem::replace(&mut self.hovered, hovered);
             let pointed = hovered.filter(|card| !self.cards[*card].is_collapsed);
             self.point_at(pointed, event.position, cx);
             self.point_at_block(pointed, event.position, cx);
             self.light_up(hovered, cx);
             if before != hovered {
-                if let Some(card) = before {
-                    self.left_card(card, window, cx);
-                }
                 cx.notify();
             }
             return;
@@ -1191,7 +1180,6 @@ impl Render for Canvas {
         let reader = self.reader(window, cx);
         // The canvas is not drawn behind the reader.
         let shows_canvas = !self.reader.is_shown || self.reader.flight.is_some();
-        let (fields, pinned_fields) = self.fields(window, cx);
         let (stops, pinned_stops) = self.stops(window, cx);
         let popup = self.popup_field(window, cx);
         let popup_ahead = self.popup_ahead(window, cx);
@@ -1221,11 +1209,9 @@ impl Render for Canvas {
             .child(keys)
             .when(shows_canvas, |view| view.child(div().absolute().size_full().child(paint::Surface(cx.entity()))))
             .children(canvas_content)
-            .children(fields)
             .children(stops)
             .children(pins)
             .children(pinned_content)
-            .children(pinned_fields)
             .children(pinned_stops)
             .when(shows_canvas, |view| view.child(paint::pointer(cx.entity())))
             .children(reader)

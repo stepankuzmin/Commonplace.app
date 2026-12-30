@@ -2,6 +2,7 @@
 
 use super::{
     BUTTONS, Canvas,
+    asking::floating,
     camera::Rect,
     card::{self, CHILD_SIZE, EM, FOOT, HEAD, RADIUS, text_width},
     reader::{BAR, strip_place},
@@ -9,8 +10,8 @@ use super::{
     versions::Scope,
 };
 use crate::{
-    composer::{self, Composer, Pictures, Place, Purpose, QUESTION},
-    book::{Ask, Book, New, Update, assets, ids},
+    composer::{self, Composer, HINT, Pictures, Place, Purpose, QUESTION},
+    book::{Ask, Book, New, Update, assets, ids, versions::Field},
     pictures::Picture,
     text::markdown::PLAIN_LINE,
     theme::Theme,
@@ -90,8 +91,10 @@ impl Canvas {
         let (x, y) = self.place_child(parent, true);
         let place = (x as f32, y as f32);
         self.bring_into_view(Rect { x: place.0, y: place.1, w: CHILD_SIZE.0, h: NEW.1 }, cx);
-        self.write(What::New(place), "", 15, true, Pictures::Ignored, window, cx);
-        self.writing.as_mut().expect("it is open").parent = Some(self.cards[parent].id.clone());
+        let id = self.cards[parent].id.clone();
+        let unsent = self.book.as_ref().map(|book| book.unsent(Field::Below(&id)).to_string()).unwrap_or_default();
+        self.write(What::New(place), &unsent, 15, true, Pictures::Ignored, window, cx);
+        self.writing.as_mut().expect("it is open").parent = Some(id);
     }
 
     fn make_readable(&mut self, cx: &mut Context<Self>) {
@@ -264,7 +267,13 @@ impl Canvas {
                     self.end_branch(|canvas, window, cx| canvas.ask(parent, None, text, Some(key), window, cx), window, cx);
                 }
             }
-            composer::Event::Typed | composer::Event::Reaction(_) => {}
+            composer::Event::Typed => {
+                if let Some(parent) = self.writing.as_ref().and_then(|writing| writing.parent.clone()) {
+                    let words = field.read(cx).draft(cx);
+                    self.keep_unsent(Field::Below(&parent), &words, cx);
+                }
+            }
+            composer::Event::Reaction(_) => {}
         }
     }
 
@@ -442,6 +451,9 @@ impl Canvas {
 
     fn end_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(writing) = self.writing.take() {
+            if let Some(parent) = &writing.parent {
+                self.keep_unsent(Field::Below(parent), "", cx);
+            }
             // Saving can end the edit while a panel still offers commands for it.
             if self.palette.is_some() || self.shortcuts.is_some() || writing.field.focus_handle(cx).contains_focused(window, cx) {
                 self.palette = None;
@@ -481,12 +493,13 @@ impl Canvas {
         // A question on the empty canvas is about the whole book, so the first document has to be there. In an empty book the question starts it.
         let is_complete = self.book.as_ref().is_some_and(|book| book.nodes.is_empty() || book.node(&book.root_id).is_some_and(|root| !root.is_pending));
         let can_ask = if writing.parent.is_some() { self.parent_in_writing().is_some_and(|parent| !self.cards[parent].is_busy()) } else { is_complete };
+        let hint = self.field_hint(cx);
         writing.field.update(cx, |field, cx| {
             field.scale = scale;
-            field.set_can_ask(can_ask, window, cx);
+            field.set_can_ask(can_ask, hint, window, cx);
         });
-        let (at, width) = (self.place(x, y), if writing.parent.is_some() { CHILD_SIZE.0 } else { NEW.0 });
-        div().absolute().left(at.x).top(at.y).w(px(width * scale)).shadow_md().rounded(px(12. * scale)).child(writing.field.clone()).into_any_element()
+        let width = if writing.parent.is_some() { CHILD_SIZE.0 } else { NEW.0 };
+        floating(&writing.field, self.place(x, y), width, scale).into_any_element()
     }
 
     /// What is written, where it stands.
@@ -520,7 +533,7 @@ impl Canvas {
             field.scale = scale;
             field.letters = letters;
             field.least = room;
-            field.set_can_ask(true, window, cx);
+            field.set_can_ask(true, HINT, window, cx);
         });
         let field = writing.field.clone();
         let place = div().absolute().left(frame.left()).w(frame.size.width);

@@ -69,7 +69,7 @@ fn a_command_is_about_the_card_or_the_field_from_before(cx: &mut TestAppContext)
     cx.simulate_keystrokes("cmd-right enter");
     let words = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes["docked"].markdown.clone());
     assert_eq!(words, "**Words of docked**");
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("answer").unwrap(), window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_branch(canvas.index_of("answer").unwrap(), window, cx));
     cx.run_until_parked();
     // The commands of the canvas are at hand here too.
     assert!(has(&offered("tidy", &canvas, cx), "Tidy Up"));
@@ -189,19 +189,19 @@ fn settings_give_the_keyboard_back_to_a_docked_note(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn settings_give_the_keyboard_back_to_the_field_below_a_card(cx: &mut TestAppContext) {
+fn settings_give_the_keyboard_back_to_the_field_in_the_reader(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("answer").unwrap(), window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader("answer", window, cx));
     cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.reader.composer.as_ref().unwrap().0.focus_handle(cx), cx));
     cx.simulate_input("Why?");
-    canvas.update(cx, |canvas, _| canvas.active = Some("answer".into()));
     cx.simulate_keystrokes("cmd-, escape backspace");
     assert!(ids(&canvas, cx).contains(&"answer".to_string()), "the card above the field is still there");
-    let words = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().unsent(crate::book::versions::Field::Below("answer")).to_string());
+    let words = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().unsent(crate::book::versions::Field::Reader).to_string());
     assert_eq!(words, "Why");
     // Search that was open is gone, so the keyboard goes to what had it before the search.
     cx.simulate_keystrokes("cmd-f cmd-, escape backspace");
-    let words = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().unsent(crate::book::versions::Field::Below("answer")).to_string());
+    let words = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().unsent(crate::book::versions::Field::Reader).to_string());
     assert_eq!(words, "Wh");
 }
 

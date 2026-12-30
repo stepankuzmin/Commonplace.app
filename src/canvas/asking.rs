@@ -1,8 +1,7 @@
-//! Where a person asks: a field at the selected text, and a field below each card.
+//! Where a person asks: a field at the selected text, and a field at the end of a document in the reader.
 
 use super::{
     Canvas,
-    camera::Rect,
     pdf::{PagePassage, Surface},
     wake::AWAKE,
 };
@@ -12,7 +11,7 @@ use crate::{
     theme::Theme,
 };
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, AppContext, Bounds, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, point, prelude::FluentBuilder, px,
 };
 use std::{
     ops::Range,
@@ -51,17 +50,7 @@ impl Popup {
     }
 }
 
-/// The field below a card. It keeps what was written when it is closed.
-pub(super) struct Drawer {
-    composer: Entity<Composer>,
-    is_open: bool,
-    _events: Subscription,
-}
-
 const POPUP_WIDTH: f32 = 372.;
-/// The space around the field in which it still belongs to the card.
-const DRAWER_REACH: f32 = 26.;
-
 /// The field in which a person asks about selected text.
 fn new_field(window: &mut Window, cx: &mut Context<Canvas>) -> Entity<Composer> {
     let field = cx.new(|cx| Composer::new(5, window, cx));
@@ -69,7 +58,17 @@ fn new_field(window: &mut Window, cx: &mut Context<Canvas>) -> Entity<Composer> 
     field
 }
 
+/// A field that floats over the canvas or a text: at selected words, and in the place of a new card.
+pub(super) fn floating(field: &Entity<Composer>, at: Point<Pixels>, width: f32, scale: f32) -> Div {
+    div().absolute().left(at.x).top(at.y).w(px(width * scale)).shadow_lg().rounded(px(12. * scale)).child(field.clone())
+}
+
 impl Canvas {
+    /// What every empty field for a question or a note says.
+    pub(super) fn field_hint(&self, cx: &Context<Self>) -> &'static str {
+        if self.is_agent_away(cx) { "Ask or note. The agent answers when it is back…" } else { HINT }
+    }
+
     /// Opens the field at the selection, if there is one.
     pub(super) fn open_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = self.selection.as_ref() else { return };
@@ -170,118 +169,23 @@ impl Canvas {
     }
 
     /// Keeps the words in a field with the book, so that they are there again when the field is.
-    fn keep_unsent(&mut self, field: Field, words: &str, cx: &mut Context<Self>) {
+    pub(super) fn keep_unsent(&mut self, field: Field, words: &str, cx: &mut Context<Self>) {
         if self.book.as_mut().is_some_and(|book| book.set_unsent(field, words)) {
             self.save_soon(false, cx);
         }
     }
 
-    /// Shows the words that were not sent when the book was open the last time. Those about selected words come back with the next selection on their card.
+    /// Shows the words that were not sent when the book was open the last time. Those about selected words come back with the next selection on their card, and those of a branch with the next branch from it.
     pub(super) fn show_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(book) = &self.book else { return };
         if let Some((composer, _)) = &self.reader.composer {
             composer.update(cx, |composer, cx| composer.go_on_with(book.unsent(Field::Reader), window, cx));
         }
-        let below: Vec<String> = self.cards.iter().filter(|card| !book.unsent(Field::Below(&card.id)).is_empty()).map(|card| card.id.clone()).collect();
-        for id in below {
-            self.drawer(&id, window, cx).is_open = true;
-        }
     }
 
-    /// Whether something is written below a card that was not sent.
-    pub(super) fn has_draft(&self, id: &str, cx: &Context<Self>) -> bool {
-        self.is_writing_on(id) || self.drawers.get(id).is_some_and(|drawer| !drawer.composer.read(cx).draft(cx).is_empty())
-    }
-
-    pub(super) fn open_drawer(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cards[card].is_busy() {
-            return;
-        }
-        if self.cards[card].is_collapsed {
-            self.fold(card, super::fold::Scope::Card, cx);
-        }
-        self.engage(card, cx);
-        let id = self.cards[card].id.clone();
-        let drawer = self.drawer(&id, window, cx);
-        drawer.is_open = true;
-        let focus = drawer.composer.focus_handle(cx);
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    /// The field below a card, with the words that were not sent yet.
-    fn drawer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> &mut Drawer {
-        let unsent = self.book.as_ref().map_or("", |book| book.unsent(Field::Below(id)));
-        self.drawers.entry(id.to_string()).or_insert_with(|| {
-            let composer = cx.new(|cx| Composer::new(4, window, cx));
-            composer.update(cx, |composer, cx| composer.go_on_with(unsent, window, cx));
-            let id = id.to_string();
-            let events = cx.subscribe_in(&composer, window, move |canvas: &mut Canvas, _, event, window, cx| canvas.drawer_event(&id, event, window, cx));
-            Drawer { composer, is_open: false, _events: events }
-        })
-    }
-
-    fn drawer_event(&mut self, id: &str, event: &composer::Event, window: &mut Window, cx: &mut Context<Self>) {
-        let is_hovered = self.hovered.is_some_and(|card| self.cards[card].id == id);
-        let Some(drawer) = self.drawers.get_mut(id) else { return };
-        cx.notify();
-        match event {
-            composer::Event::Typed => {
-                let words = drawer.composer.read(cx).draft(cx);
-                self.keep_unsent(Field::Below(id), &words, cx);
-            }
-            composer::Event::Left => drawer.is_open = is_hovered || !drawer.composer.read(cx).draft(cx).is_empty(),
-            composer::Event::Close => {
-                drawer.is_open = false;
-                window.focus(&self.focus, cx);
-            }
-            _ => {
-                drawer.is_open = false;
-                drawer.composer.update(cx, |composer, cx| composer.clear(window, cx));
-                window.focus(&self.focus, cx);
-                self.keep_unsent(Field::Below(id), "", cx);
-                self.commit(id, None, event, window, cx);
-            }
-        }
-    }
-
-    /// Closes the empty field of a card that the pointer has left.
-    pub(super) fn left_card(&mut self, card: usize, window: &Window, cx: &mut Context<Self>) {
-        if let Some(drawer) = self.drawers.get_mut(&self.cards[card].id) {
-            let composer = drawer.composer.read(cx);
-            drawer.is_open &= !composer.draft(cx).is_empty() || composer.focus_handle(cx).contains_focused(window, cx);
-        }
-    }
-
-    /// The space of the open field below a card, on the canvas.
-    pub(super) fn below_card(&self, card: usize, cx: &Context<Self>) -> Option<Rect> {
-        let drawer = self.drawers.get(&self.cards[card].id).filter(|drawer| drawer.is_open && !self.cards[card].is_collapsed)?;
-        let frame = self.cards[card].live().frame();
-        Some(Rect { y: frame.bottom(), h: f32::from(drawer.composer.read(cx).height) / self.camera_of(card).scale + DRAWER_REACH, ..frame })
-    }
-
-    /// The open fields that are on the screen now: those of cards on the canvas, and those of pinned windows.
-    pub(super) fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<AnyElement>) {
-        let (mut fields, mut pinned) = (vec![], vec![]);
-        let visible = self.visible();
-        let is_away = self.is_agent_away(cx);
-        for index in 0..if self.reader.is_shown { 0 } else { self.cards.len() } {
-            let (card, camera) = (self.cards[index].live(), self.camera_of(index));
-            let scale = camera.scale;
-            let Some(composer) = self.drawers.get(&card.id).filter(|drawer| drawer.is_open).map(|drawer| drawer.composer.clone()) else { continue };
-            if card.is_docked || card.is_collapsed || card.is_busy() || (!card.is_window && !card.frame().grown(200.).intersects(&visible)) {
-                continue;
-            }
-            let frame = card.frame();
-            composer.update(cx, |composer, cx| {
-                composer.scale = scale;
-                composer.set_hint(if is_away { "Questions are saved for the agent…" } else { HINT }, window, cx);
-            });
-            let at = camera.place(frame.x, frame.bottom() + 5.);
-            let field = div().absolute().left(at.x).top(at.y).w(px(frame.w * scale)).child(composer).into_any_element();
-            if self.cards[index].pin.is_some() { &mut pinned } else { &mut fields }.push(field);
-        }
-        (fields, pinned)
+    /// Whether a card is being changed, or a branch from it has words that were not sent.
+    pub(super) fn has_draft(&self, id: &str) -> bool {
+        self.is_writing_on(id) || self.book.as_ref().is_some_and(|book| !book.unsent(Field::Below(id)).is_empty())
     }
 
     /// Below the selected text, or above it when there is no room. It fades away with text that is scrolled out of sight.
@@ -302,8 +206,8 @@ impl Canvas {
             Passage::Block { .. } => (self.picked_words(cx.global::<Theme>())?.1, self.text_view(index).clip),
         };
         let is_shown = place.intersects(&clip.intersect(&self.area)) && (self.reader.is_shown || self.content.has_lightbox() || !card.is_collapsed);
-        let can_ask = !card.is_busy();
-        popup.composer.update(cx, |composer, cx| composer.set_can_ask(can_ask, window, cx));
+        let (can_ask, hint) = (!card.is_busy(), self.field_hint(cx));
+        popup.composer.update(cx, |composer, cx| composer.set_can_ask(can_ask, hint, window, cx));
         let height = popup.composer.read(cx).height.max(px(80.));
         let below = place.bottom() + px(GAP);
         let has_room = below + height + px(EDGE) <= self.area.bottom() || place.top() - self.area.top() < self.area.bottom() - place.bottom();
@@ -311,6 +215,6 @@ impl Canvas {
         let left = place.left().min(self.area.right() - px(POPUP_WIDTH + EDGE)).max(self.area.left() + px(EDGE));
         let top = top.min(self.area.bottom() - height - px(EDGE)).max(self.area.top() + px(EDGE));
         // On whole points it uses the letters that were drawn ahead.
-        Some(div().absolute().left(left.round()).top(top.round()).w(px(POPUP_WIDTH)).shadow_lg().rounded(px(12.)).when(!is_shown, |field| field.invisible()).child(popup.composer.clone()).into_any_element())
+        Some(floating(&popup.composer, point(left.round(), top.round()), POPUP_WIDTH, 1.).when(!is_shown, |field| field.invisible()).into_any_element())
     }
 }

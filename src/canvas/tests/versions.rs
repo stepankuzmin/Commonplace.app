@@ -1071,8 +1071,6 @@ fn words_that_were_not_sent_are_there_when_the_book_opens_again(cx: &mut TestApp
     let (canvas, cx) = open_book(tree(), cx);
     let store = store_of(&canvas, cx);
     let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("a").unwrap(), window, cx));
-    cx.simulate_input("Below");
     let select = |canvas: &mut Canvas, range, window: &mut Window, cx: &mut Context<Canvas>| canvas.show_popup(canvas.index_of("a").unwrap(), asking::Passage::Text(range), window, cx);
     canvas.update_in(cx, |canvas, window, cx| select(canvas, 0..3, window, cx));
     cx.simulate_input("Passage");
@@ -1083,7 +1081,15 @@ fn words_that_were_not_sent_are_there_when_the_book_opens_again(cx: &mut TestApp
     cx.run_until_parked();
     canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.reader.composer.as_ref().unwrap().0.focus_handle(cx), cx));
     cx.simulate_input("Reader");
-    canvas.update_in(cx, |canvas, window, cx| canvas.close(window, cx));
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.close_reader(window, cx);
+        canvas.start_branch(canvas.index_of("a").unwrap(), window, cx);
+    });
+    cx.simulate_input("Below");
+    // The app stops here, without a chance to make a note of what is written in the branch.
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| canvas.saver.flush());
 
     let book = library::open_saved(&store, &id).unwrap();
     let is_empty = |book: &Book| [Field::Below("a"), Field::Passage("a"), Field::Reader].iter().all(|field| book.unsent(*field).is_empty());
@@ -1092,13 +1098,13 @@ fn words_that_were_not_sent_are_there_when_the_book_opens_again(cx: &mut TestApp
         let cards = card::read_cards(&book, cx.text_system());
         canvas.show(book, cards, window, cx);
         assert_eq!(canvas.reader.composer.as_ref().unwrap().0.read(cx).draft(cx), "Reader");
-        assert!(canvas.has_draft("a", cx) && canvas.below_card(canvas.index_of("a").unwrap(), cx).is_some(), "the field is open");
+        assert!(canvas.has_draft("a") && canvas.writing.is_none(), "the words wait for the next branch");
         canvas.close_reader(window, cx);
         select(canvas, 0..3, window, cx);
     });
     // What is sent or left with Escape is not kept.
     cx.simulate_keystrokes("escape");
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("a").unwrap(), window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_branch(canvas.index_of("a").unwrap(), window, cx));
     cx.simulate_input("!");
     cx.simulate_keystrokes("enter");
     canvas.update_in(cx, |canvas, window, cx| {
@@ -1326,24 +1332,22 @@ fn stop_prefers_the_latest_agent_rewrite_to_older_and_queued_questions(cx: &mut 
 }
 
 #[gpui::test]
-fn a_folded_card_opens_before_someone_writes_below_it(cx: &mut TestAppContext) {
+fn words_in_a_branch_are_kept_while_they_are_written_and_go_with_escape(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
-    cx.simulate_keystrokes("alt-.");
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("a").unwrap(), window, cx));
+    let unsent = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().unsent(Field::Below("a")).to_string());
+    cx.simulate_keystrokes("tab");
     cx.simulate_input("Why?");
-    canvas.read_with(cx, |canvas, _| {
-        assert!(!canvas.cards[canvas.index_of("a").unwrap()].is_collapsed);
-        assert_eq!(canvas.book.as_ref().unwrap().unsent(Field::Below("a")), "Why?");
-    });
+    assert_eq!(unsent(cx), "Why?");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(unsent(cx), "");
 }
 
 #[gpui::test]
-fn busy_cards_do_not_offer_the_command_to_write_below_them(cx: &mut TestAppContext) {
+fn one_command_writes_below_a_card(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
-    assert!(!offered("Ask or note about card", &canvas, cx).is_empty());
-    regenerate(&canvas, "a", Scope::One, cx);
+    assert!(!offered("New branch", &canvas, cx).is_empty());
     assert!(offered("Ask or note about card", &canvas, cx).is_empty());
 }
 

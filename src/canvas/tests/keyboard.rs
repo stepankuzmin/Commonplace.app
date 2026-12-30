@@ -115,7 +115,7 @@ fn space_does_nothing_on_a_selected_card(cx: &mut TestAppContext) {
     select("answer", &canvas, cx);
     cx.simulate_keystrokes("space");
     cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("space").unwrap() });
-    canvas.read_with(cx, |canvas, _| assert!(canvas.drawers.is_empty() && canvas.writing.is_none() && canvas.palette.is_none() && !canvas.reader.is_shown));
+    canvas.read_with(cx, |canvas, _| assert!(canvas.writing.is_none() && canvas.palette.is_none() && !canvas.reader.is_shown));
     assert_eq!(selected(&canvas, cx).as_deref(), Some("answer"));
 }
 
@@ -152,7 +152,7 @@ fn typing_starts_a_search_where_nobody_writes(cx: &mut TestAppContext) {
     cx.simulate_input("placed");
     cx.simulate_keystrokes("enter");
     assert_eq!(selected(&canvas, cx).as_deref(), Some("placed"), "the card that was found is the one that Return opens");
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("answer").unwrap(), window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_branch(canvas.index_of("answer").unwrap(), window, cx));
     cx.run_until_parked();
     cx.simulate_input("answer");
     assert_eq!(typed(cx), None);
