@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use gpui::RenderImage;
 use image::{AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, codecs::{gif::GifDecoder, webp::WebPDecoder}};
-use resvg::{tiny_skia, usvg};
+use resvg::{tiny_skia, usvg::{self, filtra_types::Primitive}};
 use std::{io::Cursor, sync::Arc};
 use url::Url;
 
@@ -18,7 +18,7 @@ const MOST_PIXELS: u64 = 256 * 1024 * 1024;
 /// An SVG with more groups inside each other cannot be drawn on the threads of macOS.
 const DEEPEST: usize = 100;
 /// How much work the filters of an SVG may be, where a simple step over the whole image counts 10. Real logos reach 200, and
-/// this much takes about 10 seconds for an image 2000 pixels wide.
+/// this much takes up to 2 seconds for an image 2000 pixels wide.
 const MOST_WORK: f32 = 1000.;
 
 #[derive(Clone)]
@@ -110,13 +110,13 @@ fn moving(bytes: &[u8], format: ImageFormat) -> Option<Vec<Frame>> {
 
 fn svg(source: &str) -> Result<usvg::Tree> {
     // An image inside an SVG that a stranger wrote must never read a local file.
-    let mut options = usvg::Options::default();
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    options.fontdb_mut().load_system_fonts();
+    let fonts = usvg::FontdbResolver::system();
+    let mut resolvers = usvg::Resolvers { font: &fonts, ..Default::default() };
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
     // Reading goes as deep as the file, up to a limit of the library, and the threads of macOS have too little room for that.
     std::thread::scope(|scope| {
         let reading = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn_scoped(scope, || {
-            let tree = usvg::Tree::from_str(source, &options)?;
+            let tree = usvg::Tree::from_str(source, &usvg::Options::default(), &resolvers)?;
             let (depth, work) = measure(tree.root(), tree.size().width() * tree.size().height());
             ensure!(depth <= DEEPEST, "The image has too many groups inside each other.");
             ensure!(work <= MOST_WORK, "The image has too many filters.");
@@ -128,9 +128,9 @@ fn svg(source: &str) -> Result<usvg::Tree> {
 
 /// How many groups are inside each other, and how much work their filters are. Both count masks, clips and patterns too.
 fn measure(group: &usvg::Group, whole: f32) -> (usize, f32) {
-    let place = group.abs_layer_bounding_box();
-    let share = (place.width() * place.height() / whole).min(1.);
-    let steps = group.filters().iter().flat_map(|filter| filter.primitives()).map(|step| cost(step.kind(), group.abs_transform()));
+    // A group without a place draws nothing.
+    let share = group.abs_layer_bounding_box().map_or(0., |place| (place.width() * place.height() / whole).min(1.));
+    let steps = group.filters().iter().flat_map(|filter| filter.nodes()).map(|step| cost(&step.primitive, group.abs_transform()));
     let (mut deepest, mut work) = (0, steps.sum::<f32>() * share);
     let mut add = |group: &usvg::Group| {
         let (depth, more) = measure(group, whole);
@@ -145,16 +145,15 @@ fn measure(group: &usvg::Group, whole: f32) -> (usize, f32) {
     (deepest + 1, work)
 }
 
-/// Some steps look at many points for each point of the image.
-fn cost(step: &usvg::filter::Kind, transform: usvg::Transform) -> f32 {
-    use usvg::filter::Kind;
+/// Some steps look at many points for each point of the image. A value below zero does nothing, and must not make up for other steps.
+fn cost<I>(step: &Primitive<I>, transform: usvg::Transform) -> f32 {
     match step {
-        Kind::Turbulence(noise) => 10. * noise.num_octaves() as f32,
-        Kind::ConvolveMatrix(matrix) => matrix.matrix().data().len() as f32,
-        Kind::Morphology(edge) => {
+        Primitive::Turbulence(noise) => 10. * noise.num_octaves.max(0) as f32,
+        Primitive::ConvolveMatrix(matrix) => matrix.kernel.len() as f32,
+        Primitive::Morphology(edge) => {
             // A point of the image has two pixels on a side.
             let (x, y) = transform.get_scale();
-            (4. * edge.radius_x().get() * x + 1.) * (4. * edge.radius_y().get() * y + 1.)
+            (4. * edge.radius_x.max(0.) * x + 1.) * (4. * edge.radius_y.max(0.) * y + 1.)
         }
         _ => 10.,
     }
@@ -211,9 +210,11 @@ mod tests {
             let frame = read(source).unwrap();
             assert_eq!(frame.as_bytes(0).unwrap(), [3, 2, 1, 255].repeat(12));
         }
-        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><image href="{}" width="2" height="1"/></svg>"#, store.asset("doc", "cat.png").unwrap().display());
-        store.put_asset("doc", "vector.svg", svg.as_bytes()).unwrap();
-        assert!(read("asset:vector.svg").unwrap().as_bytes(0).unwrap().iter().all(|v| *v == 0));
+        for (name, inside, shown) in [("data.svg", data.clone(), true), ("file.svg", store.asset("doc", "cat.png").unwrap().display().to_string(), false)] {
+            let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><image href="{inside}" width="2" height="1"/></svg>"#);
+            store.put_asset("doc", name, svg.as_bytes()).unwrap();
+            assert_eq!(read(&format!("asset:{name}")).unwrap().as_bytes(0).unwrap().iter().any(|v| *v != 0), shown);
+        }
         for source in ["asset:../cat.png", "file:///cat.png", "asset:x.pdf", "data:text/html;base64,QQ==", "/cat.png"] {
             assert!(read(source).is_err());
         }
@@ -242,7 +243,8 @@ mod tests {
         let filtered = |steps: &str| decode(format!("<svg xmlns='http://www.w3.org/2000/svg' width='99' height='99'><filter id='f'>{steps}</filter><rect width='99' height='99' filter='url(#f)'/></svg>").as_bytes()).is_ok();
         let grain = "<feTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3'/><feColorMatrix type='saturate' values='0'/><feDropShadow dx='1' dy='1' stdDeviation='2'/>";
         assert!(filtered(grain));
-        for steps in [grain.repeat(50), "<feTurbulence numOctaves='1000000000' baseFrequency='0.9'/>".into(), "<feMorphology operator='dilate' radius='40'/>".into()] {
+        let below_zero = "<feTurbulence numOctaves='-1000000000' baseFrequency='0.9'/><feMorphology radius='-9000 9000'/>";
+        for steps in [grain.repeat(50), grain.repeat(50) + below_zero, "<feTurbulence numOctaves='1000000000' baseFrequency='0.9'/>".into(), "<feMorphology operator='dilate' radius='40'/>".into()] {
             assert!(!filtered(&steps));
         }
     }

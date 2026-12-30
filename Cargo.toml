@@ -36,7 +36,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 pulldown-cmark = { version = "0.13", default-features = false }
 raw-window-handle = "0.6"
 regex = "1"
-resvg = { version = "=0.51.0", default-features = false, features = ["text", "system-fonts"] }
+resvg = { version = "=0.51.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 rustc-hash = "2"
 security-framework = "3"
 scraper = "=0.29.0"
