@@ -112,8 +112,8 @@ enum Drag {
     None,
     /// The canvas follows the pointer. A press that is released before it moves was a click.
     Pan { press: MouseDownEvent, camera: Camera, has_moved: bool },
-    /// Cards keep their distance to the pointer on the canvas.
-    Cards { grab: (f32, f32), origins: Vec<(usize, f32, f32)> },
+    /// Cards keep their distance to the pointer on the canvas. They stay where they are until the press is more than a click.
+    Cards { grab: (f32, f32), origins: Vec<(usize, f32, f32)>, has_moved: bool },
     /// The corner of a card keeps its distance to the pointer.
     Corner { card: usize, grab: (f32, f32) },
     /// A pinned window keeps its distance to the pointer in the window of the app.
@@ -560,7 +560,7 @@ impl Canvas {
         self.hit(at).filter(|(_, part)| *part != Part::Origin)
     }
 
-    /// Whether the pointer drags and scrolls this card and not the canvas. A pinned window is above the canvas, so it needs no click.
+    /// Whether the pointer selects and scrolls the text of this card and does not move the canvas. A pinned window is above the canvas, so it needs no click.
     fn is_active(&self, card: usize) -> bool {
         self.cards[card].pin.is_some() || self.active.as_ref() == Some(&self.cards[card].id)
     }
@@ -724,7 +724,7 @@ impl Canvas {
             }
         }
         match self.card_at(event.position) {
-            Some((card, part)) if self.is_active(card) || part.is_button() => self.press_card(card, part, event, window, cx),
+            Some((card, part)) if self.is_active(card) || part.is_button() || part == Part::Head => self.press_card(card, part, event, window, cx),
             _ => self.drag = Drag::Pan { press: event.clone(), camera: self.camera, has_moved: false },
         }
         cx.notify();
@@ -740,7 +740,6 @@ impl Canvas {
         self.raise(card);
         self.engage(card, cx);
         match part {
-            Part::Head if event.click_count == 2 && self.is_on_title(card, event.position) => self.rename(card, window, cx),
             Part::Head if event.click_count == 2 => {
                 let id = self.cards[card].id.clone();
                 self.open_in_reader(&id, window, cx);
@@ -752,7 +751,7 @@ impl Canvas {
             Part::Head => {
                 let moving = if event.modifiers.shift { self.branch(card) } else { vec![card] };
                 let origins = moving.into_iter().map(|i| (i, self.cards[i].x, self.cards[i].y)).collect();
-                self.drag = Drag::Cards { grab: (x, y), origins };
+                self.drag = Drag::Cards { grab: (x, y), origins, has_moved: false };
             }
             Part::Corner => {
                 let card_shown = self.cards[card].live();
@@ -792,7 +791,8 @@ impl Canvas {
         branch
     }
 
-    fn mouse_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// `is_covered` says that a window, such as the settings, is between the pointer and the cards.
+    fn mouse_moved(&mut self, event: &MouseMoveEvent, is_covered: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
         if !event.dragging() {
             self.drag = Drag::None; // The button may have been released outside the window.
@@ -803,11 +803,11 @@ impl Canvas {
                 let (x, y) = self.camera_of(*card).to_canvas(event.position.x.into(), event.position.y.into());
                 self.below_card(*card, cx).is_some_and(|below| below.contains(x, y))
             });
-            let corner = self.hit(event.position).filter(|(card, part)| *part == Part::Corner && self.is_active(*card)).map(|(card, _)| card);
+            let corner = self.hit(event.position).filter(|(card, part)| !is_covered && *part == Part::Corner && self.is_active(*card)).map(|(card, _)| card);
             if std::mem::replace(&mut self.hovered_corner, corner) != corner {
                 cx.notify();
             }
-            let hovered = below.or_else(|| self.card_at(event.position).map(|(card, _)| card));
+            let hovered = below.or_else(|| self.card_at(event.position).map(|(card, _)| card)).filter(|_| !is_covered);
             let before = std::mem::replace(&mut self.hovered, hovered);
             let pointed = hovered.filter(|card| !self.cards[*card].is_collapsed);
             self.point_at(pointed, event.position, cx);
@@ -837,11 +837,17 @@ impl Canvas {
                 self.drag = Drag::Pan { press: press.clone(), camera: *camera, has_moved: true };
                 self.save_soon(true, cx);
             }
-            Drag::Cards { grab, origins } => {
+            Drag::Cards { grab, origins, has_moved } => {
                 let (x, y) = self.to_canvas(at);
                 let (dx, dy) = (x - grab.0, y - grab.1);
+                if !has_moved && f64::from(dx.hypot(dy) * self.camera.scale) <= STILL {
+                    return;
+                }
                 for (card, from_x, from_y) in origins {
                     (self.cards[*card].x, self.cards[*card].y) = (from_x + dx, from_y + dy);
+                }
+                if let Drag::Cards { has_moved, .. } = &mut self.drag {
+                    *has_moved = true;
                 }
             }
             Drag::Corner { card, grab } => {
@@ -1221,6 +1227,7 @@ impl Render for Canvas {
             .children(pinned_content)
             .children(pinned_fields)
             .children(pinned_stops)
+            .when(shows_canvas, |view| view.child(paint::pointer(cx.entity())))
             .children(reader)
             .children(reader_content)
             .children(popup)

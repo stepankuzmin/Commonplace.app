@@ -1092,7 +1092,7 @@ fn words_that_were_not_sent_are_there_when_the_book_opens_again(cx: &mut TestApp
         let cards = card::read_cards(&book, cx.text_system());
         canvas.show(book, cards, window, cx);
         assert_eq!(canvas.reader.composer.as_ref().unwrap().0.read(cx).draft(cx), "Reader");
-        assert!(canvas.has_draft("a", cx) && canvas.below_card(canvas.index_of("a").unwrap(), cx).unwrap().w > asking::HANDLE.0, "the field is open");
+        assert!(canvas.has_draft("a", cx) && canvas.below_card(canvas.index_of("a").unwrap(), cx).is_some(), "the field is open");
         canvas.close_reader(window, cx);
         select(canvas, 0..3, window, cx);
     });
@@ -1326,10 +1326,11 @@ fn stop_prefers_the_latest_agent_rewrite_to_older_and_queued_questions(cx: &mut 
 }
 
 #[gpui::test]
-fn space_opens_a_folded_card_before_typing(cx: &mut TestAppContext) {
+fn a_folded_card_opens_before_someone_writes_below_it(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
-    cx.simulate_keystrokes("alt-. space");
+    cx.simulate_keystrokes("alt-.");
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("a").unwrap(), window, cx));
     cx.simulate_input("Why?");
     canvas.read_with(cx, |canvas, _| {
         assert!(!canvas.cards[canvas.index_of("a").unwrap()].is_collapsed);
@@ -1338,11 +1339,11 @@ fn space_opens_a_folded_card_before_typing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn busy_cards_offer_neither_space_nor_the_command_to_write_below_them(cx: &mut TestAppContext) {
+fn busy_cards_do_not_offer_the_command_to_write_below_them(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
+    assert!(!offered("Ask or note about card", &canvas, cx).is_empty());
     regenerate(&canvas, "a", Scope::One, cx);
-    assert!(!cx.update(|window, cx| window.is_action_available(&keys::Write, cx)));
     assert!(offered("Ask or note about card", &canvas, cx).is_empty());
 }
 

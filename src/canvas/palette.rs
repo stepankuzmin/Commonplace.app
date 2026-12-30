@@ -5,7 +5,7 @@ use super::{
     card::{Card, Tail},
     commands::{Alone, EditAnswer, EditQuestion, Help, LastMark, NewNote, NextMark, Rewrite, RewriteBranch, Source, StopAnswer, ZoomToFit},
     fold,
-    keys::{Branch, Delete, Fold, Left, OpenMark, Right, Write},
+    keys::{Branch, Delete, Fold, Left, OpenMark, Right},
     menu::Item,
     note,
     shortcuts::{joined, keys_of},
@@ -218,7 +218,6 @@ impl Canvas {
             };
             let key: &[&dyn Action] = match (name, item) {
                 (BRANCH, _) => &[&Branch],
-                (WRITE, _) => &[&Write],
                 (_, Some(Item::Fold(fold::Scope::Card))) => &[&Fold],
                 (_, Some(Item::Delete)) => &[&Delete],
                 (NOTE, _) | (_, Some(Item::EditQuestion)) => &[&EditQuestion],

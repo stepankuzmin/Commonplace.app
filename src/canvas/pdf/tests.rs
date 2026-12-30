@@ -98,7 +98,9 @@ fn escape_and_a_slip_draw_no_area_and_the_place_is_saved(cx: &mut TestAppContext
     drag(cx, from, from + point(px(5.), px(60.)));
     canvas.read_with(cx, |canvas, _| assert!(canvas.popup.is_none(), "it is too narrow"));
     cx.simulate_keystrokes("escape");
-    canvas.read_with(cx, |canvas, _| assert!(canvas.reader.is_shown && canvas.pdfs.open.values().all(|pdf| pdf.draws_area.is_none()), "the first Escape only puts the tool away"));
+    canvas.read_with(cx, |canvas, _| assert!(!canvas.reader.is_shown && canvas.pdfs.open.values().all(|pdf| pdf.draws_area.is_none()), "Escape puts the tool away and returns to the canvas"));
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader(&canvas.current.clone(), window, cx));
+    cx.run_until_parked();
     canvas.update(cx, |canvas, cx| {
         canvas.press_pdf(0, Surface::Reader, Press::Larger, cx);
         canvas.pdf_scrolled(0, Surface::Reader, (0., -300.), cx);

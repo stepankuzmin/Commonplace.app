@@ -62,7 +62,7 @@ fn a_branch_can_be_read_while_it_is_written(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn arrows_select_space_writes_and_delete_deletes(cx: &mut TestAppContext) {
+fn arrows_select_tab_writes_and_delete_deletes(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     let root = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().root_id.clone());
     select(&root, &canvas, cx);
@@ -72,7 +72,7 @@ fn arrows_select_space_writes_and_delete_deletes(cx: &mut TestAppContext) {
     assert_eq!(selected(&canvas, cx).as_deref(), Some("placed"));
     cx.simulate_keystrokes("right left");
     assert_eq!(selected(&canvas, cx).as_deref(), Some("answer"));
-    cx.simulate_keystrokes("space");
+    cx.simulate_keystrokes("tab");
     cx.simulate_input("Below");
     cx.simulate_keystrokes("enter");
     assert_eq!((last(&canvas, cx).markdown.as_str(), last(&canvas, cx).parent_id.as_deref()), ("Below", Some("answer")));
@@ -94,6 +94,35 @@ fn arrows_select_space_writes_and_delete_deletes(cx: &mut TestAppContext) {
     assert_eq!(canvas.read_with(cx, |canvas, _| canvas.current.clone()), "answer");
     cx.simulate_keystrokes("cmd-l");
     assert_eq!(canvas.read_with(cx, |canvas, _| canvas.current.clone()), root);
+}
+
+#[gpui::test]
+fn space_does_nothing_on_a_selected_card(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    select("answer", &canvas, cx);
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("space").unwrap() });
+    canvas.read_with(cx, |canvas, _| assert!(canvas.drawers.is_empty() && canvas.writing.is_none() && canvas.palette.is_none() && !canvas.reader.is_shown));
+    assert_eq!(selected(&canvas, cx).as_deref(), Some("answer"));
+}
+
+#[gpui::test]
+fn escape_in_the_reader_always_returns_to_the_canvas(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let root = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().root_id.clone());
+    for is_alone in [false, true] {
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.open_in_reader(&root, window, cx);
+            canvas.open_in_reader("answer", window, cx);
+            if is_alone {
+                canvas.toggle_alone(1, window, cx);
+            }
+            assert_eq!((canvas.reader.panes.len(), canvas.reader.stage.is_alone), (2, is_alone));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        canvas.read_with(cx, |canvas, _| assert!(!canvas.reader.is_shown, "alone: {is_alone}"));
+    }
 }
 
 #[gpui::test]

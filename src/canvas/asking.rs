@@ -9,12 +9,10 @@ use super::{
 use crate::{
     book::versions::Field,
     composer::{self, Composer, HINT},
-    controls::tip,
     theme::Theme,
 };
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, AppContext, Bounds, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use std::{
     ops::Range,
@@ -61,8 +59,6 @@ pub(super) struct Drawer {
 }
 
 const POPUP_WIDTH: f32 = 372.;
-/// The tab that opens the field below a card.
-pub(super) const HANDLE: (f32, f32) = (104., 24.);
 /// The space around the field in which it still belongs to the card.
 const DRAWER_REACH: f32 = 26.;
 
@@ -257,81 +253,35 @@ impl Canvas {
         }
     }
 
-    /// The space below a card that belongs to it, on the canvas.
+    /// The space of the open field below a card, on the canvas.
     pub(super) fn below_card(&self, card: usize, cx: &Context<Self>) -> Option<Rect> {
+        let drawer = self.drawers.get(&self.cards[card].id).filter(|drawer| drawer.is_open && !self.cards[card].is_collapsed)?;
         let frame = self.cards[card].live().frame();
-        if self.cards[card].is_collapsed {
-            return None;
-        }
-        Some(match self.drawers.get(&self.cards[card].id).filter(|drawer| drawer.is_open) {
-            Some(drawer) => Rect { y: frame.bottom(), h: f32::from(drawer.composer.read(cx).height) / self.camera_of(card).scale + DRAWER_REACH, ..frame },
-            None => Rect { x: frame.center().0 - HANDLE.0 / 2., y: frame.bottom(), w: HANDLE.0, h: HANDLE.1 },
-        })
+        Some(Rect { y: frame.bottom(), h: f32::from(drawer.composer.read(cx).height) / self.camera_of(card).scale + DRAWER_REACH, ..frame })
     }
 
-    /// The fields and tabs that are on the screen now: those of cards on the canvas, and those of pinned windows.
+    /// The open fields that are on the screen now: those of cards on the canvas, and those of pinned windows.
     pub(super) fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let (mut fields, mut pinned) = (vec![], vec![]);
         let visible = self.visible();
         let is_away = self.is_agent_away(cx);
         for index in 0..if self.reader.is_shown { 0 } else { self.cards.len() } {
-            let is_hovered = self.hovered == Some(index) || self.is_keyed(index);
             let (card, camera) = (self.cards[index].live(), self.camera_of(index));
             let scale = camera.scale;
-            let open = self.drawers.get(&card.id).filter(|drawer| drawer.is_open).map(|drawer| drawer.composer.clone());
-            if (!is_hovered && open.is_none()) || card.is_docked || card.is_collapsed || card.is_busy() || (!card.is_window && !card.frame().grown(200.).intersects(&visible)) {
+            let Some(composer) = self.drawers.get(&card.id).filter(|drawer| drawer.is_open).map(|drawer| drawer.composer.clone()) else { continue };
+            if card.is_docked || card.is_collapsed || card.is_busy() || (!card.is_window && !card.frame().grown(200.).intersects(&visible)) {
                 continue;
             }
             let frame = card.frame();
-            let field = match open {
-                Some(composer) => {
-                    composer.update(cx, |composer, cx| {
-                        composer.scale = scale;
-                        composer.set_hint(if is_away { "Questions are saved for the agent…" } else { HINT }, window, cx);
-                    });
-                    let at = camera.place(frame.x, frame.bottom() + 5.);
-                    div().absolute().left(at.x).top(at.y).w(px(frame.w * scale)).child(composer).into_any_element()
-                }
-                None => {
-                    let at = camera.place(frame.center().0 - HANDLE.0 / 2., frame.bottom());
-                    self.handle(index, cx).left(at.x).top(at.y).into_any_element()
-                }
-            };
+            composer.update(cx, |composer, cx| {
+                composer.scale = scale;
+                composer.set_hint(if is_away { "Questions are saved for the agent…" } else { HINT }, window, cx);
+            });
+            let at = camera.place(frame.x, frame.bottom() + 5.);
+            let field = div().absolute().left(at.x).top(at.y).w(px(frame.w * scale)).child(composer).into_any_element();
             if self.cards[index].pin.is_some() { &mut pinned } else { &mut fields }.push(field);
         }
         (fields, pinned)
-    }
-
-    fn handle(&self, card: usize, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let theme = *cx.global::<Theme>();
-        let scale = self.camera_of(card).scale;
-        let has_draft = self.has_draft(&self.cards[card].id, cx);
-        div()
-            .id(("ask-or-note", card))
-            .absolute()
-            .w(px(HANDLE.0 * scale))
-            .h(px(HANDLE.1 * scale))
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(5. * scale))
-            .bg(theme.card)
-            .border(px(scale.max(0.5)))
-            .border_t(px(0.))
-            .border_color(theme.border)
-            .rounded_b(px(10. * scale))
-            .font_family(".SystemUIFont")
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(px(10.5 * scale))
-            .text_color(theme.dim)
-            .cursor_pointer()
-            .hover(move |style| style.text_color(theme.heading))
-            .tooltip(tip("Ask or note about this document"))
-            .child(div().text_size(px(13. * scale)).text_color(theme.accent).child("+"))
-            .child("Ask or note")
-            .when(has_draft, |handle| handle.child(div().size(px(4. * scale)).rounded_full().bg(theme.accent)))
-            .on_click(cx.listener(move |canvas, _, window, cx| canvas.open_drawer(card, window, cx)))
     }
 
     /// Below the selected text, or above it when there is no room. It fades away with text that is scrolled out of sight.

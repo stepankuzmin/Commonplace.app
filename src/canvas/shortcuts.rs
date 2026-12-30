@@ -3,7 +3,7 @@
 use super::{
     Canvas,
     commands::{ActualSize, Alone, CopyDocument, EditAnswer, EditQuestion, Help, LastMark, NextMark, Rewrite, RewriteBranch, Save, SaveAs, Settings, Source, StopAnswer, Tidy, ToggleTheme, ZoomIn, ZoomOut, ZoomToFit},
-    keys::{Back, Branch, Delete, End, Fold, LastStop, LeaveCard, Left, LineDown, LineUp, NextStop, OpenMark, PageDown, PageUp, Read, Right, SelectDown, SelectLeft, SelectRight, SelectUp, Top, Write},
+    keys::{Back, Branch, Delete, End, Fold, LastStop, LeaveCard, Left, LineDown, LineUp, NextStop, OpenMark, PageDown, PageUp, Read, Right, SelectDown, SelectLeft, SelectRight, SelectUp, Top},
     library, note, palette,
 };
 use crate::{
@@ -43,7 +43,6 @@ const GROUPS: [Group; 8] = [
             ("Select Card", &[&SelectLeft, &SelectRight, &SelectUp, &SelectDown]),
             ("Open in Reader", &[&Read]),
             ("New Branch", &[&Branch]),
-            ("Ask or Note About Card", &[&Write]),
             ("Delete Branch", &[&Delete]),
             ("Collapse or Expand", &[&Fold]),
             ("Leave Card", &[&Back, &LeaveCard]),
@@ -66,7 +65,7 @@ const GROUPS: [Group; 8] = [
             ("Page Down", &[&PageDown]),
             ("Go to Top", &[&Top]),
             ("Go to End", &[&End]),
-            ("Go Back", &[&Back]),
+            ("Back to Canvas", &[&Back]),
         ],
     ),
     (

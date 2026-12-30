@@ -13,14 +13,14 @@ A person moves and zooms the canvas, puts all cards in order, and can reach ever
 
 ## How to get to it (user POV)
 
-- Drag the canvas or scroll with two fingers, also over a card that is not active.
-- Click a card to make it active. It has a blue edge. Its top drags it, and its text can be selected and scrolled. Press Escape or click the empty canvas to leave it.
+- Drag the canvas, or the text of a card that is not active. Or scroll with two fingers, also over such a card.
+- Click a card to make it active. It has a blue edge, and its text can be selected and scrolled. Press Escape or click the empty canvas to leave it.
 - Turn the wheel of a mouse, pinch, scroll with Control, press Command-plus, Command-minus or Command-0, or use the buttons at the top left.
 - Press Shift-Command-8, or choose `Zoom to Fit` in the search.
 - Choose `Tidy up layout · ⇧⌘T`, press Shift-Command-T, or choose it in the search.
 - Choose `Actual Size`, `Zoom In`, `Zoom Out` or `Tidy Up` in the `View` menu.
 - Choose `Keyboard Shortcuts` in the `Help` menu, or press Shift-Command-P and type `shortcuts` or `hotkeys`.
-- Press an arrow to select a card, Enter to open it, Tab to write a branch, Space to ask below it, Delete to delete it and Option-Period to collapse it.
+- Press an arrow to select a card, Enter to open it, Tab to write a branch, Delete to delete it and Option-Period to collapse it.
 
 ## Driving it with verify
 

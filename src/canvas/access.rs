@@ -3,10 +3,10 @@
 //! Cards and texts are painted, so there are no elements that could have the keyboard or a name. This lays clear elements over them: over the
 //! card that the keyboard has reached and the one under the pointer, and over everything while a screen reader runs.
 
-use super::{Canvas, Part, asking::HANDLE, camera::Rect, card::HEAD, edges::Side, fold};
+use super::{Canvas, Part, camera::Rect, card::HEAD, edges::Side, fold};
 use crate::{controls::tip, text::{figure, markdown::{Block, Document, Kind}}, theme::Theme};
 use gpui::{
-    AccessibleAction, AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    AccessibleAction, AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, KeyboardButton, KeyboardClickEvent, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Window, div, size, prelude::FluentBuilder, px,
 };
 
@@ -259,7 +259,7 @@ impl Canvas {
         if let Some(keyed) = self.keyed.as_ref().filter(|keyed| keyed.card == card.id) {
             let open = press(Part::Open);
             element = element.track_focus(&keyed.focus).tab_index(0).rounded(px(10. * camera.scale)).focus_visible(move |style| style.border_2().border_color(theme.accent));
-            element = element.on_click(move |event: &ClickEvent, window, cx| if event.is_keyboard() { open(window, cx) });
+            element = element.on_click(move |event: &ClickEvent, window, cx| if matches!(event, ClickEvent::Keyboard(KeyboardClickEvent { button: KeyboardButton::Enter, .. })) { open(window, cx) });
         }
         if reads {
             let (reached, opened) = (canvas.clone(), press(Part::Open));
@@ -273,9 +273,13 @@ impl Canvas {
         if !reads {
             // The title may be cut, so its tip has all of it.
             let (title, left) = (self.title_of(&card.id), card.title_left());
-            let hint = div().id("head").absolute().left(px(0.)).top(px(0.)).w(area.size.width).h(head(0., 0.).size.height).tooltip(tip(if self.is_active(index) { "Drag to move card · Shift-drag to move branch" } else { "Click, then drag to move card" }));
-            let words = Bounds { size: size(px((card.title.lines.first().map_or(0., |line| line.width)) * camera.scale), head(left, over_buttons).size.height), ..head(left, over_buttons) };
-            element = element.child(hint).child(over("name", Role::Label, words).tooltip(tip(title)));
+            let width = card.title.lines.first().map_or(0., |line| line.width);
+            let words = Bounds { size: size(px(width * camera.scale), head(left, over_buttons).size.height), ..head(left, over_buttons) };
+            element = element.child(over("name", Role::Label, words).tooltip(tip(title)));
+            // Only the free part of the top has this tip. Under the title and the buttons it would show before their own.
+            if self.is_active(index) {
+                element = element.child(over("head", Role::Label, head(left + width, over_buttons)).tooltip(tip("Drag to move card · Shift-drag to move branch")));
+            }
         }
         if let Some((_, label)) = &card.title_mark {
             let mark = inside(Rect { x: card.x + card.title_left() - 21., y: card.y + (HEAD - 14.) / 2., w: 14., h: 14. });
@@ -322,11 +326,6 @@ impl Canvas {
             element = element.children(self.passages(index, &theme, area.origin, is_tab_stop, cx)).children(self.margin_stops(index, &theme, area.origin, is_tab_stop, cx));
             if let Some(button) = card.tail_button() {
                 element = element.child(stop(over("tail", Role::Button, inside(button)), card.tail.action(), &theme, press(Part::Retry)).tab_stop(is_tab_stop));
-            }
-            if !card.is_pending {
-                let place = inside(Rect { x: card.x + (card.w - HANDLE.0) / 2., y: card.y + card.height(), w: HANDLE.0, h: HANDLE.1 });
-                let ask = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.open_drawer(index, window, cx));
-                element = element.child(stop(over("ask", Role::Button, place), "Ask or note about this document", &theme, ask).tab_stop(is_tab_stop));
             }
         }
         element.into_any_element()

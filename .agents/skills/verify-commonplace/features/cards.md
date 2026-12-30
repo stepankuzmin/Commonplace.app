@@ -14,10 +14,10 @@ Every document is a card that a person can move, resize, rename, fold, pin to th
 
 ## How to get to it (user POV)
 
-- Click a card, then drag its top or its bottom right corner.
+- Drag the top of a card. To resize it, click it first, then drag its bottom right corner.
 - Choose `Card menu` at the top right of a card.
 - Choose `Collapse card` or `Expand card` at the top of a card. Right-click that button for the whole branch.
-- Double-click the words of the title to rename.
+- Choose `Rename` in the card menu.
 - Choose `Undo` in the message after deleting, or press Command-Z.
 
 ## Driving it with verify
@@ -26,11 +26,11 @@ Preconditions:
 
 - The baseline launch, and the placed note from [notes.md](./notes.md).
 
-- **Move.** Run `u click 700 110` and `u drag 700 110 760 150`. The heading `tour` in `u tree` has moved by 60 and 40. The note has not.
+- **Move.** Run `u drag 700 110 760 150`. The heading `tour` in `u tree` has moved by 60 and 40. The note has not.
 - **Move the branch.** Take the new place of the heading and drag from 60 points right of it with `shift` at the end. Both headings move by the same distance.
 - **Resize.** Take the middle and the size of the card from `u tree` and `u shot`, and drag its bottom right corner. The middle of the group `tour` changes.
 - **Menu.** Run `u press "Card menu"`. A menu `Card actions` appears.
-- **Rename.** Run `u press Rename`, `u type "New title"` and `u key enter`. The heading is `New title`. Take the place of `New title` from `u read`, run `u click X Y 2`, `u key cmd-a`, `u type tour` and `u key enter`. The heading is `tour`.
+- **Rename.** Run `u press Rename`, `u type "New title"` and `u key enter`. The heading is `New title`. Open the menu again, run `u press Rename`, `u key cmd-a`, `u type tour` and `u key enter`. The heading is `tour`.
 - **Text size.** Open the menu and run `u press "Increase text size"`. The text on the card is larger, and `nodes[0].commonplace.font_scale` in the saved `.canvas` file for `tour` is 1.1.
 - **Fold.** Run `u press "Collapse card"`. The card has only its top and a button `Expand card`. `Collapse branch` in the menu folds every card below it too, and `Expand branch` puts them back. `u right-click X Y` on `Collapse card` folds the branch too, and on `Expand card` it puts it back.
 - **Pin.** Open the menu and run `u press "Pin window"`. The card is in the group `Pinned windows`. Run `u scroll 1100 700 -200 0`. The pinned card stays where it is. Run `u press "Unpin window"`. The group is gone.

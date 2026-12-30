@@ -52,7 +52,7 @@ struct Tip(SharedString);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        div().max_w(px(280.)).px(px(8.)).py(px(4.)).rounded(px(6.)).bg(theme.heading).text_color(theme.card).font_family(".SystemUIFont").text_size(px(11.)).shadow_md().child(self.0.clone())
+        div().max_w(px(280.)).px(px(8.)).py(px(4.)).rounded(px(6.)).bg(theme.heading).text_color(theme.card).font_family(".SystemUIFont").text_size(px(11.)).shadow_md().debug_selector(|| format!("tip: {}", self.0)).child(self.0.clone())
     }
 }
 
