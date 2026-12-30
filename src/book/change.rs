@@ -603,7 +603,10 @@ pub(super) fn touched(book: &Book, args: &Value, id: &str) -> bool {
 fn touch(book: &Book, actions: &[&Value], id: &str) -> bool {
     let is_wide = |action: &&Value| matches!(text(action, "op"), Some("tidy" | "remove" | "reparent" | "version")) || matches!(text(action, "scope"), Some("children" | "branch"));
     let is_named = |action: &&Value| named(action).any(|named| named == id);
-    actions.iter().any(is_named) || actions.iter().copied().filter(is_wide).any(|action| named(action).any(|named| book.lineage(id).iter().any(|above| above.id == named)))
+    // A finding is about the branch of its sources, and not about everything below the card that gets it.
+    let is_target = |action: &Value, id: &str| action["op"] == "compact" && text(action, "target").map(clean_id).as_deref() == Some(id);
+    let is_below = |action: &Value| named(action).filter(|named| !is_target(action, named)).any(|named| book.lineage(id).iter().any(|above| above.id == named));
+    actions.iter().any(is_named) || actions.iter().copied().filter(is_wide).any(is_below)
 }
 
 /// The card that keeps a call from happening now. The person's own work keeps everything away. An answer that is arriving can move with

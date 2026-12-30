@@ -165,6 +165,20 @@ mod tests {
     }
 
     #[test]
+    fn only_its_own_branch_matters_to_a_finding_that_waits() {
+        let mut book = plan();
+        let root = book.root_id.clone();
+        compact(&mut book, "o1", &root, &["east"], "branch");
+        let mut other = book.clone();
+        // Another branch below the same card moves and grows while the person reads.
+        book.update("west", Update { position: Some((5., 5.)), ..Default::default() });
+        book.create(New { id: "rhine".into(), parent_id: Some(root.clone()), markdown: "1,230 km".into(), ..Default::default() }, "9").unwrap();
+        assert!(book.approve("o1", "now").is_ok());
+        other.create(New { id: "new".into(), parent_id: Some("freight".into()), markdown: "It is 9 now".into(), ..Default::default() }, "9").unwrap();
+        assert_eq!(other.approve("o1", "now").unwrap_err().code, "conflict");
+    }
+
+    #[test]
     fn only_a_connected_part_of_the_branch_can_be_brought_back() {
         let mut book = plan();
         let root = book.root_id.clone();
