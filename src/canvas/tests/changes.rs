@@ -109,7 +109,7 @@ fn the_person_decides_about_a_suggested_change(cx: &mut TestAppContext) {
     canvas.update(cx, |canvas, cx| canvas.discard_proposal(cx));
     cx.run_until_parked();
     assert!(text(&canvas, "c", cx).is_some());
-    canvas.update(cx, |canvas, cx| canvas.apply_proposal(cx));
+    canvas.update(cx, |canvas, cx| canvas.apply_proposal(false, cx));
     cx.run_until_parked();
     assert_shown(&canvas, cx);
     assert!(text(&canvas, "d", cx).is_none() && said(&canvas, "Claude Code removed a card.", cx));
@@ -128,16 +128,16 @@ fn a_change_that_does_not_fit_any_more_is_shown_again(cx: &mut TestAppContext) {
     cx.run_until_parked();
     canvas.update(cx, |canvas, cx| {
         canvas.keep_answer("c", "My own words.", cx);
-        canvas.apply_proposal(cx);
+        canvas.apply_proposal(false, cx);
     });
     cx.run_until_parked();
     assert!(text(&canvas, "c", cx).unwrap() == "My own words." && said(&canvas, "The book has changed since.", cx));
-    canvas.update(cx, |canvas, cx| canvas.apply_proposal(cx));
+    canvas.update(cx, |canvas, cx| canvas.apply_proposal(false, cx));
     assert_eq!(text(&canvas, "c", cx).unwrap(), "Moles dig too.");
     // What cannot happen at all can only be discarded.
     change(&mut agent, &canvas, "o2", json!([{ "op": "remove", "id": "c" }]), cx);
     canvas.update(cx, |canvas, _| drop(canvas.book.as_mut().unwrap().take(&["c".into()])));
-    canvas.update(cx, |canvas, cx| canvas.apply_proposal(cx));
+    canvas.update(cx, |canvas, cx| canvas.apply_proposal(false, cx));
     cx.run_until_parked();
     canvas.update(cx, |canvas, cx| canvas.discard_proposal(cx));
     assert!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().proposals().is_empty()));
@@ -153,4 +153,31 @@ fn a_question_that_an_agent_drafted_stands_in_the_field_below_the_card(cx: &mut 
     assert!(!canvas.update(cx, |canvas, cx| canvas.has_draft("c", cx)));
     open(cx);
     assert!(canvas.update(cx, |canvas, cx| canvas.has_draft("c", cx)));
+}
+
+#[gpui::test]
+fn a_branch_is_brought_back_into_the_card_above_and_folds(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    change(&mut agent, &canvas, "o1", json!([{ "op": "compact", "target": "a", "sources": ["b"], "scope": "branch", "text": "Rabbits dig **deep**." }]), cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("review").is_some() && text(&canvas, "b", cx).is_some());
+    canvas.update(cx, |canvas, cx| canvas.apply_proposal(true, cx));
+    cx.run_until_parked();
+    assert_shown(&canvas, cx);
+    let finding = canvas.read_with(cx, |canvas, _| {
+        let book = canvas.book.as_ref().unwrap();
+        assert!(book.nodes["b"].collapsed && book.nodes["c"].collapsed && !book.nodes["d"].collapsed);
+        book.children("a").find(|child| child.is_finding()).unwrap().id.clone()
+    });
+    // The note names its sources, and each of them leads to its card.
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_note(canvas.index_of(&finding).unwrap(), true, false, window, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| {
+        assert!(canvas.note.is_some());
+        canvas.open_source("c", true, window, cx);
+        assert!(canvas.note.is_none() && canvas.active.as_deref() == Some("c"));
+        canvas.open_source("nothing", true, window, cx);
+    });
+    assert!(said(&canvas, "This card is not on the canvas any more.", cx));
 }

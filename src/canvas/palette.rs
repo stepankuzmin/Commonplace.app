@@ -327,7 +327,7 @@ impl Canvas {
     }
 
     /// Shows a card where the person is: on the canvas or in the reader. A docked note is on the card it is about.
-    fn go_to(&mut self, card: usize, is_instant: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to(&mut self, card: usize, is_instant: bool, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.parents[card].filter(|_| self.cards[card].is_docked).unwrap_or(card);
         if self.reader.is_shown {
             self.open_in_reader(&self.cards[shown].id.clone(), window, cx);

@@ -20,7 +20,7 @@ pub use session::{Away, QUIET, Work};
 pub use socket::{Connection, connection};
 pub use socket::{Event, Message, serve};
 
-use crate::{ai::Stop, store::Store};
+use crate::{ai::Stop, book::tools as book_tools, store::Store};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use pictures::Pictures;
@@ -212,7 +212,7 @@ impl Server {
         match name {
             "library" => self.list(call, args),
             "read" | "search" => self.look(call, name, args),
-            "change" => self.change(call, args),
+            "change" | "compact" => self.change(call, &book_tools::as_change(name, args)),
             "answer_branch" => open::answer(call, args),
             "open_book" => open::open(call, args.clone()),
             _ => draw::draw(call, args.clone()),

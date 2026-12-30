@@ -157,12 +157,37 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
                 ("actions", json!({ "type": "array", "items": actions(), "minItems": 1, "maxItems": 32 })),
             ]),
         ),
+        tool(
+            "compact",
+            "Suggest a finding: bring what a branch taught back into the card above it. Use this when the person asks to compact, fold back, bring back or sum up a branch in its parent. First read the \
+            sources whole. Write what they establish with its numbers, units, conditions, doubts and open questions, and nothing that they do not say. The person sees the text with its sources and \
+            decides. The cards stay as they are. If it is not clear which branch or which card above is meant, ask.",
+            object([
+                ("book", book()),
+                ("revision", text("The revision that you read")),
+                ("operation_id", text("A name that you choose for this change")),
+                ("target", text("The card that gets the finding, usually the parent of the branch")),
+                ("sources", ids("The cards that the finding is made from. Each is directly below the target or below another source")),
+                ("scope?", one_of(&["selected", "branch"], "branch takes one source and means everything below it too. selected without it")),
+                ("text", text("The finding, in Markdown")),
+            ]),
+        ),
     ]
 });
 
 /// Every tool, as MCP describes one.
 pub fn tools() -> &'static [Value] {
     &TOOLS
+}
+
+/// The arguments of `change` that do the same as a call of another tool that writes.
+pub fn as_change(name: &str, args: &Value) -> Value {
+    let mut call = args.clone();
+    let Some(fields) = call.as_object_mut().filter(|_| name == "compact") else { return call };
+    let mut action = Map::from_iter([("op".to_string(), Value::from("compact"))]);
+    action.extend(["target", "sources", "scope", "text"].into_iter().filter_map(|name| Some((name.to_string(), fields.shift_remove(name)?))));
+    fields.insert("actions".into(), json!([action]));
+    call
 }
 
 /// Runs a tool that only looks at a book.

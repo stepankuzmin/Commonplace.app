@@ -16,6 +16,8 @@ struct Shown {
     operation: String,
     by: String,
     steps: Result<Vec<Step>, Refusal>,
+    /// Whether it brings a branch back into a card, so that the branch can fold.
+    can_fold: bool,
 }
 
 #[derive(Default)]
@@ -47,19 +49,20 @@ impl Canvas {
             return;
         };
         if self.review.shown.as_ref().is_none_or(|shown| shown.book != book.id || shown.operation != *operation) {
-            self.review.shown = Some(Shown { book: book.id.clone(), operation: operation.clone(), by: proposal.by.clone(), steps: book.preview(operation) });
+            self.review.shown = Some(Shown { book: book.id.clone(), operation: operation.clone(), by: proposal.by.clone(), steps: book.preview(operation), can_fold: !book.compacted(operation).is_empty() });
         }
     }
 
     /// Does what the agent suggested, and lets the person take it back.
-    pub(super) fn apply_proposal(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn apply_proposal(&mut self, folds: bool, cx: &mut Context<Self>) {
         let Some(operation) = self.review.shown.take().map(|shown| shown.operation) else { return };
         // A branch that comes back later would not know what happened.
         self.drop_toast(true);
         self.finish_removal(cx);
         self.note_live();
         let Some(book) = &mut self.book else { return };
-        match book.approve(&operation, &ids::now()) {
+        let done = if folds { book.approve_and_fold(&operation, &ids::now()) } else { book.approve(&operation, &ids::now()) };
+        match done {
             Ok(changed) => {
                 let gone: Vec<String> = changed.iter().filter(|id| self.book.as_ref().is_some_and(|book| book.node(id).is_none())).cloned().collect();
                 self.tell_agent_removed(&gone, cx);
@@ -108,7 +111,8 @@ impl Canvas {
         let close = button("close-review", "Decide later", &theme).child("×").on_click(cx.listener(|canvas, _, _, cx| canvas.toggle_review(cx)));
         let title = div().flex().items_center().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(format!("{} suggests a change", shown.by))).child(close);
         let discard = controls::quiet("discard-change", "Discard", &theme).on_click(cx.listener(|canvas, _, _, cx| canvas.discard_proposal(cx)));
-        let apply = shown.steps.is_ok().then(|| controls::primary("apply-change", "Apply", true, &theme).h(px(28.)).on_click(cx.listener(|canvas, _, _, cx| canvas.apply_proposal(cx))));
+        let apply = shown.steps.is_ok().then(|| controls::primary("apply-change", "Apply", true, &theme).h(px(28.)).on_click(cx.listener(|canvas, _, _, cx| canvas.apply_proposal(false, cx))));
+        let fold = (shown.can_fold && shown.steps.is_ok()).then(|| controls::quiet("apply-and-fold", "Apply and fold the branch", &theme).on_click(cx.listener(|canvas, _, _, cx| canvas.apply_proposal(true, cx))));
         let panel = controls::popover(&theme)
             .id("review-panel")
             .role(gpui::Role::Group)
@@ -123,7 +127,7 @@ impl Canvas {
             .line_height(px(18.))
             .child(title)
             .child(div().id("review-steps").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(10.)).children(steps))
-            .child(div().flex_none().flex().justify_end().gap(px(8.)).child(discard).children(apply));
+            .child(div().flex_none().flex().justify_end().gap(px(8.)).child(discard).children(fold).children(apply));
         Some(div().absolute().top(px(64.)).right(px(14.)).child(panel).into_any_element())
     }
 }

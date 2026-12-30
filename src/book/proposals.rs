@@ -4,9 +4,10 @@
 use super::{
     Book, Node,
     change::{Work, finish, prepare, text, touched},
+    fold,
     log::digest,
     read::state,
-    tools::Refusal,
+    tools::{Refusal, clean_id},
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -117,7 +118,22 @@ impl Book {
             }
             arranged += usize::from(steps.len() == count);
         }
-        steps.extend(after.nodes.values().filter(|node| !self.nodes.contains_key(&node.id)).map(|node| Step { title: format!("Add {}", named(node)), before: String::new(), after: node.markdown.clone() }));
+        for node in after.nodes.values().filter(|node| !self.nodes.contains_key(&node.id)) {
+            let step = |title: String, after: String| Step { title, before: String::new(), after };
+            let Some(target) = node.parent_id.as_ref().and_then(|parent| after.node(parent)).filter(|_| node.is_finding()) else {
+                steps.push(step(format!("Add {}", named(node)), node.markdown.clone()));
+                continue;
+            };
+            let sources: Vec<String> = after.sources(&node.id).into_iter().map(|source| source.id).collect();
+            let names = |ids: &[String]| ids.iter().filter_map(|id| after.node(id)).map(named).collect::<Vec<_>>().join(", ");
+            steps.push(step(format!("Bring back into {}", named(target)), node.markdown.clone()));
+            steps.push(step("Made from".into(), names(&sources)));
+            // Whoever confirms this should know what it leaves out.
+            let left: Vec<String> = sources.iter().flat_map(|id| after.subtree(id)).filter(|id| !sources.contains(id)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+            if !left.is_empty() {
+                steps.push(step("Not included".into(), names(&left)));
+            }
+        }
         let ends = |book: &Book, edge: &Value| ["fromNode", "toNode"].map(|end| edge[end].as_str().and_then(|id| book.node(id)).map(named).unwrap_or_default()).join(" to ");
         let only_in = |these: &Book, those: &Book, verb: &str| {
             let edges = these.references().filter(|edge| !those.references().any(|other| other["id"] == edge["id"]));
@@ -145,6 +161,24 @@ impl Book {
     /// Does what the person has agreed to. Returns the ids of the cards that are different now. If a card that this is about has
     /// changed since the person was shown the change, nothing happens, and the next preview is about the card as it is now.
     pub fn approve(&mut self, operation: &str, now: &str) -> Result<Vec<String>, Refusal> {
+        self.approve_with(operation, now, |_| {})
+    }
+
+    /// The same, and folds the branches that a finding was made from.
+    pub fn approve_and_fold(&mut self, operation: &str, now: &str) -> Result<Vec<String>, Refusal> {
+        let branches = self.compacted(operation);
+        self.approve_with(operation, now, |book| branches.iter().for_each(|id| fold::set_folded(book, id, fold::Scope::Branch, true)))
+    }
+
+    /// The first cards of the branches that a waiting change brings back into a card above them.
+    pub fn compacted(&self, operation: &str) -> Vec<String> {
+        let actions = self.proposals.get(operation).and_then(|proposal| proposal.args["actions"].as_array());
+        let compact = actions.into_iter().flatten().filter(|action| action["op"] == "compact");
+        let sources = compact.flat_map(|action| action["sources"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |id| (clean_id(id), clean_id(text(action, "target").unwrap_or_default()))));
+        sources.filter(|(id, target)| self.node(id).is_some_and(|node| node.parent_id.as_ref() == Some(target))).map(|(id, _)| id).collect()
+    }
+
+    fn approve_with(&mut self, operation: &str, now: &str, more: impl FnOnce(&mut Book)) -> Result<Vec<String>, Refusal> {
         let proposal = self.proposals.get(operation).cloned().ok_or_else(|| Refusal::new("missing_source", "This change does not wait any more."))?;
         let states = self.states_for(&proposal.args);
         if states != proposal.base {
@@ -156,6 +190,7 @@ impl Book {
         }
         let mut work = prepare(self, &proposal.args, &proposal.by, now)?;
         work.book.proposals.shift_remove(operation);
+        more(&mut work.book);
         let result = finish(self, work, &proposal.args, now, true);
         Ok(result["changed"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
     }

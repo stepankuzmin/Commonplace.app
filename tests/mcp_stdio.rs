@@ -67,3 +67,26 @@ fn saved_books_are_listed_read_and_published_over_stdio() {
     );
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn a_finding_waits_for_the_person_in_a_closed_book() {
+    use commonplace::book::New;
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    let mut book = Book::new("Plan", "Choose.", None);
+    let root = book.root_id.clone();
+    book.create(New { id: "east".into(), parent_id: Some(root.clone()), markdown: "18 before freight".into(), ..Default::default() }, "1").unwrap();
+    store.save(&book, &book.updated_at).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_commonplace")).arg("mcp").env("COMMONPLACE_APP_DIR", store.folder()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let start = json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","version":"1"}});
+    let args = json!({"book":book.id,"revision":book.revision(),"operation_id":"sum","target":root,"sources":["east"],"text":"East quoted 18 before freight."});
+    writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":start})).unwrap();
+    writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"compact","arguments":args}})).unwrap();
+    drop(stdin);
+    let output = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    let reply: Value = output.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).find(|line| line["id"] == 2).unwrap();
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("needs_confirmation"));
+    let saved = store.load(&book.id).unwrap().unwrap();
+    assert_eq!((saved.proposals()["sum"].by.as_str(), saved.nodes.len()), ("Claude Code", 2));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

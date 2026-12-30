@@ -4,6 +4,7 @@ pub mod anchor;
 pub mod assets;
 pub mod blocks;
 pub mod change;
+pub mod findings;
 pub mod fold;
 pub mod json_canvas;
 pub mod ids;

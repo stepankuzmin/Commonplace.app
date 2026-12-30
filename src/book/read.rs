@@ -118,6 +118,7 @@ impl Book {
     pub(super) fn kind(&self, node: &Node) -> &'static str {
         match self.json_type(&node.id) {
             _ if node.is_reaction() => "reaction",
+            _ if node.is_finding() => "finding",
             _ if node.is_docked() => "margin note",
             _ if node.is_note() => "note",
             _ if !node.extension("pdf").is_null() => "pdf",
@@ -210,6 +211,9 @@ fn body(book: &Book, node: &Node, from: usize, room: usize) -> (Value, Option<us
         if value.as_str().is_some_and(|text| !text.is_empty()) {
             row[name] = value.clone();
         }
+    }
+    if node.is_finding() {
+        row["sources"] = book.sources(&node.id).into_iter().map(|source| json!({ "id": source.id, "title": source.title, "is_outdated": source.is_outdated })).collect();
     }
     let files: Vec<String> = super::assets::references(node).into_iter().collect();
     if !files.is_empty() {

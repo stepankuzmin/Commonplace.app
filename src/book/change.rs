@@ -158,6 +158,7 @@ impl Work<'_> {
             }
             "pin" => self.pin(action),
             "remove" => self.remove(action),
+            "compact" => self.compact(action),
             "unlink" => {
                 self.needs_approval = true;
                 let id = clean_id(text(action, "edge").unwrap_or_default());
@@ -313,6 +314,30 @@ impl Work<'_> {
         if is_own {
             self.mark(&id, "text");
         }
+        Ok(())
+    }
+
+    /// Brings what a part of a branch says back into a card above it, as a note in the margin of that card.
+    fn compact(&mut self, action: &Value) -> Result<(), Refusal> {
+        self.needs_approval = true;
+        let target = self.id(action, "target")?;
+        let named: Vec<String> = action["sources"].as_array().into_iter().flatten().map(|id| self.id(&json!({ "id": id }), "id")).collect::<Result<_, _>>()?;
+        let is_branch = text(action, "scope") == Some("branch");
+        if is_branch && named.len() != 1 {
+            return Err(invalid("Scope branch takes one source, the first card of the branch."));
+        }
+        let sources = if is_branch { self.book.subtree(&named[0]) } else { named.clone() };
+        let is_double = sources.iter().enumerate().any(|(at, id)| sources[..at].contains(id));
+        // Every source hangs on the target or on another source, so the finding skips nothing without a word.
+        let hangs = |id: &String| self.node(id).parent_id.as_ref().is_some_and(|parent| *parent == target || sources.contains(parent));
+        if is_double || sources.contains(&target) || !sources.iter().all(hangs) {
+            return Err(invalid("The sources must be cards below the target, each directly below the target or below another source."));
+        }
+        let new = New { parent_id: Some(target), markdown: text(action, "text").unwrap_or_default().trim().into(), title: Some("Finding".into()), is_note: true, is_docked: true, ..Default::default() };
+        let id = self.insert(new, action)?;
+        // The person confirms these words, and then they are not the agent's alone.
+        self.book.node_mut(&id).expect("it was just added").extensions.shift_remove(WROTE);
+        self.book.set_sources(&id, &sources, is_branch.then_some(&*named[0]));
         Ok(())
     }
 
@@ -507,7 +532,8 @@ impl Book {
 
 /// The ids that an action names.
 fn named(action: &Value) -> impl Iterator<Item = String> {
-    ["id", "parent", "source", "target"].into_iter().filter_map(|name| text(action, name)).map(clean_id)
+    let sources = action["sources"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    ["id", "parent", "source", "target"].into_iter().filter_map(|name| text(action, name)).chain(sources).map(clean_id)
 }
 
 /// Says to the person what an agent did.
@@ -529,6 +555,7 @@ fn describe(actions: &[Value]) -> String {
             "rename_book" => ("renamed", "book"),
             "revise" | "reanchor" | "version" | "quiz" => ("changed", "card"),
             "fork" => ("added", "card"),
+            "compact" => ("brought back", "finding"),
             "draft" => ("drafted", "question"),
             _ => ("arranged", "card"),
         };
