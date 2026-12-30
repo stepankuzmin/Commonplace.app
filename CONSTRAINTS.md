@@ -10,7 +10,7 @@ The checks compare the work with `origin/main`. `scripts/check.mjs` runs them an
 | Before an agent hands work back, within 90 seconds | `make check` | Also Clippy, all tests and coverage, and packages when `Cargo.lock` changed |
 | Before each push | `make check-push` | The same as `make check`, plus secrets in the commits to push and approvals |
 | On GitHub, after each push | `make check-ci` | Also packages, always |
-| On GitHub, after each push that changes Rust code | `make check-breaks`, then `make check-strength` | Test strength. Four Macs share the breaks, and then the results are added up |
+| On GitHub, every night | `make check-strength` | Test strength of what changed on `main` since the last night that passed |
 
 These rules are the same for every coding agent. Hooks start the first two commands: `.codex/hooks.json` for Codex and `.claude/settings.json` for Claude Code. They check the folder the agent works in, so in a worktree they never check the main folder. An agent without hooks runs them itself. Run `make hooks` once in a new clone to start the third before each push. GitHub does not block a merge, so look at its result before you merge. The tools come from Homebrew: `brew install gitleaks osv-scanner cargo-llvm-cov cargo-mutants`.
 
@@ -32,7 +32,7 @@ These rules are the same for every coding agent. Hooks start the first two comma
 | Coverage of the app | at least 82.0% | `cargo llvm-cov` | 82.5% on 2026-12-28, less half a point, because the result moves a little between runs. Test code does not count. |
 | Coverage of changed lines | at least 80% | `cargo llvm-cov` | Forces a test, and leaves room for a line that is hard to test. |
 | Test strength | at least 49% | `cargo mutants` | On 2026-12-28 the tests noticed 29 of 59 deliberate breaks spread over the whole app. Only changed lines are tried. |
-| Breaks tried for each push | at least 20 | `cargo mutants` | Each takes about 15 seconds. A change with fewer possible breaks tries them all. |
+| Breaks tried each night | at least 20 | `cargo mutants` | Each takes about 15 seconds. A change with fewer possible breaks tries them all. |
 
 When a measurement improves, tighten its limit.
 

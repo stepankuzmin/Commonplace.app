@@ -1,0 +1,47 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  # Finds what to check. A night that failed or got no Mac is checked again the next night.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      base: ${{ steps.find.outputs.base }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(gh run list --workflow nightly.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty')
+          base=${base:-$(git rev-parse HEAD^)} # The first night has no night before it.
+          files=$(git diff --name-only "$base" HEAD -- '*.rs')
+          if [ -n "$files" ]; then echo "base=$base" >> "$GITHUB_OUTPUT"; fi
+
+  strength:
+    needs: changes
+    if: needs.changes.outputs.base
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: brew install cargo-mutants
+      - run: rustup toolchain install
+      - run: make check-strength
+        env:
+          CHECK_BASE: ${{ needs.changes.outputs.base }}
