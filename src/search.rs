@@ -1,4 +1,4 @@
-//! Finds documents by words: which match, in which order, and the part of the text to show. The original's rules, from its src/ui/palette.js.
+//! Finds documents by words: which match, in which order, and the part of the text to show.
 
 use crate::book::{Node, shorten};
 

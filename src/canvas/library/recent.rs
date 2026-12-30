@@ -10,7 +10,7 @@ use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Par
 use jiff::Timestamp;
 use std::path::PathBuf;
 
-/// How long ago something changed, as the original says it.
+/// How long ago something changed, in words.
 pub(in crate::canvas) fn ago(updated_at: &str, now: Timestamp) -> String {
     let Ok(at) = updated_at.parse::<Timestamp>() else { return "Updated at an unknown time".into() };
     let seconds = (now.as_second() - at.as_second()).max(0);
@@ -62,7 +62,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn times_are_told_as_in_the_original() {
+    fn times_are_told_in_words() {
         let now: Timestamp = "2026-06-15T12:00:00Z".parse().unwrap();
         let told = ["2026-06-15T12:00:00Z", "2026-06-15T11:59:30Z", "2026-06-15T11:59:00Z", "2026-06-15T09:00:00.123Z", "2026-06-14T10:00:00Z", "2026-06-10T12:00:00Z", "2026-05-10T12:00:00Z", "2023-06-10T12:00:00Z", "?"];
         let expected = ["now", "30 seconds ago", "1 minute ago", "3 hours ago", "yesterday", "5 days ago", "last month", "3 years ago", "at an unknown time"];

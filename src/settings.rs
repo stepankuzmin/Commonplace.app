@@ -112,7 +112,7 @@ pub fn set(store: &Store, choice: Choice, name: &str, value: &str) -> anyhow::Re
     store.set_preference(&format!("{}-{name}", choice.key()), Some(value))
 }
 
-/// Who answers. As in the original, it is OpenRouter until the person takes another one.
+/// Who answers. It is OpenRouter until the person takes another one.
 pub fn chosen(store: &Store) -> Choice {
     let name = store.preferences().get("provider").and_then(|name| name.as_str()).unwrap_or_default().to_string();
     CHOICES.into_iter().find(|choice| choice.key() == name).unwrap_or(Choice::OpenRouter)

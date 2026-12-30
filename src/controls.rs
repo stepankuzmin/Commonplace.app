@@ -1,4 +1,4 @@
-//! Buttons, switches, fields and menus in the look of the original, for the settings and every other dialog.
+//! Buttons, switches, fields and menus for the settings and every other dialog.
 
 use crate::theme::Theme;
 use gpui::{

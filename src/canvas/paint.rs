@@ -145,7 +145,7 @@ impl Canvas {
         self.camera.place_rect(rect)
     }
 
-    /// The dots stay where they are while the canvas moves, as in the original.
+    /// The dots stay where they are while the canvas moves.
     fn paint_dots(&mut self, theme: &Theme, window: &mut Window) {
         const TILES: u32 = 10;
         let tile = GRID * TILES as f32;
@@ -497,7 +497,7 @@ fn paint_scroll_bar(card: &Card, look: &Look, window: &mut Window) {
     window.paint_quad(quad(bar, bar.size.width / 2., color, px(0.), color, BorderStyle::Solid));
 }
 
-/// A picture of the dots of the original: one in the middle of each square.
+/// A picture of the dots: one in the middle of each square.
 fn dots(color: Hsla, side: u32, tiles: u32) -> Arc<RenderImage> {
     let color = color.to_rgb();
     let step = side as f32 / tiles as f32;

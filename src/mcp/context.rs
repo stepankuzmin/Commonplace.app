@@ -1,5 +1,4 @@
 //! What an agent is told about a book: the map of all cards, the texts on the way to a question, and the notes.
-//! The names and the order of the fields are the original's, from its src/core/book/context.js.
 
 use crate::book::{Book, Node};
 use serde_json::{Value, json};

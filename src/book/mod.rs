@@ -18,7 +18,7 @@ use std::{collections::HashMap, sync::Arc};
 pub const ROOT_SIZE: (f32, f32) = (480., 580.);
 pub const CHILD_SIZE: (f32, f32) = (420., 460.);
 
-/// The quick questions the original comes with, and what they ask for.
+/// The quick questions the app comes with, and what they ask for.
 pub const LENSES: [(&str, &str, &str); 3] = [("explain", "Explain", "Explain this further."), ("eli5", "ELI5", "Explain like I'm five."), ("deeper", "Go deeper", "Go one level deeper.")];
 
 /// One document on the canvas: the first document, an answer or a note.

@@ -1,4 +1,4 @@
-//! Runs pdf.js in JavaScriptCore, without a web view, to read the text of a PDF. The original reads it in the same way.
+//! Runs pdf.js in JavaScriptCore, without a web view, to read the text of a PDF.
 //! `scripts/make-pdf-text.mjs` makes the script. It runs no code from the PDF.
 
 use anyhow::{Context, Result, anyhow, bail, ensure};

@@ -105,4 +105,4 @@ How to measure:
 - Separate "no input was due" from "a refresh was missed".
 - Record the display rate, the workload, the worst gaps and the input delay. This Mac has one 60 Hz display, so report 120 Hz as unverified.
 - Profile before you optimize. Keep only changes with a repeatable gain.
-- Do not claim it is faster than the original until you compare both on this Mac with the same workload, with the original running in Electron.
+- Do not claim it is faster than another app until you compare both on this Mac with the same workload.

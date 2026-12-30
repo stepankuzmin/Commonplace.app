@@ -1,4 +1,4 @@
-//! Where a new card goes, by the original's rules from its src/core/layout.js, and how cards make room for one that grows.
+//! Where a new card goes, and how cards make room for one that grows.
 
 use super::camera::Rect;
 

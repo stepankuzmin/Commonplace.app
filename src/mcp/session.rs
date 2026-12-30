@@ -1,7 +1,7 @@
 //! One book that belongs to an agent: the questions that wait for it, and the call it waits with.
 //!
 //! The agent has at most one waiting call for each book. A question goes to that call, or into a queue until the agent
-//! calls again. The rules are the original's.
+//! calls again.
 
 use super::{
     context::{self, SentNotes},

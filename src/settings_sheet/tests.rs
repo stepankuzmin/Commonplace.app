@@ -80,3 +80,10 @@ fn the_arrows_go_through_the_sections_and_tab_stays_in_the_sheet(cx: &mut TestAp
         assert!(cx.update(|window, cx| sheet.focus_handle(cx).contains_focused(window, cx)));
     }
 }
+
+#[test]
+fn the_version_has_the_commit_when_make_gives_it() {
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    assert_eq!(super::version(Some("203468e")), format!("{version} (203468e)"));
+    assert_eq!(super::version(None), version);
+}

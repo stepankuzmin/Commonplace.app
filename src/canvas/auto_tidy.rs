@@ -1,7 +1,6 @@
 //! Folds branches that the person has read and left behind, if the settings ask for it.
 //!
-//! The original's rules, from its src/ui/canvas/auto-tidy-policy.js, auto-tidy.js and attention.js. A branch folds only when nothing in it
-//! waits to be read or is in use, and when the person has been busy elsewhere on the canvas for a while.
+//! A branch folds only when nothing in it waits to be read or is in use, and when the person has been busy elsewhere on the canvas for a while.
 
 use super::{Canvas, Drag, card::Card, fold};
 use crate::settings;

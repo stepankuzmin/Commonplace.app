@@ -1,4 +1,4 @@
-//! The PDFs in `tests/fixtures/pdfs`. What is expected here comes from the original.
+//! The PDFs in `tests/fixtures/pdfs`.
 
 use super::{draw::Document, page::around, script::Script, *};
 use crate::{

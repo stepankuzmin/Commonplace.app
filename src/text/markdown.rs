@@ -1,6 +1,6 @@
 //! Turns Markdown into styled blocks of text. It knows nothing about the screen.
 //!
-//! `Document::text` holds the same characters as the page of the original,
+//! `Document::text` holds the same characters as an exported page,
 //! because saved highlights are positions in that text.
 
 use super::{
@@ -136,7 +136,7 @@ pub struct Document {
     pub figures: Vec<Figure>,
     /// Places in the text where a line ends without a character, and how many figures come before each.
     pub breaks: Vec<(usize, usize)>,
-    /// Line breaks that places in files do not count, because the original loses them between two pieces of marked text.
+    /// Line breaks that places in files do not count, because an exported page loses them between two pieces of marked text.
     pub uncounted: Vec<usize>,
     /// Code has no colors and formulas have no text of their own, because the text was read on the main thread.
     pub is_rough: bool,
@@ -297,14 +297,14 @@ pub enum Allowed<'a> {
 
 impl<'a> Context<'a> {
     pub fn of(node: &'a crate::book::Node) -> Context<'a> {
-        // Only older versions of the original saved such a picture.
+        // Only old books have such a picture.
         let region = node.origin["crop_asset"].as_str().filter(|name| !node.is_note() && crate::book::assets::is_image(name));
         let web = if waits_for_click(node) { Allowed::Chosen(&node.loads) } else { Allowed::All };
         Context { learn: Some(node.extension("learn")), base: node.base_url.as_deref(), region, web }
     }
 }
 
-/// The parts of Markdown that the original knows.
+/// The parts of Markdown that are read.
 pub(super) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_TASKLISTS);
 
 pub fn parse(source: &str) -> Document {
@@ -574,7 +574,7 @@ impl Builder<'_> {
             Tag::Paragraph => {
                 self.is_in_paragraph = true;
                 self.open(Kind::Text, BODY_LINE);
-                // The original keeps the spaces before a paragraph.
+                // The spaces before a paragraph stay.
                 let line = self.source[..range.start].rfind('\n').map_or(0, |at| at + 1);
                 let before = &self.source[line..range.start];
                 let is_formula = math::next_mark(&self.source[range.start..], self.formulas.len()).is_some_and(|(mark, index)| mark.start == 0 && self.formulas[index].is_display);
@@ -611,7 +611,7 @@ impl Builder<'_> {
                         let (kind, id) = blocks::info(&info);
                         self.block_id = id;
                         let is_block = blocks::KINDS.contains(&kind.as_str());
-                        // On the page of the original, blocks have no space around them.
+                        // On an exported page, blocks have no space around them.
                         self.margin(if is_block { 0. } else { 0.4 });
                         if is_block && !is_closed(&self.source[range]) {
                             self.pending("Drawing…");
@@ -730,7 +730,7 @@ impl Builder<'_> {
         match tag {
             TagEnd::Paragraph => {
                 self.is_in_paragraph = false;
-                // The original keeps the spaces after a paragraph.
+                // The spaces after a paragraph stay.
                 let last = self.source[range].trim_end_matches('\n');
                 let spaces = last.len() - last.trim_end_matches(' ').len();
                 if spaces != 0 { self.push(&" ".repeat(spaces)); }
@@ -762,7 +762,7 @@ impl Builder<'_> {
             TagEnd::CodeBlock if self.document.blocks.last().is_some_and(|block| matches!(block.kind, Kind::Pending)) => self.is_hidden = false,
             TagEnd::CodeBlock => {
                 self.styles.pop();
-                // The original leaves out the last line break and one empty line before it.
+                // The last line break and one empty line before it are left out.
                 let start = self.document.blocks.last().map_or(0, |block| block.range.start);
                 let code = &self.document.text[start..];
                 let end = start + code.strip_suffix('\n').map_or(code, |code| code.strip_suffix('\n').unwrap_or(code)).len();
@@ -834,7 +834,7 @@ fn is_closed(block: &str) -> bool {
     let mark = fence.chars().next().unwrap_or('`');
     let width = fence.len() - fence.trim_start_matches(mark).len();
     let last = block.trim_end().lines().skip(1).last().unwrap_or_default().trim_matches([' ', '\t', '>']);
-    // The original waits only for blocks between backticks.
+    // Only a block between backticks is waited for.
     mark == '~' || (last.len() >= width && last.bytes().all(|b| b == b'`'))
 }
 
@@ -964,7 +964,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_matches_the_page_of_the_original() {
+    fn text_matches_the_fixtures() {
         let samples: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../tests/fixtures/plain-text.json")).unwrap();
         let mut wrong = vec![];
         for sample in &samples {
@@ -974,7 +974,7 @@ mod tests {
             if text.trim_end_matches('\n') != expected.trim_end_matches('\n') {
                 let at = text.bytes().zip(expected.bytes()).take_while(|(a, b)| a == b).count();
                 let near = |s: &str| s.char_indices().filter(|(i, _)| *i + 30 > at && *i < at + 40).map(|(_, c)| c).collect::<String>();
-                wrong.push(format!("{:?}\n  ours     {:?}\n  original {:?}", markdown.chars().take(80).collect::<String>(), near(&text), near(expected)));
+                wrong.push(format!("{:?}\n  ours     {:?}\n  expected {:?}", markdown.chars().take(80).collect::<String>(), near(&text), near(expected)));
             }
         }
         assert!(wrong.is_empty(), "{} of {} differ\n{}", wrong.len(), samples.len(), wrong.join("\n"));

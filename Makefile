@@ -1,9 +1,11 @@
 APP = build/Commonplace.app
 BENCH = build/CommonplaceBench.app
+# The app shows it after its version.
+COMMIT = $(shell git rev-parse --short HEAD)
 
 .PHONY: app test warm bench bench-app check-edit check check-push check-ci check-strength hooks
 app:
-	cargo build --release
+	COMMONPLACE_COMMIT=$(COMMIT) cargo build --release
 	scripts/bundle.sh target/release/commonplace $(APP) com.github.stepankuzmin.Commonplace
 
 test:
@@ -15,7 +17,7 @@ warm:
 
 # A copy of the app that writes down its frames. It has its own identifier and data.
 bench-app:
-	CARGO_TARGET_DIR=target/bench cargo build --release --features bench
+	COMMONPLACE_COMMIT=$(COMMIT) CARGO_TARGET_DIR=target/bench cargo build --release --features bench
 	scripts/bundle.sh target/bench/release/commonplace $(BENCH) com.github.stepankuzmin.Commonplace.Bench
 
 # Takes over the pointer and the keyboard focus. TESTS="pan zoom" runs only those tests.

@@ -6,7 +6,7 @@ rm -f "$2/Contents/MacOS/Commonplace"
 mkdir -p "$2/Contents/MacOS" "$2/Contents/Resources"
 cp Info.plist "$2/Contents/"
 plutil -replace CFBundleIdentifier -string "$3" "$2/Contents/Info.plist"
-cp assets/Commonplace.icns LICENSE-ORIGINAL THIRD-PARTY-NOTICES.md "$2/Contents/Resources/"
+cp assets/Commonplace.icns THIRD-PARTY-NOTICES.md "$2/Contents/Resources/"
 cp "$1" "$2/Contents/MacOS/Commonplace"
 # macOS remembers who may read the key by the Apple team that signed the app. Without a certificate from Apple, also with one
 # you made yourself, it remembers only this build and asks again after the next one.
