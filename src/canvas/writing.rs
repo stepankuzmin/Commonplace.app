@@ -354,7 +354,7 @@ impl Canvas {
     }
 
     /// Changes the document in a way that can take cards off the canvas. Words that someone still writes on such a card go with it.
-    /// On a card that stays they wait for the end of the edit, because Escape takes them back.
+    /// So do words on a card that gives way to the same card of another version. Otherwise they wait for the end of the edit, because Escape takes them back.
     pub(super) fn change_cards<T>(&mut self, change: impl Fn(&mut Book) -> T, cx: &App) -> Option<T> {
         let words = self.open_words(cx);
         let book = self.book.as_mut()?;
@@ -371,16 +371,21 @@ impl Canvas {
                 Open::Answer(id) => drop(with_words.edit_answer(id, text, &ids::now())),
             }
         }
+        let read = |book: &Book| -> Vec<_> {
+            let card = |(Open::Title(id) | Open::Note(id) | Open::Question(id) | Open::Answer(id), _): &(Open, String)| {
+                let node = book.node(id)?;
+                Some((node.title.clone(), node.markdown.clone(), book.draft(id).map(str::to_string)))
+            };
+            words.iter().map(card).collect()
+        };
+        let written = read(&with_words);
         let result = change(&mut with_words);
-        let stays = |(Open::Title(id) | Open::Note(id) | Open::Question(id) | Open::Answer(id), _): &(Open, String)| with_words.node(id).is_some();
-        if words.iter().all(stays) {
+        if read(&with_words) == written {
             return Some(change(book));
         }
+        // The document has these words now. A field that stayed open would put them into the other version too.
         *book = with_words;
-        // The document has these words now, and nobody can see the field any more.
-        if self.writing.as_ref().and_then(|writing| writing.what.card()).is_some_and(|card| book.node(card).is_none()) {
-            self.writing = None;
-        }
+        (self.writing, self.note, self.renaming) = (None, None, None);
         Some(result)
     }
 

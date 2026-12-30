@@ -1669,3 +1669,19 @@ fn escape_still_takes_back_the_words_on_a_card_that_stays(cx: &mut TestAppContex
     cx.simulate_keystrokes("escape");
     assert_eq!((has_words(&canvas, "A long new thought", cx), text(&canvas, "n", cx).as_str()), (false, "A note."));
 }
+
+#[gpui::test]
+fn words_in_an_open_note_stay_in_the_version_in_which_they_were_written(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    // Both versions have the note, because an answer that was changed by hand keeps its cards.
+    canvas.update(cx, |canvas, cx| canvas.keep_answer("a", "All rabbits can dig well.", cx));
+    cx.run_until_parked();
+    edit_docked_note(&canvas, cx);
+    canvas.update(cx, |canvas, cx| canvas.show_version("a", 0, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.keep_all_text(window, cx));
+    assert_eq!(text(&canvas, "n", cx), "A note.");
+    canvas.update(cx, |canvas, cx| canvas.show_version("a", 1, cx));
+    cx.run_until_parked();
+    assert!(text(&canvas, "n", cx).contains("A long new thought"));
+}
