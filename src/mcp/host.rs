@@ -159,6 +159,7 @@ impl Host {
                     "open_ids" => Ok(json!(shown.iter().map(|book| &book.id).chain(self.parked.keys()).collect::<Vec<_>>())),
                     "read" | "search" => Ok(self.look(&connection, &name, &args, shown)),
                     "change" => Ok(self.change(&connection, &args, shown)),
+                    "app" => Ok(self.suggest(&args, shown)),
                     "files_for" => Ok(self.files_for(&connection, &args, shown)),
                     "draw" | "drawn" => Ok(self.draw(&connection, &name, &args, shown)),
                     _ => Err(anyhow!("Unknown call {name}")),
@@ -294,6 +295,18 @@ impl Host {
         }
         if let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == id && session.connection.id == connection.id) {
             session.has_read(book, &result);
+        }
+        result
+    }
+
+    /// Suggests something that a window has to do, so only a book on the screen will do.
+    fn suggest(&mut self, args: &Value, shown: &mut [Book]) -> Value {
+        let (sent, by) = (&args["sent"], args["by"].as_str().unwrap_or_default());
+        let id = stored::id(sent, "book").unwrap_or_default();
+        let Some(book) = shown.iter_mut().find(|book| book.id == id) else { return problem("session_closed", "The book is not on the screen. Call open_book with show first.") };
+        let result = book.propose_for_app(sent, by).unwrap_or_else(|refusal| refusal.write());
+        if result["status"] == "needs_confirmation" {
+            self.changes.extend([Change::Proposal(id.clone()), Change::Save(id)]);
         }
         result
     }

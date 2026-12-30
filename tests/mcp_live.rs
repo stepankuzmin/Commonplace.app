@@ -605,3 +605,35 @@ fn an_agent_looks_who_has_a_book_only_when_it_is_its_turn() {
     assert!(!std::fs::read_to_string(&path).unwrap().contains("Wet"), "the window saves it");
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn an_agent_brings_an_image_with_a_change_and_suggests_what_the_app_does() {
+    let store = store();
+    let app = App::start(&store);
+    let mut agent = Agent::start(&store);
+    let picture = store.folder().join("p.png");
+    std::fs::write(&picture, "png").unwrap();
+    let opened = agent.call("open_book", json!({ "title": "A", "content": "a" }));
+    let book = opened["book"].as_str().unwrap();
+    let change = |operation: &str, parent: &str| json!({ "book": book, "revision": opened["revision"], "operation_id": operation, "assets": [{ "name": "map.png", "file_path": picture }],
+        "actions": [{ "op": "add", "text": "![Map](asset:map.png)", "parent": parent }] });
+    // A change that does not happen leaves no file behind.
+    assert_eq!(code(&agent.call("change", change("o1", "nothing"))), "missing_source");
+    assert!(store.files(book).unwrap().is_empty());
+    let root = opened["root"].as_str().unwrap();
+    assert_eq!(agent.call("change", change("o2", root))["status"], "saved");
+    assert_eq!(store.files(book).unwrap()["map.png"], b"png");
+    assert_eq!(agent.call("change", change("o2", root))["duplicate"], true);
+    std::fs::write(&picture, "other").unwrap();
+    assert_eq!(code(&agent.call("change", change("o3", root))), "invalid_action");
+    assert_eq!(store.files(book).unwrap()["map.png"], b"png", "nothing replaces a file of the book");
+    let ask = json!({ "book": book, "operation_id": "o4", "action": { "op": "ask", "parent": root, "question": "Why?" } });
+    assert_eq!(agent.call("app", ask.clone())["status"], "needs_confirmation");
+    assert_eq!(app.person(json!({ "type": "look" }))["nodes"].as_object().unwrap().len(), 2, "nobody asked yet");
+    agent.call("open_book", json!({ "title": "B", "content": "b" }));
+    wait_until(&app, |state| state["book_id"] != book);
+    assert_eq!(code(&agent.call("app", ask)), "session_closed");
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}

@@ -90,3 +90,32 @@ fn a_finding_waits_for_the_person_in_a_closed_book() {
     assert_eq!((saved.proposals()["sum"].by.as_str(), saved.nodes.len()), ("Claude Code", 2));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn without_the_app_an_agent_hears_what_it_cannot_do() {
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_commonplace")).arg("mcp").env("COMMONPLACE_APP_DIR", store.folder()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let calls = [
+        ("app", json!({"book":"a","operation_id":"o","action":{"op":"reload"}}), "session_closed"),
+        ("next_question", json!({"book":"a"}), "session_closed"),
+        ("answer", json!({"book":"a","request":"b","sequence":0,"text":"c","final":true}), "session_closed"),
+        ("answer", json!({"book":"a","request":"b"}), "invalid_action"),
+        ("generate_image", json!({"book":"a","request":"b","prompt":"c"}), "forbidden"),
+        ("change", json!({"book":"a","revision":"b","operation_id":"o","actions":[{"op":"tidy","id":"c"}]}), "missing_source"),
+        ("read", json!({"book":"a"}), "missing_source"),
+        ("nothing", json!({}), "invalid_action"),
+    ];
+    for (index, (name, args, _)) in calls.iter().enumerate() {
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":index,"method":"tools/call","params":{"name":name,"arguments":args}})).unwrap();
+    }
+    drop(stdin);
+    let output = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    let replies: Vec<Value> = output.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    for (index, (name, _, code)) in calls.iter().enumerate() {
+        let reply = replies.iter().find(|reply| reply["id"] == index).unwrap();
+        let text: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((&reply["result"]["isError"], &text["error"]), (&json!(true), &json!(code)), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(store.folder());
+}

@@ -183,3 +183,44 @@ fn the_person_sees_every_field_that_changes() {
     run(&mut book, "o2", json!([{ "op": "revise", "target": "why", "field": "question", "value": "Why so cheap?" }]));
     assert_eq!(book.preview("o2").unwrap(), [step("Rename “Reason”", "Reason", "Why so cheap?"), step("Change the question of “Why so cheap?”", "Why?", "Why so cheap?")]);
 }
+
+#[test]
+fn what_only_the_app_can_do_waits_for_the_person_too() {
+    let mut book = plan();
+    let suggest = |book: &mut Book, operation: &str, action: Value| {
+        let args = json!({ "book": book.id, "operation_id": operation, "action": action });
+        assert_eq!(tools::check("app", &args), Some(Ok(())), "{args}");
+        book.propose_for_app(&args, "Codex").unwrap_or_else(|refusal| refusal.write())
+    };
+    let ask = json!({ "op": "ask", "parent": "east", "question": "Per ton?", "quote": "east bid" });
+    for (operation, action, title, after) in [
+        ("a", ask.clone(), "Ask the model about “east”", "“east bid”\nPer ton?"),
+        ("b", json!({ "op": "regenerate", "id": "east" }), "Ask “east” again", ""),
+        ("c", json!({ "op": "regenerate", "id": "east", "scope": "siblings" }), "Ask “east” and every question about the same card again", ""),
+        ("d", json!({ "op": "regenerate", "id": "east", "scope": "branch" }), "Ask “east” and every question below it again", ""),
+        ("e", json!({ "op": "regenerate", "id": "east", "scope": "tree" }), "Ask every question of this book again", ""),
+        ("f", json!({ "op": "stop", "id": "east" }), "Stop the answer to “east”", ""),
+        ("g", json!({ "op": "retry", "id": "east" }), "Try “east” again", ""),
+        ("h", json!({ "op": "retry", "id": "east", "text_only": true }), "Try “east” again without its pictures", ""),
+        ("i", json!({ "op": "convert_note", "id": "east" }), "Ask the note “east”", "The east bid."),
+        ("j", json!({ "op": "pdf", "id": "east", "do": "convert" }), "Write the text of “east” with a model", ""),
+        ("k", json!({ "op": "pdf", "id": "east", "do": "stop" }), "Stop writing the text of “east”", ""),
+        ("l", json!({ "op": "allow_pictures", "id": "east" }), "Load the pictures from the web in “east”", ""),
+        ("m", json!({ "op": "reload" }), "Read the file of this book again", ""),
+        ("n", json!({ "op": "save_as", "path": "/tmp/plan.canvas" }), "Save this book to another file", "/tmp/plan.canvas"),
+    ] {
+        assert_eq!(suggest(&mut book, operation, action.clone())["status"], "needs_confirmation");
+        assert_eq!(book.preview(operation).unwrap(), [step(title, "", after)]);
+        let mut again = reopen(&book);
+        assert_eq!(again.take_for_app(operation, "now"), Some(action.clone()));
+        assert_eq!(again.take_for_app(operation, "now"), None, "it happens once");
+        assert_eq!(suggest(&mut again, operation, action)["status"], "agreed");
+        book.discard(operation, "now");
+    }
+    assert_eq!(suggest(&mut book, "a", ask)["status"], "discarded");
+    assert_eq!(suggest(&mut book, "o", json!({ "op": "stop", "id": "north" }))["error"], "missing_source");
+    assert_eq!(suggest(&mut book, "o", json!({ "op": "ask", "parent": "east", "question": "?", "quote": "west" }))["error"], "missing_source");
+    // A change of cards is nothing for the app.
+    run(&mut book, "p", json!([{ "op": "remove", "id": "east" }]));
+    assert_eq!(book.take_for_app("p", "now"), None);
+}

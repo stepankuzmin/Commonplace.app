@@ -109,7 +109,7 @@ fn the_person_decides_about_a_suggested_change(cx: &mut TestAppContext) {
     canvas.update(cx, |canvas, cx| canvas.discard_proposal(cx));
     cx.run_until_parked();
     assert!(text(&canvas, "c", cx).is_some());
-    canvas.update(cx, |canvas, cx| canvas.apply_proposal(false, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.apply_proposal(false, window, cx));
     cx.run_until_parked();
     assert_shown(&canvas, cx);
     assert!(text(&canvas, "d", cx).is_none() && said(&canvas, "Claude Code removed a card.", cx));
@@ -126,18 +126,18 @@ fn a_change_that_does_not_fit_any_more_is_shown_again(cx: &mut TestAppContext) {
     let mut agent = Agent::open(&canvas, cx);
     change(&mut agent, &canvas, "o1", json!([{ "op": "edit", "id": "c", "text": "Moles dig too." }]), cx);
     cx.run_until_parked();
-    canvas.update(cx, |canvas, cx| {
+    canvas.update_in(cx, |canvas, window, cx| {
         canvas.keep_answer("c", "My own words.", cx);
-        canvas.apply_proposal(false, cx);
+        canvas.apply_proposal(false, window, cx);
     });
     cx.run_until_parked();
     assert!(text(&canvas, "c", cx).unwrap() == "My own words." && said(&canvas, "The book has changed since.", cx));
-    canvas.update(cx, |canvas, cx| canvas.apply_proposal(false, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.apply_proposal(false, window, cx));
     assert_eq!(text(&canvas, "c", cx).unwrap(), "Moles dig too.");
     // What cannot happen at all can only be discarded.
     change(&mut agent, &canvas, "o2", json!([{ "op": "remove", "id": "c" }]), cx);
     canvas.update(cx, |canvas, _| drop(canvas.book.as_mut().unwrap().take(&["c".into()])));
-    canvas.update(cx, |canvas, cx| canvas.apply_proposal(false, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.apply_proposal(false, window, cx));
     cx.run_until_parked();
     canvas.update(cx, |canvas, cx| canvas.discard_proposal(cx));
     assert!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().proposals().is_empty()));
@@ -162,7 +162,7 @@ fn a_branch_is_brought_back_into_the_card_above_and_folds(cx: &mut TestAppContex
     change(&mut agent, &canvas, "o1", json!([{ "op": "compact", "target": "a", "sources": ["b"], "scope": "branch", "text": "Rabbits dig **deep**." }]), cx);
     cx.run_until_parked();
     assert!(cx.debug_bounds("review").is_some() && text(&canvas, "b", cx).is_some());
-    canvas.update(cx, |canvas, cx| canvas.apply_proposal(true, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.apply_proposal(true, window, cx));
     cx.run_until_parked();
     assert_shown(&canvas, cx);
     let finding = canvas.read_with(cx, |canvas, _| {
@@ -180,4 +180,73 @@ fn a_branch_is_brought_back_into_the_card_above_and_folds(cx: &mut TestAppContex
         canvas.open_source("nothing", true, window, cx);
     });
     assert!(said(&canvas, "This card is not on the canvas any more.", cx));
+}
+
+/// Suggests something for the app as an agent does, and agrees to it as the person.
+fn agree(agent: &mut Agent, canvas: &Entity<Canvas>, operation: &str, action: Value, cx: &mut VisualTestContext) {
+    let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    agent.call("app", json!({ "sent": { "book": book, "operation_id": operation, "action": action }, "by": "Codex" }), cx);
+    let said = agent.heard.try_iter().last().unwrap();
+    assert_eq!(said["value"]["status"], "needs_confirmation", "{said}");
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.prepare_review();
+        canvas.apply_proposal(false, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_app_asks_and_stops_for_an_agent_when_the_person_agrees(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    // The agent has another book, so the questions of this one go to the provider.
+    let mut agent = Agent::beside(&canvas, cx);
+    agree(&mut agent, &canvas, "o1", json!({ "op": "ask", "parent": "a", "question": "How deep?", "quote": "rabbits" }), cx);
+    let asked = canvas.read_with(cx, |canvas, _| canvas.running.keys().cloned().collect::<Vec<_>>());
+    let node = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes[&asked[0]].clone());
+    assert_eq!((asked.len(), &node.origin["question"], &node.origin["anchor"]["offset_start"]), (1, &json!("How deep?"), &json!(4)));
+    agree(&mut agent, &canvas, "o2", json!({ "op": "stop", "id": asked[0] }), cx);
+    assert!(canvas.read_with(cx, |canvas, _| canvas.running[&asked[0]].is_stopped()));
+    canvas.update(cx, |canvas, cx| canvas.receive(&asked[0], crate::ai::Part::End(Err(crate::ai::Failure::new(crate::ai::Kind::Stopped, "Stopped."))), cx));
+    agree(&mut agent, &canvas, "o3", json!({ "op": "retry", "id": asked[0] }), cx);
+    assert!(canvas.read_with(cx, |canvas, _| canvas.running.contains_key(&asked[0])));
+    for (operation, scope, count) in [("o4", "one", 2), ("o5", "siblings", 3)] {
+        agree(&mut agent, &canvas, operation, json!({ "op": "regenerate", "id": "d", "scope": scope }), cx);
+        if scope == "one" {
+            assert_eq!(canvas.read_with(cx, |canvas, _| canvas.running.len()), count);
+        } else {
+            assert!(said(&canvas, "An answer here is still being written.", cx));
+        }
+    }
+    // There is nothing to try again here.
+    agree(&mut agent, &canvas, "o6", json!({ "op": "retry", "id": "c" }), cx);
+    assert!(said(&canvas, "The app cannot do this with the card any more.", cx));
+}
+
+#[gpui::test]
+fn the_app_asks_a_note_and_saves_to_a_new_file_for_an_agent(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::beside(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    std::fs::create_dir_all(store.folder()).unwrap();
+    agree(&mut agent, &canvas, "o1", json!({ "op": "reload" }), cx);
+    assert!(said(&canvas, "This book has no file yet.", cx));
+    let (path, other) = (store.folder().join("new.canvas"), store.folder().join("other.canvas"));
+    std::fs::write(&other, "mine").unwrap();
+    agree(&mut agent, &canvas, "o2", json!({ "op": "save_as", "path": other }), cx);
+    assert!(std::fs::read_to_string(&other).unwrap() == "mine" && canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.starts_with(&other.display().to_string()))));
+    agree(&mut agent, &canvas, "o3", json!({ "op": "save_as", "path": path }), cx);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("All rabbits can dig."));
+    agree(&mut agent, &canvas, "o4", json!({ "op": "reload" }), cx);
+    agree(&mut agent, &canvas, "o5", json!({ "op": "convert_note", "id": "n", "question": "How do they dig?" }), cx);
+    canvas.read_with(cx, |canvas, _| {
+        assert!(canvas.running.contains_key("n") && !canvas.book.as_ref().unwrap().nodes["n"].is_note());
+        canvas.saver.flush();
+    });
+    agree(&mut agent, &canvas, "o6", json!({ "op": "pdf", "id": "a", "do": "convert" }), cx);
+    agree(&mut agent, &canvas, "o7", json!({ "op": "pdf", "id": "a", "do": "stop" }), cx);
+    agree(&mut agent, &canvas, "o8", json!({ "op": "allow_pictures", "id": "a" }), cx);
+    assert_eq!(text(&canvas, "a", cx).unwrap(), "All rabbits can dig.");
+    canvas.read_with(cx, |canvas, _| drop(canvas.saver.flush()));
+    std::fs::remove_dir_all(store.folder()).ok();
 }

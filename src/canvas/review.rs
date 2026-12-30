@@ -1,12 +1,14 @@
 //! Shows the changes that agents suggest, one after the other, and does what the person decides.
 
-use super::{Canvas, taskbar::button};
+use super::{Canvas, taskbar::button, versions::Scope};
 use crate::{
-    book::{ids, proposals::Step, tools::Refusal},
+    book::{ids, proposals::Step, tools::{Refusal, clean_id}},
     controls,
     theme::Theme,
 };
-use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px};
+use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
+use serde_json::Value;
+use std::path::PathBuf;
 
 const WIDTH: f32 = 420.;
 
@@ -54,13 +56,17 @@ impl Canvas {
     }
 
     /// Does what the agent suggested, and lets the person take it back.
-    pub(super) fn apply_proposal(&mut self, folds: bool, cx: &mut Context<Self>) {
+    pub(super) fn apply_proposal(&mut self, folds: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(operation) = self.review.shown.take().map(|shown| shown.operation) else { return };
         // A branch that comes back later would not know what happened.
         self.drop_toast(true);
         self.finish_removal(cx);
         self.note_live();
         let Some(book) = &mut self.book else { return };
+        if let Some(action) = book.take_for_app(&operation, &ids::now()) {
+            self.save_soon(false, cx);
+            return self.do_for_agent(&action, window, cx);
+        }
         let done = if folds { book.approve_and_fold(&operation, &ids::now()) } else { book.approve(&operation, &ids::now()) };
         match done {
             Ok(changed) => {
@@ -73,6 +79,47 @@ impl Canvas {
         }
         self.save_soon(false, cx);
         cx.notify();
+    }
+
+    /// Does what the person agreed to, the same way as if the person had done it here.
+    fn do_for_agent(&mut self, action: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let text = |name: &str| action[name].as_str().map(str::trim);
+        let id = text("id").or(text("parent")).map(clean_id).unwrap_or_default();
+        let (op, card) = (text("op").unwrap_or_default(), self.index_of(&id));
+        match (op, card) {
+            ("ask", Some(parent)) => {
+                // Without a place, the words are looked for before the question goes out.
+                let quote = text("quote").unwrap_or_default().to_string();
+                self.ask_with_anchor(parent, Value::Null, quote.clone(), quote.is_empty(), text("question").unwrap_or_default(), None, window, cx);
+            }
+            ("regenerate", Some(_)) => {
+                let scope = match text("scope").unwrap_or("one") {
+                    "siblings" => Scope::Siblings,
+                    "branch" => Scope::Branch,
+                    "tree" => Scope::Tree,
+                    _ => Scope::One,
+                };
+                self.regenerate(&id, scope, cx);
+            }
+            ("stop", Some(_)) => self.stop(&id, cx),
+            ("retry", Some(_)) if self.can_try(&id) => if action["text_only"] == true { self.try_text_only(&id, cx) } else { self.try_once_more(&id, cx) },
+            ("convert_note", Some(card)) if self.turn_into_question(card, text("question"), window, cx) => {}
+            ("pdf", Some(card)) => if text("do") == Some("stop") { self.stop_text_version(card, cx) } else { self.start_text_version(card, cx) },
+            ("allow_pictures", Some(card)) => self.load_pictures(card, cx),
+            ("reload", _) => match self.book.as_ref().and_then(|book| self.store.file_of(&book.id)) {
+                Some(path) => self.show_new_version(path, window, cx),
+                None => self.show_toast("This book has no file yet.", cx),
+            },
+            ("save_as", _) => {
+                let path = PathBuf::from(text("path").unwrap_or_default());
+                // Nobody has seen what is in that file, so it stays.
+                if !path.is_absolute() || path.exists() {
+                    return self.show_toast(format!("{} is no new file, so the book was not saved there.", path.display()), cx);
+                }
+                self.save_book_to(path, window, cx).detach();
+            }
+            _ => self.show_toast("The app cannot do this with the card any more.", cx),
+        }
     }
 
     pub(super) fn discard_proposal(&mut self, cx: &mut Context<Self>) {
@@ -111,8 +158,8 @@ impl Canvas {
         let close = button("close-review", "Decide later", &theme).child("×").on_click(cx.listener(|canvas, _, _, cx| canvas.toggle_review(cx)));
         let title = div().flex().items_center().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(format!("{} suggests a change", shown.by))).child(close);
         let discard = controls::quiet("discard-change", "Discard", &theme).on_click(cx.listener(|canvas, _, _, cx| canvas.discard_proposal(cx)));
-        let apply = shown.steps.is_ok().then(|| controls::primary("apply-change", "Apply", true, &theme).h(px(28.)).on_click(cx.listener(|canvas, _, _, cx| canvas.apply_proposal(false, cx))));
-        let fold = (shown.can_fold && shown.steps.is_ok()).then(|| controls::quiet("apply-and-fold", "Apply and fold the branch", &theme).on_click(cx.listener(|canvas, _, _, cx| canvas.apply_proposal(true, cx))));
+        let apply = shown.steps.is_ok().then(|| controls::primary("apply-change", "Apply", true, &theme).h(px(28.)).on_click(cx.listener(|canvas, _, window, cx| canvas.apply_proposal(false, window, cx))));
+        let fold = (shown.can_fold && shown.steps.is_ok()).then(|| controls::quiet("apply-and-fold", "Apply and fold the branch", &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.apply_proposal(true, window, cx))));
         let panel = controls::popover(&theme)
             .id("review-panel")
             .role(gpui::Role::Group)

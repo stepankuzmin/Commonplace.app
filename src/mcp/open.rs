@@ -89,6 +89,41 @@ fn add_files(store: &Store, book: &str, files: &[(String, PathBuf)]) -> Result<(
     Ok(())
 }
 
+/// Files that a change brings into a book. The names are new, so nothing that is there is replaced.
+pub struct NewFiles {
+    book: String,
+    files: Vec<(String, PathBuf)>,
+}
+
+pub fn new_files(store: &Store, args: &Value) -> Result<NewFiles> {
+    let (book, mut files) = (id(args, "book").unwrap_or_default(), check_files(args)?);
+    ensure!(files.is_empty() || store.is_saved(&book)?, "There is no book {book}");
+    let mut known = vec![];
+    for (name, path) in &files {
+        let there = store.asset(&book, name)?;
+        if there.exists() {
+            // A repeated call brings the same file again.
+            ensure!(std::fs::read(there)? == std::fs::read(path)?, "The book already has another file {name}");
+            known.push(name.clone());
+        }
+    }
+    files.retain(|(name, _)| !known.contains(name));
+    Ok(NewFiles { book, files })
+}
+
+impl NewFiles {
+    pub fn add(&self, store: &Store) -> Result<()> {
+        if self.files.is_empty() { Ok(()) } else { add_files(store, &self.book, &self.files) }
+    }
+
+    pub fn remove(&self, store: &Store) {
+        for (name, _) in &self.files {
+            // A file that stays only takes up space.
+            let _ = store.delete_asset(&self.book, name);
+        }
+    }
+}
+
 fn has_pdf_name(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".pdf")
 }

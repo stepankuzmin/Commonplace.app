@@ -769,6 +769,13 @@ impl Agent {
         Agent::open_saved(&book, cx)
     }
 
+    /// An agent that is connected and did not open the book.
+    pub(super) fn beside(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Agent {
+        let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+        let (connection, heard) = crate::mcp::connection(1);
+        Agent { connection, heard, book, calls: 0 }
+    }
+
     fn open_saved(book: &str, cx: &mut VisualTestContext) -> Agent {
         let (connection, heard) = crate::mcp::connection(1);
         let mut agent = Agent { connection, heard, book: book.to_string(), calls: 0 };

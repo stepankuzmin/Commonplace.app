@@ -65,6 +65,8 @@ struct Call {
     id: Value,
     name: String,
     stop: Stop,
+    /// The files that go away again if the call changes nothing.
+    files: Option<open::NewFiles>,
     /// Ends the progress notices when it is dropped.
     _progress: Option<mpsc::Sender<()>>,
 }
@@ -81,7 +83,10 @@ fn failed(message: String) -> Value {
 
 impl Call {
     /// Sends the result. An agent that cancelled the call expects none.
-    fn end(self, result: Result<Value>) {
+    fn end(mut self, result: Result<Value>) {
+        if let Some(files) = self.files.take().filter(|_| result.as_ref().map_or(true, |value| value["error"].is_string())) {
+            files.remove(&self.server.store);
+        }
         if result.is_err() {
             eprintln!("[commonplace] {} failed: {}", self.name, result.as_ref().unwrap_err());
         }
@@ -214,11 +219,17 @@ impl Server {
         self.running.lock().unwrap().insert(id.to_string(), stop.clone());
         let is_waiting = name == "next_question";
         let progress = is_waiting.then(|| self.report_progress(&params["_meta"]["progressToken"])).flatten();
-        let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, _progress: progress };
+        let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, files: None, _progress: progress };
         match name {
             "library" => self.list(call, args),
             "read" | "search" => self.look(call, name, args),
             "change" | "compact" => self.change(call, &tools::as_change(name, args)),
+            "app" => match self.app() {
+                Some(app) => {
+                    call.forward(&app, "app", &json!({ "sent": args, "by": *self.agent.lock().unwrap() }));
+                }
+                None => call.end(Ok(Refusal::new("session_closed", "Commonplace does not run. Call open_book first.").write())),
+            },
             "answer" => open::answer(call, args, &self.agent.lock().unwrap().clone()),
             "open_book" => open::open(call, args),
             "next_question" => self.next(call, args),
@@ -327,7 +338,16 @@ impl Server {
 
     /// Changes a book. The agent cannot say who it is, because that decides what it may change.
     fn change(self: &Arc<Self>, call: Call, args: &Value) {
+        let files = match open::new_files(&self.store, args) {
+            Ok(files) => files,
+            Err(error) => return call.end(Ok(Refusal::new("invalid_action", format!("{error}.")).write())),
+        };
+        // The files must be there before the text that shows them.
+        if let Err(error) = files.add(&self.store) {
+            return call.end(Err(error));
+        }
         let args = json!({ "sent": args, "by": *self.agent.lock().unwrap() });
+        let call = Call { files: Some(files), ..call };
         self.open_or_saved(call, "change", &args, stored::change);
     }
 }

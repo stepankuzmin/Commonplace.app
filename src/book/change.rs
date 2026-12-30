@@ -218,6 +218,18 @@ impl Work<'_> {
                 }
                 Ok(())
             }
+            "attach" => {
+                let id = self.id(action, "id")?;
+                let name = text(action, "name").unwrap_or_default();
+                let mut names = assets::attachments(&self.node(&id).origin["attachment_assets"]);
+                if !self.node(&id).is_ask() || !assets::is_image(name) || names.len() == assets::MOST_ATTACHMENTS {
+                    return Err(invalid(format!("Only a question takes images, and at most {}.", assets::MOST_ATTACHMENTS)));
+                }
+                self.is_own(&id, "text");
+                names.push(name.to_string());
+                self.book.node_mut(&id).and_then(|node| node.origin.as_object_mut()).ok_or_else(|| invalid("This card has no question."))?.insert("attachment_assets".into(), names.into());
+                Ok(())
+            }
             "rename_book" => {
                 self.needs_approval = true;
                 self.book.title = text(action, "title").unwrap_or_default().trim().to_string();
@@ -560,7 +572,7 @@ fn describe(actions: &[Value]) -> String {
             "unlink" => ("removed", "connection"),
             "reparent" => ("moved", "card"),
             "rename_book" => ("renamed", "book"),
-            "revise" | "reanchor" | "version" | "quiz" => ("changed", "card"),
+            "revise" | "reanchor" | "version" | "quiz" | "attach" => ("changed", "card"),
             "fork" => ("added", "card"),
             "compact" => ("brought back", "finding"),
             "draft" => ("drafted", "question"),

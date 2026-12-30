@@ -73,9 +73,65 @@ impl Book {
         }
     }
 
+    /// Suggests something that only the open app can do.
+    pub fn propose_for_app(&mut self, args: &Value, by: &str) -> Result<Value, Refusal> {
+        let operation = text(args, "operation_id").unwrap_or_default();
+        if let Some(result) = self.repeated(operation, args)?.map_or_else(|| self.waits(operation, args), |result| Ok(Some(result)))? {
+            return Ok(result);
+        }
+        let action = &args["action"];
+        for name in ["id", "parent"] {
+            if let Some(id) = text(action, name).map(clean_id).filter(|id| self.node(id).is_none()) {
+                return Err(Refusal::new("missing_source", format!("The book has no card {id}.")));
+            }
+        }
+        if let (Some(parent), Some(quote)) = (text(action, "parent"), text(action, "quote"))
+            && !self.nodes[&clean_id(parent)].markdown.contains(quote.trim())
+        {
+            return Err(Refusal::new("missing_source", format!("Card {parent} does not have these words: {quote}")));
+        }
+        self.propose(operation, args, by)
+    }
+
+    /// Takes the waiting thing for the app that the person has agreed to. The app does it then.
+    pub fn take_for_app(&mut self, operation: &str, now: &str) -> Option<Value> {
+        let proposal = self.proposals.get(operation).filter(|proposal| proposal.args["action"].is_object())?.clone();
+        self.proposals.shift_remove(operation);
+        self.note_decided(operation, &proposal.args, &proposal.by, now, json!({ "status": "agreed", "operation_id": operation, "message": "The person agreed, and the app does it." }));
+        Some(proposal.args["action"].clone())
+    }
+
+    /// Says to the person what the app would do.
+    fn describe_for_app(&self, action: &Value) -> Step {
+        let card = |name: &str| text(action, name).and_then(|id| self.node(&clean_id(id)));
+        let name = card("id").or(card("parent")).map(named).unwrap_or_default();
+        let (title, after) = match text(action, "op").unwrap_or_default() {
+            "ask" => (format!("Ask the model about {name}"), [text(action, "quote").map(|quote| format!("“{quote}”")), text(action, "question").map(str::to_string)].into_iter().flatten().collect::<Vec<_>>().join("\n")),
+            "regenerate" => match text(action, "scope").unwrap_or("one") {
+                "one" => (format!("Ask {name} again"), String::new()),
+                "siblings" => (format!("Ask {name} and every question about the same card again"), String::new()),
+                "branch" => (format!("Ask {name} and every question below it again"), String::new()),
+                _ => ("Ask every question of this book again".into(), String::new()),
+            },
+            "stop" => (format!("Stop the answer to {name}"), String::new()),
+            "retry" if action["text_only"] == true => (format!("Try {name} again without its pictures"), String::new()),
+            "retry" => (format!("Try {name} again"), String::new()),
+            "convert_note" => (format!("Ask the note {name}"), text(action, "question").or(card("id").map(|note| note.markdown.as_str())).unwrap_or_default().to_string()),
+            "pdf" if action["do"] == "stop" => (format!("Stop writing the text of {name}"), String::new()),
+            "pdf" => (format!("Write the text of {name} with a model"), String::new()),
+            "allow_pictures" => (format!("Load the pictures from the web in {name}"), String::new()),
+            "reload" => ("Read the file of this book again".into(), String::new()),
+            _ => ("Save this book to another file".into(), text(action, "path").unwrap_or_default().to_string()),
+        };
+        Step { title, before: String::new(), after }
+    }
+
     /// What a waiting change would do now, or why it cannot happen any more.
     pub fn preview(&self, operation: &str) -> Result<Vec<Step>, Refusal> {
         let proposal = self.proposals.get(operation).ok_or_else(|| Refusal::new("missing_source", "This change does not wait any more."))?;
+        if proposal.args["action"].is_object() {
+            return Ok(vec![self.describe_for_app(&proposal.args["action"])]);
+        }
         let Work { book: after, .. } = prepare(self, &proposal.args, &proposal.by, "")?;
         let mut steps = vec![];
         if self.title != after.title {
@@ -198,7 +254,7 @@ impl Book {
     /// Drops a change that the person does not want. The agent hears it if it asks again.
     pub fn discard(&mut self, operation: &str, now: &str) {
         if let Some(proposal) = self.proposals.shift_remove(operation) {
-            self.note_discarded(operation, &proposal.args, &proposal.by, now);
+            self.note_decided(operation, &proposal.args, &proposal.by, now, json!({ "status": "discarded", "operation_id": operation, "message": "The person did not want this change." }));
         }
     }
 
@@ -210,7 +266,7 @@ impl Book {
 pub(super) fn read(value: &Value) -> IndexMap<String, Proposal> {
     let read = |raw: &Value| {
         let base = raw["base"].as_object()?.iter().map(|(id, state)| Some((id.clone(), state.as_str()?.to_string()))).collect::<Option<_>>()?;
-        Some(Proposal { args: Some(&raw["args"]).filter(|args| args["actions"].is_array())?.clone(), by: text(raw, "by")?.to_string(), base })
+        Some(Proposal { args: Some(&raw["args"]).filter(|args| args["actions"].is_array() || args["action"].is_object())?.clone(), by: text(raw, "by")?.to_string(), base })
     };
     value.as_object().into_iter().flatten().filter_map(|(operation, raw)| Some((operation.clone(), read(raw)?))).collect()
 }

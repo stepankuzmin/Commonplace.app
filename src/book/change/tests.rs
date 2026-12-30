@@ -371,3 +371,15 @@ fn an_agent_writes_a_draft_only_where_the_person_has_none() {
     assert_eq!(book.undo_for_person("o2").unwrap_err().code, "conflict");
     assert_eq!(run(&mut book, "o4", json!([{ "op": "draft", "id": "east", "field": "question", "text": "x" }])).unwrap_err().code, "invalid_action");
 }
+
+#[test]
+fn an_image_joins_a_question_with_the_person() {
+    let mut book = answered();
+    let attach = |id: &str, name: &str| json!([{ "op": "attach", "id": id, "name": name }]);
+    assert_eq!(run(&mut book, "o1", attach("why", "a.png")).unwrap()["status"], "needs_confirmation");
+    book.approve("o1", "now").unwrap();
+    assert_eq!(book.nodes["why"].origin["attachment_assets"], json!(["a.png"]));
+    for (id, name) in [("east", "a.png"), ("why", "a.pdf"), ("why", "../a.png")] {
+        assert_eq!(run(&mut book, "o2", attach(id, name)).unwrap_err().code, "invalid_action");
+    }
+}

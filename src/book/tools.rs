@@ -70,8 +70,7 @@ fn actions() -> Value {
     let size = |least: u32| json!({ "type": "integer", "minimum": least, "maximum": 10_000 });
     let yes = || json!({ "type": "boolean" });
     let quote = || text("Words of the parent that this is about, exactly as they are in its text");
-    let action = |name: &str, fields: Value| {
-        let mut fields = fields;
+    let action = |name: &str, mut fields: Value| {
         fields["properties"].as_object_mut().expect("an object has fields").shift_insert(0, "op".into(), json!({ "type": "string", "enum": [name] }));
         fields["required"].as_array_mut().expect("an object has required fields").insert(0, "op".into());
         fields
@@ -103,11 +102,33 @@ fn actions() -> Value {
         action("undock", object([("id", text("A margin note, which gets a card of its own")), ("x", whole()), ("y", whole())])),
         action("quiz", object([("id", id()), ("block", text("The id of the check block")), ("option?", json!({ "type": "integer", "minimum": 0, "description": "The option to choose. Without it the quiz starts again" }))])),
         action("draft", object([("id", id()), ("field", one_of(&["followup", "question"], "A new question below the card, or other words for its question")), ("text", text("Words for the person to send"))])),
+        action("attach", object([("id", text("A question")), ("name", text("An image in the book, from assets"))])),
         action("remove", object([("id", text("The card. Everything below it goes with it"))])),
         action("unlink", object([("edge", text("The id of a connection, from links"))])),
         action("reparent", object([("id", id()), ("parent", text("The card that it belongs to from now on"))])),
         action("rename_book", object([("title", text("The new title"))])),
         action("undo", object([("operation", text("The operation_id of the change to undo. It must be the only action"))])),
+    ] })
+}
+
+/// The actions of `app`: the name of each and its fields.
+fn app_actions() -> Value {
+    let id = || text("The card");
+    let action = |name: &str, mut fields: Value| {
+        fields["properties"].as_object_mut().expect("an object has fields").shift_insert(0, "op".into(), json!({ "type": "string", "enum": [name] }));
+        fields["required"].as_array_mut().expect("an object has required fields").insert(0, "op".into());
+        fields
+    };
+    json!({ "oneOf": [
+        action("ask", object([("parent", text("The card that the question is about")), ("question", text("The question")), ("quote?", text("Words of the parent that it is about, exactly as they are in its text"))])),
+        action("regenerate", object([("id", id()), ("scope?", one_of(&["one", "siblings", "branch", "tree"], "Only this question, all about the same card, this one and those below it, or every question. one without it"))])),
+        action("stop", object([("id", id())])),
+        action("retry", object([("id", id()), ("text_only?", json!({ "type": "boolean", "description": "Without its pictures" }))])),
+        action("convert_note", object([("id", text("A note")), ("question?", text("The question. The text of the note without it"))])),
+        action("pdf", object([("id", text("A PDF")), ("do", one_of(&["convert", "stop"], "Write its text with a model, or stop that"))])),
+        action("allow_pictures", object([("id", id())])),
+        action("reload", object([])),
+        action("save_as", object([("path", text("An absolute path of a new .canvas or .html file"))])),
     ] })
 }
 
@@ -155,6 +176,18 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
                 ("revision", text("The revision that you read")),
                 ("operation_id", text("A name that you choose for this change")),
                 ("actions", json!({ "type": "array", "items": actions(), "minItems": 1, "maxItems": 32 })),
+                ("assets?", assets()),
+            ]),
+        ),
+        tool(
+            "app",
+            "Suggest something that only the open app can do: ask its model a new question, ask one again, stop or retry an answer, turn a note into a question, write the text of a PDF, load the \
+            pictures from the web in a card, read the file again, or save the book to another file. The person decides in the app, because this can cost money, replace an answer or touch files. The \
+            book must be on the screen. Send the same call again to hear what the person decided.",
+            object([
+                ("book", book()),
+                ("operation_id", text("A name that you choose for this")),
+                ("action", app_actions()),
             ]),
         ),
         tool(

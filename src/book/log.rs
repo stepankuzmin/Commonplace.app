@@ -176,15 +176,15 @@ impl Book {
         }
     }
 
-    /// Remembers that the person did not want a change, so that the agent hears it if it repeats the call.
-    pub(super) fn note_discarded(&mut self, operation: &str, args: &Value, by: &str, now: &str) {
+    /// Remembers what the person decided, so that the agent hears it if it repeats the call.
+    pub(super) fn note_decided(&mut self, operation: &str, args: &Value, by: &str, now: &str, result: Value) {
         self.write_down(Entry {
             operation: operation.to_string(),
             request: digest(args),
             by: by.to_string(),
             at: now.to_string(),
             words: "suggested a change".into(),
-            result: json!({ "status": "discarded", "operation_id": operation, "message": "The person did not want this change." }),
+            result,
             is_approved: true,
             title: None,
             before: vec![],
