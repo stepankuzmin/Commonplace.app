@@ -1,6 +1,7 @@
 //! The tools that agents and models use on books. Every way to them takes its definitions from here: the MCP server, the providers
 //! and the command line.
 
+use super::{Book, read, search};
 use serde_json::{Map, Value, json};
 use std::{fmt, sync::LazyLock};
 
@@ -87,12 +88,24 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
                 ("limit?", limit()),
             ]),
         ),
+        tool(
+            "search",
+            "Find cards of a book by words. Every word must be in the title, the question or the text of a card, a note or an older version. found_in says where, and from is the byte at which the \
+            passage starts. shown false marks an older version: read it with its version. is_like marks a title that is only similar to the words.",
+            object([("book", book()), ("query", text("Words to look for")), ("under?", text("Only this card and what is below it")), ("cursor?", cursor()), ("limit?", limit())]),
+        ),
     ]
 });
 
 /// Every tool, as MCP describes one.
 pub fn tools() -> &'static [Value] {
     &TOOLS
+}
+
+/// Runs a tool that only looks at a book.
+pub fn look(book: &Book, name: &str, args: &Value) -> Value {
+    let found = if name == "search" { search::find(book, args) } else { read::read(book, args) };
+    found.unwrap_or_else(|refusal| refusal.write())
 }
 
 /// Agents copy ids from prose, so quotes and spaces around and in them do not count.

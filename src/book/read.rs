@@ -3,6 +3,7 @@
 use super::{
     Book, CHILD_SIZE, Node, ROOT_SIZE,
     tools::{Refusal, clean_id},
+    versions,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -109,7 +110,7 @@ impl Book {
     }
 
     /// What a card is, in one word.
-    fn kind(&self, node: &Node) -> &'static str {
+    pub(super) fn kind(&self, node: &Node) -> &'static str {
         match self.json_type(&node.id) {
             _ if node.is_reaction() => "reaction",
             _ if node.is_docked() => "margin note",
@@ -209,6 +210,9 @@ fn body(book: &Book, node: &Node, from: usize, room: usize) -> (Value, Option<us
     if !files.is_empty() {
         row["files"] = files.into();
     }
+    if !book.nodes.get(&node.id).is_some_and(|shown| std::ptr::eq(&**shown, node)) {
+        row["shown"] = false.into();
+    }
     if from > 0 {
         row["from"] = from.into();
     }
@@ -222,9 +226,17 @@ fn limit(args: &Value) -> usize {
     args["limit"].as_u64().map_or(ROWS, |limit| limit as usize)
 }
 
+impl Book {
+    /// Every node with this id: the one on the canvas first, then the ones in older versions.
+    fn all_versions(&self, id: &str) -> Vec<&Node> {
+        let hidden = versions::hidden_in(self.nodes.values()).into_iter().filter(|node| node.id == id);
+        self.nodes.get(id).into_iter().chain(hidden).map(|node| &**node).collect()
+    }
+}
+
 /// Reads a part of a book. The arguments fit the schema of the tool.
 pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
-    let find = |id: &str| book.node(&clean_id(id)).ok_or_else(|| Refusal::new("missing_source", format!("The book has no card {id}.")));
+    let find = |id: &str| book.all_versions(&clean_id(id)).into_iter().next().ok_or_else(|| Refusal::new("missing_source", format!("The book has no card {id}.")));
     let ids: Vec<&Node> = args["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(find).collect::<Result<_, _>>()?;
     let view = args["view"].as_str().unwrap_or(if ids.is_empty() { "map" } else { "body" });
     let one = || match ids[..] {
@@ -257,16 +269,16 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
         if ids.is_empty() {
             return Err(Refusal::new("invalid_action", "View versions needs ids."));
         }
-        let versions: Vec<(&Node, bool)> = ids.iter().flat_map(|node| book.versions(&node.id).into_iter().map(|version| (version, std::ptr::eq(version, *node)))).collect();
-        let (rows, next) = page(&versions, start, limit(args), |(node, is_shown), from, room| {
+        let versions: Vec<&Node> = ids.iter().flat_map(|node| book.versions(&node.id)).collect();
+        let (rows, next) = page(&versions, start, limit(args), |node, from, room| {
             let (mut row, rest) = body(book, node, from, room);
-            (row["shown"], row["created_at"]) = ((*is_shown).into(), node.created_at.clone().into());
+            row["created_at"] = node.created_at.clone().into();
             (row, rest)
         });
         (rows, next, versions.len())
     } else if let Some(wanted) = args["version"].as_str() {
         let card = one()?;
-        let found = book.versions(&card.id).into_iter().find(|node| version(node) == clean_id(wanted));
+        let found = book.all_versions(&card.id).into_iter().find(|node| version(node) == clean_id(wanted));
         let found = found.ok_or_else(|| Refusal::new("missing_source", format!("Card {} has no version {wanted}.", card.id)))?;
         let (rows, next) = page(&[found], start, 1, |node, from, room| body(book, node, from, room));
         (rows, next, 1)

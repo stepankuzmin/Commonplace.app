@@ -6,7 +6,7 @@ use crate::{
         card::{CHILD_SIZE, ROOT_SIZE},
         place::place_child,
     },
-    book::{Book, New, Node, ids, read, tools::{Refusal, clean_id}},
+    book::{Book, New, Node, ids, read, tools::{self, Refusal, clean_id}},
     store::Store,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -36,11 +36,13 @@ pub fn load(store: &Store, id: &str) -> Result<Book> {
     store.load(id)?.with_context(|| format!("Book {id} not found."))
 }
 
-/// Reads a book that the app does not have open.
-pub fn read_saved(store: &Store, args: &Value) -> Result<Value, Refusal> {
-    let missing = || Refusal::new("missing_source", format!("There is no book {}.", args["book"]));
-    let book = id(args, "book").and_then(|id| store.load(&id).transpose()).ok_or_else(missing)?;
-    read::read(&book.map_err(|error| Refusal::new("missing_source", format!("{error:#}")))?, args)
+/// Looks at a book that the app does not have open.
+pub fn look(store: &Store, name: &str, args: &Value) -> Value {
+    match id(args, "book").and_then(|id| store.load(&id).transpose()) {
+        Some(Ok(book)) => tools::look(&book, name, args),
+        Some(Err(error)) => Refusal::new("missing_source", format!("{error:#}")).write(),
+        None => Refusal::new("missing_source", format!("There is no book {}.", args["book"])).write(),
+    }
 }
 
 /// The id of a published card. The same operation always gives the same id, so that a retry adds nothing.

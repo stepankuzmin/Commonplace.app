@@ -206,7 +206,7 @@ impl Server {
         let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, _progress: progress };
         match name {
             "library" => self.list(call, args),
-            "read" => self.read(call, args),
+            "read" | "search" => self.look(call, name, args),
             "send_to_book" => self.publish(call, args),
             "answer_branch" => open::answer(call, args),
             "open_book" => open::open(call, args.clone()),
@@ -267,7 +267,7 @@ impl Server {
 
     /// Lets the app do something with a document that it has open, or else does it with the file.
     /// First comes the turn, and then the question who has the book. Otherwise the app could open it in between.
-    fn open_or_saved(self: &Arc<Self>, call: Call, name: &str, args: &Value, saved: fn(&Store, &Value) -> Result<Value>) {
+    fn open_or_saved(self: &Arc<Self>, call: Call, name: &str, args: &Value, saved: impl FnOnce(&Store, &Value) -> Result<Value> + Send + 'static) {
         let turn = match self.store.wait_for_turn() {
             Ok(turn) => turn,
             Err(error) => return call.end(Err(error)),
@@ -296,8 +296,9 @@ impl Server {
         });
     }
 
-    fn read(self: &Arc<Self>, call: Call, args: &Value) {
-        self.open_or_saved(call, "read", args, |store, args| Ok(stored::read_saved(store, args).unwrap_or_else(|refusal| refusal.write())));
+    fn look(self: &Arc<Self>, call: Call, name: &str, args: &Value) {
+        let own_name = name.to_string();
+        self.open_or_saved(call, name, args, move |store, args| Ok(stored::look(store, &own_name, args)));
     }
 
     fn publish(self: &Arc<Self>, call: Call, args: &Value) {

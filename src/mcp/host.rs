@@ -9,7 +9,7 @@ use super::{
     stored,
 };
 use crate::{
-    book::{Book, ids, read},
+    book::{Book, ids, tools},
     store::Store,
 };
 use anyhow::{Result, anyhow};
@@ -150,7 +150,7 @@ impl Host {
                     "answer" => return self.answer(reply, &args, shown),
                     "give_up_text" => Ok(self.pages_missing(&connection, &args, shown)),
                     "open_ids" => Ok(json!(shown.iter().map(|book| &book.id).chain(self.parked.keys()).collect::<Vec<_>>())),
-                    "read" => Ok(self.read(&connection, &args, shown)),
+                    "read" | "search" => Ok(self.look(&connection, &name, &args, shown)),
                     "publish" => self.publish(&connection, &args, shown),
                     "files_for" => Ok(self.files_for(&connection, &args, shown)),
                     "draw" | "drawn" => Ok(self.draw(&connection, &name, &args, shown)),
@@ -277,10 +277,10 @@ impl Host {
         if call == "draw" { session.draw(book, &self.store, args, &mut self.changes) } else { session.drawn(book, args, &mut self.changes) }
     }
 
-    fn read(&mut self, connection: &Connection, args: &Value, shown: &mut [Book]) -> Value {
+    fn look(&mut self, connection: &Connection, name: &str, args: &Value, shown: &mut [Book]) -> Value {
         let id = stored::id(args, "book").unwrap_or_default();
         let Some(book) = find(&id, shown, &mut self.parked) else { return not_open() };
-        let result = read::read(book, args).unwrap_or_else(|refusal| refusal.write());
+        let result = tools::look(book, name, args);
         if let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == id && session.connection.id == connection.id) {
             session.has_read(book, &result);
         }

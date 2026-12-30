@@ -73,10 +73,23 @@ fn every_version_can_be_read() {
     assert!(book.edit_answer("why", "Per load.", "5"));
     let versions = read(&book, &json!({ "view": "versions", "ids": ["why"] })).unwrap();
     let row = |at: usize, name: &str| versions["rows"][at][name].clone();
-    assert_eq!((row(0, "text"), row(0, "shown"), row(1, "text"), row(1, "shown")), (json!("Yes, per ton."), json!(false), json!("Per load."), json!(true)));
+    assert_eq!((row(0, "text"), row(0, "shown"), row(1, "text"), row(1, "shown")), (json!("Yes, per ton."), json!(false), json!("Per load."), Value::Null));
     let first = read(&book, &json!({ "ids": ["why"], "version": row(0, "version") })).unwrap();
     assert_eq!(first["rows"][0]["text"], "Yes, per ton.");
     assert_eq!(read(&book, &json!({ "ids": ["why"], "version": "none" })).unwrap_err().code, "missing_source");
+}
+
+#[test]
+fn a_card_below_an_older_answer_can_still_be_read() {
+    let mut book = plan();
+    book.answer("why", None, Some("Per ton."), None);
+    book.create(card("detail", Some("why"), "A detail", (0., 0.)), "5").unwrap();
+    book.set_passage("why", Some(&json!({ "offset_start": 0, "offset_end": 2 })), None);
+    book.ask_again("why", false);
+    assert_eq!(book.begin_ready("6"), ["why"]);
+    assert!(book.node("detail").is_none());
+    let old = read(&book, &json!({ "ids": ["detail"] })).unwrap();
+    assert_eq!((&old["rows"][0]["text"], &old["rows"][0]["shown"]), (&json!("A detail"), &json!(false)));
 }
 
 #[test]

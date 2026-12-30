@@ -32,6 +32,7 @@ fn saved_books_are_listed_read_and_published_over_stdio() {
             "send_to_book",
             json!({"book_id":book.id,"operation_id":"learn","content":"This is a retry."}),
         ),
+        ("search", json!({"book":book.id,"query":"rocky"})),
     ];
     for (index, (name, args)) in calls.into_iter().enumerate() {
         writeln!(
@@ -52,7 +53,8 @@ fn saved_books_are_listed_read_and_published_over_stdio() {
             serde_json::from_str(wire["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
         })
         .collect();
-    assert_eq!(replies.len(), 4);
+    assert_eq!(replies.len(), 5);
+    assert_eq!(replies[4]["rows"][0]["title"], "Mars");
     assert_eq!((&replies[0]["rows"][0]["book"], &replies[0]["rows"][0]["open"]), (&json!(book.id), &json!(false)));
     assert_eq!(replies[1]["rows"][0]["text"], "# Planets\n\nThere are eight.");
     assert_eq!(replies[2]["duplicate"], false);
