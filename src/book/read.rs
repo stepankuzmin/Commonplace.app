@@ -1,7 +1,8 @@
 //! What an agent sees of a book: where the cards are, what is in them, and how they are connected. It gets one page at a time.
 
 use super::{
-    Book, CHILD_SIZE, Node, ROOT_SIZE,
+    Book, Node,
+    layout::Rect,
     tools::{Refusal, clean_id},
     versions,
 };
@@ -43,9 +44,11 @@ fn title(node: &Node) -> &str {
 impl Book {
     /// Names everything that a book says and where it is. The same book has the same name in every process.
     pub fn revision(&self) -> String {
+        // A file has only whole numbers.
+        let rounded = |(a, b): (f64, f64)| (a.round() as i64, b.round() as i64);
         let nodes = self.nodes.values().flat_map(|node| {
             // A docked note has no place of its own.
-            let place = if node.is_docked() { [0; 4] } else { self.frame(node).map(|number| number as i64) };
+            let place = (!node.is_docked()).then(|| (rounded(node.position), node.size.map(rounded)));
             let place = format!("{place:?} {} {:?} {}", node.collapsed, node.parent_id, node.history.count());
             [node.id.clone(), version(node), place]
         });
@@ -88,22 +91,15 @@ impl Book {
         found
     }
 
-    /// Where a card is: x, y, width and height.
-    pub fn frame(&self, node: &Node) -> [f64; 4] {
-        let (width, height) = if node.id == self.root_id { ROOT_SIZE } else { CHILD_SIZE };
-        let (width, height) = node.size.unwrap_or((width.into(), height.into()));
-        [node.position.0, node.position.1, width, height].map(f64::round)
-    }
-
     /// The cards closest to one, which comes first. A docked note has no place of its own.
     fn near<'a>(&'a self, card: &'a Node) -> Vec<&'a Node> {
-        let [x, y, width, height] = self.frame(card);
+        let own = self.frame(card);
         let gap = |node: &Node| {
-            let [other_x, other_y, other_width, other_height] = self.frame(node);
-            let apart = |a: f64, a_size: f64, b: f64, b_size: f64| (b - (a + a_size)).max(a - (b + b_size)).max(0.);
-            apart(x, width, other_x, other_width).hypot(apart(y, height, other_y, other_height))
+            let other = self.frame(node);
+            let (across, down) = ((other.x - own.right()).max(own.x - other.right()), (other.y - own.bottom()).max(own.y - other.bottom()));
+            across.max(0.).hypot(down.max(0.))
         };
-        let mut others: Vec<&Node> = self.nodes.values().map(|node| &**node).filter(|node| node.id != card.id && !node.is_docked()).collect();
+        let mut others: Vec<&Node> = self.placed().filter(|node| node.id != card.id).collect();
         others.sort_by(|a, b| gap(a).total_cmp(&gap(b)));
         others.truncate(NEAR);
         [card].into_iter().chain(others).collect()
@@ -248,12 +244,8 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
     let start = read_cursor(args["cursor"].as_str(), &revision, &query)?;
     let nodes: Vec<&Node> = match view {
         "map" => {
-            let area = ["x", "y", "width", "height"].map(|name| args["area"][name].as_f64());
-            let touches = |node: &Node| {
-                let [Some(x), Some(y), Some(width), Some(height)] = area else { return true };
-                let frame = book.frame(node);
-                !node.is_docked() && frame[0] < x + width && frame[0] + frame[2] > x && frame[1] < y + height && frame[1] + frame[3] > y
-            };
+            let [x, y, w, h] = ["x", "y", "width", "height"].map(|name| args["area"][name].as_f64().unwrap_or_default() as f32);
+            let touches = |node: &Node| args["area"].is_null() || !node.is_docked() && book.frame(node).intersects(&Rect { x, y, w, h });
             let is_named = |node: &Node| ids.is_empty() || ids.iter().any(|wanted| wanted.id == node.id);
             book.in_order().into_iter().filter(|node| is_named(node) && touches(node)).collect()
         }
@@ -285,7 +277,8 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
     } else {
         let (rows, next) = page(&nodes, start, limit(args), |node, from, room| {
             if is_map {
-                let [x, y, width, height] = book.frame(node).map(|number| number as i64);
+                let frame = book.frame(node);
+                let [x, y, width, height] = [frame.x, frame.y, frame.w, frame.h].map(|number| number.round() as i64);
                 return (json!([node.id, node.parent_id, title(node), book.kind(node), x, y, width, height, node.collapsed]), None);
             }
             body(book, node, from, room)

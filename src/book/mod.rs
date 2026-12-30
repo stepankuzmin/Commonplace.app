@@ -3,8 +3,10 @@
 pub mod anchor;
 pub mod assets;
 pub mod blocks;
+pub mod fold;
 pub mod json_canvas;
 pub mod ids;
+pub mod layout;
 pub mod loads;
 pub mod portable;
 pub mod read;
@@ -142,6 +144,13 @@ pub struct Run {
     pub step: u64,
 }
 
+/// What only the window knows about a book that is open. No part of the document.
+#[derive(Clone, Debug, Default)]
+pub struct Live {
+    /// How tall each card is with its text, by its id.
+    pub heights: HashMap<String, f32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Book {
     pub id: String,
@@ -168,6 +177,7 @@ pub struct Book {
     unsettled: IndexMap<String, versions::Unsettled>,
     /// The latest attempt for each answer that is arriving, and the attempts it replaced.
     runs: HashMap<String, (Run, Vec<String>)>,
+    pub live: Live,
 }
 
 impl PartialEq for Book {
@@ -231,6 +241,7 @@ impl Book {
             unsent: IndexMap::new(),
             unsettled: IndexMap::new(),
             runs: HashMap::new(),
+            live: Live::default(),
         }
     }
 

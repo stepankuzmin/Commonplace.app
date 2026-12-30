@@ -159,6 +159,9 @@ impl Canvas {
         if let (Some(removal), Some(book)) = (&mut self.removal, &mut self.book) {
             book.put_back(std::mem::take(&mut removal.nodes));
         }
+        if let Some(book) = &mut self.book {
+            book.live.heights = self.cards.iter().map(|card| (card.id.clone(), card.open_height())).collect();
+        }
         self.book.take()
     }
 

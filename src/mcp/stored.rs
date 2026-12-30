@@ -1,15 +1,10 @@
 //! The tools that need no open book: listing, reading and publishing.
 
 use crate::{
-    canvas::{
-        camera::Rect,
-        card::{CHILD_SIZE, ROOT_SIZE},
-        place::place_child,
-    },
-    book::{Book, New, Node, ids, read, tools::{self, Refusal, clean_id}},
+    book::{Book, CHILD_SIZE, New, ids, layout, read, tools::{self, Refusal, clean_id}},
     store::Store,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -69,8 +64,8 @@ pub fn publish(book: &mut Book, args: &Value) -> Result<(String, bool)> {
     let parent = args["parent_node_id"].as_str().map(clean_id);
     let is_note = args["kind"] == "note";
     let position = match &parent {
-        Some(parent) => below(book, parent)?,
-        None => beside_everything(book),
+        Some(parent) => book.place_below(parent).with_context(|| format!("Parent node {parent} not found."))?,
+        None => book.place_beside_all(),
     };
     let new = New {
         id: id_of_card.clone(),
@@ -79,7 +74,7 @@ pub fn publish(book: &mut Book, args: &Value) -> Result<(String, bool)> {
         is_note,
         is_by_agent: true,
         position,
-        size: Some(if is_note && parent.is_none() { NOTE_SIZE } else { (CHILD_SIZE.0.into(), CHILD_SIZE.1.into()) }),
+        size: Some(if is_note && parent.is_none() { layout::NOTE_SIZE } else { (CHILD_SIZE.0.into(), CHILD_SIZE.1.into()) }),
         parent_id: parent,
         ..Default::default()
     };
@@ -90,40 +85,4 @@ pub fn publish(book: &mut Book, args: &Value) -> Result<(String, bool)> {
 /// What the tool answers after it changed the file.
 pub fn published(book: &str, node: &str, is_duplicate: bool) -> Value {
     json!({ "status": "stored", "book_id": book, "node_id": node, "duplicate": is_duplicate })
-}
-
-/// A note that is on no card is smaller than an answer.
-const NOTE_SIZE: (f64, f64) = (300., 180.);
-
-fn frame(book: &Book, node: &Node) -> Rect {
-    let (w, h) = match node.size {
-        Some((w, h)) => (w as f32, h as f32),
-        None if node.id == book.root_id => ROOT_SIZE,
-        None if node.is_note() && node.parent_id.is_none() => (NOTE_SIZE.0 as f32, NOTE_SIZE.1 as f32),
-        None => CHILD_SIZE,
-    };
-    Rect { x: node.position.0 as f32, y: node.position.1 as f32, w, h }
-}
-
-/// A card with everything below it, as far as it takes up space.
-fn branch(book: &Book, node: &Node) -> Rect {
-    let below = book.children(&node.id).filter(|child| !child.is_docked() && !node.collapsed);
-    below.fold(frame(book, node), |all, child| all.union(&branch(book, child)))
-}
-
-fn below(book: &Book, parent: &str) -> Result<(f64, f64)> {
-    let Some(node) = book.node(parent) else { bail!("Parent node {parent} not found.") };
-    let (same, others): (Vec<&Node>, Vec<&Node>) = book.children(parent).filter(|child| !child.is_docked()).partition(|child| child.is_followup());
-    let frames = |cards: Vec<&Node>| cards.into_iter().map(|card| branch(book, card)).collect::<Vec<_>>();
-    let everything = book.nodes.values().filter(|other| other.id != node.id && !other.is_docked()).map(|other| frame(book, other));
-    let others: Vec<Rect> = frames(others).into_iter().chain(everything).collect();
-    let (x, y) = place_child(frame(book, node), true, &frames(same), &others, CHILD_SIZE);
-    Ok((x.into(), y.into()))
-}
-
-fn beside_everything(book: &Book) -> (f64, f64) {
-    let frames: Vec<Rect> = book.nodes.values().filter(|node| !node.is_docked()).map(|node| frame(book, node)).collect();
-    let right = frames.iter().map(Rect::right).fold(0., f32::max);
-    let top = frames.iter().map(|frame| frame.y).reduce(f32::min).unwrap_or_default();
-    ((right + 70.).into(), top.into())
 }

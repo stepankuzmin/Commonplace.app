@@ -4,52 +4,16 @@ use super::{
     Canvas,
     camera::Rect,
     card::Card,
-    place::{BETWEEN, FROM_PARENT},
 };
-use crate::book::Update;
+use crate::book::{Update, fold::forget_stacks, layout::arrange};
 use gpui::Context;
-
-/// Moves every card below `root` to its place, and returns which cards these are. Other cards stay where they are.
-fn arrange(root: usize, frames: &mut [Rect], children: &[Vec<usize>], is_followup: &[bool]) -> Vec<usize> {
-    /// Places a card with everything below it and returns the space they take. `placed` gets the cards one branch after another.
-    fn place(card: usize, x: f32, y: f32, frames: &mut [Rect], children: &[Vec<usize>], is_followup: &[bool], placed: &mut Vec<usize>) -> Rect {
-        placed.push(card);
-        (frames[card].x, frames[card].y) = (x, y);
-        let own = frames[card];
-        let (mut all, mut beside) = (own, None::<Rect>);
-        let mut next = own.y;
-        for &child in children[card].iter().filter(|child| !is_followup[**child]) {
-            let branch = place(child, own.right() + FROM_PARENT, next, frames, children, is_followup, placed);
-            beside = Some(beside.map_or(branch, |beside| beside.union(&branch)));
-            all = all.union(&branch);
-            next = branch.bottom() + BETWEEN;
-        }
-        let mut next = own.bottom() + FROM_PARENT;
-        for &child in children[card].iter().filter(|child| is_followup[**child]) {
-            let first = placed.len();
-            let mut branch = place(child, own.x, next, frames, children, is_followup, placed);
-            // A wide branch below would run into the ones beside the card, so it goes under all of them.
-            if let Some(beside) = beside.filter(|beside| beside.intersects(&branch)) {
-                let down = beside.bottom() + BETWEEN - branch.y;
-                placed[first..].iter().for_each(|moved| frames[*moved].y += down);
-                branch.y += down;
-            }
-            all = all.union(&branch);
-            next = branch.bottom() + BETWEEN;
-        }
-        all
-    }
-    let mut placed = vec![];
-    place(root, 0., 0., frames, children, is_followup, &mut placed);
-    placed
-}
 
 impl Canvas {
     pub(super) fn tidy(&mut self, is_instant: bool, cx: &mut Context<Self>) {
         let Some(root) = self.cards.iter().position(|card| card.is_root) else { return };
         let Some(book) = &mut self.book else { return };
         // A stack that opens later must not take the cards back to where they were before.
-        super::fold::forget_stacks(book);
+        forget_stacks(book);
         let mut frames: Vec<Rect> = self.cards.iter().map(Card::frame).collect();
         let is_followup: Vec<bool> = self.cards.iter().map(|card| card.is_followup).collect();
         let children: Vec<Vec<usize>> = self.children.iter().map(|children| children.iter().copied().filter(|child| !self.cards[*child].is_docked).collect()).collect();

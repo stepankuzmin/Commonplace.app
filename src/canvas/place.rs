@@ -1,29 +1,6 @@
 //! Where a new card goes, and how cards make room for one that grows.
 
-use super::camera::Rect;
-
-pub(super) const FROM_PARENT: f32 = 70.;
-pub(super) const BETWEEN: f32 = 30.;
-
-/// Finds a place for a card: beside its parent if it is about a passage, or below it if it follows up on the whole document.
-/// `same` are the branches of the parent on that side, and `others` is everything else that may be in the way.
-pub fn place_child(parent: Rect, is_followup: bool, same: &[Rect], others: &[Rect], (w, h): (f32, f32)) -> (f32, f32) {
-    let (x, mut y) = if is_followup { (parent.x, parent.bottom() + FROM_PARENT) } else { (parent.right() + FROM_PARENT, parent.y) };
-    for branch in same {
-        y = y.max(branch.bottom() + BETWEEN);
-    }
-    let mut others = others.to_vec();
-    others.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
-    // Every step moves the card below another branch, so each branch can move it only once.
-    while let Some(other) = others.iter().find(|other| is_above_or_below(other, x, w) && other.y < y + h + BETWEEN && other.bottom() + BETWEEN > y) {
-        y = other.bottom() + BETWEEN;
-    }
-    (x, y)
-}
-
-fn is_above_or_below(other: &Rect, x: f32, w: f32) -> bool {
-    other.x < x + w && x < other.right()
-}
+pub use crate::book::layout::{BETWEEN, Rect, is_above_or_below, place_child};
 
 /// A card that takes up space on the canvas.
 pub struct Block {
