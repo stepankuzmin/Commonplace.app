@@ -25,7 +25,7 @@ pub(super) struct Setup {
     sheet: Option<(Entity<Sheet>, Subscription)>,
     after: Vec<After>,
     /// What had the keyboard before the settings opened.
-    before: Option<WeakFocusHandle>,
+    pub before: Option<WeakFocusHandle>,
     /// Whether somebody can answer. It is known after a look into the Keychain.
     pub is_ready: Option<bool>,
     /// Whether the images here were laid out for the dark theme.
@@ -177,7 +177,7 @@ impl Canvas {
         self.setup.after.clear();
         // A field that stayed open, such as the one below a card, goes on where it was.
         let before = self.setup.before.take();
-        if self.library.has_entry() { self.restore_focus(window, cx) } else { self.give_back(before, window, cx) }
+        self.give_back(before, window, cx);
         self.look_if_ready(cx);
         self.forget_page_reader();
         cx.notify();

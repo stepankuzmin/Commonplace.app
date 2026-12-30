@@ -53,18 +53,17 @@ impl Canvas {
 
     pub(super) fn focus_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library.has_entry() && self.setup.is_open() {
+            // The form is what the person wants now, not what was there before the settings.
+            self.setup.before = None;
             return self.close_settings(window, cx);
         }
-        self.restore_focus(window, cx);
+        self.give_back(None, window, cx);
     }
 
-    pub(in crate::canvas) fn restore_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = match &self.library.entry {
-            Some(Entry { field: Some((_, field, _)), .. }) => field.focus_handle(cx),
-            Some(entry) => entry.focus.clone(),
-            None => self.focus.clone(),
-        };
-        window.focus(&focus, cx);
+    /// The part of the form for a new book that takes the keyboard.
+    pub(in crate::canvas) fn entry_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        let entry = self.library.entry.as_ref()?;
+        Some(entry.field.as_ref().map_or_else(|| entry.focus.clone(), |(_, field, _)| field.focus_handle(cx)))
     }
 
     /// Logout cannot ask whether to discard the form.

@@ -16,6 +16,7 @@ mod fold;
 pub mod camera;
 pub mod card;
 pub mod edges;
+mod focus;
 pub mod gesture;
 pub mod keys;
 mod leave;

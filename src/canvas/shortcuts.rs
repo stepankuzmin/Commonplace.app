@@ -13,7 +13,7 @@ use crate::{
     theme::Theme,
 };
 use gpui::{
-    Action, AnyElement, App, Context, Div, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement, Role, ScrollHandle, StatefulInteractiveElement, Styled,
+    Action, AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement, Role, ScrollHandle, StatefulInteractiveElement, Styled,
     Subscription, WeakFocusHandle, Window, div, point, px,
 };
 use gpui_base::input::{Copy, Cut, Enter, Paste, Redo, SelectAll, Undo};
@@ -189,36 +189,12 @@ pub(super) fn columns(count: usize) -> Vec<Vec<Group>> {
 pub(super) struct Shortcuts {
     focus: FocusHandle,
     /// What had the keyboard before, such as a field with a question.
-    before: Option<WeakFocusHandle>,
+    pub(super) before: Option<WeakFocusHandle>,
     pub(super) scroll: ScrollHandle,
     _left: Subscription,
 }
 
 impl Canvas {
-    /// What has the keyboard, or had it before the panel that is open now.
-    pub(super) fn had_keyboard(&self, window: &Window, cx: &App) -> Option<WeakFocusHandle> {
-        let panel = self.palette.as_ref().map(|palette| &palette.before).or(self.shortcuts.as_ref().map(|shortcuts| &shortcuts.before));
-        panel.cloned().unwrap_or_else(|| window.focused(cx).map(|focus| focus.downgrade()))
-    }
-
-    /// Closes the search and the shortcuts for something that takes the keyboard. Returns false if words could not be kept.
-    pub(super) fn dismiss_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.palette.is_none() && self.shortcuts.is_none() {
-            return true;
-        }
-        self.palette = None;
-        self.shortcuts = None;
-        cx.notify();
-        // The field already lost focus. It will not get a second blur when the panel goes away.
-        if let Some(field) = self.writing_in()
-            && !self.keep_all_text(window, cx)
-        {
-            window.focus(&field.focus_handle(cx), cx);
-            return false;
-        }
-        true
-    }
-
     pub(super) fn toggle_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shortcuts.is_some() {
             return self.close_shortcuts(window, cx);
@@ -239,14 +215,6 @@ impl Canvas {
         let Some(shortcuts) = self.shortcuts.take() else { return };
         self.give_back(shortcuts.before, window, cx);
         cx.notify();
-    }
-
-    /// Returns the keyboard to what had it before a panel opened, if that is still there.
-    pub(super) fn give_back(&self, before: Option<WeakFocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
-        // The field of a note is gone after a save, but the note is still open.
-        let rest = || self.note.as_ref().map_or_else(|| self.focus.clone(), note::NotePanel::focus);
-        let before = before.and_then(|focus| focus.upgrade()).unwrap_or_else(rest);
-        window.focus(&before, cx);
     }
 
     fn scroll_shortcuts(&mut self, by: f32, cx: &mut Context<Self>) {

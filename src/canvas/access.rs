@@ -163,7 +163,7 @@ impl Canvas {
     /// What had the keyboard is gone, such as a button that was pressed. Without this no key would do anything.
     pub(super) fn keep_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library.has_entry() {
-            return self.restore_focus(window, cx);
+            return self.give_back(None, window, cx);
         }
         match self.keyed.as_ref().and_then(|keyed| self.index_of(&keyed.card)).filter(|_| !self.reader.is_shown) {
             Some(card) => self.reach(card, window, cx),
