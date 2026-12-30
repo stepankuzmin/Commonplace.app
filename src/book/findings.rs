@@ -23,10 +23,10 @@ impl Node {
 }
 
 impl Book {
-    /// Writes down what a finding was made from.
-    pub(super) fn set_sources(&mut self, finding: &str, sources: &[String], branch: Option<&str>) {
+    /// Writes down what a finding was made from. `waiting` are the questions that had no answer then, which it does not miss.
+    pub(super) fn set_sources(&mut self, finding: &str, sources: &[String], branch: Option<&str>, waiting: &[String]) {
         let sources: Vec<Value> = sources.iter().filter_map(|id| self.node(id)).map(|node| json!({ "id": node.id, "version": version(node), "title": node.title })).collect();
-        self.set_extension(finding, FINDING, json!({ "sources": sources, "branch": branch }));
+        self.set_extension(finding, FINDING, json!({ "sources": sources, "branch": branch, "waiting": waiting }));
     }
 
     /// The cards that a finding was made from, as they are now.
@@ -54,10 +54,16 @@ impl Book {
         }
         // A finding about a whole branch misses what came into the branch later.
         if let Some(branch) = known["branch"].as_str().filter(|branch| self.node(branch).is_some()) {
-            let new: Vec<Source> = self.subtree(branch).into_iter().filter(|id| id != finding && !sources.iter().any(|source| source.id == *id)).map(|id| Source { title: self.nodes[&id].title.clone(), id, is_outdated: true }).collect();
+            let is_left_out = |id: &String| self.was_waiting(finding, id);
+            let new: Vec<Source> = self.subtree(branch).into_iter().filter(|id| id != finding && !is_left_out(id) && !sources.iter().any(|source| source.id == *id)).map(|id| Source { title: self.nodes[&id].title.clone(), id, is_outdated: true }).collect();
             sources.extend(new);
         }
         sources
+    }
+
+    /// Whether a question had no answer when the finding was made.
+    pub(super) fn was_waiting(&self, finding: &str, id: &str) -> bool {
+        self.node(finding).is_some_and(|node| node.extension(FINDING)["waiting"].as_array().is_some_and(|waiting| waiting.iter().any(|known| known == id)))
     }
 
     /// Whether something that a finding rests on is not as it was.
@@ -110,6 +116,22 @@ mod tests {
         let mut book = book;
         let edit = json!({ "book": book.id, "revision": book.revision(), "operation_id": "o2", "actions": [{ "op": "edit", "id": finding, "text": "x" }] });
         assert_eq!(change(&mut book, &edit, "Codex", "now").unwrap()["status"], "needs_confirmation", "what the person confirmed is theirs");
+    }
+
+    #[test]
+    fn the_question_that_asked_for_a_finding_is_no_part_of_it() {
+        let mut book = plan();
+        let root = book.root_id.clone();
+        let ask = crate::book::Ask { node_id: "please".into(), parent_id: Some("freight".into()), question: "Bring this back".into(), is_followup: true, ..Default::default() };
+        book.ask(ask, "9").unwrap();
+        compact(&mut book, "o1", &root, &["east"], "branch");
+        // Its answer arrives while the person reads the suggestion.
+        book.answer("please", None, Some("I suggested a finding."), None);
+        assert_eq!(book.preview("o1").unwrap().iter().map(|step| step.title.as_str()).collect::<Vec<_>>(), ["Bring back into “Plan”", "Made from"]);
+        book.approve("o1", "now").unwrap();
+        let finding = finding_on(&book, &root);
+        assert_eq!(book.sources(&finding).iter().map(|source| source.id.as_str()).collect::<Vec<_>>(), ["east", "freight", "ton"]);
+        assert!(!book.is_outdated(&finding));
     }
 
     #[test]

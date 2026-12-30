@@ -11,7 +11,10 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::{io::Read, path::Path};
+use std::{
+    io::{ErrorKind, Read},
+    path::Path,
+};
 
 const TOOLS: [&str; 5] = ["read", "search", "asset", "change", "compact"];
 const USAGE: &str = r#"Usage: commonplace tool NAME --book BOOK [ARGUMENTS]
@@ -47,7 +50,13 @@ pub fn run(store: &Store, words: &[String], input: &mut impl Read) -> Result<Val
     let (name, book, mut args) = parse(words, input)?;
     // Two processes that write one book would overwrite each other.
     let Some(turn) = store.turn_now() else { return Ok(Refusal::new("busy", "Another program writes to the books now. Try again in a moment.").write()) };
-    let app = App::connect(store).ok();
+    let app = match App::connect(store) {
+        Ok(app) => Some(app),
+        // Nobody listens, so no window has the book.
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => None,
+        // The app may run and have the book open. Writing to the file now could lose a change.
+        Err(error) => return Err(error).context("Commonplace could not be reached"),
+    };
     let open: Vec<String> = app.as_ref().and_then(|app| app.ask("open_ids", &Value::Null).ok()).and_then(|ids| serde_json::from_value(ids).ok()).unwrap_or_default();
     args["book"] = if book.to_ascii_lowercase().ends_with(".canvas") {
         let path = Path::new(&book);
@@ -98,6 +107,15 @@ mod tests {
             (vec!["read", "--book", "a", "view"], "not JSON"), (vec!["read", "--book", "a", "[]"], "without book"), (vec!["read", "--book", "a", r#"{"book":"b"}"#], "without book")] {
             assert!(parse(&words(&wrong), &mut "".as_bytes()).unwrap_err().to_string().contains(says), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn a_command_writes_nothing_when_it_cannot_tell_whether_the_app_runs() {
+        // The address of a socket has a limit, and this folder is longer.
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()).join("x".repeat(120)));
+        let error = run(&store, &words(&["read", "--book", "a"]), &mut "".as_bytes()).unwrap_err();
+        assert!(error.to_string().contains("could not be reached"));
+        std::fs::remove_dir_all(store.folder().parent().unwrap()).unwrap();
     }
 
     #[test]

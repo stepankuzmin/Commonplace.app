@@ -40,6 +40,8 @@ pub(super) struct Work<'a> {
     now: &'a str,
     /// Whether an action changes what a person wrote, or takes something away.
     needs_approval: bool,
+    /// The questions that had no answer when the agent sent this. The one that asked for the change is among them, so no finding is made from them.
+    waiting: Vec<String>,
     /// Makes the ids of new cards, so that a repeated call would make the same ones.
     seed: String,
     /// The cards that this call added, by the names that the agent gave them.
@@ -338,7 +340,7 @@ impl Work<'_> {
         if is_branch && named.len() != 1 {
             return Err(invalid("Scope branch takes one source, the first card of the branch."));
         }
-        let sources = if is_branch { self.book.subtree(&named[0]) } else { named.clone() };
+        let sources = if is_branch { self.book.subtree(&named[0]).into_iter().filter(|id| !self.waiting.contains(id)).collect() } else { named.clone() };
         let is_double = sources.iter().enumerate().any(|(at, id)| sources[..at].contains(id));
         // Every source hangs on the target or on another source, so the finding skips nothing without a word.
         let hangs = |id: &String| self.node(id).parent_id.as_ref().is_some_and(|parent| *parent == target || sources.contains(parent));
@@ -349,7 +351,9 @@ impl Work<'_> {
         let id = self.insert(new, action)?;
         // The person confirms these words, and then they are not the agent's alone.
         self.book.node_mut(&id).expect("it was just added").extensions.shift_remove(WROTE);
-        self.book.set_sources(&id, &sources, is_branch.then_some(&*named[0]));
+        let waiting = std::mem::take(&mut self.waiting);
+        self.book.set_sources(&id, &sources, is_branch.then_some(&*named[0]), &waiting);
+        self.waiting = waiting;
         Ok(())
     }
 
@@ -599,10 +603,10 @@ pub(super) fn touched(book: &Book, args: &Value, id: &str) -> bool {
 }
 
 /// Runs the actions of a call on a copy of a book.
-pub(super) fn prepare<'a>(book: &Book, args: &Value, by: &'a str, now: &'a str) -> Result<Work<'a>, Refusal> {
+pub(super) fn prepare<'a>(book: &Book, args: &Value, by: &'a str, now: &'a str, waiting: Vec<String>) -> Result<Work<'a>, Refusal> {
     let actions = actions_of(args);
     let seed = format!("{} {}", book.id, text(args, "operation_id").unwrap_or_default());
-    let mut work = Work { book: book.clone(), by, now, needs_approval: false, seed, aliases: HashMap::new(), added: vec![] };
+    let mut work = Work { book: book.clone(), by, now, needs_approval: false, waiting, seed, aliases: HashMap::new(), added: vec![] };
     if let Some(undo) = actions.iter().find(|action| action["op"] == "undo") {
         if actions.len() > 1 {
             return Err(invalid("undo must be the only action."));
@@ -669,7 +673,8 @@ pub fn change(book: &mut Book, args: &Value, by: &str, now: &str) -> Result<Valu
     if let Some(id) = book.live.busy.iter().find(|id| touched(book, args, id)) {
         return Err(Refusal::new("busy", format!("The person works on card {id} now, or its answer is arriving.")));
     }
-    let work = prepare(book, args, by, now)?;
+    let waiting = book.nodes.values().filter(|node| node.is_pending).map(|node| node.id.clone()).collect();
+    let work = prepare(book, args, by, now, waiting)?;
     if work.needs_approval {
         return book.propose(operation, args, by);
     }

@@ -224,3 +224,12 @@ fn what_only_the_app_can_do_waits_for_the_person_too() {
     run(&mut book, "p", json!([{ "op": "remove", "id": "east" }]));
     assert_eq!(book.take_for_app("p", "now"), None);
 }
+
+#[test]
+fn an_answer_that_arrives_below_a_card_is_not_removed_unseen() {
+    let mut book = plan();
+    book.ask(crate::book::Ask { node_id: "why".into(), parent_id: Some("east".into()), question: "Why?".into(), is_followup: true, ..Default::default() }, "9").unwrap();
+    run(&mut book, "o1", json!([{ "op": "remove", "id": "east" }]));
+    book.answer("why", None, Some("Because."), None);
+    assert_eq!(book.approve("o1", "now").unwrap_err().code, "conflict");
+}

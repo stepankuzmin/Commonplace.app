@@ -23,6 +23,8 @@ pub struct Proposal {
     pub by: String,
     /// The cards that the change is about, with the names of the states that the person is shown.
     base: BTreeMap<String, String>,
+    /// The questions that had no answer when the agent suggested this.
+    waiting: Vec<String>,
 }
 
 /// One thing that a change does, for the person: what it is about, and the words before and after.
@@ -50,8 +52,10 @@ impl Book {
     }
 
     /// The states of the cards that a change is about.
-    fn states_for(&self, args: &Value) -> BTreeMap<String, String> {
-        self.nodes.values().filter(|node| touched(self, args, &node.id)).map(|node| (node.id.clone(), state(node))).collect()
+    fn states_for(&self, args: &Value, waiting: &[String]) -> BTreeMap<String, String> {
+        // The question that asked for a finding gets its answer while the finding waits. For every other change an answer matters.
+        let is_finding = args["actions"].as_array().into_iter().flatten().all(|action| action["op"] == "compact");
+        self.nodes.values().filter(|node| touched(self, args, &node.id) && !(is_finding && waiting.contains(&node.id))).map(|node| (node.id.clone(), state(node))).collect()
     }
 
     /// Keeps a change until the person decides.
@@ -59,15 +63,16 @@ impl Book {
         if self.proposals.len() >= MOST {
             return Err(Refusal::new("busy", format!("{MOST} changes already wait for the person in this book.")));
         }
-        let base = self.states_for(args);
-        self.proposals.insert(operation.to_string(), Proposal { args: args.clone(), by: by.to_string(), base });
-        Ok(waiting(operation))
+        let waiting: Vec<String> = self.nodes.values().filter(|node| node.is_pending).map(|node| node.id.clone()).collect();
+        let base = self.states_for(args, &waiting);
+        self.proposals.insert(operation.to_string(), Proposal { args: args.clone(), by: by.to_string(), base, waiting });
+        Ok(told(operation))
     }
 
     /// What an agent gets for a call that already waits.
     pub(super) fn waits(&self, operation: &str, args: &Value) -> Result<Option<Value>, Refusal> {
         match self.proposals.get(operation) {
-            Some(proposal) if digest(&proposal.args) == digest(args) => Ok(Some(waiting(operation))),
+            Some(proposal) if digest(&proposal.args) == digest(args) => Ok(Some(told(operation))),
             Some(_) => Err(Refusal::new("invalid_action", format!("Another change already has the operation_id {operation}. Use a new one."))),
             None => Ok(None),
         }
@@ -132,7 +137,7 @@ impl Book {
         if proposal.args["action"].is_object() {
             return Ok(vec![self.describe_for_app(&proposal.args["action"])]);
         }
-        let Work { book: after, .. } = prepare(self, &proposal.args, &proposal.by, "")?;
+        let Work { book: after, .. } = prepare(self, &proposal.args, &proposal.by, "", proposal.waiting.clone())?;
         let mut steps = vec![];
         if self.title != after.title {
             steps.push(Step { title: "Rename the book".into(), before: self.title.clone(), after: after.title.clone() });
@@ -185,7 +190,7 @@ impl Book {
             steps.push(step(format!("Bring back into {}", named(target)), node.markdown.clone()));
             steps.push(step("Made from".into(), names(&sources)));
             // Whoever confirms this should know what it leaves out.
-            let left: Vec<String> = sources.iter().flat_map(|id| after.subtree(id)).filter(|id| !sources.contains(id)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+            let left: Vec<String> = sources.iter().flat_map(|id| after.subtree(id)).filter(|id| !sources.contains(id) && !after.was_waiting(&node.id, id)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
             if !left.is_empty() {
                 steps.push(step("Not included".into(), names(&left)));
             }
@@ -236,7 +241,7 @@ impl Book {
 
     fn approve_with(&mut self, operation: &str, now: &str, more: impl FnOnce(&mut Book)) -> Result<Vec<String>, Refusal> {
         let proposal = self.proposals.get(operation).cloned().ok_or_else(|| Refusal::new("missing_source", "This change does not wait any more."))?;
-        let states = self.states_for(&proposal.args);
+        let states = self.states_for(&proposal.args, &proposal.waiting);
         if states != proposal.base {
             self.proposals[operation].base = states;
             return Err(Refusal::new("conflict", "The book has changed since. Look at the change again."));
@@ -244,7 +249,7 @@ impl Book {
         if let Some(id) = self.live.busy.iter().find(|id| touched(self, &proposal.args, id)) {
             return Err(Refusal::new("busy", format!("Finish what you do with {} first.", self.node(id).map(named).unwrap_or_default())));
         }
-        let mut work = prepare(self, &proposal.args, &proposal.by, now)?;
+        let mut work = prepare(self, &proposal.args, &proposal.by, now, proposal.waiting.clone())?;
         work.book.proposals.shift_remove(operation);
         more(&mut work.book);
         let result = finish(self, work, &proposal.args, now, true);
@@ -259,19 +264,19 @@ impl Book {
     }
 
     pub(super) fn write_proposals(&self) -> Map<String, Value> {
-        self.proposals.iter().map(|(operation, proposal)| (operation.clone(), json!({ "args": proposal.args, "by": proposal.by, "base": proposal.base }))).collect()
+        self.proposals.iter().map(|(operation, proposal)| (operation.clone(), json!({ "args": proposal.args, "by": proposal.by, "base": proposal.base, "waiting": proposal.waiting }))).collect()
     }
 }
 
 pub(super) fn read(value: &Value) -> IndexMap<String, Proposal> {
     let read = |raw: &Value| {
         let base = raw["base"].as_object()?.iter().map(|(id, state)| Some((id.clone(), state.as_str()?.to_string()))).collect::<Option<_>>()?;
-        Some(Proposal { args: Some(&raw["args"]).filter(|args| args["actions"].is_array() || args["action"].is_object())?.clone(), by: text(raw, "by")?.to_string(), base })
+        Some(Proposal { args: Some(&raw["args"]).filter(|args| args["actions"].is_array() || args["action"].is_object())?.clone(), by: text(raw, "by")?.to_string(), base, waiting: raw["waiting"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() })
     };
     value.as_object().into_iter().flatten().filter_map(|(operation, raw)| Some((operation.clone(), read(raw)?))).collect()
 }
 
-fn waiting(operation: &str) -> Value {
+fn told(operation: &str) -> Value {
     json!({ "status": "needs_confirmation", "operation_id": operation, "message": "The person decides in the app. Nothing has changed yet. Send the same call again to hear what they decided." })
 }
 

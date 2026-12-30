@@ -185,7 +185,7 @@ impl Canvas {
             .child(controls::switch("web", "Use the web until you quit", is_on, &theme).on_click(cx.listener(|canvas, _, _, cx| canvas.toggle_web(cx))));
         let rows: Vec<_> = rows.collect();
         menu.aria_label("What the model may use")
-            .w(px(300.))
+            .w(px(330.))
             .child(web)
             .child(controls::line(&theme).mx(px(8.)))
             .child(small("Books it can read and change"))
