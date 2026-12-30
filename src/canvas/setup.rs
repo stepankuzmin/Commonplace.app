@@ -166,7 +166,7 @@ impl Canvas {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup.sheet = None;
         self.setup.after.clear();
-        window.focus(&self.focus, cx);
+        self.restore_focus(window, cx);
         self.look_if_ready(cx);
         self.forget_page_reader();
         cx.notify();

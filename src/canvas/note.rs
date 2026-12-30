@@ -108,6 +108,9 @@ impl Canvas {
 
     fn edit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.note else { return };
+        if let Some((field, _)) = &open.field {
+            return window.focus(&field.focus_handle(cx), cx);
+        }
         let Some((text, can_ask)) = self.book.as_ref().and_then(|book| Some((book.node(&open.note)?.markdown.clone(), book.can_become_question(&open.note)))) else { return };
         let field = cx.new(|cx| Composer::with_words(&text, 10, Purpose::Note { can_ask }, Pictures::Ignored, window, cx));
         let events = cx.subscribe_in(&field, window, |canvas, _, event, window, cx| canvas.note_event(event, window, cx));
@@ -199,14 +202,14 @@ impl Canvas {
         let Some(book) = &mut self.book else { return };
         book.set_extension(&id, "note", json!({}));
         book.update(&id, Update { position: Some(place), ..Default::default() });
-        self.close_note(false, window, cx);
+        self.close_note(true, window, cx);
         self.show_again(&id, cx);
         self.fly(note, from, cx);
     }
 
     fn ask_note(&mut self, note: usize, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.place_of_note(note, true);
-        self.close_note(false, window, cx);
+        self.close_note(true, window, cx);
         if self.turn_into_question(note, None, window, cx) {
             self.fly(note, from, cx);
         }

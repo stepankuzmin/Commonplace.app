@@ -65,6 +65,9 @@ pub fn keys() -> Vec<KeyBinding> {
 impl Canvas {
     /// Gives an element the keys of the canvas or of the reader. `extra` adds to its context, such as `Stop` for something the keyboard can press.
     pub(super) fn with_keys<E: InteractiveElement + FluentBuilder>(&self, element: E, extra: &str, cx: &mut Context<Self>) -> E {
+        if self.is_behind() {
+            return element;
+        }
         let page = f32::from(self.reader_area().size.height) * 0.85;
         let context = format!("{} {extra}", if self.reader.is_shown { "Reader" } else { "Canvas" });
         let element = element

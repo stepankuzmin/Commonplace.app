@@ -52,7 +52,7 @@ impl Canvas {
 
     pub(super) fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some_and(|(open, _)| open == menu) {
-            window.focus(&self.focus, cx);
+            self.restore_focus(window, cx);
         } else {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
@@ -63,7 +63,7 @@ impl Canvas {
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
-            window.focus(&self.focus, cx);
+            self.restore_focus(window, cx);
             cx.notify();
         }
     }

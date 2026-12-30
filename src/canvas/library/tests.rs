@@ -305,3 +305,75 @@ fn a_new_import_can_change_before_it_is_shown(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(title(&canvas, cx).as_deref(), Some("After publication"));
 }
+
+#[gpui::test]
+fn backspace_after_settings_edits_the_new_book_and_keeps_the_selected_card(
+    cx: &mut TestAppContext,
+) {
+    let (canvas, cx) = open(cx);
+    canvas.update(cx, |canvas, _| {
+        canvas.active = Some("placed".into());
+        canvas.setup.is_ready = Some(true);
+    });
+    cx.simulate_keystrokes("cmd-n");
+    canvas.update_in(cx, |canvas, window, cx| canvas.paste_for_test("", window, cx));
+    cx.run_until_parked();
+    cx.simulate_input("Text");
+    cx.simulate_keystrokes("cmd-,");
+    canvas.read_with(cx, |canvas, cx| {
+        assert!(canvas.setup.is_open());
+        assert_eq!(canvas.entry_text(cx), "Text");
+    });
+    cx.simulate_keystrokes("escape backspace");
+    canvas.read_with(cx, |canvas, cx| {
+        assert!(canvas.index_of("placed").is_some());
+        assert_eq!(canvas.entry_text(cx), "Tex");
+    });
+}
+
+#[gpui::test]
+fn delete_cannot_reach_a_card_behind_the_new_book_form(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.active = Some("placed".into());
+        canvas.open_entry(window, cx);
+        window.focus(&canvas.focus, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("delete");
+    canvas.read_with(cx, |canvas, _| assert!(canvas.index_of("placed").is_some()));
+}
+
+#[gpui::test]
+fn closing_the_share_menu_leaves_the_new_book_ready_to_type_in(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.setup.is_ready = Some(true);
+        canvas.toggle_menu(Menu::Share, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-n");
+    let form = cx.update(|window, cx| window.focused(cx).unwrap());
+    cx.simulate_mouse_down(
+        gpui::point(gpui::px(10.), gpui::px(60.)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    canvas.update_in(cx, |canvas, window, _| {
+        assert!(canvas.library.has_entry() && canvas.menu.is_none());
+        assert!(form.is_focused(window));
+    });
+}
+
+#[gpui::test]
+fn the_new_book_gets_the_keyboard_back_when_a_focused_control_disappears(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.open_entry(window, cx);
+        canvas.paste_for_test("", window, cx);
+    });
+    cx.run_until_parked();
+    let field = cx.update(|window, cx| window.focused(cx).unwrap());
+    canvas.update_in(cx, |canvas, window, cx| canvas.keep_keyboard(window, cx));
+    assert!(cx.update(|window, _| field.is_focused(window)));
+}

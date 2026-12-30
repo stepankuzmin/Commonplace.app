@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn node(id: &str, canvas: &Entity<Canvas>, cx: &VisualTestContext) -> crate::book::Node {
+pub(super) fn node(id: &str, canvas: &Entity<Canvas>, cx: &VisualTestContext) -> crate::book::Node {
     canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().node(id).unwrap().clone())
 }
 

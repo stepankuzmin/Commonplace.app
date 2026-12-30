@@ -139,3 +139,41 @@ fn a_covered_book_stays_out_of_search(cx: &mut TestAppContext) {
     assert!(canvas.read_with(cx, |canvas, cx| canvas.has_entry_text(cx)));
     assert!(ids(&canvas, cx).contains(&"answer".to_string()));
 }
+
+fn edit_docked_note(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_note(canvas.index_of("docked").unwrap(), true, true, window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Why?");
+    (canvas, cx)
+}
+
+#[gpui::test]
+fn the_palette_asks_the_words_still_being_typed(cx: &mut TestAppContext) {
+    let (canvas, cx) = edit_docked_note(cx);
+    run("ask about note", cx);
+    assert_eq!(
+        keyboard::node("docked", &canvas, cx).origin["question"],
+        "Why?"
+    );
+}
+
+#[gpui::test]
+fn the_palette_places_the_words_still_being_typed(cx: &mut TestAppContext) {
+    let (canvas, cx) = edit_docked_note(cx);
+    run("place note on canvas", cx);
+    let placed = keyboard::node("docked", &canvas, cx);
+    assert!(!placed.is_docked());
+    assert_eq!(placed.markdown, "Why?");
+}
+
+#[gpui::test]
+fn the_palette_keeps_the_caret_and_words_when_editing_again(cx: &mut TestAppContext) {
+    let (canvas, cx) = edit_docked_note(cx);
+    cx.simulate_keystrokes("left");
+    run("edit note", cx);
+    cx.simulate_input(" now");
+    cx.simulate_keystrokes("cmd-right enter");
+    assert_eq!(keyboard::node("docked", &canvas, cx).markdown, "Why now?");
+}

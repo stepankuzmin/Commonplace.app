@@ -25,7 +25,7 @@ pub struct Store {
     kept: Vec<String>,
 }
 
-/// What the list of books shows, without reading the documents.
+/// What the list of books shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     pub id: String,
@@ -204,6 +204,11 @@ impl Store {
         Ok(self.has_copy(id)? || self.home(id)?.is_some_and(|home| home.path.exists()))
     }
 
+    /// A file on a disconnected drive still owns its id.
+    fn id_taken(&self, id: &str) -> bool {
+        self.has_copy(id).unwrap_or(true) || self.home_file(id).is_ok_and(|path| path.exists())
+    }
+
     fn has_copy(&self, id: &str) -> Result<bool> {
         Ok(self.document(id)?.exists())
     }
@@ -239,14 +244,34 @@ impl Store {
 
     /// Every book that is open or was opened before, the one that changed last first.
     pub fn list(&self) -> Vec<Summary> {
-        let closed = self.homes().into_iter().filter(|(id, home)| home.path.exists() && !self.has_copy(id).unwrap_or(false)).map(|(id, _)| id);
-        let ids = self.copies().chain(closed);
-        let mut found: Vec<Summary> = ids.filter_map(|id| self.summarize(&id)).collect();
+        let mut homes: HashMap<_, _> = self.homes().into_iter().collect();
+        let mut found: Vec<_> = self
+            .copies()
+            .filter_map(|id| self.summarize(&id, homes.remove(&id)))
+            .collect();
+        found.extend(
+            homes
+                .into_iter()
+                .filter_map(|(id, home)| self.summarize(&id, Some(home))),
+        );
         found.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         found
     }
 
-    fn summarize(&self, id: &str) -> Option<Summary> {
+    fn summarize(&self, id: &str, home: Option<Home>) -> Option<Summary> {
+        if let Some(home) = home {
+            let current = stamp(&home.path);
+            if current.is_none() && !self.has_copy(id).ok()? {
+                return None;
+            }
+            if current.is_some() && current != home.stamp && !self.keeps_copy(id, &home) {
+                // Leave the cached summary with its stamp in case the original returns.
+                let (mut book, _) =
+                    portable::import(&String::from_utf8_lossy(&fs::read(&home.path).ok()?)).ok()?;
+                book.id = id.to_owned();
+                return read_summary(&summary(&book, &book.updated_at));
+            }
+        }
         let saved = fs::read(self.summary(id).ok()?).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
         if let Some(summary) = saved.as_ref().and_then(read_summary) {
             return Some(summary);
@@ -353,7 +378,7 @@ impl Store {
         match known {
             Some((id, home)) if home.stamp != stamp && self.keeps_copy(&id, &home) => {
                 remove(&self.home_file(&id)?)?;
-                portable::avoid_id(&mut book, |id| self.exists(id));
+                portable::avoid_id(&mut book, |id| self.id_taken(id));
             }
             Some((id, home)) => {
                 if home.stamp != stamp {
@@ -361,7 +386,7 @@ impl Store {
                 }
                 book.id = id;
             }
-            None => portable::avoid_id(&mut book, |id| self.exists(id)),
+            None => portable::avoid_id(&mut book, |id| self.id_taken(id)),
         }
         self.unpack(&book, &files)?;
         self.write_home(&book.id, &Home { bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at: now() })?;
@@ -527,7 +552,7 @@ impl Store {
     /// Starts a book with what a snapshot or a `.canvas` text has.
     pub fn import(&self, text: &str) -> Result<Book> {
         let (mut book, files) = portable::import(text)?;
-        portable::avoid_id(&mut book, |id| self.exists(id));
+        portable::avoid_id(&mut book, |id| self.id_taken(id));
         // A file from elsewhere must not ask anything when it opens.
         book.cancel_imported_requests();
         self.unpack(&book, &files)?;
@@ -766,6 +791,95 @@ mod tests {
         assert_eq!((store.is_safe(&book.id), store.drafts()), (false, vec![book.id.clone()]));
         fs::write(&path, "{}").unwrap();
         assert!(!store.is_safe(&book.id), "another app wrote it");
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn saving_a_snapshot_imported_while_the_original_is_away_leaves_the_original_alone() {
+        let store = temporary();
+        let book = Book::new("Original", "Text", None);
+        let path = file(&store, "");
+        store.save_to(&book, &path).unwrap();
+        let snapshot = portable::snapshot(&book, &Files::new());
+        store.release(&book.id).unwrap();
+        let original = fs::read(&path).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(!store.exists(&book.id));
+        let mut imported = store.import(&snapshot).unwrap();
+        fs::write(&path, &original).unwrap();
+        fs::File::open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        move_root(&mut imported, 70.);
+        store.save(&imported, &ids::now().into()).unwrap();
+        assert!(
+            fs::read(&path).unwrap() == original,
+            "saving the import overwrote the original"
+        );
+        assert_ne!(imported.id, book.id);
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn opening_a_copy_while_the_original_is_away_keeps_my_place_in_the_original() {
+        let store = temporary();
+        let path = file(
+            &store,
+            include_str!("../tests/fixtures/corpus/01-empty-root.canvas"),
+        );
+        let mut book = store.open_file(&path).unwrap();
+        book.set_view_state(&json!({ "mode": "canvas", "node_id": book.root_id, "view": { "x": 4, "y": 5.5, "scale": 1 } }));
+        store.save_view(&book.id, &book.view_state).unwrap();
+        store.release(&book.id).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let copy = path.with_file_name("copy.canvas");
+        fs::copy(&path, &copy).unwrap();
+        fs::remove_file(&path).unwrap();
+        let other = store.open_file(&copy).unwrap();
+        store.save(&other, &ids::now().into()).unwrap();
+        fs::write(
+            &path,
+            include_bytes!("../tests/fixtures/corpus/01-empty-root.canvas"),
+        )
+        .unwrap();
+        fs::File::open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(store.open_file(&path).unwrap().view_state, book.view_state);
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_closed_book_lists_the_title_and_count_of_its_replacement() {
+        let store = temporary();
+        let path = file(
+            &store,
+            include_str!("../tests/fixtures/corpus/01-empty-root.canvas"),
+        );
+        let id = store.open_file(&path).unwrap().id;
+        store.release(&id).unwrap();
+        let original = fs::read(&path).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        fs::write(
+            &path,
+            include_bytes!("../tests/fixtures/corpus/05-deep-lineage.canvas"),
+        )
+        .unwrap();
+        let listed = store.list();
+        assert_eq!(
+            (listed[0].title.as_str(), listed[0].count),
+            ("Deep lineage", 7)
+        );
+        assert_eq!(listed[0].id, id);
+        fs::write(&path, original).unwrap();
+        fs::File::open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(store.list()[0].title, "Empty root");
         fs::remove_dir_all(store.folder()).unwrap();
     }
 

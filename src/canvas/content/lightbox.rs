@@ -160,7 +160,7 @@ impl Canvas {
                 let _ = window.drop_image(still);
             }
         }
-        window.focus(&self.focus, cx);
+        self.restore_focus(window, cx);
         cx.notify();
     }
 

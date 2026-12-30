@@ -342,3 +342,30 @@ fn a_repeated_publish_finishes_the_save_before_reporting_success() {
     assert_eq!(std::fs::read_to_string(path).unwrap().matches("A rocky planet.").count(), 1);
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
+    let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+    let path = store.folder().join("river.canvas");
+    crate::store::write(
+        &path,
+        include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas"),
+    )
+    .unwrap();
+    let book = store.open_file(&path).unwrap();
+    store.tidy();
+    std::fs::write(
+        &path,
+        include_bytes!("../../tests/fixtures/corpus/05-deep-lineage.canvas"),
+    )
+    .unwrap();
+    assert_eq!(
+        stored::list(&store, &json!({"query":"Empty root"}))["total"],
+        0
+    );
+    assert_eq!(
+        stored::list(&store, &json!({"query":"Deep lineage"}))["books"][0]["book_id"],
+        book.id
+    );
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
