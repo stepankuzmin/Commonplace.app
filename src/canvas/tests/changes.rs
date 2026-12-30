@@ -250,3 +250,66 @@ fn the_app_asks_a_note_and_saves_to_a_new_file_for_an_agent(cx: &mut TestAppCont
     canvas.read_with(cx, |canvas, _| drop(canvas.saver.flush()));
     std::fs::remove_dir_all(store.folder()).ok();
 }
+
+/// Runs a tool as the model of an answer does, on a thread of its own, while the window goes on.
+fn as_model(tools: &crate::ai::tools::Tools, name: &str, args: Value, cx: &mut VisualTestContext) -> Value {
+    let (run, name) = (tools.run.clone(), name.to_string());
+    let call = std::thread::spawn(move || run(&name, &args));
+    while !call.is_finished() {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    call.join().unwrap()
+}
+
+#[gpui::test]
+fn the_model_of_an_answer_works_on_the_open_book_and_on_those_it_was_given(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (canvas, cx) = open_book(tree(), cx);
+    let store = store_of(&canvas, cx);
+    let other = Book::new("Moles", "Moles dig deeper.", None);
+    store.save(&other, &other.updated_at).unwrap();
+    let own = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+    let tools = |cx: &mut VisualTestContext| canvas.update(cx, |canvas, cx| canvas.tools_for_answer("The model", false, cx).unwrap());
+    let (before, _calls) = tools(cx);
+    let read = as_model(&before, "read", json!({ "book": own }), cx);
+    let add = json!({ "book": own, "revision": read["revision"], "operation_id": "o1", "actions": [{ "op": "add", "text": "Both dig." }, { "op": "move", "id": "c", "dx": 5, "dy": 5 }] });
+    assert_eq!(as_model(&before, "change", add, cx)["status"], "saved");
+    assert_shown(&canvas, cx);
+    assert!(said(&canvas, "The model added a card, arranged a card.", cx));
+    assert_eq!(as_model(&before, "read", json!({ "book": other.id }), cx)["error"], "forbidden");
+    assert!(!before.list.iter().any(|tool| tool["name"] == "web_page"));
+    assert_eq!(as_model(&before, "web_page", json!({ "url": "https://example.com" }), cx)["error"], "invalid_action", "nobody turned the web on");
+
+    canvas.update(cx, |canvas, cx| {
+        canvas.give_book(&other.id, "Moles", cx);
+        canvas.toggle_web(cx);
+    });
+    cx.run_until_parked();
+    let (after, _calls) = tools(cx);
+    assert_eq!(as_model(&after, "search", json!({ "book": other.id, "query": "deeper" }), cx)["total"], 1);
+    assert_eq!(as_model(&after, "library", json!({}), cx)["total"], 2);
+    assert!(after.web && after.list.iter().any(|tool| tool["name"] == "web_page"));
+    canvas.update(cx, |canvas, cx| {
+        canvas.give_book(&other.id, "Moles", cx);
+        canvas.toggle_web(cx);
+    });
+    let (last, _calls) = tools(cx);
+    assert!(!last.web);
+    assert_eq!(as_model(&last, "read", json!({ "book": other.id }), cx)["error"], "forbidden");
+    canvas.read_with(cx, |canvas, _| drop(canvas.saver.flush()));
+    std::fs::remove_dir_all(store.folder()).ok();
+}
+
+#[gpui::test]
+fn the_menu_shows_what_the_model_may_use(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update(cx, |canvas, cx| canvas.toggle_web(cx));
+    cx.run_until_parked();
+    let button = cx.debug_bounds("reach").unwrap();
+    cx.simulate_click(button.center(), Default::default());
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.menu.is_some()));
+    cx.simulate_click(button.center(), Default::default());
+    assert!(canvas.read_with(cx, |canvas, _| canvas.menu.is_none()));
+}

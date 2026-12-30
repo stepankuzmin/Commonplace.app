@@ -5,6 +5,7 @@ pub mod ollama;
 pub mod openai;
 pub mod prompts;
 pub mod title;
+pub mod tools;
 pub mod web;
 
 use agents::Agent;
@@ -104,7 +105,7 @@ impl Stop {
 
 /// Asks on a thread of its own and hands every part to `receive`. With a fallback title, the first line may be `TITLE: …`.
 /// `provider` and `messages` run on that thread too, because the Keychain takes 30 ms to hand out a key, and pictures have to be read.
-pub fn ask(provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static, messages: impl FnOnce() -> Value + Send + 'static, temperature: f64, fallback_title: Option<String>, receive: impl Fn(Part) + Send + 'static) -> Stop {
+pub fn ask(provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static, messages: impl FnOnce() -> Value + Send + 'static, temperature: f64, fallback_title: Option<String>, tools: Option<tools::Tools>, receive: impl Fn(Part) + Send + 'static) -> Stop {
     let stop = Stop::default();
     let stopping = stop.clone();
     std::thread::Builder::new().name("answer".into()).spawn(move || {
@@ -131,8 +132,8 @@ pub fn ask(provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static
         let result = {
             let text = |piece: &str| push(&mut title, Some(piece));
             match &provider {
-                Provider::Server(server) => openai::stream(server, &messages, temperature, |cancel| stopping.set(move || cancel.cancel()), text),
-                Provider::Agent { agent, model, reasoning, home } => agents::stream(*agent, model, reasoning, &messages, home, |cancel| stopping.set(move || cancel.cancel()), text),
+                Provider::Server(server) => openai::stream(server, &messages, temperature, tools.as_ref(), |cancel| stopping.set(move || cancel.cancel()), text),
+                Provider::Agent { agent, model, reasoning, home } => agents::stream(*agent, agents::Turn { model, reasoning, messages: &messages, home, tools: tools.as_ref() }, |cancel| stopping.set(move || cancel.cancel()), text),
             }
         };
         if result.is_ok() {

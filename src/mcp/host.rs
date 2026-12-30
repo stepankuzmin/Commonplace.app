@@ -157,8 +157,8 @@ impl Host {
                     "answer" => Ok(self.answer(&connection, &args, shown)),
                     "give_up_text" => Ok(self.pages_missing(&connection, &args, shown)),
                     "open_ids" => Ok(json!(shown.iter().map(|book| &book.id).chain(self.parked.keys()).collect::<Vec<_>>())),
-                    "read" | "search" | "asset" => Ok(self.look(&connection, &name, &args, shown)),
-                    "change" => Ok(self.change(&connection, &args, shown)),
+                    "read" | "search" | "asset" => Ok(self.look(Some(&connection), &name, &args, shown)),
+                    "change" => Ok(self.change(Some(&connection), &args, shown)),
                     "app" => Ok(self.suggest(&args, shown)),
                     "files_for" => Ok(self.files_for(&connection, &args, shown)),
                     "draw" | "drawn" => Ok(self.draw(&connection, &name, &args, shown)),
@@ -286,14 +286,24 @@ impl Host {
         if call == "draw" { session.draw(book, &self.store, args, &mut self.changes) } else { session.drawn(book, args, &mut self.changes) }
     }
 
-    fn look(&mut self, connection: &Connection, name: &str, args: &Value, shown: &mut [Book]) -> Value {
+    /// Runs a call of the model that answers in the app itself. It has no connection, because it is no other program.
+    pub fn for_model(&mut self, name: &str, args: &Value, shown: &mut [Book]) -> Value {
+        match name {
+            "open_ids" => json!(shown.iter().map(|book| &book.id).chain(self.parked.keys()).collect::<Vec<_>>()),
+            "change" => self.change(None, args, shown),
+            "app" => self.suggest(args, shown),
+            name => self.look(None, name, args, shown),
+        }
+    }
+
+    fn look(&mut self, connection: Option<&Connection>, name: &str, args: &Value, shown: &mut [Book]) -> Value {
         let id = stored::id(args, "book").unwrap_or_default();
         let Some(book) = find(&id, shown, &mut self.parked) else { return not_open() };
         let result = tools::look(book, name, args);
         if let Some(revision) = result["revision"].as_str() {
             book.remember(revision);
         }
-        if let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == id && session.connection.id == connection.id) {
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == id && connection.is_some_and(|connection| session.connection.id == connection.id)) {
             session.has_read(book, &result);
         }
         result
@@ -311,7 +321,7 @@ impl Host {
         result
     }
 
-    fn change(&mut self, connection: &Connection, args: &Value, shown: &mut [Book]) -> Value {
+    fn change(&mut self, connection: Option<&Connection>, args: &Value, shown: &mut [Book]) -> Value {
         let (sent, by) = (&args["sent"], args["by"].as_str().unwrap_or_default());
         let id = stored::id(sent, "book").unwrap_or_default();
         let Some(book) = find(&id, shown, &mut self.parked) else { return not_open() };
@@ -327,7 +337,7 @@ impl Host {
         if let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == id) {
             session.changed(&ids("changed"));
             // An agent knows what it wrote itself.
-            if session.connection.id == connection.id {
+            if connection.is_some_and(|connection| session.connection.id == connection.id) {
                 ids("added").iter().filter_map(|id| book.node(id)).for_each(|node| session.published(node));
             }
         }

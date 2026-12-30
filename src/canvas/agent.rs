@@ -17,6 +17,7 @@ use crate::{
     window::{self, Source},
 };
 use futures::StreamExt;
+use serde_json::Value;
 use gpui::{AnyElement, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Task, Window, WindowTextSystem, div, px};
 use std::time::{Duration, Instant};
 
@@ -74,6 +75,14 @@ pub fn listen(store: &Store, cx: &mut App) {
 pub(super) fn receive(event: Event, cx: &mut App) {
     with_books(cx, |host, books| host.receive(event, books));
     follow(cx);
+}
+
+/// Runs a call of the model that answers in the app, and shows what it leads to.
+pub(super) fn for_model(name: &str, args: &Value, cx: &mut App) -> Value {
+    let mut result = Value::Null;
+    with_books(cx, |host, books| result = host.for_model(name, args, books));
+    follow(cx);
+    result
 }
 
 /// Lets the agents work on the documents of all windows.

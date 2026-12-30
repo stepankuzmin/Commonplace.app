@@ -31,6 +31,7 @@ mod pdf;
 pub mod pins;
 pub(crate) mod place;
 mod reaction;
+mod reach;
 mod reader;
 mod remove;
 mod rename;

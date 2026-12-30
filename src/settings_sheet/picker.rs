@@ -2,7 +2,7 @@
 
 use super::{
     Sheet,
-    model::{Look, Use},
+    model::{Look, Use, acting},
 };
 use crate::{
     ai::{Failure, Kind, openai::{self, Model}},
@@ -170,6 +170,7 @@ impl Sheet {
         window.focus(&query.focus_handle(cx), cx);
         let models = match (&self.model.look, used_for) {
             _ if choice == Choice::OpenRouter => Look::Looking,
+            (Look::Found(models), Use::Answers) => Look::Found(Arc::new(acting(models).cloned().collect())),
             (Look::Found(models), Use::Pages) if choice != Choice::Custom => Look::Found(Arc::new(models.iter().filter(|model| model.sees == Some(true)).cloned().collect())),
             (look, _) => look.clone(),
         };
@@ -189,6 +190,7 @@ impl Sheet {
             let _ = sheet.update(cx, |sheet, cx| {
                 let choice = sheet.model.choice;
                 let Some(picker) = &mut sheet.model.picker else { return };
+                let result = result.map(|models| if picker.used_for == Use::Answers { Arc::new(acting(&models).cloned().collect()) } else { models });
                 picker.models = result.map_or_else(Look::Failed, Look::Found);
                 picker.search(choice, cx);
                 cx.notify();
@@ -210,7 +212,11 @@ impl Sheet {
 
     fn take_row(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, used_for)) = self.model.picker.as_ref().and_then(|picker| Some((picker.value(at)?, picker.used_for))) else { return };
+        let is_typed = self.model.picker.as_ref().is_some_and(|picker| matches!(picker.rows[at], Row::Exact(_)));
         self.close_picker(window, cx);
+        if is_typed && used_for == Use::Answers {
+            return self.try_model(id, cx);
+        }
         self.take_model(used_for, &id, cx);
     }
 
@@ -218,6 +224,7 @@ impl Sheet {
         let line = div().h(px(30.)).w_full().flex().items_center().gap(px(7.));
         let (id, name, chip, detail) = match (&picker.rows[at], &picker.models) {
             (Row::Group(name), _) => return line.px(px(8.)).pt(px(6.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.faint).child(*name).into_any_element(),
+            (Row::Exact(id), _) if picker.used_for == Use::Answers => (id.clone(), format!("Test “{id}”"), false, "for tools".to_string()),
             (Row::Exact(id), _) => (id.clone(), format!("Use “{id}”"), false, "as-is".to_string()),
             (Row::Model { at, is_recommended }, Look::Found(models)) => {
                 let model = &models[*at];
@@ -289,6 +296,7 @@ impl Sheet {
             Look::Found(_) => Some(note(
                 match (choice, picker.used_for) {
                     _ if is_searching => "No matching models.",
+                    (_, Use::Answers) if !self.model.models().is_empty() => "None of these models is known to use tools, and one without them cannot work with your books. Type the name of a model to test it.",
                     (Choice::Ollama, Use::Answers) => "No models are installed yet.",
                     (Choice::Ollama, _) => "No installed vision models.",
                     (Choice::Custom, _) => "This endpoint listed no models.",
@@ -361,7 +369,7 @@ mod tests {
     use super::*;
 
     fn model(id: &str, name: &str, price: Option<(f64, f64)>) -> Model {
-        Model { id: id.into(), name: name.into(), sees: None, reasoning: vec![], default_reasoning: String::new(), price }
+        Model { id: id.into(), name: name.into(), sees: None, acts: Some(true), reasoning: vec![], default_reasoning: String::new(), price }
     }
 
     #[test]

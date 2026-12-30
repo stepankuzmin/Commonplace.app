@@ -8,6 +8,7 @@ mod draw;
 mod gauge;
 mod host;
 pub mod line;
+pub mod model;
 mod open;
 mod pictures;
 mod schema;
@@ -318,13 +319,13 @@ impl Server {
     }
 
     fn list(&self, call: Call, args: &Value) {
-        let Some(app) = self.app() else { return call.end(Ok(stored::list(&self.store, args, &[]))) };
+        let Some(app) = self.app() else { return call.end(Ok(stored::list(&self.store, args, &[], None))) };
         let args = args.clone();
         app.call("open_ids", &Value::Null, move |result| {
             let store = &call.server.store;
             let result = match result {
-                Ok(ids) => serde_json::from_value(ids).map(|ids: Vec<String>| stored::list(&store.keeping(ids.clone()), &args, &ids)).map_err(Into::into),
-                Err(error) if error.is::<Lost>() => Ok(stored::list(store, &args, &[])),
+                Ok(ids) => serde_json::from_value(ids).map(|ids: Vec<String>| stored::list(&store.keeping(ids.clone()), &args, &ids, None)).map_err(Into::into),
+                Err(error) if error.is::<Lost>() => Ok(stored::list(store, &args, &[], None)),
                 Err(error) => Err(error),
             };
             call.end(result);
@@ -431,11 +432,11 @@ fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
     )
     .unwrap();
     assert_eq!(
-        stored::list(&store, &json!({"query":"Empty root"}), &[])["total"],
+        stored::list(&store, &json!({"query":"Empty root"}), &[], None)["total"],
         0
     );
     assert_eq!(
-        stored::list(&store, &json!({"query":"Deep lineage"}), &[])["rows"][0]["book"],
+        stored::list(&store, &json!({"query":"Deep lineage"}), &[], None)["rows"][0]["book"],
         book.id
     );
     std::fs::remove_dir_all(store.folder()).unwrap();

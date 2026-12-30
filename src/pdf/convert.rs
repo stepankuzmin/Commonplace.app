@@ -101,7 +101,7 @@ impl Job {
         let pictures = pages.iter().map(encode).collect::<Result<Vec<_>>>().map_err(unreadable)?;
         let (messages, provider) = (prompts::transcribe(&pictures, tail), self.provider.clone());
         let (sender, parts) = channel();
-        Ok((ai::ask(move || Ok(provider), move || messages, 0.1, None, move |part| drop(sender.send(part))), parts))
+        Ok((ai::ask(move || Ok(provider), move || messages, 0.1, None, None, move |part| drop(sender.send(part))), parts))
     }
 
     fn answer(&self, (stop, parts): &(Stop, Receiver<Part>)) -> Result<String, Failure> {
@@ -217,7 +217,7 @@ fn can_see(models: &[Model], chosen: &str) -> Result<(), &'static str> {
 
 #[test]
 fn only_an_installed_model_that_sees_can_read_pages() {
-    let model = |id: &str, sees| Model { id: id.into(), name: id.into(), sees, reasoning: vec![], default_reasoning: String::new(), price: None };
+    let model = |id: &str, sees| Model { id: id.into(), name: id.into(), sees, acts: Some(true), reasoning: vec![], default_reasoning: String::new(), price: None };
     let (blind, seeing, unknown) = (model("a", Some(false)), model("b", Some(true)), model("c", None));
     assert_eq!(can_see(&[blind.clone(), seeing.clone()], "b"), Ok(()));
     assert!(can_see(&[blind.clone(), seeing], "a").unwrap_err().starts_with("Choose an installed vision model"));

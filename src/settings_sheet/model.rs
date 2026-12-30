@@ -86,6 +86,9 @@ pub(super) struct Pane {
     is_copied: bool,
     download: Option<(Progress, Option<Cancel>)>,
     download_problem: String,
+    /// What came of the test of a model that the person typed.
+    trial: Option<(String, Tone)>,
+    _trial: Option<Task<()>>,
     _download: Option<Task<()>>,
     _events: [Subscription; 2],
 }
@@ -137,6 +140,8 @@ impl Pane {
             is_copied: false,
             download: None,
             download_problem: String::new(),
+            trial: None,
+            _trial: None,
             _download: None,
             _events: events,
         }
@@ -148,7 +153,12 @@ impl Pane {
         }
     }
 
-    fn models(&self) -> &[Model] {
+    #[cfg(test)]
+    pub fn trial_words(&self) -> &str {
+        self.trial.as_ref().map_or("", |(words, _)| words)
+    }
+
+    pub(super) fn models(&self) -> &[Model] {
         if let Look::Found(models) = &self.look { models } else { &[] }
     }
 }
@@ -168,11 +178,16 @@ struct Picks {
     reader: String,
 }
 
+/// The models that can answer. One that cannot use tools could not work with the books.
+pub(super) fn acting(models: &[Model]) -> impl Iterator<Item = &Model> {
+    models.iter().filter(|model| model.acts == Some(true))
+}
+
 /// Keeps what the person has picked as long as the provider offers it, and picks something that works otherwise.
 fn settle(choice: Choice, picks: Picks, models: &[Model], is_ready: bool) -> Picks {
-    let Some(first) = models.first() else { return picks };
+    let Some(first) = acting(models).next() else { return picks };
     let Picks { mut model, mut reasoning, mut reader } = picks;
-    let has = |id: &str| models.iter().any(|model| model.id == id);
+    let has = |id: &str| acting(models).any(|model| model.id == id);
     let seeing = || models.iter().filter(|model| model.sees == Some(true));
     // A server that the person has set up may know models that it does not list.
     if !has(&model) && (choice.agent().is_some() || !is_ready) {
@@ -195,6 +210,17 @@ fn settle(choice: Choice, picks: Picks, models: &[Model], is_ready: bool) -> Pic
         reader = model.clone();
     }
     Picks { model, reasoning, reader }
+}
+
+/// Adds what this app found out about models of which the server says nothing.
+fn with_known(mut models: Vec<Model>, known: &[String]) -> Vec<Model> {
+    for id in known {
+        match models.iter_mut().find(|model| model.id == *id) {
+            Some(model) => model.acts = Some(true),
+            None => models.push(Model { id: id.clone(), name: id.clone(), sees: None, acts: Some(true), reasoning: vec![], default_reasoning: String::new(), price: None }),
+        }
+    }
+    models
 }
 
 /// Why the endpoint of the person did not list its models.
@@ -257,7 +283,7 @@ impl Sheet {
                 }
                 Choice::Custom if address.trim().is_empty() => Look::Idle,
                 Choice::Custom => match settings::check_address(&address) {
-                    Ok(()) => openai::models(&address, key.as_deref()).map(Arc::new).map_or_else(Look::Failed, Look::Found),
+                    Ok(()) => openai::models(&address, key.as_deref()).map(|models| Arc::new(with_known(models, &settings::known_to_act(&store, choice)))).map_or_else(Look::Failed, Look::Found),
                     Err(error) => Look::Failed(Failure::new(Kind::Settings, error.to_string())),
                 },
                 Choice::Ollama => ollama::models(&address).map(Arc::new).map_or_else(Look::Failed, Look::Found),
@@ -313,8 +339,41 @@ impl Sheet {
         cx.notify();
     }
 
+    /// Takes a model that nobody knows to use tools, if it uses one when it is asked to.
+    pub(super) fn try_model(&mut self, id: String, cx: &mut Context<Self>) {
+        let choice = self.model.choice;
+        let (store, model) = (self.store.clone(), id.clone());
+        self.model.trial = Some((format!("Testing whether {id} can use tools…"), Tone::Busy));
+        let work = cx.background_spawn(async move {
+            let server = openai::Server { address: settings::setting(&store, choice, "address"), key: settings::key(&store, choice), model, reasoning: String::new() };
+            openai::acts(&server)
+        });
+        self.model._trial = Some(cx.spawn(async move |sheet, cx| {
+            let result = work.await;
+            let _ = sheet.update(cx, |sheet, cx| {
+                let trial = match result {
+                    Ok(true) => {
+                        let kept = settings::note_acting(&sheet.store, choice, &id);
+                        sheet.keep(kept, cx);
+                        if let Look::Found(models) = &sheet.model.look {
+                            sheet.model.look = Look::Found(Arc::new(with_known(models.to_vec(), std::slice::from_ref(&id))));
+                        }
+                        sheet.take_model(Use::Answers, &id, cx);
+                        None
+                    }
+                    Ok(false) => Some((format!("{id} cannot use tools, so it cannot work with your books. Choose another model."), Tone::Bad)),
+                    Err(failure) => Some((format!("{id} could not be tested. {}", failure.message), Tone::Bad)),
+                };
+                sheet.model.trial = trial;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub(super) fn take_model(&mut self, used_for: Use, id: &str, cx: &mut Context<Self>) {
         let choice = self.model.choice;
+        (self.model.trial, self.model._trial) = (None, None);
         self.set_provider(choice, used_for.setting(), id, cx);
         if let Some(model) = self.model.models().iter().find(|model| model.id == id).filter(|_| used_for == Use::Answers).cloned() {
             // Another model may not think as hard as the last one.
@@ -481,10 +540,9 @@ impl Sheet {
     /// Whether the provider can answer now, so that the setup can end.
     fn works(&self) -> bool {
         let model = settings::setting(&self.store, self.model.choice, "model");
-        let is_listed = self.model.models().iter().any(|other| other.id == model);
+        let is_listed = acting(self.model.models()).any(|other| other.id == model);
         match self.model.choice {
             Choice::OpenRouter => self.model.has_key && !model.is_empty(),
-            Choice::Custom => matches!(self.model.look, Look::Found(_)) && !model.trim().is_empty(),
             _ => is_listed,
         }
     }
@@ -614,7 +672,8 @@ impl Sheet {
         let id = settings::setting(&self.store, choice, "model");
         let name = self.model.models().iter().find(|model| model.id == id && choice.agent().is_some()).map(|model| model.name.clone()).unwrap_or(id);
         let words = if name.is_empty() { "Choose a model".to_string() } else { name };
-        div().flex().items_center().justify_between().gap(px(10.)).child(Self::label("Model", theme)).child(self.picker_button(Use::Answers, words, true, theme, cx))
+        let line = div().flex().items_center().justify_between().gap(px(10.)).child(Self::label("Model", theme)).child(self.picker_button(Use::Answers, words, true, theme, cx));
+        div().flex().flex_col().gap(px(6.)).child(line).children(self.model.trial.clone().map(|trial| Self::status(trial, theme)))
     }
 
     /// The model that turns pages of a PDF into text.
@@ -792,7 +851,17 @@ mod tests {
     use super::*;
 
     fn model(id: &str, sees: Option<bool>, reasoning: &[&str]) -> Model {
-        Model { id: id.into(), name: id.into(), sees, reasoning: reasoning.iter().map(|effort| effort.to_string()).collect(), default_reasoning: reasoning.first().unwrap_or(&"").to_string(), price: None }
+        Model { id: id.into(), name: id.into(), sees, acts: Some(true), reasoning: reasoning.iter().map(|effort| effort.to_string()).collect(), default_reasoning: reasoning.first().unwrap_or(&"").to_string(), price: None }
+    }
+
+    #[test]
+    fn only_a_model_that_can_use_tools_answers() {
+        let plain = |id: &str, acts| Model { acts, ..model(id, Some(true), &[]) };
+        let models = [plain("chat", Some(false)), plain("maybe", None), plain("actor", Some(true))];
+        assert_eq!(settle(Choice::Ollama, picks("", "", ""), &models, false), picks("actor", "", "actor"));
+        assert_eq!(settle(Choice::Custom, picks("", "", ""), &models[..2], false), picks("", "", ""));
+        let known = with_known(models[..2].to_vec(), &["maybe".into(), "typed".into()]);
+        assert_eq!(acting(&known).map(|model| model.id.as_str()).collect::<Vec<_>>(), ["maybe", "typed"]);
     }
 
     fn picks(model: &str, reasoning: &str, reader: &str) -> Picks {

@@ -9,8 +9,8 @@ use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-/// A model that fits most Macs and reads both text and pictures.
-pub const RECOMMENDED: &str = "gemma3:4b";
+/// A model that fits most Macs, reads both text and pictures and can use tools.
+pub const RECOMMENDED: &str = "qwen3-vl:4b";
 pub const RECOMMENDED_SIZE: &str = "3.3 GB";
 pub const DOWNLOAD_PAGE: &str = "https://ollama.com/download/mac";
 
@@ -25,7 +25,7 @@ fn post(address: &str, body: Value, patience: Duration, started: impl FnOnce(Can
     web::send(Request { address, headers, body: Some(body.to_string().into_bytes()), follows_redirects: false, patience }, started)
 }
 
-/// The installed models, with whether each one can look at pictures.
+/// The installed models, with whether each one can look at pictures and use tools.
 pub fn models(address: &str) -> Result<Vec<Model>, Failure> {
     let version = web::send(Request { address: &native(address, "version"), headers: vec![], body: None, follows_redirects: false, patience: Duration::from_secs(5) }, |_| {});
     let version = version.map_err(|_| Failure::new(Kind::Network, "Couldn't reach Ollama. Open it, or download it if it isn't installed on this Mac."))?;
@@ -34,15 +34,16 @@ pub fn models(address: &str) -> Result<Vec<Model>, Failure> {
         return Err(Failure::new(Kind::Settings, "Ollama is not at this address. Check the endpoint in Connection settings."));
     }
     let show = native(address, "show");
-    let sees = |model: &Model| {
+    let abilities = |model: &Model| {
         let response = post(&show, json!({ "model": model.id }), web::SOON, |_| {}).ok().filter(|response| response.status == 200)?;
         let detail: Value = serde_json::from_slice(&response.all(16 * 1024 * 1024).ok()?).ok()?;
-        Some(detail["capabilities"].as_array()?.iter().any(|capability| capability == "vision"))
+        let known = detail["capabilities"].as_array()?;
+        Some(["vision", "tools"].map(|name| known.iter().any(|capability| capability == name)))
     };
     let mut models = openai::models(address, None)?;
     std::thread::scope(|scope| {
         for model in &mut models {
-            scope.spawn(|| model.sees = sees(model));
+            scope.spawn(|| (model.sees, model.acts) = abilities(model).map_or((None, None), |[sees, acts]| (Some(sees), Some(acts))));
         }
     });
     Ok(models)

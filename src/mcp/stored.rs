@@ -12,10 +12,10 @@ pub fn id(args: &Value, name: &str) -> Option<String> {
     args[name].as_str().map(clean_id).filter(|id| !id.is_empty())
 }
 
-/// The books that match, the latest first. `open` are the ones that the app has open.
-pub fn list(store: &Store, args: &Value, open: &[String]) -> Value {
+/// The books that match, the latest first. `open` are the ones that the app has open. With `only`, no other book is named.
+pub fn list(store: &Store, args: &Value, open: &[String], only: Option<&[String]>) -> Value {
     let query = args["query"].as_str().unwrap_or_default().trim().to_lowercase();
-    let books = store.list();
+    let books: Vec<_> = store.list().into_iter().filter(|book| only.is_none_or(|only| only.contains(&book.id))).collect();
     let named: Vec<_> = books.iter().filter(|book| book.id == clean_id(&query)).collect();
     let found = if named.is_empty() { books.iter().filter(|book| book.title.to_lowercase().contains(&query)).collect() } else { named };
     let rows = found.into_iter().map(|book| json!({ "book": book.id, "title": book.title, "open": open.contains(&book.id), "cards": book.count, "updated_at": book.updated_at }));
