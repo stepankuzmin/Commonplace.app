@@ -14,12 +14,14 @@ if (args[0] === "--version") {
 
 if (args[0] === "auth" && args[1] === "status") {
   const signedIn = process.env.FAKE_CLAUDE_SIGNED_OUT !== "1";
-  emit({
+  const status = {
     loggedIn: signedIn,
     authMethod: signedIn ? "claude.ai" : "none",
     apiProvider: "firstParty",
     ...(signedIn ? { subscriptionType: "max" } : {}),
-  });
+  };
+  // Claude Code spreads this answer over several lines.
+  process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
   process.exit(signedIn ? 0 : 1);
 }
 

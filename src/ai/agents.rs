@@ -5,10 +5,10 @@ use super::{Failure, Kind, openai::Model};
 use crate::book::ids;
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
@@ -22,8 +22,8 @@ pub enum Agent {
 /// How long a tool may take to start, and to write a whole answer.
 const START: Duration = Duration::from_secs(20);
 const WHOLE: Duration = Duration::from_secs(300);
-/// The longest line a tool may print.
-const LINE: u64 = 16 * 1024 * 1024;
+/// The longest JSON value a tool may print.
+const LONGEST: u64 = 16 * 1024 * 1024;
 
 impl Agent {
     pub fn name(self) -> &'static str {
@@ -154,24 +154,30 @@ fn start(agent: Agent, arguments: &[&str], folder: &Path, environment: &[(&str, 
     let input = child.stdin.take();
     let output = child.stdout.take().expect("the output is piped");
     let (sender, lines) = mpsc::channel();
-    std::thread::spawn(move || read_lines(output, &sender));
+    std::thread::spawn(move || read_values(output, &sender));
     Ok(Running { child: Arc::new(Mutex::new(child)), input, lines })
 }
 
-fn read_lines(output: ChildStdout, sender: &mpsc::Sender<Value>) {
+/// Sends each JSON value the tool prints. A value may go on over several lines.
+pub(super) fn read_values(output: impl Read, sender: &mpsc::Sender<Value>) {
     let mut output = BufReader::new(output);
-    let mut line = vec![];
+    let mut text = vec![];
     loop {
-        line.clear();
-        let length = std::io::Read::take(&mut output, LINE).read_until(b'\n', &mut line).unwrap_or(0);
-        if length == 0 || (length as u64 == LINE && line.last() != Some(&b'\n')) {
+        let length = output.by_ref().take(LONGEST - text.len() as u64).read_until(b'\n', &mut text).unwrap_or(0);
+        if length == 0 || (text.len() as u64 == LONGEST && text.last() != Some(&b'\n')) {
             return;
         }
-        // The tools may print a line that is not JSON. It says nothing to the app.
-        if let Ok(value) = serde_json::from_slice(&line)
-            && sender.send(value).is_err()
-        {
-            return;
+        match serde_json::from_slice(&text) {
+            Ok(value) => {
+                if sender.send(value).is_err() {
+                    return;
+                }
+                text.clear();
+            }
+            // The value goes on in the next line.
+            Err(error) if error.is_eof() => {}
+            // The tools may print a line that is not JSON. It says nothing to the app.
+            Err(_) => text.clear(),
         }
     }
 }
