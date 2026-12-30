@@ -84,9 +84,14 @@ impl Agent {
 
     /// Whether a call is still without a result after everything before it is done.
     fn is_waiting(&mut self, id: u64) -> bool {
-        self.call("list_books", json!({}));
+        self.call("library", json!({}));
         !self.results.contains_key(&id)
     }
+}
+
+/// The code of a call that did nothing.
+fn code(result: &Value) -> Value {
+    serde_json::from_str::<Value>(result.as_str().expect("the call failed")).unwrap()["error"].take()
 }
 
 impl Drop for Agent {
@@ -221,8 +226,11 @@ fn two_agents_work_at_once_and_one_book_has_one_agent() {
     let foreign = second.call("send_to_book", publish("two"));
     assert_eq!((foreign.get("session_id"), &foreign["duplicate"]), (None, &json!(false)));
     assert_eq!(second.call("send_to_book", publish("two"))["duplicate"], true);
-    let read = second.call("read_book", json!({ "book_id": a["book_id"], "thread_of": foreign["node_id"] }));
-    assert_eq!((read["map"]["nodes"].as_array().unwrap().len(), &read["thread"][0]["markdown"]), (3, &json!("Green.")));
+    let nothing = second.call("read", json!({ "book": a["book_id"], "ids": ["nothing"] }));
+    assert_eq!(code(&nothing), "missing_source");
+    let read = second.call("read", json!({ "book": a["book_id"], "ids": [foreign["node_id"]] }));
+    assert_eq!(read["rows"][0]["text"], "Green.");
+    assert_eq!(second.call("read", json!({ "book": a["book_id"] }))["total"], 3);
     // The second agent takes the first document over, and the first one learns it.
     let taken = second.begin("open_book", json!({ "book_id": a["book_id"] }));
     assert_eq!(first.end(on_first)["reason"], "superseded");
@@ -445,9 +453,9 @@ fn an_agent_reads_and_adds_to_the_book_it_saw_in_the_list_after_a_file_changed()
             })
         });
         let mut agent = Agent::start(&store);
-        let listed = agent.call("list_books", json!({}))["books"][0].clone();
-        assert_eq!(listed["book_id"], id);
-        let read = agent.call("read_book", json!({"book_id":id}));
+        let listed = agent.call("library", json!({}))["rows"][0].clone();
+        assert_eq!((&listed["book"], &listed["open"]), (&json!(id), &json!(open)));
+        let read = agent.call("read", json!({"book":id}));
         assert_eq!(read["title"], if open { "Empty root" } else { "Deep lineage" });
         assert_eq!(listed["title"], read["title"]);
         let sent = agent.call("send_to_book", json!({"book_id":id, "operation_id":"add", "content":"River"}));
@@ -472,9 +480,9 @@ fn an_agent_finds_a_parked_book_by_its_own_title_after_the_file_changes() {
     agent.begin("open_book", json!({"title":"Other","content":"Another book."}));
     wait_until(&app, |state| state["book_id"] != id);
     std::fs::write(&path, include_bytes!("fixtures/corpus/05-deep-lineage.canvas")).unwrap();
-    let listed = agent.call("list_books", json!({"query":"Empty root"}));
-    assert_eq!(listed["books"][0]["book_id"], id);
-    assert_eq!(agent.call("read_book", json!({"book_id":id}))["title"], "Empty root");
+    let listed = agent.call("library", json!({"query":"Empty root"}));
+    assert_eq!(listed["rows"][0]["book"], id);
+    assert_eq!(agent.call("read", json!({"book":id}))["title"], "Empty root");
     drop(agent);
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();
@@ -513,17 +521,17 @@ fn an_agent_looks_who_has_a_book_only_when_it_is_its_turn() {
     });
     let mut agent = Agent::start(&store);
     let mut reader = Agent::start(&store);
-    [&mut agent, &mut reader].into_iter().for_each(|agent| drop(agent.call("list_books", json!({}))));
+    [&mut agent, &mut reader].into_iter().for_each(|agent| drop(agent.call("library", json!({}))));
     // Another agent is still saving when this one wants to add a card. The person opens the book in the meantime.
     let turn = store.wait_for_turn().unwrap();
     agent.begin("send_to_book", json!({"book_id":id, "operation_id":"add", "content":"Wet"}));
-    reader.begin("read_book", json!({"book_id":id}));
+    reader.begin("read", json!({"book":id}));
     std::thread::sleep(std::time::Duration::from_millis(300));
     // Reading a closed book writes its working copy, so that waits too.
     assert!(asked.try_iter().all(|name| name == "open_ids"));
     open.send(book).unwrap();
     drop(turn);
-    agent.call("read_book", json!({"book_id":id}));
+    agent.call("read", json!({"book":id}));
     drop(agent);
     drop(reader);
     assert!(app.join().unwrap().nodes.values().any(|node| node.markdown == "Wet"));

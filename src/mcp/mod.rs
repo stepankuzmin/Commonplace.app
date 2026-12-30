@@ -84,6 +84,8 @@ impl Call {
             eprintln!("[commonplace] {} failed: {}", self.name, result.as_ref().unwrap_err());
         }
         self.send(match result {
+            // A tool that did nothing says why with a code.
+            Ok(value) if value["error"].is_string() => failed(value.to_string()),
             Ok(value) => text(value.to_string()),
             Err(error) => failed(format!("Error: {error}")),
         });
@@ -203,8 +205,8 @@ impl Server {
         let progress = is_waiting.then(|| self.report_progress(&params["_meta"]["progressToken"])).flatten();
         let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, _progress: progress };
         match name {
-            "list_books" => self.list(call, args),
-            "read_book" => self.read(call, args),
+            "library" => self.list(call, args),
+            "read" => self.read(call, args),
             "send_to_book" => self.publish(call, args),
             "answer_branch" => open::answer(call, args),
             "open_book" => open::open(call, args.clone()),
@@ -281,13 +283,13 @@ impl Server {
     }
 
     fn list(&self, call: Call, args: &Value) {
-        let Some(app) = self.app() else { return call.end(Ok(stored::list(&self.store, args))) };
+        let Some(app) = self.app() else { return call.end(Ok(stored::list(&self.store, args, &[]))) };
         let args = args.clone();
         app.call("open_ids", &Value::Null, move |result| {
             let store = &call.server.store;
             let result = match result {
-                Ok(ids) => serde_json::from_value(ids).map(|ids| stored::list(&store.keeping(ids), &args)).map_err(Into::into),
-                Err(error) if error.is::<Lost>() => Ok(stored::list(store, &args)),
+                Ok(ids) => serde_json::from_value(ids).map(|ids: Vec<String>| stored::list(&store.keeping(ids.clone()), &args, &ids)).map_err(Into::into),
+                Err(error) if error.is::<Lost>() => Ok(stored::list(store, &args, &[])),
                 Err(error) => Err(error),
             };
             call.end(result);
@@ -295,13 +297,7 @@ impl Server {
     }
 
     fn read(self: &Arc<Self>, call: Call, args: &Value) {
-        if let Err(error) = stored::required_id(args, "book_id") {
-            return call.end(Err(error));
-        }
-        self.open_or_saved(call, "read", args, |store, args| {
-            let book = stored::load(store, &stored::required_id(args, "book_id")?)?;
-            stored::read(&book, args, &context::SentNotes::new())
-        });
+        self.open_or_saved(call, "read", args, |store, args| Ok(stored::read_saved(store, args).unwrap_or_else(|refusal| refusal.write())));
     }
 
     fn publish(self: &Arc<Self>, call: Call, args: &Value) {
@@ -380,11 +376,11 @@ fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
     )
     .unwrap();
     assert_eq!(
-        stored::list(&store, &json!({"query":"Empty root"}))["total"],
+        stored::list(&store, &json!({"query":"Empty root"}), &[])["total"],
         0
     );
     assert_eq!(
-        stored::list(&store, &json!({"query":"Deep lineage"}))["books"][0]["book_id"],
+        stored::list(&store, &json!({"query":"Deep lineage"}), &[])["rows"][0]["book"],
         book.id
     );
     std::fs::remove_dir_all(store.folder()).unwrap();

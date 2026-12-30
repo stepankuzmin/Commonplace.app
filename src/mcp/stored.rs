@@ -1,23 +1,17 @@
 //! The tools that need no open book: listing, reading and publishing.
 
-use super::context::{self, SentNotes};
 use crate::{
     canvas::{
         camera::Rect,
         card::{CHILD_SIZE, ROOT_SIZE},
         place::place_child,
     },
-    book::{Book, New, Node, ids},
+    book::{Book, New, Node, ids, read, tools::{Refusal, clean_id}},
     store::Store,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-
-/// Agents copy ids from prose, so quotes and spaces around and in them do not count.
-pub fn clean_id(raw: &str) -> String {
-    raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '`')).chars().filter(|c| !c.is_whitespace()).collect()
-}
 
 /// An id among the arguments of a tool. An empty one counts as none.
 pub fn id(args: &Value, name: &str) -> Option<String> {
@@ -28,50 +22,25 @@ pub fn required_id(args: &Value, name: &str) -> Result<String> {
     id(args, name).with_context(|| format!("{name} is required"))
 }
 
-/// How many books to list. Whatever is no number counts as JavaScript would count it.
-fn limit(value: Option<&Value>) -> usize {
-    let number = match value {
-        Some(Value::Null | Value::Bool(false)) => 0.,
-        Some(Value::Bool(true)) => 1.,
-        Some(Value::String(text)) if text.trim().is_empty() => 0.,
-        Some(Value::String(text)) => text.trim().parse().unwrap_or(10.),
-        Some(value) => value.as_f64().unwrap_or(10.),
-        None => 10.,
-    };
-    if number.is_finite() { number.floor().clamp(1., 50.) as usize } else { 10 }
-}
-
-pub fn list(store: &Store, args: &Value) -> Value {
+/// The books that match, the latest first. `open` are the ones that the app has open.
+pub fn list(store: &Store, args: &Value, open: &[String]) -> Value {
     let query = args["query"].as_str().unwrap_or_default().trim().to_lowercase();
-    let matching: Vec<_> = store.list().into_iter().filter(|book| book.title.to_lowercase().contains(&query)).collect();
-    let shown = matching.iter().take(limit(args.get("limit")));
-    let books: Vec<Value> = shown.map(|book| json!({ "book_id": book.id, "title": book.title, "updated_at": book.updated_at, "node_count": book.count })).collect();
-    json!({ "books": books, "total": matching.len() })
+    let books = store.list();
+    let named: Vec<_> = books.iter().filter(|book| book.id == clean_id(&query)).collect();
+    let found = if named.is_empty() { books.iter().filter(|book| book.title.to_lowercase().contains(&query)).collect() } else { named };
+    let rows = found.into_iter().map(|book| json!({ "book": book.id, "title": book.title, "open": open.contains(&book.id), "cards": book.count, "updated_at": book.updated_at }));
+    read::list(rows.collect(), args).unwrap_or_else(|refusal| refusal.write())
 }
 
 pub fn load(store: &Store, id: &str) -> Result<Book> {
     store.load(id)?.with_context(|| format!("Book {id} not found."))
 }
 
-fn require<'a>(book: &'a Book, id: &str) -> Result<&'a Node> {
-    book.node(id).with_context(|| format!("Node {id} not found."))
-}
-
-/// Reads a book. `sent` has the notes the agent already got.
-pub fn read(book: &Book, args: &Value, sent: &SentNotes) -> Result<Value> {
-    let mut result = json!({ "book_id": book.id, "title": book.title, "map": context::map(book, sent) });
-    if let Some(id) = args["thread_of"].as_str().map(clean_id) {
-        require(book, &id)?;
-        result["thread"] = context::thread(book, &id).into();
-    }
-    if let Some(wanted) = args["node_ids"].as_array() {
-        let nodes: Result<Vec<Value>> = wanted.iter().map(|id| Ok(context::node(book, require(book, &clean_id(id.as_str().unwrap_or_default()))?))).collect();
-        result["nodes"] = nodes?.into();
-    }
-    if args["notes"] == true {
-        result["notes"] = context::notes(book, None).into_iter().map(context::note).collect();
-    }
-    Ok(result)
+/// Reads a book that the app does not have open.
+pub fn read_saved(store: &Store, args: &Value) -> Result<Value, Refusal> {
+    let missing = || Refusal::new("missing_source", format!("There is no book {}.", args["book"]));
+    let book = id(args, "book").and_then(|id| store.load(&id).transpose()).ok_or_else(missing)?;
+    read::read(&book.map_err(|error| Refusal::new("missing_source", format!("{error:#}")))?, args)
 }
 
 /// The id of a published card. The same operation always gives the same id, so that a retry adds nothing.

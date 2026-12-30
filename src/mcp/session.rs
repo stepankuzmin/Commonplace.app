@@ -549,28 +549,20 @@ impl Session {
 
     // Reading and publishing by the agent that this book belongs to.
 
-    pub fn read(&mut self, book: &Book, args: &Value) -> Result<Value> {
-        let result = stored::read(book, args, &self.sent_notes)?;
-        for list in ["thread", "nodes"] {
-            let entries = result[list].as_array().map_or(&[][..], Vec::as_slice);
-            context::note_sent(&mut self.sent_notes, context::notes_of(entries));
-            for node in entries.iter().filter_map(|entry| book.node(text(entry, "id"))) {
-                if node.is_note() {
-                    context::note_sent(&mut self.sent_notes, [&context::note(node)]);
-                } else if !node.is_pending {
-                    self.sent.insert(node.id.clone());
-                }
+    /// Remembers the texts that the agent got whole, so that it does not get them again with a question.
+    pub fn has_read(&mut self, book: &Book, result: &Value) {
+        for row in result["rows"].as_array().into_iter().flatten() {
+            if let Some(node) = book.node(text(row, "id")).filter(|node| row["text"] == node.markdown) {
+                self.published(node);
             }
         }
-        context::note_sent(&mut self.sent_notes, result["notes"].as_array().into_iter().flatten());
-        Ok(result)
     }
 
-    /// Remembers that the agent has a card it published.
+    /// Remembers that the agent has a card.
     pub fn published(&mut self, node: &Node) {
         if node.is_note() {
             context::note_sent(&mut self.sent_notes, [&context::note(node)]);
-        } else {
+        } else if !node.is_pending {
             self.sent.insert(node.id.clone());
         }
     }

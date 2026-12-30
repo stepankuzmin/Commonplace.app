@@ -7,6 +7,8 @@ pub mod json_canvas;
 pub mod ids;
 pub mod loads;
 pub mod portable;
+pub mod read;
+pub mod tools;
 pub mod versions;
 
 use anchor::number;

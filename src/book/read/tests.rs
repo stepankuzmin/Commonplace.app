@@ -1,0 +1,143 @@
+use super::*;
+use crate::book::{Ask, New, Update, json_canvas};
+
+fn card(id: &str, parent: Option<&str>, text: &str, position: (f64, f64)) -> New {
+    New { id: id.into(), parent_id: parent.map(str::to_string), title: Some(id.to_uppercase()), markdown: text.into(), position, size: Some((100., 50.)), ..Default::default() }
+}
+
+/// A plan with two bids, a note on one of them, and a question.
+fn plan() -> Book {
+    let mut book = Book::new("Plan", "Choose a bid.", None);
+    let root = book.root_id.clone();
+    book.create(card("east", Some(&root), "18 before freight", (600., 0.)), "1").unwrap();
+    book.create(card("west", Some(&root), "25 delivered", (600., 200.)), "2").unwrap();
+    book.create(New { is_note: true, is_docked: true, ..card("freight", Some("east"), "Ask about freight", (0., 0.)) }, "3").unwrap();
+    book.ask(Ask { node_id: "why".into(), parent_id: Some("east".into()), selected_text: "18".into(), question: "Per ton?".into(), position: (900., 0.), ..Default::default() }, "4").unwrap();
+    book
+}
+
+fn ids(result: &Value) -> Vec<&str> {
+    result["rows"].as_array().unwrap().iter().map(|row| row[0].as_str().or(row["id"].as_str()).unwrap()).collect()
+}
+
+/// Reads every page and returns the rows of each.
+fn pages(book: &Book, args: Value) -> Vec<Vec<Value>> {
+    let (mut pages, mut args) = (vec![], args);
+    loop {
+        let result = read(book, &args).unwrap();
+        pages.push(result["rows"].as_array().unwrap().clone());
+        match result["cursor"].as_str() {
+            Some(cursor) => args["cursor"] = cursor.into(),
+            None => return pages,
+        }
+    }
+}
+
+#[test]
+fn the_map_has_every_card_with_its_parent_and_place() {
+    let book = plan();
+    let map = read(&book, &json!({ "book": book.id })).unwrap();
+    assert_eq!(map["columns"], json!(COLUMNS));
+    assert_eq!(ids(&map), [book.root_id.as_str(), "east", "freight", "why", "west"], "a branch at a time");
+    assert_eq!(map["rows"][1], json!(["east", book.root_id, "EAST", "document", 600, 0, 100, 50, false]));
+    assert_eq!((&map["rows"][2][3], &map["rows"][3][3]), (&json!("margin note"), &json!("waiting question")));
+    let part = read(&book, &json!({ "book": book.id, "area": { "x": 650, "y": 40, "width": 10, "height": 170 } })).unwrap();
+    assert_eq!(ids(&part), ["east", "west"], "a docked note has no place");
+}
+
+#[test]
+fn near_cards_come_by_distance_and_not_by_parent() {
+    let book = plan();
+    let near = read(&book, &json!({ "book": book.id, "view": "near", "ids": [" 'west' "] })).unwrap();
+    assert_eq!(ids(&near), ["west", &book.root_id, "east", "why"]);
+}
+
+#[test]
+fn texts_come_with_what_they_are_about() {
+    let book = plan();
+    let way = read(&book, &json!({ "book": book.id, "view": "ancestors", "ids": ["why"] })).unwrap();
+    assert_eq!(ids(&way), [&book.root_id, "east", "why"]);
+    assert_eq!((&way["rows"][1]["text"], &way["rows"][2]["on_words"], &way["rows"][2]["question"]), (&json!("18 before freight"), &json!("18"), &json!("Per ton?")));
+    let branch = read(&book, &json!({ "book": book.id, "view": "branch", "ids": ["east"] })).unwrap();
+    assert_eq!(ids(&branch), ["east", "freight", "why"]);
+    let refused = |args: Value| read(&book, &args).unwrap_err().code;
+    assert_eq!(refused(json!({ "ids": ["north"] })), "missing_source");
+    assert_eq!(refused(json!({ "view": "branch", "ids": ["east", "west"] })), "invalid_action");
+    assert_eq!(refused(json!({ "view": "body" })), "invalid_action");
+}
+
+#[test]
+fn every_version_can_be_read() {
+    let mut book = plan();
+    book.answer("why", Some("Per ton"), Some("Yes, per ton."), None);
+    assert!(book.edit_answer("why", "Per load.", "5"));
+    let versions = read(&book, &json!({ "view": "versions", "ids": ["why"] })).unwrap();
+    let row = |at: usize, name: &str| versions["rows"][at][name].clone();
+    assert_eq!((row(0, "text"), row(0, "shown"), row(1, "text"), row(1, "shown")), (json!("Yes, per ton."), json!(false), json!("Per load."), json!(true)));
+    let first = read(&book, &json!({ "ids": ["why"], "version": row(0, "version") })).unwrap();
+    assert_eq!(first["rows"][0]["text"], "Yes, per ton.");
+    assert_eq!(read(&book, &json!({ "ids": ["why"], "version": "none" })).unwrap_err().code, "missing_source");
+}
+
+#[test]
+fn five_hundred_cards_come_in_pages_without_loss() {
+    let mut book = Book::new("Large", "root", None);
+    let root = book.root_id.clone();
+    for number in 0..500 {
+        book.create(card(&format!("c{number}"), Some(&root), "text", (0., f64::from(number) * 60.)), &format!("{number:03}")).unwrap();
+    }
+    let pages = pages(&book, json!({ "limit": 100 }));
+    assert!(pages.iter().all(|rows| rows.iter().map(|row| row.to_string().len()).sum::<usize>() <= PAGE));
+    let mut seen: Vec<&str> = pages.iter().flatten().map(|row| row[0].as_str().unwrap()).collect();
+    assert_eq!(seen.len(), 501);
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 501);
+}
+
+#[test]
+fn a_long_text_is_cut_between_letters_and_goes_on() {
+    let mut book = plan();
+    let text = "Größe \"漢字\"\n".repeat(3000);
+    book.create(card("long", None, &text, (0., 900.)), "9").unwrap();
+    let pages = pages(&book, json!({ "ids": ["east", "long", "west"] }));
+    assert!(pages.len() > 5 && pages.iter().all(|rows| Value::from(rows.clone()).to_string().len() <= PAGE + 200));
+    let parts: Vec<&Value> = pages.iter().flatten().filter(|row| row["id"] == "long").collect();
+    let whole: String = parts.iter().map(|row| row["text"].as_str().unwrap()).collect();
+    assert_eq!(whole, book.nodes["long"].markdown);
+    assert_eq!(parts[1]["from"], parts[0]["text"].as_str().unwrap().len());
+    assert_eq!(pages.last().unwrap().last().unwrap()["id"], "west");
+}
+
+#[test]
+fn a_cursor_is_for_one_state_and_one_question() {
+    let mut book = plan();
+    let first = read(&book, &json!({ "limit": 2 })).unwrap();
+    let next = json!({ "limit": 3, "cursor": first["cursor"] });
+    assert_eq!(ids(&read(&book, &next).unwrap()), ["freight", "why", "west"], "the number of rows may change");
+    let other = json!({ "view": "branch", "ids": ["east"], "cursor": first["cursor"] });
+    assert_eq!(read(&book, &other).unwrap_err().code, "stale_cursor");
+    // Words of an answer that is still being written change nothing yet.
+    book.progress("why", "Per", None);
+    assert!(read(&book, &next).is_ok());
+    book.update("west", Update { position: Some((1., 1.)), ..Default::default() });
+    assert_eq!(read(&book, &next).unwrap_err().code, "stale_cursor");
+}
+
+#[test]
+fn a_book_has_the_same_revision_after_it_was_saved() {
+    let book = plan();
+    let again = json_canvas::read(json_canvas::write(&book, &book.updated_at)).unwrap();
+    assert_ne!(again.nodes["freight"].position, book.nodes["freight"].position, "the file gives a docked note a place, for other apps");
+    assert_eq!(again.revision(), book.revision());
+}
+
+#[test]
+fn references_are_the_connections_that_name_no_parent() {
+    let nodes = ["a", "b", "c"].map(|id| json!({ "id": id, "type": "text", "text": id, "x": 0, "y": 0, "width": 10, "height": 10 }));
+    let edges = [("1", "a", "b"), ("2", "b", "c"), ("3", "c", "a"), ("4", "a", "b")].map(|(id, from, to)| json!({ "id": id, "fromNode": from, "toNode": to, "label": "see" }));
+    let book = json_canvas::read(json!({ "nodes": nodes.to_vec(), "edges": edges.to_vec() })).unwrap();
+    let map = read(&book, &json!({})).unwrap();
+    assert_eq!(map["links"], json!([["3", "c", "a", "see"], ["4", "a", "b", "see"]]));
+    assert_eq!(read(&book, &json!({ "ids": ["c"] })).unwrap()["links"], json!([["3", "c", "a", "see"]]));
+}

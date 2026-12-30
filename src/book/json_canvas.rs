@@ -21,6 +21,18 @@ pub(crate) struct JsonCanvas {
     edges: Vec<Value>,
 }
 
+impl Book {
+    /// Every connection in the file, also the ones between cards that are not on the canvas now.
+    pub(super) fn edges(&self) -> impl Iterator<Item = &Value> {
+        self.json_canvas.edges.iter()
+    }
+
+    /// Whether a card is text, a link, a file or a group in the file.
+    pub(super) fn json_type(&self, id: &str) -> &str {
+        self.json_canvas.nodes.get(id).and_then(|raw| raw["type"].as_str()).unwrap_or("text")
+    }
+}
+
 fn default_size(root: bool) -> (f64, f64) {
     let (width, height) = if root { super::ROOT_SIZE } else { super::CHILD_SIZE };
     (width.into(), height.into())

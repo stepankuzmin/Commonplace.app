@@ -22,8 +22,8 @@ fn saved_books_are_listed_read_and_published_over_stdio() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let calls = [
-        ("list_books", json!({"query":"SOLAR"})),
-        ("read_book", json!({"book_id":format!(" '{} '",book.id),"thread_of":book.root_id})),
+        ("library", json!({"query":"SOLAR"})),
+        ("read", json!({"book":format!(" '{} '",book.id),"view":"ancestors","ids":[book.root_id]})),
         (
             "send_to_book",
             json!({"book_id":book.id,"operation_id":"learn","title":"Mars","content":"A rocky planet."}),
@@ -53,8 +53,8 @@ fn saved_books_are_listed_read_and_published_over_stdio() {
         })
         .collect();
     assert_eq!(replies.len(), 4);
-    assert_eq!(replies[0]["books"][0]["book_id"], book.id);
-    assert_eq!(replies[1]["thread"][0]["markdown"], "# Planets\n\nThere are eight.");
+    assert_eq!((&replies[0]["rows"][0]["book"], &replies[0]["rows"][0]["open"]), (&json!(book.id), &json!(false)));
+    assert_eq!(replies[1]["rows"][0]["text"], "# Planets\n\nThere are eight.");
     assert_eq!(replies[2]["duplicate"], false);
     assert_eq!(replies[3]["duplicate"], true);
     assert_eq!(replies[2]["node_id"], replies[3]["node_id"]);

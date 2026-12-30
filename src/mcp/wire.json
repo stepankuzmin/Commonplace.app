@@ -1,10 +1,10 @@
 {
  "on": {
-  "instructions": "Commonplace is an infinite canvas where the human reads a document and branches: they select text, ask, and your answer becomes a child card.\n\"Commonplace\" in a request means use this server. A book is a saved Commonplace document with its cards, not a PDF or an e-book.\n\nopen_book opens a new document ({title, content} or {file_path}) or resumes one ({book_id}; find it with list_books). The call blocks until the human acts and returns a branch_request. Answer it with answer_branch; your final answer_branch call blocks again as the listener for the next ask. The pending call is the listener: never poll or re-call while one is running, and never claim you are listening unless a blocking call is running. The host may move a blocked call to the background after 120s and deliver its result later as a task notification; that is normal — end your turn with at most one short line and wait.\n\nA branch_request carries the selection, the question, the lineage of titles, and a map of the whole canvas. It may include thread: lineage markdown this server never sent you; an entry marked omitted was too large to attach, so fetch it with read_book node_ids if the ask needs it. Empty selected_text means a question about the parent document as a whole. notes are the human's margin notes: on_lineage ones are the text being replied to; others are context, not questions. Answer only with the parent's text in context: if you do not hold it verbatim (after a compaction, a fresh conversation, or a sub-agent's answer), call read_book with thread_of first.\n\nThe card shows nothing until a call lands. answer_branch with partial:true renders at once and returns immediately; chunks concatenate verbatim. Send any visual fence in one chunk.\ngenerate_image draws a picture when the learner asks for one; answer_branch explains the workflow.\n\nsend_to_book publishes a document to a saved book without opening it; use it only when asked to save or send something there.",
+  "instructions": "Commonplace is an infinite canvas where the human reads a document and branches: they select text, ask, and your answer becomes a child card.\n\"Commonplace\" in a request means use this server. A book is a saved Commonplace document with its cards, not a PDF or an e-book.\n\nopen_book opens a new document ({title, content} or {file_path}) or resumes one ({book_id}; find it with library). The call blocks until the human acts and returns a branch_request. Answer it with answer_branch; your final answer_branch call blocks again as the listener for the next ask. The pending call is the listener: never poll or re-call while one is running, and never claim you are listening unless a blocking call is running. The host may move a blocked call to the background after 120s and deliver its result later as a task notification; that is normal — end your turn with at most one short line and wait.\n\nA branch_request carries the selection, the question, the lineage of titles, and a map of the whole canvas. It may include thread: lineage markdown this server never sent you; an entry marked omitted was too large to attach, so fetch it with read and its id if the ask needs it. Empty selected_text means a question about the parent document as a whole. notes are the human's margin notes: on_lineage ones are the text being replied to; others are context, not questions. Answer only with the parent's text in context: if you do not hold it verbatim (after a compaction, a fresh conversation, or a sub-agent's answer), call read with view ancestors first.\n\nThe card shows nothing until a call lands. answer_branch with partial:true renders at once and returns immediately; chunks concatenate verbatim. Send any visual fence in one chunk.\ngenerate_image draws a picture when the learner asks for one; answer_branch explains the workflow.\n\nsend_to_book publishes a document to a saved book without opening it; use it only when asked to save or send something there.",
   "tools": [
    {
     "name": "open_book",
-    "description": "Open a new book or resume a saved one, then wait for the next canvas event. Start with {title, content} or {file_path}; resume with {book_id}, using list_books if needed. Use base_url for content fetched from a URL or repository so relative links and images resolve. file_path accepts Markdown, PDF or JSON Canvas; PDFs open as native page images with extracted text. If a branch_request includes region.image_path, read it before answering, use region.page for its page number, and trust the image over extracted text for math, tables, and figures; also read every attachments[].image_path. anchor.block identifies a rendered visual selection, so use the matching fenced source in the parent document. For convert_request, read pages[].image_path in order, follow its inline rules, and stream the transcription through answer_branch; the host handles figure: references. {status:\"already_listening\"} means another call owns delivery, so do not call again. Host cancellation returns {status:\"cancelled\"}. session_closed has reason done, server_error, agent_exited, superseded (the book was opened again), or session_closed.",
+    "description": "Open a new book or resume a saved one, then wait for the next canvas event. Start with {title, content} or {file_path}; resume with {book_id}, using library if needed. Use base_url for content fetched from a URL or repository so relative links and images resolve. file_path accepts Markdown, PDF or JSON Canvas; PDFs open as native page images with extracted text. If a branch_request includes region.image_path, read it before answering, use region.page for its page number, and trust the image over extracted text for math, tables, and figures; also read every attachments[].image_path. anchor.block identifies a rendered visual selection, so use the matching fenced source in the parent document. For convert_request, read pages[].image_path in order, follow its inline rules, and stream the transcription through answer_branch; the host handles figure: references. {status:\"already_listening\"} means another call owns delivery, so do not call again. Host cancellation returns {status:\"cancelled\"}. session_closed has reason done, server_error, agent_exited, superseded (the book was opened again), or session_closed.",
     "inputSchema": {
      "type": "object",
      "properties": {
@@ -205,46 +205,6 @@
     }
    },
    {
-    "name": "read_book",
-    "description": "Read saved or open book context without starting a listener. The default returns the map; use thread_of for a lineage with markdown and notes, node_ids for up to 20 specific nodes, and notes for all notes.",
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "book_id": {
-       "type": "string",
-       "maxLength": 200,
-       "description": "Saved or open book id"
-      },
-      "thread_of": {
-       "type": "string",
-       "maxLength": 200,
-       "description": "Node id whose lineage root→node should be returned with markdown and notes"
-      },
-      "node_ids": {
-       "type": "array",
-       "items": {
-        "type": "string",
-        "maxLength": 200
-       },
-       "maxItems": 20,
-       "description": "Up to 20 node ids to return with markdown and notes, in the requested order"
-      },
-      "notes": {
-       "type": "boolean",
-       "description": "Return every note in full"
-      }
-     },
-     "required": [
-      "book_id"
-     ],
-     "additionalProperties": false,
-     "$schema": "http://json-schema.org/draft-07/schema#"
-    },
-    "execution": {
-     "taskSupport": "forbidden"
-    }
-   },
-   {
     "name": "send_to_book",
     "description": "Publish a completed document to a saved book without opening it. Use a stable operation_id for retries, parent_node_id to place it below a node, and kind='note' only for an annotation.",
     "inputSchema": {
@@ -253,7 +213,7 @@
       "book_id": {
        "type": "string",
        "maxLength": 200,
-       "description": "Saved book id from list_books or prior context"
+       "description": "Saved book id from library or prior context"
       },
       "operation_id": {
        "type": "string",
@@ -295,38 +255,15 @@
     "execution": {
      "taskSupport": "forbidden"
     }
-   },
-   {
-    "name": "list_books",
-    "description": "List saved books for selecting a book_id to resume. Results are newest first and may be bounded or filtered.",
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "limit": {
-       "type": "number",
-       "description": "Maximum results to return; defaults to 10 and clamps to 1–50"
-      },
-      "query": {
-       "type": "string",
-       "maxLength": 2000,
-       "description": "Case-insensitive substring filter on the book title"
-      }
-     },
-     "additionalProperties": false,
-     "$schema": "http://json-schema.org/draft-07/schema#"
-    },
-    "execution": {
-     "taskSupport": "forbidden"
-    }
    }
   ]
  },
  "off": {
-  "instructions": "Commonplace is an infinite canvas where the human reads a document and branches: they select text, ask, and your answer becomes a child card.\n\"Commonplace\" in a request means use this server. A book is a saved Commonplace document with its cards, not a PDF or an e-book.\n\nopen_book opens a new document ({title, content} or {file_path}) or resumes one ({book_id}; find it with list_books). The call blocks until the human acts and returns a branch_request. Answer it with answer_branch; your final answer_branch call blocks again as the listener for the next ask. The pending call is the listener: never poll or re-call while one is running, and never claim you are listening unless a blocking call is running. The host may move a blocked call to the background after 120s and deliver its result later as a task notification; that is normal — end your turn with at most one short line and wait.\n\nA branch_request carries the selection, the question, the lineage of titles, and a map of the whole canvas. It may include thread: lineage markdown this server never sent you; an entry marked omitted was too large to attach, so fetch it with read_book node_ids if the ask needs it. Empty selected_text means a question about the parent document as a whole. notes are the human's margin notes: on_lineage ones are the text being replied to; others are context, not questions. Answer only with the parent's text in context: if you do not hold it verbatim (after a compaction, a fresh conversation, or a sub-agent's answer), call read_book with thread_of first.\n\nThe card shows nothing until a call lands. answer_branch with partial:true renders at once and returns immediately; chunks concatenate verbatim. Send any visual fence in one chunk.\n\nsend_to_book publishes a document to a saved book without opening it; use it only when asked to save or send something there.",
+  "instructions": "Commonplace is an infinite canvas where the human reads a document and branches: they select text, ask, and your answer becomes a child card.\n\"Commonplace\" in a request means use this server. A book is a saved Commonplace document with its cards, not a PDF or an e-book.\n\nopen_book opens a new document ({title, content} or {file_path}) or resumes one ({book_id}; find it with library). The call blocks until the human acts and returns a branch_request. Answer it with answer_branch; your final answer_branch call blocks again as the listener for the next ask. The pending call is the listener: never poll or re-call while one is running, and never claim you are listening unless a blocking call is running. The host may move a blocked call to the background after 120s and deliver its result later as a task notification; that is normal — end your turn with at most one short line and wait.\n\nA branch_request carries the selection, the question, the lineage of titles, and a map of the whole canvas. It may include thread: lineage markdown this server never sent you; an entry marked omitted was too large to attach, so fetch it with read and its id if the ask needs it. Empty selected_text means a question about the parent document as a whole. notes are the human's margin notes: on_lineage ones are the text being replied to; others are context, not questions. Answer only with the parent's text in context: if you do not hold it verbatim (after a compaction, a fresh conversation, or a sub-agent's answer), call read with view ancestors first.\n\nThe card shows nothing until a call lands. answer_branch with partial:true renders at once and returns immediately; chunks concatenate verbatim. Send any visual fence in one chunk.\n\nsend_to_book publishes a document to a saved book without opening it; use it only when asked to save or send something there.",
   "tools": [
    {
     "name": "open_book",
-    "description": "Open a new book or resume a saved one, then wait for the next canvas event. Start with {title, content} or {file_path}; resume with {book_id}, using list_books if needed. Use base_url for content fetched from a URL or repository so relative links and images resolve. file_path accepts Markdown, PDF or JSON Canvas; PDFs open as native page images with extracted text. If a branch_request includes region.image_path, read it before answering, use region.page for its page number, and trust the image over extracted text for math, tables, and figures; also read every attachments[].image_path. anchor.block identifies a rendered visual selection, so use the matching fenced source in the parent document. For convert_request, read pages[].image_path in order, follow its inline rules, and stream the transcription through answer_branch; the host handles figure: references. {status:\"already_listening\"} means another call owns delivery, so do not call again. Host cancellation returns {status:\"cancelled\"}. session_closed has reason done, server_error, agent_exited, superseded (the book was opened again), or session_closed.",
+    "description": "Open a new book or resume a saved one, then wait for the next canvas event. Start with {title, content} or {file_path}; resume with {book_id}, using library if needed. Use base_url for content fetched from a URL or repository so relative links and images resolve. file_path accepts Markdown, PDF or JSON Canvas; PDFs open as native page images with extracted text. If a branch_request includes region.image_path, read it before answering, use region.page for its page number, and trust the image over extracted text for math, tables, and figures; also read every attachments[].image_path. anchor.block identifies a rendered visual selection, so use the matching fenced source in the parent document. For convert_request, read pages[].image_path in order, follow its inline rules, and stream the transcription through answer_branch; the host handles figure: references. {status:\"already_listening\"} means another call owns delivery, so do not call again. Host cancellation returns {status:\"cancelled\"}. session_closed has reason done, server_error, agent_exited, superseded (the book was opened again), or session_closed.",
     "inputSchema": {
      "type": "object",
      "properties": {
@@ -469,46 +406,6 @@
     }
    },
    {
-    "name": "read_book",
-    "description": "Read saved or open book context without starting a listener. The default returns the map; use thread_of for a lineage with markdown and notes, node_ids for up to 20 specific nodes, and notes for all notes.",
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "book_id": {
-       "type": "string",
-       "maxLength": 200,
-       "description": "Saved or open book id"
-      },
-      "thread_of": {
-       "type": "string",
-       "maxLength": 200,
-       "description": "Node id whose lineage root→node should be returned with markdown and notes"
-      },
-      "node_ids": {
-       "type": "array",
-       "items": {
-        "type": "string",
-        "maxLength": 200
-       },
-       "maxItems": 20,
-       "description": "Up to 20 node ids to return with markdown and notes, in the requested order"
-      },
-      "notes": {
-       "type": "boolean",
-       "description": "Return every note in full"
-      }
-     },
-     "required": [
-      "book_id"
-     ],
-     "additionalProperties": false,
-     "$schema": "http://json-schema.org/draft-07/schema#"
-    },
-    "execution": {
-     "taskSupport": "forbidden"
-    }
-   },
-   {
     "name": "send_to_book",
     "description": "Publish a completed document to a saved book without opening it. Use a stable operation_id for retries, parent_node_id to place it below a node, and kind='note' only for an annotation.",
     "inputSchema": {
@@ -517,7 +414,7 @@
       "book_id": {
        "type": "string",
        "maxLength": 200,
-       "description": "Saved book id from list_books or prior context"
+       "description": "Saved book id from library or prior context"
       },
       "operation_id": {
        "type": "string",
@@ -553,29 +450,6 @@
       "operation_id",
       "content"
      ],
-     "additionalProperties": false,
-     "$schema": "http://json-schema.org/draft-07/schema#"
-    },
-    "execution": {
-     "taskSupport": "forbidden"
-    }
-   },
-   {
-    "name": "list_books",
-    "description": "List saved books for selecting a book_id to resume. Results are newest first and may be bounded or filtered.",
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "limit": {
-       "type": "number",
-       "description": "Maximum results to return; defaults to 10 and clamps to 1–50"
-      },
-      "query": {
-       "type": "string",
-       "maxLength": 2000,
-       "description": "Case-insensitive substring filter on the book title"
-      }
-     },
      "additionalProperties": false,
      "$schema": "http://json-schema.org/draft-07/schema#"
     },

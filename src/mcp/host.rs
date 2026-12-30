@@ -4,13 +4,12 @@
 //! several agents can work at once. Every call leaves `Change`s, which say what to show and save.
 
 use super::{
-    context::SentNotes,
     session::{Away, Session, Work, problem, show_pages},
     socket::{Connection, Event, Message, Reply},
     stored,
 };
 use crate::{
-    book::{Book, ids},
+    book::{Book, ids, read},
     store::Store,
 };
 use anyhow::{Result, anyhow};
@@ -151,7 +150,7 @@ impl Host {
                     "answer" => return self.answer(reply, &args, shown),
                     "give_up_text" => Ok(self.pages_missing(&connection, &args, shown)),
                     "open_ids" => Ok(json!(shown.iter().map(|book| &book.id).chain(self.parked.keys()).collect::<Vec<_>>())),
-                    "read" => self.read(&connection, &args, shown),
+                    "read" => Ok(self.read(&connection, &args, shown)),
                     "publish" => self.publish(&connection, &args, shown),
                     "files_for" => Ok(self.files_for(&connection, &args, shown)),
                     "draw" | "drawn" => Ok(self.draw(&connection, &name, &args, shown)),
@@ -278,13 +277,14 @@ impl Host {
         if call == "draw" { session.draw(book, &self.store, args, &mut self.changes) } else { session.drawn(book, args, &mut self.changes) }
     }
 
-    fn read(&mut self, connection: &Connection, args: &Value, shown: &mut [Book]) -> Result<Value> {
-        let id = stored::required_id(args, "book_id")?;
-        let Some(book) = find(&id, shown, &mut self.parked) else { return Ok(not_open()) };
-        match self.sessions.iter_mut().find(|session| session.book_id == id && session.connection.id == connection.id) {
-            Some(session) => session.read(book, args),
-            None => stored::read(book, args, &SentNotes::new()),
+    fn read(&mut self, connection: &Connection, args: &Value, shown: &mut [Book]) -> Value {
+        let id = stored::id(args, "book").unwrap_or_default();
+        let Some(book) = find(&id, shown, &mut self.parked) else { return not_open() };
+        let result = read::read(book, args).unwrap_or_else(|refusal| refusal.write());
+        if let Some(session) = self.sessions.iter_mut().find(|session| session.book_id == id && session.connection.id == connection.id) {
+            session.has_read(book, &result);
         }
+        result
     }
 
     fn publish(&mut self, connection: &Connection, args: &Value, shown: &mut [Book]) -> Result<Value> {

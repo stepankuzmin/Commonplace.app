@@ -1,10 +1,17 @@
 //! Checks the arguments of a tool against its schema and reports what is wrong.
 
+use crate::book::tools;
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
-/// Commonplace tool definitions, with and without AI images.
-static WIRE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("wire.json")).expect("the tool definitions are valid JSON"));
+/// The tools that need a session with an agent, with and without AI images. Behind them come the tools that work on any book.
+static WIRE: LazyLock<Value> = LazyLock::new(|| {
+    let mut wire: Value = serde_json::from_str(include_str!("wire.json")).expect("the tool definitions are valid JSON");
+    for side in ["on", "off"] {
+        wire[side]["tools"].as_array_mut().expect("the tools are a list").extend_from_slice(tools::tools());
+    }
+    wire
+});
 
 fn wire(has_images: bool) -> &'static Value {
     &WIRE[if has_images { "on" } else { "off" }]
@@ -95,6 +102,9 @@ fn check_fields(schema: &Value, fields: &Map<String, Value>, path: &mut Vec<Valu
 
 /// Checks a call. `Err` is the text of the answer that says why the tool does not run.
 pub fn check(name: &str, arguments: Option<&Value>, has_images: bool) -> Result<(), String> {
+    if let Some(checked) = tools::check(name, arguments.unwrap_or(&json!({}))) {
+        return checked.map_err(|refusal| refusal.write().to_string());
+    }
     let find = |has_images| tools(has_images).as_array().into_iter().flatten().find(|tool| tool["name"] == name);
     let Some(tool) = find(true) else { return Err(format!("MCP error -32602: Tool {name} not found")) };
     if find(has_images).is_none() {
