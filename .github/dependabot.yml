@@ -1,0 +1,33 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: saturday
+    cooldown:
+      default-days: 1
+    # Without this, packages that only other packages use stay old.
+    allow:
+      - dependency-type: all
+    # A major update gets its own pull request, so it does not hold up the others.
+    groups:
+      cargo:
+        # Even a minor version of resvg can break the app, so it gets its own pull request too.
+        exclude-patterns: [resvg]
+        update-types: [minor, patch]
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+      day: saturday
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: saturday
+    cooldown:
+      default-days: 1
+    groups:
+      github-actions:
+        update-types: [minor, patch]
