@@ -93,11 +93,12 @@ fn follow(cx: &mut App) {
             Change::Load(opening) => {
                 let (store, id) = (cx.global::<Agents>().2.clone(), opening.book_id.clone());
                 let loading = cx.background_spawn(async move {
-                    let _turn = store.turn_soon();
-                    store.load(&id).transpose()
+                    let turn = store.turn_soon();
+                    (store.load(&id).transpose(), turn)
                 });
                 cx.spawn(async move |cx| {
-                    let loaded = loading.await;
+                    // The turn ends when the app has the book. Until then another agent would write to the file.
+                    let (loaded, _turn) = loading.await;
                     cx.update(|cx| {
                         with_books(cx, |host, books| host.open(opening, loaded, books));
                         follow(cx);

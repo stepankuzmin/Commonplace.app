@@ -531,3 +531,40 @@ fn a_book_shows_the_card_that_an_agent_adds_while_it_is_laid_out(cx: &mut TestAp
     turn.lock().unwrap().take().unwrap().join().unwrap();
     assert_eq!(title(&canvas, cx).as_deref(), Some("Newer"));
 }
+
+#[gpui::test]
+fn words_typed_at_any_moment_of_the_opening_stay_in_the_form(cx: &mut TestAppContext) {
+    for moment in 0.. {
+        let (canvas, cx) = open(cx);
+        give_file(&canvas, cx);
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.setup.is_ready = Some(true);
+            canvas.new_document(window, cx);
+            canvas.paste_for_test("# Mills", window, cx);
+            canvas.submit(window, cx);
+        });
+        (0..moment).for_each(|_| _ = cx.executor().tick());
+        if title(&canvas, cx).as_deref() == Some("Mills") {
+            assert!(moment > 3, "there were moments to type in");
+            break;
+        }
+        canvas.update_in(cx, |canvas, window, cx| canvas.paste_for_test("Another thought", window, cx));
+        cx.run_until_parked();
+        assert!(canvas.read_with(cx, |canvas, cx| canvas.entry_text(cx) == "Another thought"), "moment {moment}");
+    }
+}
+
+#[gpui::test]
+fn opening_a_shared_file_again_does_not_ask_its_question(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    let asked = ingest::save(&store, ingest::ask("Why is the sea salty?").unwrap()).unwrap();
+    let path = store.folder().join("shared.canvas");
+    std::fs::write(&path, store.export(&asked.id).unwrap()).unwrap();
+    store.delete(&asked.id).unwrap();
+    let id = store.open_file(&path).unwrap().id;
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_known(&id, window, cx));
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| assert!(canvas.has_book(&id) && canvas.running.is_empty()));
+}

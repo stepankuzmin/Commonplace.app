@@ -370,16 +370,19 @@ impl Store {
 
     /// Lets one agent at a time look who has a book and change it, until the answer is dropped. Every agent has a process of its own.
     pub fn wait_for_turn(&self) -> Result<fs::File> {
-        fs::create_dir_all(&self.books)?;
-        let turn = fs::File::create(self.books.join("turn"))?;
+        let turn = self.turn()?;
         turn.lock()?;
         Ok(turn)
     }
 
+    fn turn(&self) -> Result<fs::File> {
+        fs::create_dir_all(&self.books)?;
+        Ok(fs::File::create(self.books.join("turn"))?)
+    }
+
     /// The same for the app before it reads a book. The person does not wait long for an agent that hangs.
     pub(crate) fn turn_soon(&self) -> Option<fs::File> {
-        let turn = fs::File::create(self.books.join("turn")).ok()?;
-        let start = Instant::now();
+        let (turn, start) = (self.turn().ok()?, Instant::now());
         while turn.try_lock().is_err() {
             if start.elapsed() > LONGEST_WAIT {
                 return None;
@@ -387,6 +390,11 @@ impl Store {
             std::thread::sleep(Duration::from_millis(5));
         }
         Some(turn)
+    }
+
+    pub(crate) fn turn_now(&self) -> Option<fs::File> {
+        let turn = self.turn().ok()?;
+        turn.try_lock().ok().map(|()| turn)
     }
 
     /// Whether the file of an open book has another book now.
@@ -495,6 +503,14 @@ impl Store {
 
     /// Removes the working copy of a book that is closed and whose file has everything.
     fn release(&self, id: &str) -> Result<()> {
+        // An agent may have read it already and still be writing.
+        match self.turn_soon() {
+            Some(_turn) => self.release_now(id),
+            None => Ok(()),
+        }
+    }
+
+    fn release_now(&self, id: &str) -> Result<()> {
         if !self.is_safe(id) {
             return Ok(());
         }
@@ -504,9 +520,11 @@ impl Store {
 
     /// Removes working copies that the last run of the app has left.
     pub fn tidy(&self) {
+        // The next start is soon enough if an agent is writing.
+        let Some(_turn) = self.turn_now() else { return };
         // Only these can have something to remove. Everything that was ever opened would make the start slower.
         for id in self.copies().collect::<Vec<_>>() {
-            let _ = self.release(&id);
+            let _ = self.release_now(&id);
         }
     }
 
@@ -1161,6 +1179,31 @@ mod tests {
         let before = folder.metadata().unwrap().modified().unwrap();
         assert!(store.save(&book, &ids::now().into()).unwrap_err().to_string().starts_with("Another app changed"));
         assert_eq!(folder.metadata().unwrap().modified().unwrap(), before, "not even for a moment");
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn nobody_cleans_up_behind_an_agent_that_is_still_writing() {
+        let store = temporary();
+        let path = file(&store, include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas"));
+        let book = store.open_file(&path).unwrap();
+        let turn = store.wait_for_turn().unwrap();
+        store.tidy();
+        assert_eq!(store.files(&book.id).unwrap().len(), 2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| store.release(&book.id).unwrap());
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(store.files(&book.id).unwrap().len(), 2);
+            drop(turn);
+        });
+        assert!(store.files(&book.id).unwrap().is_empty());
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn the_first_start_does_not_wait_for_anybody() {
+        let (store, start) = (temporary(), Instant::now());
+        assert!(store.turn_soon().is_some() && start.elapsed() < LONGEST_WAIT);
         fs::remove_dir_all(store.folder()).unwrap();
     }
 

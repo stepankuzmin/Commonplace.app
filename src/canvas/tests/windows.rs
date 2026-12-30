@@ -942,3 +942,40 @@ fn a_picture_that_does_not_fit_in_the_file_leaves_the_note_open(cx: &mut TestApp
     });
     assert_eq!(store.files(&id).unwrap().len(), 200);
 }
+
+#[gpui::test]
+fn a_card_added_at_any_moment_of_an_agents_opening_stays(cx: &mut TestAppContext) {
+    use crate::mcp::{Event, Message, connection};
+    for moment in 0.. {
+        let (canvas, cx) = open(cx);
+        give_file(&canvas, cx);
+        let store = store_of(&canvas, cx);
+        let file = store.folder().join("river.canvas");
+        // The windows of the moments before are still there.
+        std::fs::write(&file, include_str!("../../../tests/fixtures/corpus/01-empty-root.canvas").replace("corpus-empty", &format!("river-{moment}"))).unwrap();
+        let id = store.open_file(&file).unwrap().id;
+        store.tidy();
+        let (connection, _calls) = connection(1);
+        let message = Message::Call { id: 1, name: "open".into(), args: json!({ "book_id": id, "changes": { "title": "Renamed" } }) };
+        TestAppContext::update(cx, |cx| agent::receive(Event { connection, message }, cx));
+        (0..moment).for_each(|_| _ = cx.executor().tick());
+        // Another agent takes its turn, hears that nobody has the book, and adds a card to the file.
+        let turn = store.turn_now();
+        let is_open = cx.update(|_, cx| cx.global::<agent::Agents>().has(&id));
+        let adds = turn.filter(|_| !is_open);
+        let is_added = adds.is_some();
+        if let Some(_turn) = adds {
+            let mut book = store.load(&id).unwrap().unwrap();
+            book.create(New { id: "card".into(), parent_id: Some(book.root_id.clone()), markdown: "Wet".into(), is_note: true, ..Default::default() }, "1").unwrap();
+            store.save(&book, &book.updated_at).unwrap();
+        }
+        cx.run_until_parked();
+        canvas.read_with(cx, |canvas, _| assert!(canvas.saver.flush().is_none()));
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("Renamed"));
+        assert_eq!(saved.contains("Wet"), is_added, "moment {moment}");
+        if is_open {
+            break;
+        }
+    }
+}

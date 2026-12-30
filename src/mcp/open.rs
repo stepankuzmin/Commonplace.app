@@ -64,6 +64,8 @@ fn add_files(store: &Store, book: &str, files: &[(String, PathBuf)]) -> Result<(
     let mut ready = Vec::new();
     for (name, path) in files {
         let bytes = std::fs::read(path)?;
+        // Another program may write it at this moment.
+        ensure!(!bytes.is_empty(), "Asset {name} is empty");
         ensure!(bytes.len() <= assets::size_limit(name), "Asset {name} is too large");
         let before = match std::fs::read(store.asset(book, name)?) {
             Err(error) if error.kind() == ErrorKind::NotFound => None,

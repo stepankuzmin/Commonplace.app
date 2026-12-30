@@ -222,6 +222,9 @@ impl Canvas {
                 });
             }
             let result = work.await;
+            // Nothing may come between the last question to the person and the book, so the window waits for an agent before.
+            let Ok(store) = canvas.read_with(cx, |canvas, _| canvas.store.clone()) else { return };
+            cx.background_spawn(async move { drop(store.turn_soon()) }).await;
             // A save may have failed or someone may have written more during the read.
             if let Ok((book, ..)) = &result {
                 let Ok(answer) = canvas.update_in(cx, |canvas, window, cx| canvas.can_replace(&from, window, cx)) else { return };
@@ -234,11 +237,10 @@ impl Canvas {
                     return;
                 }
             }
-            // An agent that has heard that nobody has this book may still be writing. Its turn ends before the window takes the book.
-            let Ok(store) = canvas.read_with(cx, |canvas, _| canvas.store.clone()) else { return };
-            let _turn = cx.background_spawn(async move { store.turn_soon() }).await;
             let _ = canvas.update_in(cx, |canvas, window, cx| match result {
                 Ok((book, cards, made)) => {
+                    // An agent that has heard that nobody has this book may still be writing. It is done by now, unless it has just begun.
+                    let _turn = canvas.store.turn_soon();
                     made.into_iter().for_each(Made::keep);
                     if window::activate_book(&book.id, cx) {
                         canvas.library.end();
@@ -249,8 +251,8 @@ impl Canvas {
                         return canvas.reload(book.id, from, window, cx);
                     }
                     let root = book.root_id.clone();
-                    let is_file = matches!(from, Origin::File | Origin::Changed(_));
-                    let asks = !is_file && book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
+                    // Only a question that the person has just sent. A file can have the one of someone else.
+                    let asks = matches!(from, Origin::Entry(_)) && book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
                     if matches!(from, Origin::Changed(_)) {
                         canvas.discard_book(window, cx);
                     }
