@@ -900,3 +900,26 @@ fn changes_that_cannot_be_read_any_more_are_told_once(cx: &mut TestAppContext) {
     };
     assert_eq!([told(), told()], [true, false]);
 }
+
+#[gpui::test]
+fn words_typed_in_the_form_during_a_slow_save_still_need_an_answer(cx: &mut TestAppContext) {
+    for types in [false, true] {
+        let (canvas, cx) = open(cx);
+        give_file(&canvas, cx);
+        let (done, saved) = futures::channel::oneshot::channel();
+        let leaving = canvas.update_in(cx, |canvas, window, cx| {
+            canvas.setup.is_ready = Some(true);
+            // The words that someone has sent are there while the old book is saved.
+            canvas.new_document(window, cx);
+            canvas.paste_for_test("Sent", window, cx);
+            let saving = cx.spawn(async move |_, _| saved.await.unwrap());
+            canvas.settled_after(saving, canvas.book.as_ref().unwrap().id.clone(), cx)
+        });
+        if types {
+            canvas.update_in(cx, |canvas, window, cx| canvas.paste_for_test("Another question", window, cx));
+        }
+        done.send(true).unwrap();
+        cx.run_until_parked();
+        assert_eq!(futures::FutureExt::now_or_never(leaving).unwrap(), !types);
+    }
+}

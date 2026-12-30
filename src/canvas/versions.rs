@@ -504,6 +504,8 @@ impl Canvas {
         if self.again.list.take().is_some_and(|list| list.card == id) {
             return window.focus(&self.focus, cx);
         }
+        // It would cover the list.
+        self.close_note(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.again.list = Some(List { card: id, place, opened_at: Instant::now(), focus });

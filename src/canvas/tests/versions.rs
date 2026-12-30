@@ -1685,3 +1685,15 @@ fn words_in_an_open_note_stay_in_the_version_in_which_they_were_written(cx: &mut
     cx.run_until_parked();
     assert!(text(&canvas, "n", cx).contains("A long new thought"));
 }
+
+#[gpui::test]
+fn the_list_of_versions_takes_the_place_of_an_open_note(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update(cx, |canvas, cx| canvas.keep_answer("a", "All rabbits can dig well.", cx));
+    cx.run_until_parked();
+    edit_docked_note(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.toggle_versions(canvas.index_of("a").unwrap(), window, cx));
+    cx.run_until_parked();
+    assert!(canvas.update_in(cx, |canvas, window, cx| canvas.note.is_none() && canvas.is_choosing_version(window, cx)));
+    assert!(text(&canvas, "n", cx).contains("A long new thought"));
+}

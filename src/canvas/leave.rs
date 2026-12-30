@@ -87,8 +87,10 @@ impl Canvas {
     }
 
     /// Whether a file has all of a book after a save. A web page is only a copy, so the book still needs an answer.
+    /// So do words that someone types in the form for a new book during a slow save.
     pub(super) fn settled_after(&self, saving: Task<bool>, id: String, cx: &mut Context<Self>) -> Task<bool> {
-        cx.spawn(async move |canvas, cx| saving.await && canvas.update(cx, |canvas, _| canvas.has_book(&id) && !canvas.needs_answer()).unwrap_or(false))
+        let form = self.entry_text(cx);
+        cx.spawn(async move |canvas, cx| saving.await && canvas.update(cx, |canvas, cx| canvas.has_book(&id) && canvas.entry_text(cx) == form && !canvas.needs_answer()).unwrap_or(false))
     }
 
     /// Asks before the version of another app takes the place of the one that is open here.

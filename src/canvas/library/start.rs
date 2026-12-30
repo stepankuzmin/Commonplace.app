@@ -42,7 +42,7 @@ pub(super) struct Entry {
 }
 
 impl Canvas {
-    pub(super) fn entry_text(&self, cx: &gpui::App) -> gpui::SharedString {
+    pub(in crate::canvas) fn entry_text(&self, cx: &gpui::App) -> gpui::SharedString {
         let Some(entry) = &self.library.entry else { return gpui::SharedString::default() };
         entry.field.as_ref().map_or_else(|| entry.words.clone(), |(_, field, _)| field.read(cx).value())
     }
