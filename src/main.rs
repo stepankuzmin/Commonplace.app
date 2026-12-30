@@ -19,6 +19,20 @@ fn main() {
         }
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("tool") {
+        let words: Vec<String> = std::env::args().skip(2).collect();
+        let is_done = match commonplace::mcp::line::run(&Store::standard(), &words, &mut std::io::stdin()) {
+            Ok(result) => {
+                println!("{result}");
+                !result["error"].is_string()
+            }
+            Err(error) => {
+                eprintln!("{error:#}");
+                false
+            }
+        };
+        std::process::exit(i32::from(!is_done));
+    }
     canvas::pace::watch();
     #[cfg(feature = "bench")]
     commonplace::bench::install();

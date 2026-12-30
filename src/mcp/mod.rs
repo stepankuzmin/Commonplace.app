@@ -7,6 +7,7 @@ mod context;
 mod draw;
 mod gauge;
 mod host;
+pub mod line;
 mod open;
 mod pictures;
 mod schema;

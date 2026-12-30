@@ -119,3 +119,19 @@ fn without_the_app_an_agent_hears_what_it_cannot_do() {
     }
     let _ = std::fs::remove_dir_all(store.folder());
 }
+
+#[test]
+fn the_command_line_runs_the_same_tools() {
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    let book = Book::new("Solar system", "There are eight planets.", None);
+    store.save(&book, &book.updated_at).unwrap();
+    let tool = |words: &[&str]| Command::new(env!("CARGO_BIN_EXE_commonplace")).arg("tool").args(words).env("COMMONPLACE_APP_DIR", store.folder()).stdin(Stdio::null()).output().unwrap();
+    let found = tool(&["search", "--book", &book.id, r#"{"query":"eight"}"#]);
+    let result: Value = serde_json::from_slice(&found.stdout).unwrap();
+    assert!(found.status.success() && result["total"] == 1);
+    let missing = tool(&["read", "--book", "nothing"]);
+    assert!(!missing.status.success() && String::from_utf8_lossy(&missing.stdout).contains("missing_source"));
+    let wrong = tool(&["format"]);
+    assert!(!wrong.status.success() && String::from_utf8_lossy(&wrong.stderr).starts_with("Usage"));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
