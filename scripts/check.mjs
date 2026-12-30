@@ -3,17 +3,19 @@
 //   node scripts/check.mjs handoff   before an agent hands work back
 //   node scripts/check.mjs push      before a push
 //   node scripts/check.mjs ci        on GitHub, after a push
+//   node scripts/check.mjs breaks 0/4   on GitHub, tries the first of four parts of the deliberate breaks
+//   node scripts/check.mjs strength     on GitHub, adds up the parts and compares them with the limit
 // Add --hook when a hook of Codex or Claude Code starts it. Exit codes: 0 passed, 1 failed (2 with --hook, which makes the agent continue).
 // The limits, the allowed module links and the exceptions are read from CONSTRAINTS.md.
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const stage = process.argv[2];
 const hook = process.argv.includes("--hook");
-if (!["edit", "handoff", "push", "ci"].includes(stage)) throw new Error("Say edit, handoff, push or ci.");
+if (!["edit", "handoff", "push", "ci", "breaks", "strength"].includes(stage)) throw new Error("Say edit, handoff, push, ci, breaks or strength.");
 const pushes = stage === "push" || stage === "ci";
 process.chdir(join(import.meta.dirname, ".."));
 
@@ -249,8 +251,8 @@ async function testsAndCoverage() {
   if (share < limit("Coverage of changed lines")) problems.push(`coverage: the tests run ${share.toFixed(0)}% of the changed lines, and the limit is ${limit("Coverage of changed lines")}%. Not run:\n${missed.slice(0, 40).join("\n")}`);
 }
 
-// Works on a copy, because it edits the source. The broken code may not write to the home folder outside the copy. macOS runs ps only without these limits.
-async function testStrength() {
+// Tries one part of the breaks and writes the result to target/breaks. Works on a copy, because it edits the source. The broken code may not write to the home folder outside the copy. macOS runs ps only without these limits.
+async function tryBreaks([part, parts]) {
   const copy = join(process.cwd(), "target/mutants/source");
   const out = join(process.cwd(), "target/mutants/result");
   mkdirSync(copy, { recursive: true });
@@ -269,19 +271,27 @@ async function testStrength() {
   const listed = await run("cargo", [...common, "--list"], { cwd: copy });
   if (listed.code !== 0) return problems.push(`test strength: cargo-mutants did not run\n${tail(listed.err)}`);
   const total = lines(listed.out).length;
-  if (total === 0) return;
-  const parts = Math.max(1, Math.floor(total / limit("Breaks tried for each push")));
+  // Try every step-th break. The parts share these out and never try the same one.
+  const step = Math.max(1, Math.floor(total / limit("Breaks tried for each push")));
+  if (part * step >= total) return; // Fewer breaks than parts.
   const data = mkdtempSync(join(tmpdir(), "commonplace-mutants-"));
   const profile = `(version 1)(allow default)(deny file-write* (subpath "${homedir()}"))(allow file-write* (subpath "${homedir()}/.cargo") (subpath "${process.cwd()}/target/mutants"))(allow process-exec* (with no-sandbox) (literal "/bin/ps"))`;
-  const result = await run("sandbox-exec", ["-p", profile, "cargo", ...common, "--in-place", "--sharding", "round-robin", "--shard", `0/${parts}`, "-o", out], { cwd: copy, env: { ...process.env, COMMONPLACE_APP_DIR: data } });
+  const result = await run("sandbox-exec", ["-p", profile, "cargo", ...common, "--in-place", "--sharding", "round-robin", "--shard", `${part * step}/${parts * step}`, "-o", out], { cwd: copy, env: { ...process.env, COMMONPLACE_APP_DIR: data } });
   rmSync(data, { recursive: true });
   if (![0, 2, 3].includes(result.code)) return problems.push(`test strength: cargo-mutants did not finish\n${tail(result.out + result.err)}`);
   const list = (name) => lines(readFileSync(join(out, "mutants.out", `${name}.txt`), "utf8"));
-  const [caught, missed, late] = [list("caught").length, list("missed"), list("timeout").length];
-  const tried = caught + missed.length + late;
+  mkdirSync("target/breaks", { recursive: true });
+  writeFileSync(`target/breaks/${part}.json`, JSON.stringify({ total, noticed: [...list("caught"), ...list("timeout")], missed: list("missed") }));
+}
+
+function testStrength() {
+  const results = existsSync("target/breaks") ? readdirSync("target/breaks").map((name) => JSON.parse(readFileSync(join("target/breaks", name), "utf8"))) : [];
+  const noticed = results.flatMap((one) => one.noticed).length;
+  const missed = results.flatMap((one) => one.missed);
+  const tried = noticed + missed.length;
   if (tried === 0) return;
-  const share = ((caught + late) / tried) * 100;
-  notes.push(`Test strength: ${share.toFixed(0)}% of ${tried} breaks noticed, out of ${total} possible`);
+  const share = (noticed / tried) * 100;
+  notes.push(`Test strength: ${share.toFixed(0)}% of ${tried} breaks noticed, out of ${results[0].total} possible`);
   if (share < limit("Test strength")) problems.push(`test strength: the tests noticed ${share.toFixed(0)}% of ${tried} breaks, and the limit is ${limit("Test strength")}%. Not noticed:\n${missed.join("\n")}`);
 }
 
@@ -298,17 +308,16 @@ const fingerprint = print.digest("hex");
 const passed = `target/checks-passed-${stage}`;
 const known = stage === "handoff" && existsSync(passed) && readFileSync(passed, "utf8") === fingerprint;
 
-if (!known) {
+if (stage === "breaks") await tryBreaks(process.argv[3].split("/").map(Number));
+else if (stage === "strength") testStrength();
+else if (!known) {
   await secrets();
   if (stage !== "edit" && compiled) {
     // One after the other: a few tests wait at most 5 seconds for an answer, and fail on a busy Mac.
     await clippy();
     await testsAndCoverage();
   }
-  if (stage === "ci") {
-    await packages();
-    await testStrength();
-  } else if (stage !== "edit" && changed.includes("Cargo.lock")) await packages();
+  if (stage === "ci" || (stage !== "edit" && changed.includes("Cargo.lock"))) await packages();
 }
 const accepted = process.env.CONSTRAINTS_APPROVED === "1";
 if (pushes && !accepted) problems.push(...approvals.map((text) => `needs a person's approval: ${text}`));
