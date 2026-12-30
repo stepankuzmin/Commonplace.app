@@ -1103,6 +1103,11 @@ mod tests {
             assert!(store.open_file(&path).is_ok());
             assert_eq!(fs::read_to_string(copy.with_extension("damaged")).unwrap(), "{\"nodes\":[{");
             assert!(store.drafts().is_empty());
+            assert_eq!((store.take_damaged(), store.take_damaged()), (Some(copy.with_extension("damaged")), None));
+            // Without changes of its own, a damaged copy is nobody's concern.
+            let clean = store.document(&store.open_file(&path).unwrap().id).unwrap();
+            fs::write(clean, "{").unwrap();
+            assert!(store.open_file(&path).is_ok() && store.take_damaged().is_none());
             fs::remove_dir_all(store.folder()).unwrap();
         }
     }
