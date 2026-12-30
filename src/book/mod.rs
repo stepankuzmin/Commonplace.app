@@ -11,6 +11,7 @@ pub mod layout;
 pub mod log;
 pub mod loads;
 pub mod portable;
+pub mod proposals;
 pub mod read;
 pub mod search;
 pub mod tools;
@@ -186,12 +187,14 @@ pub struct Book {
     pub live: Live,
     /// The last changes that agents made, to undo them and to know them again.
     pub log: log::Log,
+    /// The changes of agents that wait for the person, by the names that the agents gave them.
+    proposals: IndexMap<String, proposals::Proposal>,
 }
 
 impl PartialEq for Book {
     fn eq(&self, other: &Book) -> bool {
         let is_same_text = self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.nodes == other.nodes;
-        is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsent == other.unsent && self.unsettled == other.unsettled && self.log == other.log
+        is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsent == other.unsent && self.unsettled == other.unsettled && self.log == other.log && self.proposals == other.proposals
     }
 }
 
@@ -251,6 +254,7 @@ impl Book {
             runs: HashMap::new(),
             live: Live::default(),
             log: Default::default(),
+            proposals: IndexMap::new(),
         }
     }
 

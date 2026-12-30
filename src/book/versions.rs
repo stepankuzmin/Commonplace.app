@@ -646,7 +646,7 @@ impl Archive {
     /// Everything about versions that belongs to no single node.
     pub fn finish(mut self, book: &Book) -> Option<Value> {
         let changes = book.log.write(|node| self.place(book, node));
-        if self.nodes.is_empty() && book.log.is_empty() && book.asking.is_empty() && book.drafts.is_empty() && book.unsent.is_empty() && book.unsettled.is_empty() {
+        if self.nodes.is_empty() && book.log.is_empty() && book.proposals.is_empty() && book.asking.is_empty() && book.drafts.is_empty() && book.unsent.is_empty() && book.unsettled.is_empty() {
             return None;
         }
         let name = |state| match state {
@@ -658,7 +658,7 @@ impl Archive {
         let asking: Map<String, Value> = book.asking.iter().map(|(id, asking)| (id.clone(), json!({ "state": name(asking.state), "branch": asking.branch }))).collect();
         let (drafts, unsent) = (words(&book.drafts), words(&book.unsent));
         let unsettled: Map<String, Value> = book.unsettled.iter().map(|(id, unsettled)| (id.clone(), json!({ "anchor": unsettled.anchor, "version": unsettled.version }))).collect();
-        Some(json!({ "nodes": self.nodes, "edges": json_canvas::hidden_edges(book), "asking": asking, "drafts": drafts, "unsent": unsent, "unsettled": unsettled, "changes": changes }))
+        Some(json!({ "nodes": self.nodes, "edges": json_canvas::hidden_edges(book), "asking": asking, "drafts": drafts, "unsent": unsent, "unsettled": unsettled, "changes": changes, "proposals": book.write_proposals() }))
     }
 }
 

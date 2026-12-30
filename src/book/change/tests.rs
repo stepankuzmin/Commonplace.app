@@ -83,8 +83,9 @@ fn a_repeated_call_changes_nothing_twice_also_after_reopening() {
 #[test]
 fn an_agent_rewrites_only_its_own_words() {
     let mut book = plan();
-    assert_eq!(run(&mut book, "o1", json!([{ "op": "edit", "id": "east", "text": "x" }])).unwrap_err().code, "forbidden");
-    assert_eq!(run(&mut book, "o1", json!([{ "op": "rename", "id": "east", "title": "x" }])).unwrap_err().code, "forbidden");
+    let waits = |book: &Book, by: &str, action: Value| change(&mut book.clone(), &call(book, "w", json!([action])), by, "now").unwrap()["status"] == "needs_confirmation";
+    assert!(waits(&book, "Claude Code", json!({ "op": "edit", "id": "east", "text": "x" })));
+    assert!(waits(&book, "Claude Code", json!({ "op": "rename", "id": "east", "title": "x" })));
     let id = run(&mut book, "o2", json!([{ "op": "add", "text": "Draft", "title": "Mine" }])).unwrap()["added"][0].as_str().unwrap().to_string();
     let mut book = reopen(&book);
     run(&mut book, "o3", json!([{ "op": "edit", "id": id, "text": "Better" }, { "op": "rename", "id": id, "title": "Still mine" }])).unwrap();
@@ -92,21 +93,22 @@ fn an_agent_rewrites_only_its_own_words() {
     assert_eq!((book.nodes[&id].markdown.as_str(), book.nodes[&id].title.as_str()), ("Best", "Still mine"));
     // The person gives it another title. The text still belongs to the agent, and the title does not.
     book.update(&id, Update { title: Some("Ours".into()), ..Default::default() });
-    assert_eq!(run(&mut book, "o5", json!([{ "op": "rename", "id": id, "title": "x" }])).unwrap_err().code, "forbidden");
+    let rename = json!({ "op": "rename", "id": id, "title": "x" });
+    assert!(waits(&book, "Claude Code", rename.clone()));
     run(&mut book, "o6", json!([{ "op": "edit", "id": id, "text": "Best again" }])).unwrap();
-    assert_eq!(run(&mut book, "o7", json!([{ "op": "rename", "id": id, "title": "x" }])).unwrap_err().code, "forbidden", "an edit does not take the title over");
-    let args = call(&book, "o8", json!([{ "op": "edit", "id": id, "text": "x" }]));
-    assert_eq!(change(&mut book.clone(), &args, "Codex", "now").unwrap_err().code, "forbidden");
+    assert!(waits(&book, "Claude Code", rename), "an edit does not take the title over");
+    let edit = json!({ "op": "edit", "id": id, "text": "x" });
+    assert!(!waits(&book, "Claude Code", edit.clone()) && waits(&book, "Codex", edit.clone()));
     // A file from elsewhere cannot say who wrote what.
     book.forget_agents();
-    assert_eq!(change(&mut book, &args, "Claude Code", "now").unwrap_err().code, "forbidden");
+    assert!(waits(&book, "Claude Code", edit));
 }
 
 #[test]
 fn an_agents_answer_keeps_its_versions() {
     let mut book = plan();
     book.ask(Ask { node_id: "why".into(), parent_id: Some("east".into()), question: "Why?".into(), is_followup: true, ..Default::default() }, "4").unwrap();
-    assert_eq!(run(&mut book, "o1", json!([{ "op": "edit", "id": "why", "text": "x" }])).unwrap_err().code, "forbidden");
+    assert_eq!(run(&mut book, "o1", json!([{ "op": "edit", "id": "why", "text": "x" }])).unwrap_err().code, "busy");
     book.answer("why", None, Some("Because."), None);
     mark(book.node_mut("why").unwrap(), "Claude Code");
     run(&mut book, "o2", json!([{ "op": "edit", "id": "why", "text": "Because of freight." }])).unwrap();

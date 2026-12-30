@@ -119,7 +119,7 @@ fn follow(cx: &mut App) {
                     None => window::open(Source::Book(id), cx).detach(),
                 }
             }
-            Change::Status(ref id) | Change::Save(ref id) | Change::Text { book: ref id, .. } | Change::Card { book: ref id, .. } | Change::Cards { book: ref id, .. } | Change::Answered { book: ref id, .. } => {
+            Change::Status(ref id) | Change::Save(ref id) | Change::Text { book: ref id, .. } | Change::Card { book: ref id, .. } | Change::Cards { book: ref id, .. } | Change::Proposal(ref id) | Change::Answered { book: ref id, .. } => {
                 // A document that is in no window is saved by any of them.
                 match window::showing(id, cx).or_else(|| window::front(cx)) {
                     Some(window) => drop(window.update(cx, |canvas, _, cx| canvas.show_change(change, cx))),
@@ -234,6 +234,7 @@ impl Canvas {
             }
             Change::Card { book, node } if is_shown(&book) => self.sync_card(&node, cx),
             Change::Cards { book, nodes, operation } if is_shown(&book) => self.show_changed(&nodes, &operation, cx),
+            Change::Proposal(id) if is_shown(&id) => self.open_review(cx),
             Change::Answered { book, node } if is_shown(&book) => self.text_changed(&node, cx),
             Change::Answered { book, .. } => answered_behind(book, cx),
             Change::Save(id) if is_shown(&id) => {
@@ -250,7 +251,7 @@ impl Canvas {
     }
 
     /// Shows the cards that an agent changed, says so, and lets the person take it back.
-    fn show_changed(&mut self, nodes: &[String], operation: &str, cx: &mut Context<Self>) {
+    pub(super) fn show_changed(&mut self, nodes: &[String], operation: &str, cx: &mut Context<Self>) {
         self.glide = None;
         self.sync_cards(nodes, cx);
         // A text may have changed under a passage, and a new note may be about one.

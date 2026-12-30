@@ -34,6 +34,7 @@ mod reaction;
 mod reader;
 mod remove;
 mod rename;
+mod review;
 pub mod save;
 mod tail;
 mod setup;
@@ -230,6 +231,7 @@ pub struct Canvas {
     around: Vec<usize>,
     flight: Option<Flight>,
     renaming: Option<rename::Rename>,
+    review: review::Review,
     /// Notes that became questions and have no answer yet, as they were.
     conversions: HashMap<String, crate::book::Node>,
     /// The branch that can be brought back.
@@ -309,6 +311,7 @@ impl Canvas {
             around: vec![],
             flight: None,
             renaming: None,
+            review: Default::default(),
             conversions: HashMap::new(),
             removal: None,
             palette: None,
@@ -1178,6 +1181,7 @@ impl Render for Canvas {
         self.make_room_for_question(cx);
         self.keep_gaps(cx);
         self.load_attached(cx);
+        self.prepare_review();
         self.reader.field_height = self.reader.composer.as_ref().map_or(80., |(composer, _)| f32::from(composer.read(cx).height).max(72.));
         self.prepare_pdfs(window, cx);
         self.prepare_pictures(window, cx);
@@ -1239,6 +1243,7 @@ impl Render for Canvas {
             .children(self.setup.sheet())
             .children(self.toasts(cx))
             .children(self.agent_banner(cx))
+            .children(self.review_panel(cx))
             .children(lightbox)
             .children(popup_above)
             .children(self.palette(cx))

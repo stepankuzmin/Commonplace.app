@@ -38,6 +38,8 @@ pub enum Change {
     Card { book: String, node: String },
     /// An agent changed these cards with one call.
     Cards { book: String, nodes: Vec<String>, operation: String },
+    /// An agent suggested a change that the person has to decide about.
+    Proposal(String),
     /// An answer is complete, and questions below it may wait for it.
     Answered { book: String, node: String },
     Save(String),
@@ -298,6 +300,10 @@ impl Host {
         let Some(book) = find(&id, shown, &mut self.parked) else { return not_open() };
         let result = change::change(book, sent, by, &ids::now()).unwrap_or_else(|refusal| refusal.write());
         if result["error"].is_string() || result["duplicate"] == true {
+            return result;
+        }
+        if result["status"] != "saved" {
+            self.changes.extend([Change::Proposal(id.clone()), Change::Save(id)]);
             return result;
         }
         let ids = |name: &str| result[name].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();

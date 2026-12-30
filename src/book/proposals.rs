@@ -1,0 +1,157 @@
+//! Changes that wait for the person. Only the app can apply one, and no tool can. They are saved in the book, so they are still
+//! there after the app has quit.
+
+use super::{
+    Book, Node,
+    change::{Work, finish, prepare, text, touched},
+    log::digest,
+    read::state,
+    tools::Refusal,
+};
+use indexmap::IndexMap;
+use serde_json::{Map, Value, json};
+use std::{collections::BTreeMap, sync::Arc};
+
+/// The most changes that may wait in one book.
+const MOST: usize = 10;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proposal {
+    /// What the agent sent.
+    pub args: Value,
+    pub by: String,
+    /// The cards that the change is about, with the names of the states that the person is shown.
+    base: BTreeMap<String, String>,
+}
+
+/// One thing that a change does, for the person: what it is about, and the words before and after.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub title: String,
+    pub before: String,
+    pub after: String,
+}
+
+fn named(node: &Node) -> String {
+    format!("“{}”", if node.title.is_empty() { "Untitled" } else { &node.title })
+}
+
+impl Book {
+    pub fn proposals(&self) -> &IndexMap<String, Proposal> {
+        &self.proposals
+    }
+
+    /// The states of the cards that a change is about.
+    fn states_for(&self, args: &Value) -> BTreeMap<String, String> {
+        self.nodes.values().filter(|node| touched(self, args, &node.id)).map(|node| (node.id.clone(), state(node))).collect()
+    }
+
+    /// Keeps a change until the person decides.
+    pub(super) fn propose(&mut self, operation: &str, args: &Value, by: &str) -> Result<Value, Refusal> {
+        if self.proposals.len() >= MOST {
+            return Err(Refusal::new("busy", format!("{MOST} changes already wait for the person in this book.")));
+        }
+        let base = self.states_for(args);
+        self.proposals.insert(operation.to_string(), Proposal { args: args.clone(), by: by.to_string(), base });
+        Ok(waiting(operation))
+    }
+
+    /// What an agent gets for a call that already waits.
+    pub(super) fn waits(&self, operation: &str, args: &Value) -> Result<Option<Value>, Refusal> {
+        match self.proposals.get(operation) {
+            Some(proposal) if digest(&proposal.args) == digest(args) => Ok(Some(waiting(operation))),
+            Some(_) => Err(Refusal::new("invalid_action", format!("Another change already has the operation_id {operation}. Use a new one."))),
+            None => Ok(None),
+        }
+    }
+
+    /// What a waiting change would do now, or why it cannot happen any more.
+    pub fn preview(&self, operation: &str) -> Result<Vec<Step>, Refusal> {
+        let proposal = self.proposals.get(operation).ok_or_else(|| Refusal::new("missing_source", "This change does not wait any more."))?;
+        let Work { book: after, .. } = prepare(self, &proposal.args, &proposal.by, "")?;
+        let mut steps = vec![];
+        if self.title != after.title {
+            steps.push(Step { title: "Rename the book".into(), before: self.title.clone(), after: after.title.clone() });
+        }
+        let mut arranged = 0;
+        for (id, node) in &self.nodes {
+            let Some(now) = after.nodes.get(id) else {
+                steps.push(Step { title: format!("Remove {}", named(node)), before: node.markdown.clone(), after: String::new() });
+                continue;
+            };
+            if Arc::ptr_eq(node, now) {
+                continue;
+            }
+            let count = steps.len();
+            if node.title != now.title {
+                steps.push(Step { title: format!("Rename {}", named(node)), before: node.title.clone(), after: now.title.clone() });
+            }
+            if node.markdown != now.markdown {
+                steps.push(Step { title: format!("Rewrite {}", named(now)), before: node.markdown.clone(), after: now.markdown.clone() });
+            }
+            if node.parent_id != now.parent_id {
+                let parent = |book: &Book, node: &Node| node.parent_id.as_deref().and_then(|parent| book.node(parent)).map(named).unwrap_or_default();
+                steps.push(Step { title: format!("Put {} below another card", named(now)), before: parent(self, node), after: parent(&after, now) });
+            }
+            arranged += usize::from(steps.len() == count);
+        }
+        steps.extend(after.nodes.values().filter(|node| !self.nodes.contains_key(&node.id)).map(|node| Step { title: format!("Add {}", named(node)), before: String::new(), after: node.markdown.clone() }));
+        let ends = |book: &Book, edge: &Value| ["fromNode", "toNode"].map(|end| edge[end].as_str().and_then(|id| book.node(id)).map(named).unwrap_or_default()).join(" to ");
+        let only_in = |these: &Book, those: &Book, verb: &str| {
+            let edges = these.references().filter(|edge| !those.references().any(|other| other["id"] == edge["id"]));
+            // A connection of a card that goes away goes with it.
+            let stay = edges.filter(|edge| ["fromNode", "toNode"].iter().all(|end| edge[end].as_str().is_some_and(|id| those.node(id).is_some())));
+            stay.map(|edge| Step { title: format!("{verb} the connection from {}", ends(these, edge)), before: String::new(), after: edge["label"].as_str().unwrap_or_default().to_string() }).collect::<Vec<_>>()
+        };
+        steps.extend(only_in(self, &after, "Remove"));
+        steps.extend(only_in(&after, self, "Add"));
+        if arranged > 0 {
+            steps.push(Step { title: if arranged == 1 { "Arrange a card".into() } else { format!("Arrange {arranged} cards") }, before: String::new(), after: String::new() });
+        }
+        Ok(steps)
+    }
+
+    /// Does what the person has agreed to. Returns the ids of the cards that are different now. If a card that this is about has
+    /// changed since the person was shown the change, nothing happens, and the next preview is about the card as it is now.
+    pub fn approve(&mut self, operation: &str, now: &str) -> Result<Vec<String>, Refusal> {
+        let proposal = self.proposals.get(operation).cloned().ok_or_else(|| Refusal::new("missing_source", "This change does not wait any more."))?;
+        let states = self.states_for(&proposal.args);
+        if states != proposal.base {
+            self.proposals[operation].base = states;
+            return Err(Refusal::new("conflict", "The book has changed since. Look at the change again."));
+        }
+        if let Some(id) = self.live.busy.iter().find(|id| touched(self, &proposal.args, id)) {
+            return Err(Refusal::new("busy", format!("Finish what you do with {} first.", self.node(id).map(named).unwrap_or_default())));
+        }
+        let mut work = prepare(self, &proposal.args, &proposal.by, now)?;
+        work.book.proposals.shift_remove(operation);
+        let result = finish(self, work, &proposal.args, now, true);
+        Ok(result["changed"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
+    }
+
+    /// Drops a change that the person does not want. The agent hears it if it asks again.
+    pub fn discard(&mut self, operation: &str, now: &str) {
+        if let Some(proposal) = self.proposals.shift_remove(operation) {
+            self.note_discarded(operation, &proposal.args, &proposal.by, now);
+        }
+    }
+
+    pub(super) fn write_proposals(&self) -> Map<String, Value> {
+        self.proposals.iter().map(|(operation, proposal)| (operation.clone(), json!({ "args": proposal.args, "by": proposal.by, "base": proposal.base }))).collect()
+    }
+}
+
+pub(super) fn read(value: &Value) -> IndexMap<String, Proposal> {
+    let read = |raw: &Value| {
+        let base = raw["base"].as_object()?.iter().map(|(id, state)| Some((id.clone(), state.as_str()?.to_string()))).collect::<Option<_>>()?;
+        Some(Proposal { args: Some(&raw["args"]).filter(|args| args["actions"].is_array())?.clone(), by: text(raw, "by")?.to_string(), base })
+    };
+    value.as_object().into_iter().flatten().filter_map(|(operation, raw)| Some((operation.clone(), read(raw)?))).collect()
+}
+
+fn waiting(operation: &str) -> Value {
+    json!({ "status": "needs_confirmation", "operation_id": operation, "message": "The person decides in the app. Nothing has changed yet. Send the same call again to hear what they decided." })
+}
+
+#[cfg(test)]
+mod tests;

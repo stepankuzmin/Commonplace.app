@@ -1,0 +1,158 @@
+use super::*;
+use crate::book::{New, Update, change::change, json_canvas, tools};
+
+/// A plan of a person with two bids, a note below one of them, and a connection from another app.
+fn plan() -> Book {
+    let mut book = Book::new("Plan", "Choose a bid.", None);
+    let root = book.root_id.clone();
+    for (id, parent) in [("east", root.as_str()), ("west", root.as_str()), ("freight", "east")] {
+        book.create(New { id: id.into(), parent_id: Some(parent.into()), title: Some(id.into()), markdown: format!("The {id} bid."), ..Default::default() }, id).unwrap();
+    }
+    let mut book = reopen(&book);
+    book.edges_mut().push(json!({ "id": "see", "fromNode": "freight", "toNode": "west", "label": "see" }));
+    book
+}
+
+fn reopen(book: &Book) -> Book {
+    json_canvas::read(json_canvas::write(book, &book.updated_at)).unwrap()
+}
+
+fn call(book: &Book, operation: &str, actions: Value) -> Value {
+    json!({ "book": book.id, "revision": book.revision(), "operation_id": operation, "actions": actions })
+}
+
+fn run(book: &mut Book, operation: &str, actions: Value) -> Value {
+    let args = call(book, operation, actions);
+    assert_eq!(tools::check("change", &args), Some(Ok(())));
+    change(book, &args, "Codex", "now").unwrap_or_else(|refusal| refusal.write())
+}
+
+fn step(title: &str, before: &str, after: &str) -> Step {
+    Step { title: title.into(), before: before.into(), after: after.into() }
+}
+
+#[test]
+fn everything_that_takes_something_away_waits_for_the_person() {
+    for action in [
+        json!({ "op": "edit", "id": "east", "text": "x" }),
+        json!({ "op": "rename", "id": "east", "title": "x" }),
+        json!({ "op": "remove", "id": "east" }),
+        json!({ "op": "unlink", "edge": "see" }),
+        json!({ "op": "reparent", "id": "freight", "parent": "west" }),
+        json!({ "op": "rename_book", "title": "x" }),
+    ] {
+        let mut book = plan();
+        let before = book.revision();
+        // An action that would be fine alone waits with the other one.
+        let result = run(&mut book, "o1", json!([{ "op": "add", "text": "New" }, action.clone()]));
+        assert_eq!((&result["status"], book.revision()), (&json!("needs_confirmation"), before), "{action}");
+        assert!(book.preview("o1").unwrap().len() >= 2);
+        assert!(book.approve("o1", "now").is_ok());
+        assert!(book.proposals().is_empty() && book.nodes.contains_key(&book.root_id));
+    }
+}
+
+#[test]
+fn the_person_sees_the_words_before_and_after() {
+    let mut book = plan();
+    run(&mut book, "o1", json!([
+        { "op": "edit", "id": "west", "text": "The west bid is 25." }, { "op": "rename", "id": "west", "title": "West" }, { "op": "remove", "id": "east" },
+        { "op": "add", "text": "Done", "title": "Sum" }, { "op": "move", "id": "west", "dx": 1, "dy": 1 },
+    ]));
+    let steps = book.preview("o1").unwrap();
+    let expected = [step("Remove “east”", "The east bid.", ""), step("Rename “west”", "west", "West"), step("Rewrite “West”", "The west bid.", "The west bid is 25."), step("Remove “freight”", "The freight bid.", ""), step("Add “Sum”", "", "Done")];
+    assert_eq!(steps, expected);
+    run(&mut book, "o2", json!([{ "op": "unlink", "edge": "see" }, { "op": "reparent", "id": "freight", "parent": "west" }, { "op": "rename_book", "title": "Bids" }, { "op": "move", "id": "east", "dx": 1, "dy": 1 }]));
+    let expected = [step("Rename the book", "Plan", "Bids"), step("Put “freight” below another card", "“east”", "“west”"), step("Remove the connection from “freight” to “west”", "", "see"), step("Arrange a card", "", "")];
+    assert_eq!(book.preview("o2").unwrap(), expected);
+}
+
+#[test]
+fn a_change_that_waits_is_still_there_after_reopening() {
+    let mut book = plan();
+    let args = call(&book, "o1", json!([{ "op": "edit", "id": "east", "text": "18 before freight" }]));
+    change(&mut book, &args, "Codex", "now").unwrap();
+    let mut book = reopen(&book);
+    assert_eq!(change(&mut book, &args, "Codex", "now").unwrap()["status"], "needs_confirmation");
+    assert_eq!(run(&mut book, "o1", json!([{ "op": "tidy", "id": "east" }]))["error"], "invalid_action");
+    assert_eq!(book.approve("o1", "now").unwrap(), ["east"]);
+    assert_eq!(book.nodes["east"].markdown, "18 before freight");
+    let mut book = reopen(&book);
+    let heard = change(&mut book, &args, "Codex", "now").unwrap();
+    assert_eq!((&heard["status"], &heard["duplicate"]), (&json!("saved"), &json!(true)));
+    assert_eq!(book.approve("o1", "now").unwrap_err().code, "missing_source", "nothing is applied twice");
+    // The words are the person's now, and so is the choice to go back.
+    assert_eq!(run(&mut book, "o2", json!([{ "op": "edit", "id": "east", "text": "x" }]))["status"], "needs_confirmation");
+    assert_eq!(run(&mut book, "o3", json!([{ "op": "undo", "operation": "o1" }]))["status"], "needs_confirmation");
+    book.approve("o3", "now").unwrap();
+    assert_eq!(book.nodes["east"].markdown, "The east bid.");
+}
+
+#[test]
+fn a_change_that_the_person_does_not_want_goes_away() {
+    let mut book = plan();
+    let args = call(&book, "o1", json!([{ "op": "remove", "id": "east" }]));
+    change(&mut book, &args, "Codex", "now").unwrap();
+    book.discard("o1", "now");
+    assert!(book.proposals().is_empty() && book.nodes.contains_key("east"));
+    assert_eq!(change(&mut book, &args, "Codex", "now").unwrap()["status"], "discarded");
+    assert!(book.preview("o1").is_err());
+}
+
+#[test]
+fn the_person_is_asked_again_when_a_card_has_changed() {
+    let mut book = plan();
+    run(&mut book, "o1", json!([{ "op": "remove", "id": "east" }]));
+    // The new card below is in the branch, and nobody showed it to the person.
+    book.create(New { id: "mine".into(), parent_id: Some("freight".into()), markdown: "My words".into(), ..Default::default() }, "9").unwrap();
+    assert_eq!(book.approve("o1", "now").unwrap_err().code, "conflict");
+    assert!(book.preview("o1").unwrap().contains(&step("Remove “Answer”", "My words", "")) && book.nodes.contains_key("mine"));
+    book.live.busy.insert("mine".into());
+    assert_eq!(book.approve("o1", "now").unwrap_err().code, "busy");
+    book.live.busy.clear();
+    // A change elsewhere does not matter.
+    book.update("west", Update { position: Some((1., 1.)), ..Default::default() });
+    assert_eq!(book.approve("o1", "now").unwrap().len(), 3);
+}
+
+#[test]
+fn a_removed_branch_comes_back_with_its_connections_and_unsent_words() {
+    let mut book = plan();
+    book.set_unsent(crate::book::versions::Field::Below("freight"), "half a question");
+    run(&mut book, "o1", json!([{ "op": "remove", "id": "east" }]));
+    book.approve("o1", "now").unwrap();
+    let mut book = reopen(&book);
+    assert!(!book.nodes.contains_key("freight") && book.references().next().is_none());
+    book.undo_for_person("o1").unwrap();
+    assert_eq!(book.nodes["freight"].parent_id.as_deref(), Some("east"));
+    assert_eq!((book.references().count(), book.unsent(crate::book::versions::Field::Below("freight"))), (1, "half a question"));
+    let root = book.root_id.clone();
+    assert_eq!(run(&mut book, "o2", json!([{ "op": "remove", "id": root }]))["error"], "invalid_action");
+}
+
+#[test]
+fn a_card_stays_below_its_new_parent_after_reopening() {
+    let mut book = plan();
+    run(&mut book, "o1", json!([{ "op": "reparent", "id": "freight", "parent": "west" }]));
+    book.approve("o1", "now").unwrap();
+    let free = json!({ "nodes": [json!({ "id": "a", "type": "text", "text": "a", "x": 0, "y": 0, "width": 9, "height": 9 }), json!({ "id": "b", "type": "text", "text": "b", "x": 0, "y": 0, "width": 9, "height": 9 }), json!({ "id": "c", "type": "text", "text": "c", "x": 0, "y": 0, "width": 9, "height": 9 })],
+        "edges": [json!({ "id": "1", "fromNode": "a", "toNode": "c" }), json!({ "id": "2", "fromNode": "a", "toNode": "b" }), json!({ "id": "3", "fromNode": "b", "toNode": "c" })] });
+    let mut other = json_canvas::read(free).unwrap();
+    run(&mut other, "o1", json!([{ "op": "reparent", "id": "c", "parent": "b" }]));
+    other.approve("o1", "now").unwrap();
+    for (book, id, parent, links) in [(&book, "freight", "west", 1), (&reopen(&book), "freight", "west", 1), (&other, "c", "b", 1), (&reopen(&other), "c", "b", 1)] {
+        assert_eq!((book.nodes[id].parent_id.as_deref(), book.references().count()), (Some(parent), links));
+    }
+    assert_eq!(run(&mut book, "o2", json!([{ "op": "reparent", "id": "west", "parent": "freight" }]))["error"], "invalid_action", "a card cannot be below itself");
+}
+
+#[test]
+fn only_a_few_changes_wait() {
+    let mut book = plan();
+    for step in 0..MOST {
+        assert_eq!(run(&mut book, &format!("o{step}"), json!([{ "op": "rename_book", "title": "x" }]))["status"], "needs_confirmation");
+    }
+    assert_eq!(run(&mut book, "more", json!([{ "op": "rename_book", "title": "x" }]))["error"], "busy");
+    book.forget_agents();
+    assert!(book.proposals().is_empty(), "a file from elsewhere suggests nothing");
+}

@@ -156,15 +156,19 @@ impl Canvas {
 
     /// Gives the whole document to an agent for a moment. A branch that can still come back is in it, because its answers must not get lost.
     pub(super) fn lend_book(&mut self) -> Option<Book> {
-        let busy = self.busy_cards();
+        self.note_live();
         if let (Some(removal), Some(book)) = (&mut self.removal, &mut self.book) {
             book.put_back(std::mem::take(&mut removal.nodes));
         }
-        if let Some(book) = &mut self.book {
-            book.live.heights = self.cards.iter().map(|card| (card.id.clone(), card.open_height())).collect();
-            book.live.busy = busy;
-        }
         self.book.take()
+    }
+
+    /// Writes into the document what only the window knows.
+    pub(super) fn note_live(&mut self) {
+        let (heights, busy) = (self.cards.iter().map(|card| (card.id.clone(), card.open_height())).collect(), self.busy_cards());
+        if let Some(book) = &mut self.book {
+            (book.live.heights, book.live.busy) = (heights, busy);
+        }
     }
 
     /// The cards that the person writes in or holds now, and those with an answer that is arriving. An agent must not change them.

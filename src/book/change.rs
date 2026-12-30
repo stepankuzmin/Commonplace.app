@@ -1,7 +1,7 @@
 //! Changes that an agent makes to a book. It sends several actions at once, and either all of them happen or none.
 
 use super::{
-    Book, CHILD_SIZE, New, Node, Update, fold,
+    Book, CHILD_SIZE, New, Node, Update, fold, json_canvas,
     layout::{NOTE_SIZE, Rect, arrange},
     loads,
     log::Change,
@@ -33,10 +33,12 @@ fn invalid(message: impl Into<String>) -> Refusal {
 }
 
 /// The changed copy of a book, and what the actions of one call share.
-struct Work<'a> {
-    book: Book,
+pub(super) struct Work<'a> {
+    pub book: Book,
     by: &'a str,
     now: &'a str,
+    /// Whether an action changes what a person wrote, or takes something away.
+    needs_approval: bool,
     /// Makes the ids of new cards, so that a repeated call would make the same ones.
     seed: String,
     /// The cards that this call added, by the names that the agent gave them.
@@ -44,7 +46,7 @@ struct Work<'a> {
     added: Vec<String>,
 }
 
-fn text<'a>(action: &'a Value, name: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(action: &'a Value, name: &str) -> Option<&'a str> {
     action[name].as_str()
 }
 
@@ -79,11 +81,11 @@ impl Work<'_> {
         }
     }
 
-    fn check_own(&self, id: &str, part: &str) -> Result<(), Refusal> {
-        if wrote(self.node(id), self.by, part) {
-            return Ok(());
-        }
-        Err(Refusal::new("forbidden", format!("You did not write the {part} of card {id}.")))
+    /// Whether the agent changes its own words. Those of anybody else wait for the person.
+    fn is_own(&mut self, id: &str, part: &str) -> bool {
+        let is_own = wrote(self.node(id), self.by, part);
+        self.needs_approval |= !is_own;
+        is_own
     }
 
     fn apply(&mut self, action: &Value) -> Result<(), Refusal> {
@@ -92,9 +94,11 @@ impl Work<'_> {
             "react" => self.react(action),
             "rename" => {
                 let id = self.id(action, "id")?;
-                self.check_own(&id, "title")?;
+                let is_own = self.is_own(&id, "title");
                 self.book.update(&id, Update { title: text(action, "title").map(str::to_string), ..Default::default() });
-                self.mark(&id, "title");
+                if is_own {
+                    self.mark(&id, "title");
+                }
                 Ok(())
             }
             "edit" => self.edit(action),
@@ -152,6 +156,22 @@ impl Work<'_> {
                 Ok(())
             }
             "pin" => self.pin(action),
+            "remove" => self.remove(action),
+            "unlink" => {
+                self.needs_approval = true;
+                let id = clean_id(text(action, "edge").unwrap_or_default());
+                if !self.book.references().any(|edge| edge["id"] == id) {
+                    return Err(Refusal::new("missing_source", format!("The book has no connection {id}.")));
+                }
+                self.book.edges_mut().retain(|edge| edge["id"] != id);
+                Ok(())
+            }
+            "reparent" => self.reparent(action),
+            "rename_book" => {
+                self.needs_approval = true;
+                self.book.title = text(action, "title").unwrap_or_default().trim().to_string();
+                Ok(())
+            }
             op => Err(invalid(format!("There is no action {op}."))),
         }
     }
@@ -229,7 +249,7 @@ impl Work<'_> {
 
     fn edit(&mut self, action: &Value) -> Result<(), Refusal> {
         let id = self.id(action, "id")?;
-        self.check_own(&id, "text")?;
+        let is_own = self.is_own(&id, "text");
         let words = text(action, "text").unwrap_or_default().trim();
         if self.node(&id).is_pending {
             return Err(Refusal::new("busy", format!("Card {id} waits for its answer.")));
@@ -240,7 +260,43 @@ impl Work<'_> {
             self.book.node_mut(&id).expect("it was just found").markdown = super::blocks::with_ids(words);
             self.book.unsettle_by_words(&id);
         }
-        self.mark(&id, "text");
+        if is_own {
+            self.mark(&id, "text");
+        }
+        Ok(())
+    }
+
+    /// Takes a card away with everything below it. Words that somebody began to write there stay in the book until the change cannot be undone any more.
+    fn remove(&mut self, action: &Value) -> Result<(), Refusal> {
+        self.needs_approval = true;
+        let id = self.id(action, "id")?;
+        let ids = self.book.subtree(&id);
+        self.book.take(&ids).map_err(|error| invalid(error.to_string()))?;
+        self.book.edges_mut().retain(|edge| !["fromNode", "toNode"].iter().any(|end| ids.iter().any(|id| edge[end] == **id)));
+        self.book.forget_gone(&ids);
+        Ok(())
+    }
+
+    fn reparent(&mut self, action: &Value) -> Result<(), Refusal> {
+        self.needs_approval = true;
+        let (id, parent) = (self.id(action, "id")?, self.id(action, "parent")?);
+        if id == self.book.root_id || self.book.subtree(&id).contains(&parent) {
+            return Err(invalid(format!("Card {id} cannot be below card {parent}.")));
+        }
+        let before = self.node(&id).parent_id.clone();
+        let mut has_connection = false;
+        for edge in self.book.edges_mut().iter_mut().filter(|edge| edge["toNode"] == id && !json_canvas::is_reference(edge)) {
+            // The first connection says which card is the parent, also when another app reads the file. The others only refer to this card.
+            if !has_connection && before.as_ref().is_some_and(|before| edge["fromNode"] == **before) {
+                (edge["fromNode"], has_connection) = (parent.clone().into(), true);
+            } else {
+                if !edge["commonplace"].is_object() {
+                    edge["commonplace"] = json!({});
+                }
+                edge["commonplace"]["role"] = "reference".into();
+            }
+        }
+        self.book.node_mut(&id).expect("it was just found").parent_id = Some(parent);
         Ok(())
     }
 
@@ -336,6 +392,10 @@ fn describe(actions: &[Value]) -> String {
             "link" => ("added", "connection"),
             "pin" => ("pinned", "card"),
             "fold" => ("folded", "card"),
+            "remove" => ("removed", "card"),
+            "unlink" => ("removed", "connection"),
+            "reparent" => ("moved", "card"),
+            "rename_book" => ("renamed", "book"),
             _ => ("arranged", "card"),
         };
         match counts.iter_mut().find(|(known, what, _)| *known == verb && *what == thing) {
@@ -347,52 +407,50 @@ fn describe(actions: &[Value]) -> String {
     parts.join(", ")
 }
 
-/// Runs the actions of a call on a book, or none of them. `by` is the agent. The arguments fit the schema of the tool.
-pub fn change(book: &mut Book, args: &Value, by: &str, now: &str) -> Result<Value, Refusal> {
-    let operation = text(args, "operation_id").unwrap_or_default();
-    if let Some(result) = book.repeated(operation, args)? {
-        return Ok(result);
-    }
-    let actions = args["actions"].as_array().map_or(&[][..], Vec::as_slice);
-    let revision = book.revision();
-    let undoes = actions.iter().find(|action| action["op"] == "undo");
-    if undoes.is_some() && actions.len() > 1 {
-        return Err(invalid("undo must be the only action."));
-    }
-    let named: Vec<String> = actions.iter().flat_map(named).collect();
-    let is_wide = |action: &&Value| action["op"] == "tidy" || matches!(text(action, "scope"), Some("children" | "branch"));
-    let wide: Vec<String> = actions.iter().filter(is_wide).flat_map(self::named).collect();
-    let is_touched = |id: &String| named.contains(id) || !wide.is_empty() && book.lineage(id).iter().any(|above| wide.contains(&above.id));
-    if text(args, "revision") != Some(&revision) && undoes.is_none() {
-        // A change somewhere else in the book does not matter.
-        let changed = book.changed_since(&clean_id(text(args, "revision").unwrap_or_default()));
-        let changed = changed.map(|changed| changed.into_iter().filter(is_touched).collect::<Vec<_>>());
-        if changed.as_ref().is_none_or(|changed| !changed.is_empty()) {
-            let cards = changed.filter(|changed| !changed.is_empty()).map_or("The book has".into(), |changed| format!("These cards have: {}. The book has", changed.join(", ")));
-            return Err(Refusal::new("conflict", format!("{cards} changed since you read it. Its revision is {revision} now. Read again before you change it.")));
+fn actions_of(args: &Value) -> &[Value] {
+    args["actions"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Whether the actions of a call are about this card, by its name or because it is in a branch that they change.
+pub(super) fn touched(book: &Book, args: &Value, id: &str) -> bool {
+    let is_wide = |action: &&Value| matches!(text(action, "op"), Some("tidy" | "remove" | "reparent")) || matches!(text(action, "scope"), Some("children" | "branch"));
+    let is_named = |action: &Value| named(action).any(|named| named == id);
+    actions_of(args).iter().any(is_named) || actions_of(args).iter().filter(is_wide).any(|action| named(action).any(|named| book.lineage(id).iter().any(|above| above.id == named)))
+}
+
+/// Runs the actions of a call on a copy of a book.
+pub(super) fn prepare<'a>(book: &Book, args: &Value, by: &'a str, now: &'a str) -> Result<Work<'a>, Refusal> {
+    let actions = actions_of(args);
+    let seed = format!("{} {}", book.id, text(args, "operation_id").unwrap_or_default());
+    let mut work = Work { book: book.clone(), by, now, needs_approval: false, seed, aliases: HashMap::new(), added: vec![] };
+    if let Some(undo) = actions.iter().find(|action| action["op"] == "undo") {
+        if actions.len() > 1 {
+            return Err(invalid("undo must be the only action."));
         }
-    }
-    if let Some(id) = book.live.busy.iter().find(|id| is_touched(id)) {
-        return Err(Refusal::new("busy", format!("The person works on card {id} now, or its answer is arriving.")));
-    }
-    let seed = format!("{} {operation}", book.id);
-    let mut work = Work { book: book.clone(), by, now, seed, aliases: HashMap::new(), added: vec![] };
-    let mut words = describe(actions);
-    if let Some(undo) = undoes {
         let wanted = clean_id(text(undo, "operation").unwrap_or_default());
-        if book.log.find(&wanted).is_some_and(|entry| entry.by != by) {
-            return Err(Refusal::new("forbidden", "Only the person can undo what another agent did."));
+        if let Some(entry) = book.log.find(&wanted) {
+            if entry.by != by {
+                return Err(Refusal::new("forbidden", "Only the person can undo what another agent did."));
+            }
+            // What the person agreed to is theirs now.
+            work.needs_approval = entry.is_approved;
         }
         work.book.put_back_change(&wanted)?;
-        words = "undid a change".into();
-    } else {
-        for (at, action) in actions.iter().enumerate() {
-            work.apply(action).map_err(|refusal| Refusal::new(refusal.code, format!("actions[{at}]: {} Nothing was changed.", refusal.message)))?;
-        }
+        return Ok(work);
     }
-    let Work { book: changed, aliases, added, .. } = work;
-    let change = Change { operation, args, by, at: now, words };
-    let result = book.take_over(changed, change, |book, ids| {
+    for (at, action) in actions.iter().enumerate() {
+        work.apply(action).map_err(|refusal| Refusal::new(refusal.code, format!("actions[{at}]: {} Nothing was changed.", refusal.message)))?;
+    }
+    Ok(work)
+}
+
+/// Puts the changed copy in the place of the book, and returns what the agent gets.
+pub(super) fn finish(book: &mut Book, work: Work, args: &Value, now: &str, is_approved: bool) -> Value {
+    let actions = actions_of(args);
+    let operation = text(args, "operation_id").unwrap_or_default();
+    let words = if actions.iter().any(|action| action["op"] == "undo") { "undid a change".into() } else { describe(actions) };
+    let Work { book: changed, by, aliases, added, .. } = work;
+    let result = book.take_over(changed, Change { operation, args, by, at: now, words, is_approved }, |book, ids| {
         let mut result = json!({ "status": "saved", "operation_id": operation, "revision": book.revision(), "changed": ids });
         if !added.is_empty() {
             result["added"] = added.into();
@@ -406,8 +464,36 @@ pub fn change(book: &mut Book, args: &Value, by: &str, now: &str) -> Result<Valu
         }
         result
     });
-    book.remember(result["revision"].as_str().unwrap_or_default());
-    Ok(result)
+    book.remember(text(&result, "revision").unwrap_or_default());
+    result
+}
+
+/// Runs the actions of a call on a book, or none of them. If one needs the person, the whole call waits. `by` is the agent. The
+/// arguments fit the schema of the tool.
+pub fn change(book: &mut Book, args: &Value, by: &str, now: &str) -> Result<Value, Refusal> {
+    let operation = text(args, "operation_id").unwrap_or_default();
+    if let Some(result) = book.repeated(operation, args)?.map_or_else(|| book.waits(operation, args), |result| Ok(Some(result)))? {
+        return Ok(result);
+    }
+    let revision = book.revision();
+    let is_undo = actions_of(args).iter().any(|action| action["op"] == "undo");
+    if text(args, "revision") != Some(&revision) && !is_undo {
+        // A change somewhere else in the book does not matter.
+        let changed = book.changed_since(&clean_id(text(args, "revision").unwrap_or_default()));
+        let changed = changed.map(|changed| changed.into_iter().filter(|id| touched(book, args, id)).collect::<Vec<_>>());
+        if changed.as_ref().is_none_or(|changed| !changed.is_empty()) {
+            let cards = changed.filter(|changed| !changed.is_empty()).map_or("The book has".into(), |changed| format!("These cards have: {}. The book has", changed.join(", ")));
+            return Err(Refusal::new("conflict", format!("{cards} changed since you read it. Its revision is {revision} now. Read again before you change it.")));
+        }
+    }
+    if let Some(id) = book.live.busy.iter().find(|id| touched(book, args, id)) {
+        return Err(Refusal::new("busy", format!("The person works on card {id} now, or its answer is arriving.")));
+    }
+    let work = prepare(book, args, by, now)?;
+    if work.needs_approval {
+        return book.propose(operation, args, by);
+    }
+    Ok(finish(book, work, args, now, false))
 }
 
 #[cfg(test)]

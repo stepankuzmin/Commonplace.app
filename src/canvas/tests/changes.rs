@@ -87,3 +87,58 @@ fn a_removed_branch_can_still_come_back_after_a_change(cx: &mut TestAppContext) 
     assert_shown(&canvas, cx);
     assert!(canvas.read_with(cx, |canvas, _| canvas.index_of("d").is_some()));
 }
+
+fn said(canvas: &Entity<Canvas>, words: &str, cx: &VisualTestContext) -> bool {
+    canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.starts_with(words)))
+}
+
+fn text(canvas: &Entity<Canvas>, id: &str, cx: &VisualTestContext) -> Option<String> {
+    canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().node(id).map(|node| node.markdown.clone()))
+}
+
+#[gpui::test]
+fn the_person_decides_about_a_suggested_change(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    assert_eq!(cx.debug_bounds("review"), None);
+    for (operation, id) in [("o1", "c"), ("o2", "d"), ("o3", "b")] {
+        assert_eq!(change(&mut agent, &canvas, operation, json!([{ "op": "remove", "id": id }]), cx)["status"], "needs_confirmation");
+    }
+    cx.run_until_parked();
+    assert!(text(&canvas, "c", cx).is_some() && cx.debug_bounds("review").is_some());
+    canvas.update(cx, |canvas, cx| canvas.discard_proposal(cx));
+    cx.run_until_parked();
+    assert!(text(&canvas, "c", cx).is_some());
+    canvas.update(cx, |canvas, cx| canvas.apply_proposal(cx));
+    cx.run_until_parked();
+    assert_shown(&canvas, cx);
+    assert!(text(&canvas, "d", cx).is_none() && said(&canvas, "Claude Code removed a card.", cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.press_toast(window, cx));
+    assert!(text(&canvas, "d", cx).is_some());
+    // The last one waits in a book that is opened again.
+    let saved = canvas.read_with(cx, |canvas, _| canvas.book.clone().unwrap());
+    assert_eq!(saved.proposals().keys().collect::<Vec<_>>(), ["o3"]);
+}
+
+#[gpui::test]
+fn a_change_that_does_not_fit_any_more_is_shown_again(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    change(&mut agent, &canvas, "o1", json!([{ "op": "edit", "id": "c", "text": "Moles dig too." }]), cx);
+    cx.run_until_parked();
+    canvas.update(cx, |canvas, cx| {
+        canvas.keep_answer("c", "My own words.", cx);
+        canvas.apply_proposal(cx);
+    });
+    cx.run_until_parked();
+    assert!(text(&canvas, "c", cx).unwrap() == "My own words." && said(&canvas, "The book has changed since.", cx));
+    canvas.update(cx, |canvas, cx| canvas.apply_proposal(cx));
+    assert_eq!(text(&canvas, "c", cx).unwrap(), "Moles dig too.");
+    // What cannot happen at all can only be discarded.
+    change(&mut agent, &canvas, "o2", json!([{ "op": "remove", "id": "c" }]), cx);
+    canvas.update(cx, |canvas, _| drop(canvas.book.as_mut().unwrap().take(&["c".into()])));
+    canvas.update(cx, |canvas, cx| canvas.apply_proposal(cx));
+    cx.run_until_parked();
+    canvas.update(cx, |canvas, cx| canvas.discard_proposal(cx));
+    assert!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().proposals().is_empty()));
+}

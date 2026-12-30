@@ -25,6 +25,8 @@ pub struct Entry {
     pub words: String,
     /// What the agent got as the result.
     pub result: Value,
+    /// Whether the person agreed to it before it happened.
+    pub is_approved: bool,
     title: Option<String>,
     /// The cards that were changed or removed, with their places in the book.
     before: Vec<(usize, Arc<Node>)>,
@@ -56,7 +58,7 @@ impl Log {
     pub(super) fn write(&self, mut place: impl FnMut(&Arc<Node>) -> usize) -> Vec<Value> {
         let write = |entry: &Entry| {
             let before: Vec<Value> = entry.before.iter().map(|(at, node)| json!([at, place(node)])).collect();
-            json!({ "operation": entry.operation, "request": entry.request, "by": entry.by, "at": entry.at, "words": entry.words, "result": entry.result, "title": entry.title,
+            json!({ "operation": entry.operation, "request": entry.request, "by": entry.by, "at": entry.at, "words": entry.words, "result": entry.result, "is_approved": entry.is_approved, "title": entry.title,
                 "before": before, "after": entry.after, "links_before": entry.links_before, "links_after": entry.links_after })
         };
         self.0.iter().map(write).collect()
@@ -75,6 +77,7 @@ impl Log {
                 at: text("at")?,
                 words: text("words")?,
                 result: raw["result"].clone(),
+                is_approved: raw["is_approved"] != false,
                 title: text("title"),
                 before: before.collect::<Option<_>>()?,
                 after: after.collect::<Option<_>>()?,
@@ -98,6 +101,7 @@ pub(super) struct Change<'a> {
     pub by: &'a str,
     pub at: &'a str,
     pub words: String,
+    pub is_approved: bool,
 }
 
 impl Book {
@@ -113,7 +117,7 @@ impl Book {
     }
 
     /// Takes over a changed copy of this book and writes down what is different. Returns the ids of the cards that are.
-    pub(super) fn take_over(&mut self, mut changed: Book, change: Change, result: impl FnOnce(&Book, &[String]) -> Value) -> Value {
+    pub(super) fn take_over(&mut self, changed: Book, change: Change, result: impl FnOnce(&Book, &[String]) -> Value) -> Value {
         let is_same = |node: &Arc<Node>, other: Option<&Arc<Node>>| other.is_some_and(|other| Arc::ptr_eq(node, other) || node == other);
         let before: Vec<(usize, Arc<Node>)> = self.nodes.values().enumerate().filter(|(_, node)| !is_same(node, changed.nodes.get(&node.id))).map(|(at, node)| (at, node.clone())).collect();
         let after: Vec<(String, String)> = changed.nodes.values().filter(|node| !is_same(node, self.nodes.get(&node.id))).map(|node| (node.id.clone(), state(node))).collect();
@@ -130,6 +134,7 @@ impl Book {
             at: change.at.to_string(),
             words: change.words,
             result: result(&changed, &ids),
+            is_approved: change.is_approved,
             title: (self.title != changed.title).then(|| self.title.clone()),
             before,
             after,
@@ -137,11 +142,37 @@ impl Book {
             links_after: only_in(&changed, self),
         };
         let result = entry.result.clone();
-        changed.log.0.push(entry);
-        let extra = changed.log.0.len().saturating_sub(MOST);
-        changed.log.0.drain(..extra);
         *self = changed;
+        self.write_down(entry);
         result
+    }
+
+    fn write_down(&mut self, entry: Entry) {
+        self.log.0.push(entry);
+        if self.log.0.len() > MOST {
+            let oldest = self.log.0.remove(0);
+            // Nothing brings these cards back any more.
+            let gone: Vec<String> = oldest.before.iter().map(|(_, node)| node.id.clone()).filter(|id| !self.knows(id) && !self.log.nodes().any(|node| node.id == *id)).collect();
+            self.forget_words(&gone);
+        }
+    }
+
+    /// Remembers that the person did not want a change, so that the agent hears it if it repeats the call.
+    pub(super) fn note_discarded(&mut self, operation: &str, args: &Value, by: &str, now: &str) {
+        self.write_down(Entry {
+            operation: operation.to_string(),
+            request: digest(args),
+            by: by.to_string(),
+            at: now.to_string(),
+            words: "suggested a change".into(),
+            result: json!({ "status": "discarded", "operation_id": operation, "message": "The person did not want this change." }),
+            is_approved: true,
+            title: None,
+            before: vec![],
+            after: vec![],
+            links_before: vec![],
+            links_after: vec![],
+        });
     }
 
     /// Puts everything back that one change of an agent has changed. Refuses if somebody has gone on from there.
@@ -189,6 +220,7 @@ impl Book {
     /// Forgets everything that only this app can say about agents, because the file comes from elsewhere.
     pub fn forget_agents(&mut self) {
         self.log = Log::default();
+        self.proposals.clear();
         for node in self.nodes.values_mut().filter(|node| node.extensions.contains_key(super::change::WROTE)) {
             Arc::make_mut(node).extensions.shift_remove(super::change::WROTE);
         }

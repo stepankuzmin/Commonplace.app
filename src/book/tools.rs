@@ -92,6 +92,10 @@ fn actions() -> Value {
         action("scale", object([("id", id()), ("factor", json!({ "type": "number", "minimum": 0.7, "maximum": 2.4 }))])),
         action("attention", object([("id", id()), ("seen", yes())])),
         action("pin", object([("id", id()), ("pinned", yes()), ("box?", area("The place in the window"))])),
+        action("remove", object([("id", text("The card. Everything below it goes with it"))])),
+        action("unlink", object([("edge", text("The id of a connection, from links"))])),
+        action("reparent", object([("id", id()), ("parent", text("The card that it belongs to from now on"))])),
+        action("rename_book", object([("title", text("The new title"))])),
         action("undo", object([("operation", text("The operation_id of the change to undo. It must be the only action"))])),
     ] })
 }
@@ -132,7 +136,8 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tool(
             "change",
             "Change a book. All actions happen in order, or none. Give the revision from your last read and a new operation_id. Send the same call again if you got no result: it changes nothing twice. \
-            You can add cards, notes and links, arrange every card, and rewrite what you wrote yourself. The result names cards that now lie on each other in overlaps. Places are whole numbers: \
+            Adding, arranging and rewriting what you wrote yourself happen at once, with status saved. If any action changes words that a person wrote, or removes, unlinks or reparents something, \
+            the whole call waits with status needs_confirmation until the person decides in the app: tell them, and never say that it is done. The result names cards that now lie on each other in overlaps. Places are whole numbers: \
             x grows to the right and y grows down.",
             object([
                 ("book", book()),

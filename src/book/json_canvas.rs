@@ -5,6 +5,7 @@ use super::{
     anchor::{self, number},
     assets, ids,
     log::Log,
+    proposals,
     versions::{self, ARCHIVE, Archive, VERSIONS},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -116,8 +117,9 @@ pub fn read(file: Value) -> Result<Book> {
     let words = |name: &str| archive.get(name).map(versions::read_words).unwrap_or_default();
     let (drafts, unsent) = (words("drafts"), words("unsent"));
     let unsettled = entries("unsettled").map(|(id, unsettled)| (id.clone(), versions::read_unsettled(unsettled))).collect();
+    let proposals = archive.get("proposals").map(proposals::read).unwrap_or_default();
     let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });
-    Ok(Book { id, title, root_id, file_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new(), live: Default::default(), log })
+    Ok(Book { id, title, root_id, file_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new(), live: Default::default(), log, proposals })
 }
 
 /// Takes the versions out of the nodes that keep them. Returns the rest of what the first document keeps about versions, and what agents changed.
