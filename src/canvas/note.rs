@@ -366,9 +366,9 @@ impl Canvas {
             )
             .child(div().flex_1())
             .when(can_ask, |row| {
-                row.child(verb("ask-note", "Ask").child(controls::key_hint("⌘↵", theme)).on_click(cx.listener(move |canvas, _, window, cx| canvas.ask_note(note, window, cx)))).child(div().w(px(1.)).h(px(16.)).bg(theme.border))
+                row.child(verb("ask-note", "Ask").child(controls::key_hint("⌘↵", 1., theme)).on_click(cx.listener(move |canvas, _, window, cx| canvas.ask_note(note, window, cx)))).child(div().w(px(1.)).h(px(16.)).bg(theme.border))
             })
-            .child(verb("place-note", "Place on canvas").child(controls::key_hint("⇧⌘↵", theme)).on_click(cx.listener(move |canvas, _, window, cx| canvas.place_note(note, window, cx))))
+            .child(verb("place-note", "Place on canvas").child(controls::key_hint("⇧⌘↵", 1., theme)).on_click(cx.listener(move |canvas, _, window, cx| canvas.place_note(note, window, cx))))
             .into_any_element()
     }
 

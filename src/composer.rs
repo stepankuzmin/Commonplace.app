@@ -1,7 +1,7 @@
 //! The field in which a person writes a question or a note, with the buttons below it.
 
 use crate::{
-    controls::tip,
+    controls::{key_hint, tip},
     book::assets::MOST_ATTACHMENTS,
     pictures::{self, Picture, Raw},
     settings::questions::{Questions, THUMBS},
@@ -111,6 +111,8 @@ pub struct Composer {
     /// What the empty field says.
     hint: &'static str,
     pub selection: bool,
+    /// Whether there is a document that a quick question can be about.
+    pub has_source: bool,
     /// Words in a diagram or a page can only be asked about.
     pub can_note: bool,
     purpose: Purpose,
@@ -178,7 +180,7 @@ impl Composer {
             InputEvent::Blur => cx.emit(Event::Left),
             InputEvent::Focus => {}
         });
-        Self { text, styled: None, scale: 1., can_ask: true, hint: HINT, selection: false, can_note: true, purpose, least: 0., place: Place::Alone, letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: vec![], passes_scroll: false, height: px(0.), _events: events }
+        Self { text, styled: None, scale: 1., can_ask: true, hint: HINT, selection: false, has_source: true, can_note: true, purpose, least: 0., place: Place::Alone, letters: 1., takes: Pictures::Ignored, pictures: vec![], waiting: vec![], passes_scroll: false, height: px(0.), _events: events }
     }
 
     /// A field that holds the words of a note, an answer or a question.
@@ -314,9 +316,9 @@ impl Composer {
         self.styled = None;
     }
 
-    pub fn set_can_ask(&mut self, can_ask: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_can_ask(&mut self, can_ask: bool, hint: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         self.can_ask = can_ask;
-        self.set_hint(if can_ask || self.purpose != Purpose::New { HINT } else { "This answer is still being written…" }, window, cx);
+        self.set_hint(if can_ask || self.purpose != Purpose::New { hint } else { "This answer is still being written…" }, window, cx);
     }
 
     /// Changes what the empty field says.
@@ -343,7 +345,7 @@ impl Composer {
     }
 
     fn quick(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.purpose != Purpose::New {
+        if self.purpose != Purpose::New || !self.has_source {
             return cx.propagate();
         }
         let key = cx.global::<Questions>().visible(self.selection).nth(index).map(|p| p.key);
@@ -369,7 +371,8 @@ impl Composer {
         if self.text.read(cx).value().is_empty() { self.quick(index, cx) } else { cx.propagate() }
     }
 
-    fn button(&self, id: &'static str, label: impl Into<SharedString>, key: &'static str, is_on: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    /// `is_main` is what most people want next. It has the accent color.
+    fn button(&self, id: &'static str, label: impl Into<SharedString>, key: &'static str, (is_on, is_main): (bool, bool), theme: &Theme) -> gpui::Stateful<gpui::Div> {
         let label = label.into();
         let scale = self.scale;
         let (hover, press, bold) = (theme.highlight, theme.highlight_strong, theme.heading);
@@ -386,23 +389,10 @@ impl Composer {
             .rounded(px(8. * scale))
             .text_size(px(11. * scale))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.dim)
+            .text_color(if is_main && is_on { theme.accent } else { theme.dim })
             .map(|button| if is_on { button.cursor_pointer().hover(move |style| style.bg(hover).text_color(bold)).active(move |style| style.bg(press)) } else { button.opacity(0.5) })
             .child(label)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .min_w(px(16. * scale))
-                    .h(px(16. * scale))
-                    .px(px(4. * scale))
-                    .rounded(px(4. * scale))
-                    .bg(theme.text.opacity(0.08))
-                    .text_size(px(9. * scale))
-                    .text_color(theme.faint)
-                    .child(key),
-            )
+            .child(key_hint(key, scale, theme))
     }
 }
 
@@ -457,28 +447,36 @@ impl Render for Composer {
         // Clipping leaves the corners square, so the buttons have round ones that fit inside the edge.
         let buttons = div().rounded_b((radius - line).max(px(0.))).flex().gap(px(2. * scale)).p(px(5. * scale)).border_t(px(scale)).border_color(theme.border).bg(theme.text.opacity(0.025));
         let is_new = self.purpose == Purpose::New;
-        let buttons = if self.purpose == Purpose::Question {
-            buttons.child(self.button("ask", "Rewrite", "⌘↵", self.can_ask, &theme).flex_1().tooltip(tip("Rewrite the answer (Command+Enter)")).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx))))
-        } else if self.purpose == Purpose::Answer {
-            buttons.child(self.button("note", "Save", "↵", has_draft && !self.is_busy(), &theme).flex_1().tooltip(tip("Save as a new version (Enter)")).on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
-        } else if has_draft || !is_new {
-            buttons
-                .child(self.button("note", "Note", "↵", has_draft && self.can_note && !self.is_busy(), &theme).flex_1().tooltip(tip(if self.can_note { "Save note (Enter)" } else { "You can ask about this selection, but you can't add a note." })).on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx))))
-                .when(self.purpose != (Purpose::Note { can_ask: false }), |buttons| buttons.child(self.button("ask", "Ask", "⌘↵", self.can_ask && has_draft && !self.is_busy(), &theme).flex_1().tooltip(tip("Ask (Command+Enter)")).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)))))
+        let offers_quick = is_new && !has_draft && (self.selection || self.has_source && cx.global::<Questions>().visible(false).next().is_some());
+        let can_keep = has_draft && !self.is_busy();
+        // Quick questions start at the left, under the text. What sends the text stands at the right, however wide the field is.
+        let buttons = if offers_quick {
+            let quick = cx.global::<Questions>().visible(self.selection).enumerate().map(|(index, preset)| {
+                self.button(preset.key, preset.label.clone(), ["1", "2", "3"][index], (self.can_ask, false), &theme)
+                    .max_w_full()
+                    .overflow_hidden()
+                    .tooltip(tip(preset.instruction.clone()))
+                    .on_click(cx.listener(move |composer, _, _, cx| composer.quick(index, cx)))
+            });
+            let thumb = |(key, glyph, _): (&'static str, &'static str, _)| {
+                let (arrow, name) = if key == "up" { ("↑", "Thumbs up") } else { ("↓", "Thumbs down") };
+                self.button(key, glyph, arrow, (self.can_note, false), &theme).aria_label(name).on_click(cx.listener(move |composer, _, _, cx| composer.react(key, cx)))
+            };
+            buttons.flex_wrap().children(quick).when(self.selection, |buttons| buttons.child(div().ml_auto().flex().gap(px(2. * scale)).children(THUMBS.map(thumb))))
         } else {
-            let presets = cx.global::<Questions>();
-            buttons.flex_wrap().justify_between().children(presets.visible(self.selection).enumerate().map(|(index, preset)| {
-                let key = preset.key;
-                self.button(key, preset.label.clone(), ["1", "2", "3"][index], self.can_ask, &theme)
-                    .max_w_full().overflow_hidden().tooltip(tip(preset.instruction.clone())).on_click(cx.listener(move |composer, _, _, cx| composer.quick(index, cx)))
-            })).when(self.selection, |buttons| buttons.child(div().flex().gap(px(2. * scale)).children(THUMBS.map(|(key,glyph,_)| {
-                self.button(key, glyph, if key=="up" {"↑"} else {"↓"}, self.can_note, &theme)
-                    .aria_label(if key=="up" {"Thumbs up"} else {"Thumbs down"})
-                    .on_click(cx.listener(move |composer, _, _, cx| composer.react(key, cx)))
-            }))))
+            let note = |label: &'static str, is_on: bool, is_main: bool, hint: &'static str| self.button("note", label, "↵", (is_on, is_main), &theme).tooltip(tip(hint)).on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx)));
+            let ask = |label: &'static str, is_on: bool, hint: &'static str| self.button("ask", label, "⌘↵", (is_on, true), &theme).tooltip(tip(hint)).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)));
+            let buttons = buttons.justify_end();
+            match self.purpose {
+                Purpose::Question => buttons.child(ask("Rewrite", self.can_ask, "Rewrite the answer (Command+Enter)")),
+                Purpose::Answer => buttons.child(note("Save", can_keep, true, "Save as a new version (Enter)")),
+                Purpose::New | Purpose::Note { .. } => {
+                    let can_ask = self.purpose != Purpose::Note { can_ask: false };
+                    let hint = if self.can_note { "Save note (Enter)" } else { "You can ask about this selection, but you can't add a note." };
+                    buttons.child(note("Note", can_keep && self.can_note, !can_ask, hint)).when(can_ask, |buttons| buttons.child(ask("Ask", self.can_ask && can_keep, "Ask (Command+Enter)")))
+                }
+            }
         };
-        // Without quick questions there is nothing to press until something is written.
-        let has_buttons = has_draft || !is_new || self.selection || cx.global::<Questions>().visible(false).next().is_some();
         let this = cx.entity();
         let text = div().flex_1().text_color(theme.text).child(Textarea::new(&self.text));
         let text = if self.purpose.is_text() {
@@ -499,7 +497,7 @@ impl Render for Composer {
                     composer.take_pictures(pictures::in_files(paths.paths()), cx);
                 }))
             })
-            .when(self.purpose.is_text(), |field| {
+            .when(self.purpose != Purpose::Question, |field| {
                 field.on_action(cx.listener(|composer, _: &Bold, window, cx| composer.mark("**", window, cx))).on_action(cx.listener(|composer, _: &Italic, window, cx| composer.mark("*", window, cx)))
             })
             .on_action(cx.listener(|composer, _: &First, _, cx| composer.number(0, cx)))
@@ -549,7 +547,7 @@ impl Render for Composer {
             .flex_col()
             .child(text)
             .children(self.strip(&theme, cx))
-            .when(has_buttons, |field| field.child(buttons))
+            .child(buttons)
             .child(measure)
     }
 }

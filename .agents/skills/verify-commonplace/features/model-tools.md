@@ -24,8 +24,8 @@ Preconditions:
 
 - The baseline launch.
 
-- **Add.** Run `u press "Ask or note about this document"`, `u type "ADD a card"`, `u key cmd-enter` and `u wait "added a card"`. A Card `From the model` stands in the Canvas View, and the message has `Undo`. Run `u press Undo`. The Card is gone.
-- **Suggest.** Ask `How fast?` below `tour` and wait for `Stand-in answer`. Below that answer, ask `COMPACT this branch` with `u press "Ask or note about this document" 2`. `u wait "1 change to review"`. The panel has `Bring back into “tour”` with the text, `Made from`, `Discard`, `Edit`, `Apply and collapse the branch` and `Apply`.
+- **Add.** Click the text of `tour`, then run `u key tab`, `u type "ADD a card"`, `u key cmd-enter` and `u wait "added a card"`. A Card `From the model` stands in the Canvas View, and the message has `Undo`. Run `u press Undo`. The Card is gone.
+- **Suggest.** Ask `How fast?` below `tour` and wait for `Stand-in answer`. Below that answer, ask `COMPACT this branch` by clicking the answer and pressing Tab. `u wait "1 change to review"`. The panel has `Bring back into “tour”` with the text, `Made from`, `Discard`, `Edit`, `Apply and collapse the branch` and `Apply`.
 - **Edit.** Run `u press Edit` and `u type " Really"`. The words are in a field. `Apply` puts the changed words on the Card.
 - **Apply and collapse.** Run `u press "Apply and collapse the branch"`. The message is `The model brought back a finding.`, two Cards have `Expand card`, and `tour` has the button `Note on this card`.
 - **Sources.** Run `u press "Note on this card"`. The Note shows the text and `Made from` with `Stand-in answer`.

@@ -16,7 +16,7 @@ Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens 
 - Connect the agent once with `claude mcp add` or `codex mcp add`, as the README says.
 - Ask the agent to open a Canvas in Commonplace.
 - Ask in the Canvas View as in [ask.md](./ask.md).
-- Choose `Done` at the top right. Its label is `End the session (the book stays saved)`.
+- Choose `Done` at the top right. Its label is `End the session (the canvas stays saved)`.
 
 ## Driving it with verify
 
@@ -24,9 +24,9 @@ Preconditions:
 
 - The baseline launch.
 
-- **Open.** Run `$V agent NAME > build/verify/NAME/evidence/agent.txt &` and `u wait glaciers`. The Card is `From the agent`, and `End the session (the book stays saved)` is at the top right.
-- **Ask.** Run `u press "Ask or note about this document"`, `u type "How cold?"` and `u key cmd-enter`. Then `u wait "agent answered"`. A Card `Agent answer` shows `“How cold?”`. `agent.txt` has `question: How cold?`, and `provider.jsonl` has no new Question.
-- **End.** Run `u press "End the session (the book stays saved)"`. `agent.txt` ends with `"status":"session_closed"` and `"reason":"done"`, and the script ends by itself. `u read` shows `Session ended`.
+- **Open.** Run `$V agent NAME > build/verify/NAME/evidence/agent.txt &` and `u wait glaciers`. The Card is `From the agent`, and `End the session (the canvas stays saved)` is at the top right.
+- **Ask.** Click the text of the Card, then run `u key tab`, `u type "How cold?"` and `u key cmd-enter`. Then `u wait "agent answered"`. A Card `Agent answer` shows `“How cold?”`. `agent.txt` has `question: How cold?`, and `provider.jsonl` has no new Question.
+- **End.** Run `u press "End the session (the canvas stays saved)"`. `agent.txt` ends with `"status":"session_closed"` and `"reason":"done"`, and the script ends by itself. `u read` shows `Session ended`.
 
 - **Suggest from a script.** After **Ask**, take the short link to the data folder with `find /private/tmp -maxdepth 1 -lname "$PWD/build/verify/NAME/data"` and the id of the book from `build/verify/NAME/data/books`. Run `COMMONPLACE_APP_DIR=LINK build/CommonplaceBench.app/Contents/MacOS/Commonplace tool read --book ID`, and then `tool change` with its `revision`, an `operation_id` and an `edit` of the first Card. It prints `needs_confirmation`, and the window has `1 change to review`. Run `u press Apply`. The Card has the new words, and the same command again prints `"status":"saved"`.
 

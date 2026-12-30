@@ -2,6 +2,7 @@
 
 use super::{
     BUTTONS, Canvas,
+    asking::floating,
     camera::Rect,
     card::{self, CHILD_SIZE, EM, FOOT, HEAD, RADIUS, text_width},
     reader::{BAR, strip_place},
@@ -9,14 +10,14 @@ use super::{
     versions::Scope,
 };
 use crate::{
-    composer::{self, Composer, Pictures, Place, Purpose, QUESTION},
-    book::{Ask, Book, New, Update, assets, ids},
+    composer::{self, Composer, HINT, Pictures, Place, Purpose, QUESTION},
+    book::{Ask, Book, New, Update, assets, ids, versions::Field},
     pictures::Picture,
     text::markdown::PLAIN_LINE,
     theme::Theme,
 };
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, px,
 };
 use std::time::Duration;
 
@@ -75,6 +76,7 @@ impl Canvas {
         if self.book.is_some() {
             let place = self.to_canvas(at);
             self.write(What::New(place), "", 15, true, Pictures::Below, window, cx);
+            self.writing.as_ref().expect("it is open").field.update(cx, |field, _| field.has_source = false);
         }
     }
 
@@ -89,8 +91,10 @@ impl Canvas {
         let (x, y) = self.place_child(parent, true);
         let place = (x as f32, y as f32);
         self.bring_into_view(Rect { x: place.0, y: place.1, w: CHILD_SIZE.0, h: NEW.1 }, cx);
-        self.write(What::New(place), "", 15, true, Pictures::Ignored, window, cx);
-        self.writing.as_mut().expect("it is open").parent = Some(self.cards[parent].id.clone());
+        let id = self.cards[parent].id.clone();
+        let unsent = self.book.as_ref().map(|book| book.unsent(Field::Below(&id)).to_string()).unwrap_or_default();
+        self.write(What::New(place), &unsent, 15, true, Pictures::Ignored, window, cx);
+        self.writing.as_mut().expect("it is open").parent = Some(id);
     }
 
     fn make_readable(&mut self, cx: &mut Context<Self>) {
@@ -139,12 +143,13 @@ impl Canvas {
         self.with_selected(Self::start_branch, window, cx);
     }
 
-    /// Where a new branch comes from, and where it is written.
-    /// The card whose words are open for the person.
+    /// The card being edited or the source of the open branch field.
     pub(super) fn card_in_writing(&self) -> Option<String> {
-        self.writing.as_ref().and_then(|writing| writing.what.card()).map(str::to_string)
+        let writing = self.writing.as_ref()?;
+        writing.what.card().or(writing.parent.as_deref()).map(str::to_string)
     }
 
+    /// Where a new branch comes from, and where it is written.
     pub(super) fn branch_in_writing(&self) -> Option<(Rect, Rect)> {
         let writing = self.writing.as_ref()?;
         let (Some(parent), What::New((x, y))) = (self.index_of(writing.parent.as_ref()?), &writing.what) else { return None };
@@ -214,7 +219,8 @@ impl Canvas {
     fn write(&mut self, what: What, text: &str, rows: usize, can_ask: bool, pictures: Pictures, window: &mut Window, cx: &mut Context<Self>) {
         self.glide = None;
         let purpose = match what {
-            What::New(_) | What::Note(_) => Purpose::Note { can_ask },
+            What::New(_) => Purpose::New,
+            What::Note(_) => Purpose::Note { can_ask },
             What::Answer(_) => Purpose::Answer,
             What::Question(_) => Purpose::Question,
         };
@@ -262,7 +268,34 @@ impl Canvas {
                 }
             }
             composer::Event::Say(message) => self.show_toast(*message, cx),
-            composer::Event::Typed | composer::Event::Quick(..) | composer::Event::Reaction(_) => {}
+            composer::Event::Quick(key, text) => {
+                if let Some(parent) = self.parent_in_writing() {
+                    self.end_branch(|canvas, window, cx| canvas.ask(parent, None, text, Some(key), window, cx), window, cx);
+                }
+            }
+            composer::Event::Typed => {
+                if let Some(parent) = self.writing.as_ref().and_then(|writing| writing.parent.clone()) {
+                    let words = field.read(cx).draft(cx);
+                    self.keep_unsent(Field::Below(&parent), &words, cx);
+                }
+            }
+            composer::Event::Reaction(_) => {}
+        }
+    }
+
+    /// The card that a new one branches from, if it is still there.
+    fn parent_in_writing(&self) -> Option<usize> {
+        self.index_of(self.writing.as_ref()?.parent.as_ref()?)
+    }
+
+    /// Closes the field and makes a branch from it. The new card is selected, so that the next key goes on from it.
+    fn end_branch(&mut self, make: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>), window: &mut Window, cx: &mut Context<Self>) {
+        let has_keyboard = self.writing.as_ref().is_some_and(|writing| writing.field.focus_handle(cx).contains_focused(window, cx));
+        self.end_writing(window, cx);
+        let count = self.cards.len();
+        make(self, window, cx);
+        if has_keyboard && self.cards.len() > count {
+            self.reach(count, window, cx);
         }
     }
 
@@ -320,26 +353,20 @@ impl Canvas {
             return;
         }
         // Without the card it came from, a branch becomes a card of its own in the same place.
-        if let Some(parent) = writing.parent.as_ref().and_then(|parent| self.index_of(parent)) {
-            let has_keyboard = writing.field.focus_handle(cx).contains_focused(window, cx);
-            self.end_writing(window, cx);
-            let count = self.cards.len();
-            if asks && !self.cards[parent].is_busy() { self.ask(parent, None, text, None, window, cx) } else { self.add_note(parent, None, text, true, cx) }
-            // The new card is selected, so that the next key goes on from it.
-            if has_keyboard && self.cards.len() > count {
-                self.reach(count, window, cx);
-            }
-            return;
+        if let Some(parent) = self.parent_in_writing() {
+            let make = |canvas: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if asks && !canvas.cards[parent].is_busy() { canvas.ask(parent, None, text, None, window, cx) } else { canvas.add_note(parent, None, text, true, cx) }
+            };
+            return self.end_branch(make, window, cx);
         }
         let What::New((x, y)) = writing.what else { return };
-        let composer = writing.field.read(cx);
-        let (pictures, height) = (composer.pictures.clone(), f32::from(composer.height) / composer.scale + HEAD);
+        let pictures = writing.field.read(cx).pictures.clone();
         if !self.save_pictures(&pictures, cx) {
             return;
         }
         let names: Vec<String> = pictures.into_iter().map(|picture| picture.name).collect();
         self.end_writing(window, cx);
-        let (id, position, size) = (ids::uuid(), (x.into(), y.into()), Some((NEW.0.into(), height.clamp(NEW.1, TALLEST).round().into())));
+        let (id, position, size) = (ids::uuid(), (x.into(), y.into()), Some((NEW.0.into(), TALLEST.into())));
         let Some(book) = &mut self.book else { return };
         let made = if asks {
             book.ask(Ask { node_id: id.clone(), question: text.to_string(), attachments: names, position, size, ..Default::default() }, &ids::now())
@@ -351,6 +378,15 @@ impl Canvas {
             return self.show_toast(error.to_string(), cx);
         }
         self.add_card(&id, cx);
+        if let Some(card) = self.index_of(&id) {
+            // The letters on a card are larger than those in the field, so only the card knows how tall it has to be.
+            let height = self.cards[card].full_height().clamp(NEW.1, TALLEST).round();
+            self.cards[card].change(|card| card.max_h = height);
+            self.cards[card].settled = Some(self.cards[card].open_height());
+            if let Some(book) = &mut self.book {
+                book.update(&id, Update { size: Some((NEW.0.into(), height.into())), ..Default::default() });
+            }
+        }
         // The first card of an empty book.
         if self.current.is_empty() {
             self.set_current(&id, window, cx);
@@ -421,6 +457,9 @@ impl Canvas {
 
     fn end_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(writing) = self.writing.take() {
+            if let Some(parent) = &writing.parent {
+                self.keep_unsent(Field::Below(parent), "", cx);
+            }
             // Saving can end the edit while a panel still offers commands for it.
             if self.palette.is_some() || self.shortcuts.is_some() || writing.field.focus_handle(cx).contains_focused(window, cx) {
                 self.palette = None;
@@ -454,6 +493,21 @@ impl Canvas {
         Some(field.occlude().shadow_md().rounded(px(12.)).child(writing.field.clone()).into_any_element())
     }
 
+    /// The field for a new card, in the place of that card. It looks like the field at selected text.
+    fn new_field(&self, writing: &Writing, (x, y): (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let scale = self.camera.scale;
+        // A question on the empty canvas is about the whole book, so the first document has to be there. In an empty book the question starts it.
+        let is_complete = self.book.as_ref().is_some_and(|book| book.nodes.is_empty() || book.node(&book.root_id).is_some_and(|root| !root.is_pending));
+        let can_ask = if writing.parent.is_some() { self.parent_in_writing().is_some_and(|parent| !self.cards[parent].is_busy()) } else { is_complete };
+        let hint = self.field_hint(cx);
+        writing.field.update(cx, |field, cx| {
+            field.scale = scale;
+            field.set_can_ask(can_ask, hint, window, cx);
+        });
+        let width = if writing.parent.is_some() { CHILD_SIZE.0 } else { NEW.0 };
+        floating(&writing.field, self.place(x, y), width, scale).into_any_element()
+    }
+
     /// What is written, where it stands.
     pub(super) fn writing_field(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let writing = self.writing.as_ref()?;
@@ -462,7 +516,7 @@ impl Canvas {
         }
         let theme = *cx.global::<Theme>();
         let (camera, area, letters, (edge, line), question) = match &writing.what {
-            What::New((x, y)) => (self.camera, Rect { x: *x, y: *y, w: if writing.parent.is_some() { CHILD_SIZE.0 } else { NEW.0 }, h: 0. }, 1., (theme.note_border, px(self.camera.scale.max(0.5))), None),
+            What::New(at) => return (self.camera.scale >= BUTTONS / 2.).then(|| self.new_field(writing, *at, window, cx)),
             What::Note(id) | What::Answer(id) | What::Question(id) => {
                 let card = self.index_of(id)?;
                 let (camera, live) = (self.camera_of(card), self.cards[card].live());
@@ -470,9 +524,6 @@ impl Canvas {
             }
         };
         let scale = camera.scale;
-        let can_ask = self.book.as_ref().is_some_and(|book| book.nodes.is_empty() || book.node(&book.root_id).is_some_and(|root| !root.is_pending));
-        let can_ask = writing.parent.as_ref().map_or(can_ask, |parent| self.index_of(parent).is_some_and(|parent| !self.cards[parent].is_busy()));
-        let is_new = writing.what.card().is_none();
         // The field ends on the same pixels as the card that is painted behind it.
         let frame = camera.place_rect(area);
         let frame = Bounds::from_corners(window.pixel_snap_point(frame.origin), window.pixel_snap_point(frame.bottom_right()));
@@ -487,31 +538,14 @@ impl Canvas {
             field.place = place;
             field.scale = scale;
             field.letters = letters;
-            field.least = if is_new { 80. } else { room };
-            // A question on the canvas is about the whole book, so the first document has to be there. In an empty book the question starts it.
-            field.set_can_ask(!is_new || can_ask, window, cx);
+            field.least = room;
+            field.set_can_ask(true, HINT, window, cx);
         });
-        let head = div()
-            .h(px(HEAD * scale))
-            .px(px(13. * scale))
-            .flex()
-            .items_center()
-            .bg(theme.note_head)
-            .border(line)
-            .border_color(edge)
-            .rounded_t(px(RADIUS * scale))
-            .font_family(".SystemUIFont")
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(11.5 * scale))
-            .text_color(theme.heading)
-            .child("Note");
         let field = writing.field.clone();
         let place = div().absolute().left(frame.left()).w(frame.size.width);
         let place = if question.is_some() {
             // Between its words and its buttons the card can be used, and the edge of the card stays free.
             place.left(frame.left() + line).w(frame.size.width - line * 2.).top(below).h(frame.bottom() - below - line).child(field)
-        } else if is_new {
-            place.top(frame.top()).shadow_md().rounded(radius).occlude().child(head).child(field)
         } else {
             place.top(below).occlude().child(field)
         };

@@ -158,15 +158,24 @@ fn a_change_that_does_not_fit_any_more_is_shown_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_agent_cannot_fill_the_branch_field_while_it_is_open(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_branch(canvas.index_of("c").unwrap(), window, cx));
+    let result = change(&mut agent, &canvas, "o1", json!([{ "op": "draft", "id": "c", "field": "followup", "text": "How deep?" }]), cx);
+    assert_eq!(result["error"], "busy");
+}
+
+#[gpui::test]
 fn a_question_that_an_agent_drafted_stands_in_the_field_below_the_card(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     let mut agent = Agent::open(&canvas, cx);
-    let open = |cx: &mut VisualTestContext| canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("c").unwrap(), window, cx));
-    open(cx);
-    change(&mut agent, &canvas, "o1", json!([{ "op": "draft", "id": "c", "field": "followup", "text": "How deep?" }]), cx);
-    assert!(!canvas.update(cx, |canvas, cx| canvas.has_draft("c", cx)));
-    open(cx);
-    assert!(canvas.update(cx, |canvas, cx| canvas.has_draft("c", cx)));
+    let result = change(&mut agent, &canvas, "o1", json!([{ "op": "draft", "id": "c", "field": "followup", "text": "How deep?" }]), cx);
+    assert_eq!(result["status"], "saved");
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.start_branch(canvas.index_of("c").unwrap(), window, cx);
+        assert_eq!(canvas.writing_in().unwrap().read(cx).draft(cx), "How deep?");
+    });
 }
 
 #[gpui::test]

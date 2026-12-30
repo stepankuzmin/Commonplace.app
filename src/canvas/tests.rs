@@ -123,6 +123,53 @@ fn a_note_is_written_on_the_empty_canvas(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_new_note_on_the_empty_canvas_has_no_quick_questions_and_shows_all_its_words(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_note(point(px(300.), px(700.)), window, cx));
+    cx.run_until_parked();
+    // There is no document that a quick question could be about, so a number is a letter like any other.
+    cx.simulate_keystrokes("1");
+    cx.simulate_input(&" word".repeat(80));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        let note = canvas.book.as_ref().unwrap().nodes.values().last().unwrap().clone();
+        assert!(note.is_note() && note.markdown.starts_with("1 word word"), "{}", note.markdown);
+        assert_eq!(canvas.cards[canvas.index_of(&note.id).unwrap()].overflow(), 0.);
+    });
+}
+
+#[gpui::test]
+fn a_field_keeps_its_height_when_the_first_letter_is_typed(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let height = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        canvas.read_with(cx, |canvas, cx| canvas.writing_in().unwrap().read(cx).height)
+    };
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_note(point(px(300.), px(700.)), window, cx));
+    let empty = height(cx);
+    cx.simulate_input("O");
+    assert_eq!((height(cx), empty > px(0.)), (empty, true), "on the empty canvas");
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_branch(1, window, cx));
+    let empty = height(cx);
+    cx.simulate_input("O");
+    assert_eq!(height(cx), empty, "below a card");
+}
+
+#[gpui::test]
+fn bold_works_in_every_field_for_a_note(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_note(point(px(300.), px(700.)), window, cx));
+    cx.simulate_input("One");
+    cx.simulate_keystrokes("cmd-a cmd-b end enter");
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.book.as_ref().unwrap().nodes.values().last().unwrap().markdown, "**One**"));
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_branch(canvas.index_of("answer").unwrap(), window, cx));
+    cx.simulate_input("Two");
+    cx.simulate_keystrokes("cmd-a cmd-b end enter");
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.book.as_ref().unwrap().nodes.values().last().unwrap().markdown, "**Two**"));
+}
+
+#[gpui::test]
 fn a_picture_that_is_dropped_on_a_new_note_is_saved_with_it(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     let file = std::env::temp_dir().join(format!("{}.png", crate::book::ids::uuid()));
@@ -292,21 +339,21 @@ fn files_that_only_a_removed_branch_needs_go_with_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_field_below_a_card_keeps_its_draft_until_it_is_sent(cx: &mut TestAppContext) {
+fn a_branch_goes_on_with_the_words_that_were_not_sent(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
-    let open_field = |cx: &mut VisualTestContext| canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(1, window, cx));
-    open_field(cx);
-    cx.simulate_input("Why");
-    cx.simulate_keystrokes("escape");
+    let open_field = |cx: &mut VisualTestContext| canvas.update_in(cx, |canvas, window, cx| canvas.start_branch(1, window, cx));
+    // The app stopped before the words were sent, or an agent has put them there.
+    canvas.update(cx, |canvas, _| canvas.book.as_mut().unwrap().set_unsent(crate::book::versions::Field::Below("answer"), "Why"));
     open_field(cx);
     cx.simulate_input("? 1");
     cx.simulate_keystrokes("enter");
     canvas.read_with(cx, |canvas, _| {
         let note = canvas.book.as_ref().unwrap().nodes.values().last().unwrap().clone();
         assert_eq!((note.markdown.as_str(), note.is_note(), note.is_docked()), ("Why? 1", true, false));
-        assert_ne!(canvas.book.as_ref().unwrap().node("answer").unwrap().extension("attention")["seen_at"], Value::Null);
+        assert_eq!(canvas.book.as_ref().unwrap().unsent(crate::book::versions::Field::Below("answer")), "");
     });
     open_field(cx);
+    assert_eq!(canvas.read_with(cx, |canvas, cx| canvas.writing_in().unwrap().read(cx).draft(cx)), "", "they were sent");
     cx.simulate_keystrokes("2");
     let lens = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes.values().last().unwrap().origin["lens"].clone());
     assert_eq!(lens, "eli5");
@@ -580,7 +627,7 @@ fn selected_text_is_asked_about_without_a_question_and_a_whole_card_is_not(cx: &
     let asked = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().nodes.last().unwrap().1.clone());
     assert_eq!((asked.title.as_str(), asked.is_pending, &asked.origin["selected_text"], &asked.origin["question"]), ("…", true, &json!("Rabbits"), &json!("")));
     let count = ids(&canvas, cx).len();
-    canvas.update_in(cx, |canvas, window, cx| canvas.open_drawer(canvas.index_of("answer").unwrap(), window, cx));
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_branch(canvas.index_of("answer").unwrap(), window, cx));
     cx.run_until_parked();
     cx.simulate_keystrokes("cmd-enter enter cmd-shift-enter");
     assert_eq!(ids(&canvas, cx).len(), count);

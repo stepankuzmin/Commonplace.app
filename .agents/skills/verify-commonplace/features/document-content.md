@@ -31,7 +31,7 @@ Preconditions:
 - **Wide code.** Run `u click-words "River tour"`, take the place of `Copy code` from `u tree` and run `u scroll X Y -9000 0`. `u read` shows `up to the banks`. `u scroll X Y 9000 0` takes it back.
 - **Code.** Run `u copied press "Copy code"`. It prints the line that starts with `fn flow`.
 - **Quiz.** Run `u click-words "River tour"`, `u press "At its spring"`, `u scroll 640 600 0 -400` and `u read`. It shows `The land is flat there.` Run `u press "Try again"`. The explanation is gone.
-- **Web pictures.** Ask `PICTURE` with the field below the card. The answer has a button `Load web images in this answer`. Press it. The button is gone, and `build/verify/NAME/data/loads` has a file that allows it.
+- **Web pictures.** Click the text of the card, run `u key tab` and ask `PICTURE`. The answer has a button `Load web images in this answer`. Press it. The button is gone, and `build/verify/NAME/data/loads` has a file that allows it.
 
 ## Gotchas
 

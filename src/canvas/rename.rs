@@ -2,7 +2,7 @@
 
 use super::Canvas;
 use crate::{book::Update, theme::Theme};
-use gpui::{AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Point, Pixels, Styled, Subscription, Window, actions, div, px};
+use gpui::{AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Styled, Subscription, Window, actions, div, px};
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 
 actions!(rename, [KeepTitle]);
@@ -29,14 +29,6 @@ impl Rename {
 }
 
 impl Canvas {
-    /// Whether a point of the window is on the words of a title, and not beside them.
-    pub(super) fn is_on_title(&self, card: usize, at: Point<Pixels>) -> bool {
-        let (x, y) = self.camera_of(card).to_canvas(at.x.into(), at.y.into());
-        let card = self.cards[card].live();
-        let (title, left, top) = (&card.title, card.x + card.title_left(), card.y + 9.);
-        (left..left + title.lines.first().map_or(0., |line| line.width)).contains(&x) && (top..top + title.height).contains(&y)
-    }
-
     pub(super) fn rename(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let card = &self.cards[card];
         let title = self.book.as_ref().and_then(|book| book.node(&card.id)).map(|node| node.title.clone()).unwrap_or_default();

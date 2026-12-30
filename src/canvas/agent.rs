@@ -263,7 +263,6 @@ impl Canvas {
     pub(super) fn show_changed(&mut self, nodes: &[String], operation: &str, cx: &mut Context<Self>) {
         self.glide = None;
         self.sync_cards(nodes, cx);
-        self.renew_drawers(cx);
         // A text may have changed under a passage, and a new note may be about one.
         self.go_on(cx);
         let Some(entry) = self.book.as_ref().and_then(|book| book.log.find(operation)) else { return };

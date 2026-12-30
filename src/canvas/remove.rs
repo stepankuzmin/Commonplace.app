@@ -198,9 +198,6 @@ impl Canvas {
     pub(super) fn finish_removal(&mut self, cx: &mut Context<Self>) {
         let (Some(removal), Some(book)) = (self.removal.take(), &self.book) else { return };
         removal.running.values().for_each(Running::stop);
-        for (_, node) in &removal.nodes {
-            self.drawers.remove(&node.id);
-        }
         self.delete_assets(&book.orphaned_assets(&removal.nodes));
         let ids: Vec<String> = removal.nodes.into_iter().map(|(_, node)| node.id.clone()).collect();
         if let Some(book) = &mut self.book {
