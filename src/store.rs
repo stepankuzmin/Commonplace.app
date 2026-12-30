@@ -1214,7 +1214,11 @@ mod tests {
         assert_eq!(store.files(&book.id).unwrap().len(), 2);
         drop(turn);
         assert_eq!(store.load(&book.id).unwrap().unwrap(), book);
-        store.tidy();
+        // A program that another test starts at this moment holds a copy of the turn until it runs, and then nothing is tidied.
+        let start = Instant::now();
+        while !store.files(&book.id).unwrap().is_empty() && start.elapsed() < Duration::from_secs(2) {
+            store.tidy();
+        }
         assert!(store.files(&book.id).unwrap().is_empty());
         fs::remove_dir_all(store.folder()).unwrap();
     }
