@@ -74,7 +74,7 @@ impl Book {
     /// Keeps a change until the person decides.
     pub(super) fn propose(&mut self, operation: &str, args: &Value, by: &str) -> Result<Value, Refusal> {
         if self.proposals.len() >= MOST {
-            return Err(Refusal::new("busy", format!("{MOST} changes already wait for the person in this book.")));
+            return Err(Refusal::new("busy", format!("{MOST} changes already wait for the person in this canvas.")));
         }
         let waiting: Vec<String> = self.nodes.values().filter(|node| node.is_pending).map(|node| node.id.clone()).collect();
         let base = self.states_for(args, &waiting);
@@ -100,7 +100,7 @@ impl Book {
         let action = &args["action"];
         for name in ["id", "parent"] {
             if let Some(id) = text(action, name).map(clean_id).filter(|id| self.node(id).is_none()) {
-                return Err(Refusal::new("missing_source", format!("The book has no card {id}.")));
+                return Err(Refusal::new("missing_source", format!("The canvas has no card {id}.")));
             }
         }
         if let (Some(parent), Some(quote)) = (text(action, "parent"), text(action, "quote"))
@@ -127,9 +127,9 @@ impl Book {
             "ask" => (format!("Ask the model about {name}"), [text(action, "quote").map(|quote| format!("“{quote}”")), text(action, "question").map(str::to_string)].into_iter().flatten().collect::<Vec<_>>().join("\n")),
             "regenerate" => match text(action, "scope").unwrap_or("one") {
                 "one" => (format!("Ask {name} again"), String::new()),
-                "siblings" => (format!("Ask {name} and every question about the same card again"), String::new()),
+                "siblings" => (format!("Ask {name} and every question about the same document again"), String::new()),
                 "branch" => (format!("Ask {name} and every question below it again"), String::new()),
-                _ => ("Ask every question of this book again".into(), String::new()),
+                _ => ("Ask every question of this canvas again".into(), String::new()),
             },
             "stop" => (format!("Stop the answer to {name}"), String::new()),
             "retry" if action["text_only"] == true => (format!("Try {name} again without its pictures"), String::new()),
@@ -137,9 +137,9 @@ impl Book {
             "convert_note" => (format!("Ask the note {name}"), text(action, "question").or(card("id").map(|note| note.markdown.as_str())).unwrap_or_default().to_string()),
             "pdf" if action["do"] == "stop" => (format!("Stop writing the text of {name}"), String::new()),
             "pdf" => (format!("Write the text of {name} with a model"), String::new()),
-            "allow_pictures" => (format!("Load the pictures from the web in {name}"), String::new()),
-            "reload" => ("Read the file of this book again".into(), String::new()),
-            _ => ("Save this book to another file".into(), text(action, "path").unwrap_or_default().to_string()),
+            "allow_pictures" => (format!("Load web images in {name}"), String::new()),
+            "reload" => ("Read the file of this canvas again".into(), String::new()),
+            _ => ("Save this canvas to another file".into(), text(action, "path").unwrap_or_default().to_string()),
         };
         Step { title, before: String::new(), after }
     }
@@ -153,7 +153,7 @@ impl Book {
         let Work { book: after, .. } = prepare(self, &proposal.wanted(), &proposal.by, "", proposal.waiting.clone())?;
         let mut steps = vec![];
         if self.title != after.title {
-            steps.push(Step { title: "Rename the book".into(), before: self.title.clone(), after: after.title.clone() });
+            steps.push(Step { title: "Rename the canvas".into(), before: self.title.clone(), after: after.title.clone() });
         }
         let mut arranged = 0;
         for (id, node) in &self.nodes {
@@ -270,7 +270,7 @@ impl Book {
         let states = self.states_for(&proposal.args, &proposal.waiting);
         if states != proposal.base {
             self.proposals[operation].base = states;
-            return Err(Refusal::new("conflict", "The book has changed since. Look at the change again."));
+            return Err(Refusal::new("conflict", "The canvas has changed since. Look at the change again."));
         }
         if let Some(id) = in_the_way(self, &proposal.args) {
             return Err(Refusal::new("busy", format!("Wait for the answer of {}, or finish what you do with it.", self.node(id).map(named).unwrap_or_default())));

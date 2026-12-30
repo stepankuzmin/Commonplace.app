@@ -15,6 +15,8 @@ use std::collections::{HashMap, HashSet};
 const ROWS: usize = 24;
 /// The most bytes of rows in a page. One row is always there, and its text is cut to fit.
 const PAGE: usize = 8 * 1024;
+/// The most bytes of what a person said about a card that each of its rows repeats. Longer words go on from page to page like the text.
+const ABOUT: usize = PAGE / 4;
 /// How many cards are near one.
 const NEAR: usize = 8;
 
@@ -136,27 +138,33 @@ impl Book {
     }
 }
 
-/// Where a page starts: which row, and which byte of its text.
+/// Where a page starts: which row and which byte of its words, how many removed cards were named, and which connections of the rows
+/// from `first` to `end` are still to come, from `link` on. No connections wait while `link` is 0.
 #[derive(Clone, Copy, Default)]
 struct Start {
     row: usize,
     byte: usize,
+    gone: usize,
+    first: usize,
+    end: usize,
+    link: usize,
 }
 
 /// A cursor belongs to one state of a book and one question about it.
 fn write_cursor(revision: &str, query: &str, start: Start) -> String {
-    format!("{revision}.{query}.{}.{}", start.row, start.byte)
+    let Start { row, byte, gone, first, end, link } = start;
+    format!("{revision}.{query}.{row}.{byte}.{gone}.{first}.{end}.{link}")
 }
 
 fn read_cursor(cursor: Option<&str>, revision: &str, query: &str) -> Result<Start, Refusal> {
     let Some(cursor) = cursor else { return Ok(Start::default()) };
-    let stale = || Refusal::new("stale_cursor", "The book has changed, or this cursor is for other arguments. Read again without a cursor.");
+    let stale = || Refusal::new("stale_cursor", "The canvas has changed, or this cursor is for other arguments. Read again without a cursor.");
     let mut parts = cursor.trim().split('.');
     if parts.next() != Some(revision) || parts.next() != Some(query) {
         return Err(stale());
     }
     let mut number = || parts.next().and_then(|part| part.parse().ok()).ok_or_else(stale);
-    Ok(Start { row: number()?, byte: number()? })
+    Ok(Start { row: number()?, byte: number()?, gone: number()?, first: number()?, end: number()?, link: number()? })
 }
 
 /// Names the arguments that must stay the same from page to page.
@@ -173,20 +181,27 @@ fn page<T>(items: &[T], start: Start, limit: usize, write: impl Fn(&T, usize, us
     let (mut rows, mut left, mut byte) = (vec![], PAGE, start.byte);
     for (row, item) in items.iter().enumerate().skip(start.row).take(limit) {
         let (written, rest) = write(item, std::mem::take(&mut byte), left);
-        let size = written.to_string().len();
+        // The comma between two rows counts too.
+        let size = written.to_string().len() + 1;
         // A text that does not fit is cut only at the start of a page. In other places the row waits for the next one.
         if !rows.is_empty() && (size > left || rest.is_some()) {
-            return (rows, Some(Start { row, byte: 0 }));
+            return (rows, Some(Start { row, ..Start::default() }));
         }
         rows.push(written);
         if let Some(byte) = rest {
-            return (rows, Some(Start { row, byte }));
+            return (rows, Some(Start { row, byte, ..Start::default() }));
         }
         left = left.saturating_sub(size);
     }
     let next = start.row + rows.len();
     let is_more = next < items.len();
-    (rows, is_more.then_some(Start { row: next, byte: 0 }))
+    (rows, is_more.then_some(Start { row: next, ..Start::default() }))
+}
+
+/// As much of a list beside the rows as fits in a page, from one entry on, and where the rest starts.
+fn chunk(items: &[Value], from: usize) -> (Vec<Value>, Option<usize>) {
+    let (chunk, next) = page(items, Start { row: from, ..Start::default() }, usize::MAX, |item, _, _| (item.clone(), None));
+    (chunk, next.map(|next| next.row))
 }
 
 /// As much of a text as fits in this many bytes of JSON, from one byte on, and where the rest starts.
@@ -207,13 +222,17 @@ fn part(text: &str, from: usize, room: usize) -> (&str, Option<usize>) {
     }
 }
 
-/// A card with its words.
+/// A card with its words, from one byte on. Long words about it count as the start of its text.
 fn body(book: &Book, node: &Node, from: usize, room: usize) -> (Value, Option<usize>) {
     let mut row = json!({ "id": node.id, "parent": node.parent_id, "title": title(node), "kind": book.kind(node), "version": version(node) });
     let origin = &node.origin;
-    for (name, value) in [("on_words", &origin["selected_text"]), ("question", &origin["question"]), ("instruction", &origin["instruction"])] {
-        if value.as_str().is_some_and(|text| !text.is_empty()) {
-            row[name] = value.clone();
+    let mut about: Vec<(&str, &str)> = [("on_words", "selected_text"), ("question", "question"), ("instruction", "instruction")]
+        .into_iter()
+        .filter_map(|(name, key)| Some((name, origin[key].as_str().filter(|text| !text.is_empty())?)))
+        .collect();
+    if about.iter().map(|(_, text)| text.len()).sum::<usize>() <= ABOUT {
+        for (name, text) in about.drain(..) {
+            row[name] = text.into();
         }
     }
     if node.is_finding() {
@@ -226,13 +245,38 @@ fn body(book: &Book, node: &Node, from: usize, room: usize) -> (Value, Option<us
     if !book.nodes.get(&node.id).is_some_and(|shown| std::ptr::eq(&**shown, node)) {
         row["shown"] = false.into();
     }
+    // Where the words that are next start, counted from the first of the long words about the card.
+    let (mut base, mut is_started) = (0, false);
+    for (name, text) in about {
+        if from < base + text.len() {
+            let left = room.saturating_sub(row.to_string().len() + 2 * name.len() + 20);
+            if is_started && left < 64 {
+                return (row, Some(base));
+            }
+            if from > base {
+                row[format!("{name}_from")] = (from - base).into();
+            }
+            let (piece, rest) = part(text, from.saturating_sub(base), left.max(256));
+            row[name] = piece.into();
+            if let Some(rest) = rest {
+                return (row, Some(base + rest));
+            }
+            is_started = true;
+        }
+        base += text.len();
+    }
+    // The names of the last field take some room too.
+    let left = room.saturating_sub(row.to_string().len() + 12);
+    if is_started && left < 64 {
+        return (row, Some(base));
+    }
+    let from = from.saturating_sub(base);
     if from > 0 {
         row["from"] = from.into();
     }
-    // The names of the last field take some room too.
-    let (text, rest) = part(&node.markdown, from, room.saturating_sub(row.to_string().len() + 12).max(256));
+    let (text, rest) = part(&node.markdown, from, left.max(256));
     row["text"] = text.into();
-    (row, rest)
+    (row, rest.map(|rest| base + rest))
 }
 
 fn limit(args: &Value) -> usize {
@@ -249,13 +293,17 @@ impl Book {
 
 /// Reads a part of a book. The arguments fit the schema of the tool.
 pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
-    let find = |id: &str| book.all_versions(&clean_id(id)).into_iter().next().ok_or_else(|| Refusal::new("missing_source", format!("The book has no card {id}.")));
+    let find = |id: &str| book.all_versions(&clean_id(id)).into_iter().next().ok_or_else(|| Refusal::new("missing_source", format!("The canvas has no card {id}.")));
     let ids: Vec<&Node> = args["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(find).collect::<Result<_, _>>()?;
     let view = args["view"].as_str().unwrap_or(if ids.is_empty() { "map" } else { "body" });
     let one = || match ids[..] {
         [node] => Ok(node),
         _ => Err(Refusal::new("invalid_action", format!("View {view} takes one id."))),
     };
+    let is_map = matches!(view, "map" | "near" | "changes");
+    if is_map && args["version"].is_string() {
+        return Err(Refusal::new("invalid_action", format!("View {view} takes no version. Read it with view body.")));
+    }
     let revision = book.revision();
     let query = query_of(args);
     let start = read_cursor(args["cursor"].as_str(), &revision, &query)?;
@@ -280,26 +328,27 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
         _ if ids.is_empty() => return Err(Refusal::new("invalid_action", format!("View {view} needs ids."))),
         _ => ids.clone(),
     };
-    let is_map = matches!(view, "map" | "near" | "changes");
-    let (rows, next, total) = if view == "versions" {
+    // After connections that did not fit, a page has only more of them.
+    let count = if start.link > 0 { 0 } else { limit(args) };
+    let (rows, next, listed) = if view == "versions" {
         if ids.is_empty() {
             return Err(Refusal::new("invalid_action", "View versions needs ids."));
         }
         let versions: Vec<&Node> = ids.iter().flat_map(|node| book.versions(&node.id)).collect();
-        let (rows, next) = page(&versions, start, limit(args), |node, from, room| {
+        let (rows, next) = page(&versions, start, count, |node, from, room| {
             let (mut row, rest) = body(book, node, from, room);
             row["created_at"] = node.created_at.clone().into();
             (row, rest)
         });
-        (rows, next, versions.len())
+        (rows, next, versions.iter().map(|node| node.id.as_str()).collect::<Vec<_>>())
     } else if let Some(wanted) = args["version"].as_str() {
         let card = one()?;
         let found = book.all_versions(&card.id).into_iter().find(|node| version(node) == clean_id(wanted));
         let found = found.ok_or_else(|| Refusal::new("missing_source", format!("Card {} has no version {wanted}.", card.id)))?;
-        let (rows, next) = page(&[found], start, 1, |node, from, room| body(book, node, from, room));
-        (rows, next, 1)
+        let (rows, next) = page(&[found], start, count.min(1), |node, from, room| body(book, node, from, room));
+        (rows, next, vec![found.id.as_str()])
     } else {
-        let (rows, next) = page(&nodes, start, limit(args), |node, from, room| {
+        let (rows, next) = page(&nodes, start, count, |node, from, room| {
             if is_map {
                 let frame = book.frame(node);
                 let [x, y, width, height] = [frame.x, frame.y, frame.w, frame.h].map(|number| number.round() as i64);
@@ -307,11 +356,27 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
             }
             body(book, node, from, room)
         });
-        (rows, next, nodes.len())
+        (rows, next, nodes.iter().map(|node| node.id.as_str()).collect())
     };
-    let shown: HashSet<&str> = rows.iter().filter_map(|row| if is_map { row[0].as_str() } else { row["id"].as_str() }).collect();
+    let total = listed.len();
+    // Where the next rows start. A page that had only connections stays where it is.
+    let mut after = match next {
+        _ if start.link > 0 => Start { link: 0, ..start },
+        Some(next) => next,
+        None => Start { row: total, ..Start::default() },
+    };
+    let (first, end) = if start.link > 0 { (start.first, start.end) } else { (start.row, start.row + rows.len()) };
+    let shown: HashSet<&str> = listed.iter().take(end).skip(first).copied().collect();
     let touches = |edge: &&Value| ["fromNode", "toNode"].iter().any(|end| edge[end].as_str().is_some_and(|id| shown.contains(id)));
     let links: Vec<Value> = book.references().filter(touches).map(|edge| json!([edge["id"], edge["fromNode"], edge["toNode"], edge["label"]])).collect();
+    let (links, more_links) = chunk(&links, start.link);
+    if let Some(link) = more_links {
+        (after.first, after.end, after.link) = (first, end, link);
+    }
+    // Removed cards that fit in one page are on every page. More of them go on from page to page.
+    let gone: Vec<Value> = gone.into_iter().map(Value::from).collect();
+    let (gone, more_gone) = chunk(&gone, start.gone);
+    after.gone = more_gone.unwrap_or(if start.gone > 0 { usize::MAX } else { 0 });
     let mut result = json!({ "book": book.id, "title": book.title, "revision": revision, "total": total });
     if is_map {
         result["columns"] = json!(COLUMNS);
@@ -323,8 +388,8 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
     if !links.is_empty() {
         result["links"] = links.into();
     }
-    if let Some(next) = next {
-        result["cursor"] = write_cursor(&revision, &query, next).into();
+    if after.row < total || after.link > 0 || more_gone.is_some() {
+        result["cursor"] = write_cursor(&revision, &query, after).into();
     }
     Ok(result)
 }

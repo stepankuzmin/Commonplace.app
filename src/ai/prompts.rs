@@ -264,7 +264,7 @@ mod tests {
         assert!(messages[0]["content"].as_str().unwrap().contains("TITLE: <short node title>"));
         let question = Question { parent_id: "p".into(), place: Some(["b", "r", "c"].map(str::to_string)), ..Default::default() };
         let told = question.messages()[0]["content"].as_str().unwrap().to_string();
-        assert!(told.contains("card c, below card p, in the book b at revision r"));
+        assert!(told.contains("document c, below document p, in the canvas b at revision r"));
         assert!(told.contains("there is no card above") && !told.contains("{above}"));
         // Below a card with one above it, both have names, so that "this branch" and "the card above" are no guess.
         let question = Question { ancestors: vec![("top".into(), "Plan".into(), String::new()), ("near".into(), "East".into(), String::new())], ..question };

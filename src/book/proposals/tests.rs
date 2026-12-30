@@ -63,7 +63,7 @@ fn the_person_sees_the_words_before_and_after() {
     let expected = [step("Remove “east”", "The east bid.", ""), step("Rename “west”", "west", "West"), step("Rewrite “West”", "The west bid.", "The west bid is 25."), step("Remove “freight”", "The freight bid.", ""), step("Add “Sum”", "", "Done")];
     assert_eq!(steps, expected);
     run(&mut book, "o2", json!([{ "op": "unlink", "edge": "see" }, { "op": "reparent", "id": "freight", "parent": "west" }, { "op": "rename_book", "title": "Bids" }, { "op": "move", "id": "east", "dx": 1, "dy": 1 }]));
-    let expected = [step("Rename the book", "Plan", "Bids"), step("Put “freight” below another card", "“east”", "“west”"), step("Remove the connection from “freight” to “west”", "", "see"), step("Arrange a card", "", "")];
+    let expected = [step("Rename the canvas", "Plan", "Bids"), step("Put “freight” below another card", "“east”", "“west”"), step("Remove the connection from “freight” to “west”", "", "see"), step("Arrange a card", "", "")];
     assert_eq!(book.preview("o2").unwrap(), expected);
 }
 
@@ -196,18 +196,18 @@ fn what_only_the_app_can_do_waits_for_the_person_too() {
     for (operation, action, title, after) in [
         ("a", ask.clone(), "Ask the model about “east”", "“east bid”\nPer ton?"),
         ("b", json!({ "op": "regenerate", "id": "east" }), "Ask “east” again", ""),
-        ("c", json!({ "op": "regenerate", "id": "east", "scope": "siblings" }), "Ask “east” and every question about the same card again", ""),
+        ("c", json!({ "op": "regenerate", "id": "east", "scope": "siblings" }), "Ask “east” and every question about the same document again", ""),
         ("d", json!({ "op": "regenerate", "id": "east", "scope": "branch" }), "Ask “east” and every question below it again", ""),
-        ("e", json!({ "op": "regenerate", "id": "east", "scope": "tree" }), "Ask every question of this book again", ""),
+        ("e", json!({ "op": "regenerate", "id": "east", "scope": "tree" }), "Ask every question of this canvas again", ""),
         ("f", json!({ "op": "stop", "id": "east" }), "Stop the answer to “east”", ""),
         ("g", json!({ "op": "retry", "id": "east" }), "Try “east” again", ""),
         ("h", json!({ "op": "retry", "id": "east", "text_only": true }), "Try “east” again without its pictures", ""),
         ("i", json!({ "op": "convert_note", "id": "east" }), "Ask the note “east”", "The east bid."),
         ("j", json!({ "op": "pdf", "id": "east", "do": "convert" }), "Write the text of “east” with a model", ""),
         ("k", json!({ "op": "pdf", "id": "east", "do": "stop" }), "Stop writing the text of “east”", ""),
-        ("l", json!({ "op": "allow_pictures", "id": "east" }), "Load the pictures from the web in “east”", ""),
-        ("m", json!({ "op": "reload" }), "Read the file of this book again", ""),
-        ("n", json!({ "op": "save_as", "path": "/tmp/plan.canvas" }), "Save this book to another file", "/tmp/plan.canvas"),
+        ("l", json!({ "op": "allow_pictures", "id": "east" }), "Load web images in “east”", ""),
+        ("m", json!({ "op": "reload" }), "Read the file of this canvas again", ""),
+        ("n", json!({ "op": "save_as", "path": "/tmp/plan.canvas" }), "Save this canvas to another file", "/tmp/plan.canvas"),
     ] {
         assert_eq!(suggest(&mut book, operation, action.clone())["status"], "needs_confirmation");
         assert_eq!(book.preview(operation).unwrap(), [step(title, "", after)]);
@@ -223,6 +223,20 @@ fn what_only_the_app_can_do_waits_for_the_person_too() {
     // A change of cards is nothing for the app.
     run(&mut book, "p", json!([{ "op": "remove", "id": "east" }]));
     assert_eq!(book.take_for_app("p", "now"), None);
+}
+
+#[test]
+fn an_agreed_undo_waits_while_the_person_works_on_its_card() {
+    let mut book = plan();
+    run(&mut book, "o1", json!([{ "op": "edit", "id": "west", "text": "x" }]));
+    book.approve("o1", "now").unwrap();
+    assert_eq!(run(&mut book, "o2", json!([{ "op": "undo", "operation": "o1" }]))["status"], "needs_confirmation");
+    book.live.busy.insert("west".into());
+    assert_eq!(book.approve("o2", "now").unwrap_err().code, "busy");
+    assert_eq!(book.nodes["west"].markdown, "x");
+    book.live.busy.clear();
+    book.approve("o2", "now").unwrap();
+    assert_eq!(book.nodes["west"].markdown, "The west bid.");
 }
 
 #[test]

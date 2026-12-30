@@ -249,10 +249,9 @@ fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text:
     let Turn { model, reasoning, messages, tools, .. } = turn;
     let (system, transcript, images) = split(messages);
     let effort = if reasoning.is_empty() { "medium" } else { reasoning };
-    let servers = match tools {
-        Some(tools) => tools.serve(folder).map_err(|error| Failure::new(Kind::Provider, error.to_string()))?.to_string(),
-        None => NO_SERVERS.to_string(),
-    };
+    // The socket closes when the answer ends, however it ends.
+    let served = tools.map(|tools| tools.serve(folder)).transpose().map_err(|error| Failure::new(Kind::Provider, error.to_string()))?;
+    let servers = served.as_ref().map_or_else(|| NO_SERVERS.to_string(), |served| served.config.to_string());
     let own = tools.filter(|tools| tools.web).map_or("", |_| CLAUDE_WEB);
     let allowed = [&format!("mcp__{SERVER}"), own].join(",");
     #[rustfmt::skip]

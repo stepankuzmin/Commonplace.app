@@ -140,17 +140,17 @@ impl Canvas {
             ("allow_pictures", Some(card)) => self.load_pictures(card, cx),
             ("reload", _) => match self.book.as_ref().and_then(|book| self.store.file_of(&book.id)) {
                 Some(path) => self.show_new_version(path, window, cx),
-                None => self.show_toast("This book has no file yet.", cx),
+                None => self.show_toast("This canvas has no file yet.", cx),
             },
             ("save_as", _) => {
                 let path = PathBuf::from(text("path").unwrap_or_default());
                 // Nobody has seen what is in that file, so it stays.
                 if !path.is_absolute() || path.exists() {
-                    return self.show_toast(format!("{} is no new file, so the book was not saved there.", path.display()), cx);
+                    return self.show_toast(format!("{} is no new file, so the canvas was not saved there.", path.display()), cx);
                 }
                 self.save_book_to(path, window, cx).detach();
             }
-            _ => self.show_toast("The app cannot do this with the card any more.", cx),
+            _ => self.show_toast("The app cannot do this with the document any more.", cx),
         }
     }
 
@@ -194,7 +194,7 @@ impl Canvas {
         let title = div().flex().items_center().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(format!("{} suggests a change", shown.by))).child(close);
         let discard = controls::quiet("discard-change", "Discard", &theme).on_click(cx.listener(|canvas, _, _, cx| canvas.discard_proposal(cx)));
         let apply = shown.steps.is_ok().then(|| controls::primary("apply-change", "Apply", true, &theme).h(px(28.)).on_click(cx.listener(|canvas, _, window, cx| canvas.apply_proposal(false, window, cx))));
-        let fold = (shown.can_fold && shown.steps.is_ok()).then(|| controls::quiet("apply-and-fold", "Apply and fold the branch", &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.apply_proposal(true, window, cx))));
+        let fold = (shown.can_fold && shown.steps.is_ok()).then(|| controls::quiet("apply-and-fold", "Apply and collapse the branch", &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.apply_proposal(true, window, cx))));
         let can_edit = shown.steps.is_ok() && self.review.field.is_none() && self.book.as_ref().is_some_and(|book| book.proposed_finding(&shown.operation).is_some());
         let edit = can_edit.then(|| controls::quiet("edit-finding", "Edit", &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.edit_finding(window, cx))));
         let panel = controls::popover(&theme)

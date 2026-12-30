@@ -38,7 +38,9 @@ pub struct Entry {
     pub result: Value,
     /// Whether the person agreed to it before it happened.
     pub is_approved: bool,
+    /// The title of the canvas before and after, if the change renamed it.
     title: Option<String>,
+    title_after: Option<String>,
     /// The cards that were changed or removed, with their places in the book.
     before: Vec<(usize, Arc<Node>)>,
     /// The cards that were changed or added, with the names of their new states.
@@ -64,6 +66,14 @@ impl Log {
         self.0.iter().find(|entry| entry.operation == operation)
     }
 
+    /// The cards that undo of a change would touch. Some are named twice.
+    pub(super) fn cards_of<'a>(&'a self, operation: &str) -> impl Iterator<Item = &'a String> + use<'a> {
+        self.find(operation).into_iter().flat_map(|entry| {
+            let cards = entry.before.iter().map(|(_, node)| &node.id).chain(entry.after.iter().map(|(id, _)| id));
+            cards.chain(entry.fields.iter().map(|(id, ..)| id)).chain(entry.drafts.iter().map(|(_, id, _)| id))
+        })
+    }
+
     /// The nodes that are only here.
     pub(super) fn nodes(&self) -> impl Iterator<Item = &Arc<Node>> {
         self.0.iter().flat_map(|entry| entry.before.iter().map(|(_, node)| node))
@@ -73,7 +83,7 @@ impl Log {
     pub(super) fn write(&self, mut place: impl FnMut(&Arc<Node>) -> usize) -> Vec<Value> {
         let write = |entry: &Entry| {
             let before: Vec<Value> = entry.before.iter().map(|(at, node)| json!([at, place(node)])).collect();
-            json!({ "operation": entry.operation, "request": entry.request, "by": entry.by, "at": entry.at, "words": entry.words, "result": entry.result, "is_approved": entry.is_approved, "title": entry.title,
+            json!({ "operation": entry.operation, "request": entry.request, "by": entry.by, "at": entry.at, "words": entry.words, "result": entry.result, "is_approved": entry.is_approved, "title": entry.title, "title_after": entry.title_after,
                 "before": before, "after": entry.after, "links_before": entry.links_before, "links_after": entry.links_after,
                 "fields": entry.fields, "drafts": entry.drafts })
         };
@@ -95,6 +105,7 @@ impl Log {
                 result: raw["result"].clone(),
                 is_approved: raw["is_approved"] != false,
                 title: text("title"),
+                title_after: text("title_after"),
                 before: before.collect::<Option<_>>()?,
                 after: after.collect::<Option<_>>()?,
                 links_before: raw["links_before"].as_array()?.clone(),
@@ -163,6 +174,7 @@ impl Book {
             result: result(&changed, &ids),
             is_approved: change.is_approved,
             title: (self.title != changed.title).then(|| self.title.clone()),
+            title_after: (self.title != changed.title).then(|| changed.title.clone()),
             before,
             after,
             links_before: only_in(self, &changed),
@@ -197,6 +209,7 @@ impl Book {
             result,
             is_approved: true,
             title: None,
+            title_after: None,
             before: vec![],
             after: vec![],
             links_before: vec![],
@@ -225,11 +238,27 @@ impl Book {
         if !entry.links_after.iter().all(is_here) {
             return conflict("A connection".into());
         }
+        if entry.title.is_some() && entry.title_after.as_ref() != Some(&self.title) {
+            return conflict("The title of the canvas".into());
+        }
         if let Some((id, ..)) = entry.fields.iter().find(|(id, _, after)| self.json_fields().get(id).unwrap_or(&Value::Null) != after) {
             return conflict(format!("Card {id}"));
         }
         if let Some((_, id, _)) = entry.drafts.iter().find(|(is_question, id, words)| self.written(*is_question, id) != Some(words)) {
             return conflict(format!("What is written at card {id}"));
+        }
+        // Later changes may have taken away what the old state leans on, or begun to lean on a card that would go.
+        let will_be_here = |id: &str| entry.before.iter().any(|(_, node)| node.id == id) || self.node(id).is_some() && !added.iter().any(|added| *added == id);
+        if let Some((_, node)) = entry.before.iter().find(|(_, node)| node.parent_id.as_ref().is_some_and(|parent| !will_be_here(parent))) {
+            return conflict(format!("What is above card {}", node.id));
+        }
+        fn ends(link: &Value) -> impl Iterator<Item = &str> {
+            ["fromNode", "toNode"].into_iter().filter_map(|end| link[end].as_str())
+        }
+        let is_dangling = entry.links_before.iter().any(|link| ends(link).any(|id| !will_be_here(id)));
+        let is_later = self.references().any(|link| !entry.links_after.contains(link) && ends(link).any(|id| added.iter().any(|added| *added == id)));
+        if is_dangling || is_later {
+            return conflict("A connection".into());
         }
         for (is_question, id, _) in &entry.drafts {
             if *is_question {
@@ -261,10 +290,13 @@ impl Book {
 
     /// Takes back a change of an agent, because the person wants that. Returns the ids of the cards that are different now.
     pub fn undo_for_person(&mut self, operation: &str) -> Result<Vec<String>, Refusal> {
-        let ids = self.log.find(operation).map(|entry| entry.before.iter().map(|(_, node)| &node.id).chain(entry.after.iter().map(|(id, _)| id)).cloned().collect::<Vec<_>>());
+        let ids: Vec<String> = self.log.cards_of(operation).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        if let Some(id) = ids.iter().find(|id| self.live.busy.contains(*id)) {
+            return Err(Refusal::new("busy", format!("Finish what you do with card {id} before you undo this.")));
+        }
         // The entry stays, so that the agent does not do the same again if it repeats the call.
         self.put_back_change(operation)?;
-        Ok(ids.unwrap_or_default())
+        Ok(ids)
     }
 
     /// Forgets everything that only this app can say about agents, because the file comes from elsewhere.

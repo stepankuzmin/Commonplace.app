@@ -42,7 +42,7 @@ fn the_window_shows_what_an_agent_changed_and_undo_takes_it_back(cx: &mut TestAp
     assert_eq!(result["status"], "saved");
     assert_shown(&canvas, cx);
     canvas.read_with(cx, |canvas, _| {
-        assert!(canvas.toasts.iter().any(|toast| toast.says("Claude Code added a card, added a note, added a connection, arranged a card, folded a card.")));
+        assert!(canvas.toasts.iter().any(|toast| toast.says("Claude Code added a card, added a note, added a connection, arranged a card, collapsed a card.")));
         let note = canvas.index_of(result["added"][1].as_str().unwrap()).unwrap();
         assert!(canvas.cards[note].anchor.is_some(), "the words of the note were found");
         assert!(canvas.saver.flush().is_none());
@@ -51,6 +51,20 @@ fn the_window_shows_what_an_agent_changed_and_undo_takes_it_back(cx: &mut TestAp
     cx.run_until_parked();
     assert_shown(&canvas, cx);
     assert_eq!(places(cx), before);
+}
+
+#[gpui::test]
+fn undo_keeps_a_card_while_the_person_renames_it(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    let result = change(&mut agent, &canvas, "o1", json!([{ "op": "add", "text": "Both dig." }]), cx);
+    let id = result["added"][0].as_str().unwrap();
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.rename(canvas.index_of(id).unwrap(), window, cx);
+        canvas.press_toast(window, cx);
+        assert!(canvas.index_of(id).is_some());
+        assert!(canvas.toasts.iter().any(|toast| toast.starts_with("Finish what you do")));
+    });
 }
 
 #[gpui::test]
@@ -131,7 +145,7 @@ fn a_change_that_does_not_fit_any_more_is_shown_again(cx: &mut TestAppContext) {
         canvas.apply_proposal(false, window, cx);
     });
     cx.run_until_parked();
-    assert!(text(&canvas, "c", cx).unwrap() == "My own words." && said(&canvas, "The book has changed since.", cx));
+    assert!(text(&canvas, "c", cx).unwrap() == "My own words." && said(&canvas, "The canvas has changed since.", cx));
     canvas.update_in(cx, |canvas, window, cx| canvas.apply_proposal(false, window, cx));
     assert_eq!(text(&canvas, "c", cx).unwrap(), "Moles dig too.");
     // What cannot happen at all can only be discarded.
@@ -219,7 +233,7 @@ fn the_app_asks_and_stops_for_an_agent_when_the_person_agrees(cx: &mut TestAppCo
     }
     // There is nothing to try again here.
     agree(&mut agent, &canvas, "o6", json!({ "op": "retry", "id": "c" }), cx);
-    assert!(said(&canvas, "The app cannot do this with the card any more.", cx));
+    assert!(said(&canvas, "The app cannot do this with the document any more.", cx));
 }
 
 #[gpui::test]
@@ -230,7 +244,7 @@ fn the_app_asks_a_note_and_saves_to_a_new_file_for_an_agent(cx: &mut TestAppCont
     let store = store_of(&canvas, cx);
     std::fs::create_dir_all(store.folder()).unwrap();
     agree(&mut agent, &canvas, "o1", json!({ "op": "reload" }), cx);
-    assert!(said(&canvas, "This book has no file yet.", cx));
+    assert!(said(&canvas, "This canvas has no file yet.", cx));
     let (path, other) = (store.folder().join("new.canvas"), store.folder().join("other.canvas"));
     std::fs::write(&other, "mine").unwrap();
     agree(&mut agent, &canvas, "o2", json!({ "op": "save_as", "path": other }), cx);

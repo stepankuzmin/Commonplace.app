@@ -4,9 +4,14 @@
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
+    net::Shutdown,
     os::unix::net::{UnixListener, UnixStream},
-    path::Path,
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
 };
 
 /// How often a model may use tools before it has to answer.
@@ -25,6 +30,27 @@ pub struct Tools {
     pub run: Run,
     /// Whether the model may search the web.
     pub web: bool,
+}
+
+/// The open socket of the tools.
+pub struct Served {
+    /// Tells Claude Code how it gets to the tools.
+    pub config: Value,
+    path: PathBuf,
+    closed: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        // A connection wakes the thread that waits for one. Without it there is nothing to wait for.
+        if UnixStream::connect(&self.path).is_ok()
+            && let Some(thread) = self.thread.take()
+        {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Tools {
@@ -52,20 +78,35 @@ impl Tools {
         (self.run)(name, &arguments)
     }
 
-    /// Opens a socket at which Claude Code finds the tools, and returns how it gets there. The socket ends with its folder.
-    pub fn serve(&self, folder: &Path) -> std::io::Result<Value> {
+    /// Opens a socket at which Claude Code finds the tools. It closes when the result is dropped.
+    pub fn serve(&self, folder: &Path) -> std::io::Result<Served> {
         let path = folder.join("tools");
         let listener = UnixListener::bind(&path)?;
         let tools = self.clone();
-        std::thread::spawn(move || {
-            // One program connects. It may come twice if it starts its server again.
-            for stream in listener.incoming().flatten().take(4) {
-                let tools = tools.clone();
-                std::thread::spawn(move || tools.speak(stream));
+        let closed = Arc::new(AtomicBool::new(false));
+        let is_closed = closed.clone();
+        let thread = std::thread::spawn(move || {
+            let mut open = vec![];
+            for stream in listener.incoming().flatten() {
+                if is_closed.load(Ordering::SeqCst) {
+                    break;
+                }
+                // One program connects. It may come again if it starts its server again, but not forever.
+                if open.len() < 4
+                    && let Ok(kept) = stream.try_clone()
+                {
+                    open.push(kept);
+                    let tools = tools.clone();
+                    std::thread::spawn(move || tools.speak(stream));
+                }
+            }
+            for stream in open {
+                let _ = stream.shutdown(Shutdown::Both);
             }
         });
         // macOS has a program that connects its input and output with a socket.
-        Ok(json!({ "mcpServers": { SERVER: { "command": "/usr/bin/nc", "args": ["-U", path] } } }))
+        let config = json!({ "mcpServers": { SERVER: { "command": "/usr/bin/nc", "args": ["-U", &path] } } });
+        Ok(Served { config, path, closed, thread: Some(thread) })
     }
 
     fn speak(&self, stream: UnixStream) {

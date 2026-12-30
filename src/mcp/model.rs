@@ -27,7 +27,7 @@ pub fn run(store: &Store, name: &str, args: &Value, by: &str, books: &[String], 
     }
     let id = stored::id(args, "book").unwrap_or_default();
     if !books.contains(&id) {
-        return Refusal::new("forbidden", "The person has not given you this book. They can do that at the top of the window.").write();
+        return Refusal::new("forbidden", "The person has not given you this canvas. They can do that at the top of the window.").write();
     }
     let writes = matches!(name, "change" | "compact");
     // The files of this Mac are not the model's.
@@ -44,7 +44,7 @@ pub fn run(store: &Store, name: &str, args: &Value, by: &str, books: &[String], 
     let mut result = ask(call, &args);
     if result["is_open"] == false {
         result = if turn.is_err() {
-            Refusal::new("busy", "The book cannot be written now.").write()
+            Refusal::new("busy", "The canvas cannot be written now.").write()
         } else if writes {
             stored::change(store, &args).unwrap_or_else(|error| Refusal::new("busy", format!("{error:#}")).write())
         } else {

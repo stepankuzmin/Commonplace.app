@@ -64,7 +64,7 @@ fn a_bad_action_leaves_the_book_as_it_was() {
     let mut book = plan();
     let before = book.clone();
     let refusal = run(&mut book, "o1", json!([{ "op": "move", "id": "east", "dx": 5, "dy": 5 }, { "op": "fold", "id": "north", "closed": true }])).unwrap_err();
-    assert_eq!((refusal.code, refusal.message.as_str()), ("missing_source", "actions[1]: The book has no card north. Nothing was changed."));
+    assert_eq!((refusal.code, refusal.message.as_str()), ("missing_source", "actions[1]: The canvas has no card north. Nothing was changed."));
     assert_eq!(book, before);
 }
 
@@ -403,4 +403,70 @@ fn a_branch_is_arranged_while_an_answer_arrives_in_it_and_undo_keeps_the_answer(
     assert_eq!((book.nodes["why"].markdown.as_str(), book.nodes["why"].is_pending, book.nodes["why"].position, book.nodes["why"].collapsed), ("Done.", false, place, false));
     moved.update("why", Update { position: Some((1., 1.)), ..Default::default() });
     assert_eq!(moved.undo_for_person("o1").unwrap_err().code, "conflict", "the person moved it since");
+}
+
+#[test]
+fn undo_waits_while_the_person_works_on_a_card_of_the_change() {
+    let mut book = plan();
+    let id = run(&mut book, "o1", json!([{ "op": "add", "text": "New", "parent": "east" }])).unwrap()["added"][0].as_str().unwrap().to_string();
+    book.live.busy.insert(id.clone());
+    let before = book.clone();
+    assert_eq!(run(&mut book, "o2", json!([{ "op": "undo", "operation": "o1" }])).unwrap_err().code, "busy");
+    assert_eq!(book.undo_for_person("o1").unwrap_err().code, "busy");
+    assert_eq!(book, before);
+    book.live.busy.clear();
+    assert!(run(&mut book, "o2", json!([{ "op": "undo", "operation": "o1" }])).is_ok() && !book.nodes.contains_key(&id));
+}
+
+/// Runs a call that waits for the person, who agrees.
+fn agreed(book: &mut Book, operation: &str, actions: Value) {
+    run(book, operation, actions).unwrap();
+    book.approve(operation, "now").unwrap();
+}
+
+#[test]
+fn undo_never_brings_a_card_back_without_its_parent_or_a_connection_without_its_end() {
+    let mut book = plan();
+    agreed(&mut book, "o1", json!([{ "op": "remove", "id": "freight" }]));
+    agreed(&mut book, "o2", json!([{ "op": "remove", "id": "east" }]));
+    let before = book.clone();
+    assert_eq!(book.undo_for_person("o1").unwrap_err().code, "conflict");
+    assert_eq!(book, before);
+    // In the right order, both come back.
+    book.undo_for_person("o2").unwrap();
+    book.undo_for_person("o1").unwrap();
+    assert!(book.nodes.contains_key("freight"));
+    let mut book = plan();
+    run(&mut book, "o1", json!([{ "op": "link", "source": "freight", "target": "west" }])).unwrap();
+    agreed(&mut book, "o2", json!([{ "op": "remove", "id": "freight" }]));
+    agreed(&mut book, "o3", json!([{ "op": "remove", "id": "west" }]));
+    assert_eq!(book.undo_for_person("o2").unwrap_err().code, "conflict");
+    // The old parent of a card that was moved goes away too.
+    let mut book = plan();
+    agreed(&mut book, "o1", json!([{ "op": "reparent", "id": "freight", "parent": "west" }]));
+    agreed(&mut book, "o2", json!([{ "op": "remove", "id": "east" }]));
+    assert_eq!(book.undo_for_person("o1").unwrap_err().code, "conflict");
+}
+
+#[test]
+fn undo_never_replaces_a_title_of_the_canvas_that_came_later() {
+    let mut book = plan();
+    agreed(&mut book, "o1", json!([{ "op": "rename_book", "title": "Bids" }]));
+    let mut unchanged = reopen(&book);
+    unchanged.undo_for_person("o1").unwrap();
+    assert_eq!(unchanged.title, "Plan");
+    book.title = "Final bids".into();
+    for mut book in [reopen(&book), book] {
+        assert_eq!(book.undo_for_person("o1").unwrap_err().code, "conflict");
+        assert_eq!(reopen(&book).title, "Final bids");
+    }
+}
+
+#[test]
+fn undo_never_takes_away_a_card_that_a_later_connection_leads_to() {
+    let mut book = plan();
+    let id = run(&mut book, "o1", json!([{ "op": "add", "text": "New" }])).unwrap()["added"][0].as_str().unwrap().to_string();
+    run(&mut book, "o2", json!([{ "op": "link", "source": "west", "target": id }])).unwrap();
+    assert_eq!(book.undo_for_person("o1").unwrap_err().code, "conflict");
+    assert_eq!(reopen(&book).undo_for_person("o1").unwrap_err().code, "conflict");
 }

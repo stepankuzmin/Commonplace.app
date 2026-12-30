@@ -56,7 +56,7 @@ fn tools(store: Store, by: &'static str, books: Vec<String>, web: bool, reads_we
             let (answer, result) = mpsc::channel();
             let is_sent = calls.lock().expect("no thread panics with it").unbounded_send((name.to_string(), args.clone(), answer)).is_ok();
             // The window may close in the meantime.
-            result.recv().ok().filter(|_| is_sent).unwrap_or_else(|| json!({ "error": "session_closed", "message": "The window of the book was closed." }))
+            result.recv().ok().filter(|_| is_sent).unwrap_or_else(|| json!({ "error": "session_closed", "message": "The window of the canvas was closed." }))
         })
     };
     Tools { list, run: Arc::new(run), web }
@@ -181,14 +181,14 @@ impl Canvas {
             .gap(px(10.))
             .px(px(10.))
             .py(px(6.))
-            .child(div().text_size(px(13.)).child("Use the web until you quit").child(div().text_size(px(11.)).text_color(theme.dim).child("Words from your books can reach other sites.")))
+            .child(div().text_size(px(13.)).child("Use the web until you quit").child(div().text_size(px(11.)).text_color(theme.dim).child("Words from your canvases can reach other sites.")))
             .child(controls::switch("web", "Use the web until you quit", is_on, &theme).on_click(cx.listener(|canvas, _, _, cx| canvas.toggle_web(cx))));
         let rows: Vec<_> = rows.collect();
         menu.aria_label("What the model may use")
             .w(px(330.))
             .child(web)
             .child(controls::line(&theme).mx(px(8.)))
-            .child(small("Books it can read and change"))
+            .child(small("Canvases it can read and change"))
             .child(row(0, own.1).child(check(true)).justify_between().aria_toggled(gpui::Toggled::True).cursor_default())
             .children(rows)
             .child(menu_item("add-file", "Add a file…", Some("plus"), &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.give_file(window, cx))))

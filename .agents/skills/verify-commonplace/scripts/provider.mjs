@@ -22,7 +22,7 @@ function answer(question, title) {
 
 // The next tool that the stand-in uses for a question, or nothing when it has everything.
 function nextCall(question, messages) {
-  const [, card, parent, book, revision] = /card (\S+), below card (\S+), in the book (\S+) at revision (\S+)\./.exec(words(messages[0].content)) ?? [];
+  const [, card, parent, book, revision] = /document (\S+), below document (\S+), in the canvas (\S+) at revision (\S+)\./.exec(words(messages[0].content)) ?? [];
   const results = messages.filter((message) => message.role === "tool").map((message) => JSON.parse(message.content));
   if (!card) return null;
   if (question.includes("ADD") && results.length === 0) {

@@ -158,6 +158,11 @@ impl Pane {
         self.trial.as_ref().map_or("", |(words, _)| words)
     }
 
+    #[cfg(test)]
+    pub fn address_field(&self) -> Entity<InputState> {
+        self.address.clone()
+    }
+
     pub(super) fn models(&self) -> &[Model] {
         if let Look::Found(models) = &self.look { models } else { &[] }
     }
@@ -390,6 +395,8 @@ impl Sheet {
         if address == settings::setting(&self.store, choice, "address") {
             return;
         }
+        // A test of a model at the old address says nothing about the new one.
+        (self.model.trial, self.model._trial) = (None, None);
         self.set_provider(choice, "address", &address, cx);
         self.model.key_status = (key_hint(choice), Tone::Idle);
         self.look_up(window, cx);

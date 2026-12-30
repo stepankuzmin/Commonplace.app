@@ -5,6 +5,7 @@ use serde_json::json;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    os::unix::net::UnixStream,
     sync::{Once, mpsc},
     time::{Duration, Instant},
 };
@@ -267,6 +268,31 @@ fn claude_code_and_codex_use_the_tools_of_the_app() {
         assert_eq!(text, "Let me look.\n\nIt is {\"text\":\"18\"}.", "{tool:?}");
         assert_eq!(calls.try_iter().collect::<Vec<_>>(), [("read".into(), json!({ "ids": ["east"] }))], "{tool:?}");
     }
+}
+
+#[test]
+fn the_socket_of_the_tools_closes_and_lets_them_go() {
+    let folder = std::env::temp_dir().join(format!("commonplace-socket-{}", crate::book::ids::short()));
+    std::fs::create_dir(&folder).unwrap();
+    let ping = |stream: &mut UnixStream| {
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        writeln!(stream, "{}", json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        assert!(reply.contains("result"), "{reply}");
+    };
+    let (tools, calls) = looking(false);
+    let served = tools.serve(&folder).unwrap();
+    drop(tools);
+    // A program that starts its server again comes a second time.
+    ping(&mut UnixStream::connect(folder.join("tools")).unwrap());
+    let mut client = UnixStream::connect(folder.join("tools")).unwrap();
+    ping(&mut client);
+    drop(served);
+    assert_eq!(client.read(&mut [0; 1]).unwrap(), 0, "the connection is still open");
+    assert!(UnixStream::connect(folder.join("tools")).is_err(), "the socket still listens");
+    assert_eq!(calls.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected), "the tools are still held");
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]

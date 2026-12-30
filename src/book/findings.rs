@@ -52,11 +52,16 @@ impl Book {
             }
             sources.push(Source { title: now.map_or_else(|| text(source, "title"), |now| now.title.clone()), id, is_outdated });
         }
-        // A finding about a whole branch misses what came into the branch later.
+        // Moving a document into or out of a branch changes what the finding covers.
         if let Some(branch) = known["branch"].as_str().filter(|branch| self.node(branch).is_some()) {
-            let is_left_out = |id: &String| self.was_waiting(finding, id);
-            let new: Vec<Source> = self.subtree(branch).into_iter().filter(|id| id != finding && !is_left_out(id) && !sources.iter().any(|source| source.id == *id)).map(|id| Source { title: self.nodes[&id].title.clone(), id, is_outdated: true }).collect();
-            sources.extend(new);
+            let members = self.subtree(branch);
+            let mut current: HashSet<_> = members.iter().collect();
+            for source in &mut sources {
+                source.is_outdated |= !current.remove(&source.id);
+            }
+            for id in members.iter().filter(|id| current.contains(id) && id.as_str() != finding && !self.was_waiting(finding, id)) {
+                sources.push(Source { title: self.nodes[id].title.clone(), id: id.clone(), is_outdated: true });
+            }
         }
         sources
     }
@@ -210,6 +215,22 @@ mod tests {
         book.update("ton", Update { title: Some("Per ton".into()), ..Default::default() });
         assert_eq!(is_outdated(&book), (true, true));
         assert_eq!(book.sources(&lower).iter().find(|source| source.is_outdated).unwrap().title, "Per ton");
+    }
+
+    #[test]
+    fn a_document_moved_out_of_the_branch_makes_its_finding_outdated() {
+        let mut book = plan();
+        let root = book.root_id.clone();
+        compact(&mut book, "summary", &root, &["east"], "branch");
+        book.approve("summary", "now").unwrap();
+        let finding = finding_on(&book, &root);
+        let args = json!({ "book": book.id, "revision": book.revision(), "operation_id": "move",
+            "actions": [{ "op": "reparent", "id": "ton", "parent": "west" }] });
+        assert_eq!(change(&mut book, &args, "Codex", "now").unwrap()["status"], "needs_confirmation");
+        book.approve("move", "now").unwrap();
+        assert!(book.sources(&finding).iter().any(|source| source.id == "ton" && source.is_outdated));
+        book.undo_for_person("move").unwrap();
+        assert!(!book.is_outdated(&finding));
     }
 
     #[test]

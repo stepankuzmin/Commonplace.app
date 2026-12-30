@@ -67,7 +67,7 @@ impl Work<'_> {
         let wanted = clean_id(text(action, name).unwrap_or_default());
         let id = self.aliases.get(&wanted).cloned().unwrap_or(wanted);
         if self.book.node(&id).is_none() {
-            return Err(Refusal::new("missing_source", format!("The book has no card {id}.")));
+            return Err(Refusal::new("missing_source", format!("The canvas has no card {id}.")));
         }
         Ok(id)
     }
@@ -165,7 +165,7 @@ impl Work<'_> {
                 self.needs_approval = true;
                 let id = clean_id(text(action, "edge").unwrap_or_default());
                 if !self.book.references().any(|edge| edge["id"] == id) {
-                    return Err(Refusal::new("missing_source", format!("The book has no connection {id}.")));
+                    return Err(Refusal::new("missing_source", format!("The canvas has no connection {id}.")));
                 }
                 self.book.edges_mut().retain(|edge| edge["id"] != id);
                 Ok(())
@@ -434,7 +434,7 @@ impl Work<'_> {
             return Err(invalid(format!("A connection has no field {field}.")));
         }
         if !self.book.references().any(|edge| edge["id"] == id) {
-            return Err(Refusal::new("missing_source", format!("The book has no card or connection {id}.")));
+            return Err(Refusal::new("missing_source", format!("The canvas has no card or connection {id}.")));
         }
         let by = self.by;
         let edge = self.book.edges_mut().iter_mut().find(|edge| edge["id"] == id).expect("it was just found");
@@ -571,11 +571,11 @@ fn describe(actions: &[Value]) -> String {
             "rename" => ("renamed", "card"),
             "link" => ("added", "connection"),
             "pin" => ("pinned", "card"),
-            "fold" => ("folded", "card"),
+            "fold" => (if action["closed"] == true { "collapsed" } else { "expanded" }, "card"),
             "remove" => ("removed", "card"),
             "unlink" => ("removed", "connection"),
             "reparent" => ("moved", "card"),
-            "rename_book" => ("renamed", "book"),
+            "rename_book" => ("renamed", "canvas"),
             "revise" | "reanchor" | "version" | "quiz" | "attach" => ("changed", "card"),
             "fork" => ("added", "card"),
             "compact" => ("brought back", "finding"),
@@ -615,7 +615,9 @@ pub(super) fn in_the_way<'a>(book: &'a Book, args: &Value) -> Option<&'a str> {
     let changing: Vec<&Value> = actions_of(args).iter().filter(|action| action["op"] != "compact").collect();
     let only_arranges = |action: &&&Value| matches!(text(action, "op"), Some("add" | "react" | "link" | "move" | "resize" | "fold" | "tidy" | "pin" | "scale" | "attention" | "undock"));
     let rewriting: Vec<&Value> = changing.iter().filter(|action| !only_arranges(action)).copied().collect();
-    let busy = book.live.busy.iter().find(|id| touch(book, &changing, id));
+    // An undo names no card. The change that it takes back does.
+    let undone: Vec<&String> = changing.iter().filter(|action| action["op"] == "undo").flat_map(|action| book.log.cards_of(&clean_id(text(action, "operation").unwrap_or_default()))).collect();
+    let busy = book.live.busy.iter().find(|id| undone.contains(id) || touch(book, &changing, id));
     busy.or_else(|| book.live.answering.iter().find(|id| touch(book, &rewriting, id))).map(String::as_str)
 }
 
@@ -683,7 +685,7 @@ pub fn change(book: &mut Book, args: &Value, by: &str, now: &str) -> Result<Valu
         let changed = book.changed_since(&clean_id(text(args, "revision").unwrap_or_default()));
         let changed = changed.map(|changed| changed.into_iter().filter(|id| touched(book, args, id)).collect::<Vec<_>>());
         if changed.as_ref().is_none_or(|changed| !changed.is_empty()) {
-            let cards = changed.filter(|changed| !changed.is_empty()).map_or("The book has".into(), |changed| format!("These cards have: {}. The book has", changed.join(", ")));
+            let cards = changed.filter(|changed| !changed.is_empty()).map_or("The canvas has".into(), |changed| format!("These cards have: {}. The canvas has", changed.join(", ")));
             return Err(Refusal::new("conflict", format!("{cards} changed since you read it. Its revision is {revision} now. Read again before you change it.")));
         }
     }

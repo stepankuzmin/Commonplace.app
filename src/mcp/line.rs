@@ -20,7 +20,7 @@ const TOOLS: [&str; 5] = ["read", "search", "asset", "change", "compact"];
 const USAGE: &str = r#"Usage: commonplace tool NAME --book BOOK [ARGUMENTS]
 
 NAME       read, search, asset, change or compact
-BOOK       the id of a book, or the path of a .canvas file
+BOOK       the id of a canvas, or the path of a .canvas file
 ARGUMENTS  the arguments of the tool as JSON, without book. With - they come from the standard input.
 
 Example: commonplace tool read --book plan.canvas '{"view": "map"}'"#;
@@ -49,7 +49,7 @@ fn parse(words: &[String], input: &mut impl Read) -> Result<(String, String, Val
 pub fn run(store: &Store, words: &[String], input: &mut impl Read) -> Result<Value> {
     let (name, book, mut args) = parse(words, input)?;
     // Two processes that write one book would overwrite each other.
-    let Some(turn) = store.turn_soon() else { return Ok(Refusal::new("busy", "Another program writes to the books now. Try again in a moment.").write()) };
+    let Some(turn) = store.turn_soon() else { return Ok(Refusal::new("busy", "Another program writes to the canvases now. Try again in a moment.").write()) };
     let app = match App::connect(store) {
         Ok(app) => Some(app),
         // Nobody listens, so no window has the book.

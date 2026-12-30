@@ -170,6 +170,91 @@ fn an_agent_can_read_only_what_has_changed() {
     assert_eq!(read(&book, &json!({ "view": "changes" })).unwrap_err().code, "invalid_action");
 }
 
+/// Every answer of a whole read, none of which is larger than its parts may be.
+fn answers(book: &Book, mut args: Value) -> Vec<Value> {
+    let mut answers = vec![];
+    loop {
+        let result = read(book, &args).unwrap();
+        for name in ["rows", "links", "gone"] {
+            assert!(result[name].to_string().len() <= PAGE + 200, "{name} has {} bytes", result[name].to_string().len());
+        }
+        let cursor = result["cursor"].clone();
+        answers.push(result);
+        assert!(answers.len() < 500, "the pages come to an end");
+        if cursor.is_null() {
+            return answers;
+        }
+        args["cursor"] = cursor;
+    }
+}
+
+/// All entries of one list in all answers.
+fn entries<'a>(answers: &'a [Value], name: &'a str) -> impl Iterator<Item = &'a Value> {
+    answers.iter().flat_map(move |answer| answer[name].as_array().into_iter().flatten())
+}
+
+#[test]
+fn long_words_about_a_card_go_on_like_its_text() {
+    let mut book = plan();
+    let words = ["Größe \"漢字\"\n".repeat(900), "why?\t".repeat(3000), "shorter".to_string()];
+    book.answer("why", None, Some(&"answer ".repeat(2000)), None);
+    let node = std::sync::Arc::make_mut(book.nodes.get_mut("why").unwrap());
+    (node.origin["selected_text"], node.origin["question"], node.origin["instruction"]) = (json!(words[0]), json!(words[1]), json!(words[2]));
+    let answers = answers(&book, json!({ "ids": ["east", "why", "west"] }));
+    let parts: Vec<&Value> = entries(&answers, "rows").filter(|row| row["id"] == "why").collect();
+    let whole = |name: &str| parts.iter().filter_map(|row| row[name].as_str()).collect::<String>();
+    assert_eq!([whole("on_words"), whole("question"), whole("instruction")], words);
+    assert_eq!(whole("text"), book.nodes["why"].markdown);
+    let second = parts.iter().find(|row| row["question_from"].is_u64()).unwrap();
+    assert!(words[1][second["question_from"].as_u64().unwrap() as usize..].starts_with(second["question"].as_str().unwrap()));
+    assert_eq!(entries(&answers, "rows").last().unwrap()["id"], "west");
+}
+
+#[test]
+fn many_links_go_on_after_their_rows() {
+    let nodes = ["a", "b", "c"].map(|id| json!({ "id": id, "type": "text", "text": id, "x": 0, "y": 0, "width": 10, "height": 10 }));
+    let edges: Vec<Value> = (0..900).map(|number| json!({ "id": format!("e{number}"), "fromNode": "a", "toNode": "b", "label": "see also" })).collect();
+    let book = json_canvas::read(json!({ "nodes": nodes.to_vec(), "edges": edges })).unwrap();
+    let expected: Vec<&Value> = book.references().map(|edge| &edge["id"]).collect();
+    for args in [json!({}), json!({ "ids": ["a", "c"], "limit": 1 })] {
+        let answers = answers(&book, args.clone());
+        let found: Vec<&Value> = entries(&answers, "links").map(|link| &link[0]).collect();
+        assert_eq!(found, expected, "{args}");
+        let rows: Vec<&str> = answers.iter().flat_map(ids).collect();
+        assert_eq!(rows.len(), answers[0]["total"].as_u64().unwrap() as usize, "no row comes twice: {args}");
+    }
+}
+
+#[test]
+fn many_removed_cards_come_in_pages() {
+    let mut book = plan();
+    let root = book.root_id.clone();
+    let removed: Vec<String> = (0..900).map(|number| format!("removed-card-{number:04}")).collect();
+    for id in &removed {
+        book.create(card(id, Some(&root), "text", (0., 0.)), "7").unwrap();
+    }
+    let known = book.revision();
+    book.remember(&known);
+    book.take(&removed).unwrap();
+    book.update("west", Update { title: Some("West, cheaper".into()), ..Default::default() });
+    let answers = answers(&book, json!({ "view": "changes", "since": known }));
+    let mut gone: Vec<&str> = entries(&answers, "gone").map(|id| id.as_str().unwrap()).collect();
+    gone.sort();
+    assert_eq!(gone, removed);
+    assert_eq!(answers.iter().flat_map(ids).collect::<Vec<_>>(), ["west"]);
+}
+
+#[test]
+fn a_version_is_not_a_row_of_a_map() {
+    let mut book = plan();
+    book.remember("known");
+    let version = version(&book.nodes["east"]);
+    for view in ["map", "near", "changes"] {
+        let args = json!({ "view": view, "ids": ["east"], "since": "known", "version": version });
+        assert_eq!(read(&book, &args).map_err(|refusal| refusal.code), Err("invalid_action"), "{view}");
+    }
+}
+
 #[test]
 fn a_file_is_reached_only_through_a_card_that_shows_it() {
     let mut book = plan();
