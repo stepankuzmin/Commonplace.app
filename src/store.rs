@@ -396,10 +396,12 @@ impl Store {
         read.is_some_and(|(book, _)| book.file_id.is_some() && home.is_replaced_by(&book))
     }
 
-    pub(crate) fn has_room_for(&self, id: &str, names: &[&str]) -> Result<bool> {
-        let there = fs::read_dir(self.assets(id)?).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
-        let all: std::collections::HashSet<String> = there.chain(names.iter().map(|name| name.to_string())).collect();
-        Ok(all.len() <= portable::MOST_ASSETS)
+    /// Whether the file of a book could still be written with these pictures and PDFs in it.
+    pub(crate) fn check_room(&self, id: &str, new: &[(&str, usize)]) -> Result<()> {
+        let there = fs::read_dir(self.assets(id)?).into_iter().flatten().flatten().filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.metadata().ok()?.len() as usize)));
+        let all: HashMap<String, usize> = there.chain(new.iter().map(|(name, size)| (name.to_string(), *size))).collect();
+        let document = self.document(id)?.metadata().map_or(0, |file| file.len() as usize);
+        portable::check_room(document, &all.into_values().collect::<Vec<_>>())
     }
 
     /// Saves a book in the folder of the app, and then in the file it belongs to.

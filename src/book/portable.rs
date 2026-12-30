@@ -12,11 +12,21 @@ const PAYLOAD_CLOSE: &str = "</script>";
 
 /// How many pictures and PDFs a file can have.
 pub const MOST_ASSETS: usize = 200;
+/// How long the text of a file can be, with its pictures and PDFs in it.
+const MOST_BYTES: usize = 150 * MB;
+
+/// Whether a file has room for pictures and PDFs of these sizes beside its document. Base64 takes a third more.
+pub fn check_room(document: usize, assets: &[usize]) -> Result<()> {
+    ensure!(assets.len() <= MOST_ASSETS, "A book can have at most {MOST_ASSETS} pictures and PDFs.");
+    let size = document + assets.iter().map(|size| size.div_ceil(3) * 4).sum::<usize>();
+    ensure!(size <= MOST_BYTES, "A book can have at most {} MB with its pictures and PDFs.", MOST_BYTES / MB);
+    Ok(())
+}
 
 pub type Files = BTreeMap<String, Vec<u8>>;
 
 fn check_payload(size: usize, action: &str) -> Result<()> {
-    ensure!(size <= 150 * MB, "{action} failed: portable payload exceeds 150 MB.");
+    ensure!(size <= MOST_BYTES, "{action} failed: portable payload exceeds {} MB.", MOST_BYTES / MB);
     Ok(())
 }
 

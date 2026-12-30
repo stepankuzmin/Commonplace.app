@@ -61,8 +61,6 @@ fn check_files(args: &Value) -> Result<Vec<(String, PathBuf)>> {
 
 /// Copies files into a document. A file with the same name is replaced.
 fn add_files(store: &Store, book: &str, files: &[(String, PathBuf)]) -> Result<()> {
-    let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
-    ensure!(store.has_room_for(book, &names)?, "A book can have at most {} pictures and PDFs", crate::book::portable::MOST_ASSETS);
     let mut ready = Vec::new();
     for (name, path) in files {
         let bytes = std::fs::read(path)?;
@@ -73,6 +71,8 @@ fn add_files(store: &Store, book: &str, files: &[(String, PathBuf)]) -> Result<(
         };
         ready.push((name, bytes, before));
     }
+    // A book that does not fit in its file could never be saved again.
+    store.check_room(book, &ready.iter().map(|(name, bytes, _)| (name.as_str(), bytes.len())).collect::<Vec<_>>())?;
     for (i, (name, bytes, _)) in ready.iter().enumerate() {
         if let Err(error) = store.replace_asset(book, name, bytes) {
             for (name, _, before) in ready[..i].iter().rev() {
@@ -486,6 +486,29 @@ mod tests {
         assert_eq!(store.files("book").unwrap().len(), 199);
         // One that replaces another takes no room.
         assert!(add(&["a.png", "1.png"]).is_ok() && add(&["2.png"]).is_ok() && add(&["b.png"]).is_err());
+        // Base64 takes a third more room, so this PDF leaves none for the picture.
+        std::fs::File::create(store.asset("large", "sea.pdf").inspect(|path| std::fs::create_dir_all(path.parent().unwrap()).unwrap()).unwrap()).unwrap().set_len(100 * MB as u64).unwrap();
+        std::fs::File::create(&image).unwrap().set_len(15 * MB as u64).unwrap();
+        assert!(add_files(&store, "large", &[("water.png".into(), image.clone())]).unwrap_err().to_string().contains("150 MB"));
+        assert!(!store.asset("large", "water.png").unwrap().exists());
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn a_book_that_an_agent_could_not_open_is_not_held() {
+        use crate::mcp::{Change, Event, Host, Message, connection};
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        let path = store.folder().join("river.canvas");
+        std::fs::create_dir_all(store.folder()).unwrap();
+        std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
+        let id = store.open_file(&path).unwrap().id;
+        let mut host = Host::new(store.clone());
+        let (connection, _heard) = connection(1);
+        let args = json!({"book_id":id, "changes":{"assets":[{"name":"water.png","file_path":store.folder().join("gone.png")}]}});
+        host.receive(Event { connection, message: Message::Call { id: 1, name: "open".into(), args } }, &mut []);
+        let Some(Change::Load(opening)) = host.take_changes().pop() else { panic!("The closed book must load first") };
+        host.open(opening, store.load(&id).transpose(), &mut []);
+        assert!(host.parked(&id).is_none() && host.is_empty());
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 
@@ -515,7 +538,7 @@ mod tests {
                         let _turn = store.wait_for_turn().unwrap();
                         prepare_open(&store, &json!({"file_path":path,"title":format!("Title {agent}")}), None).unwrap();
                     } else {
-                        crate::mcp::publish_saved(store.wait_for_turn().unwrap(), &store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap();
+                        crate::mcp::publish_in_turn(&store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap();
                     }
                 });
             }

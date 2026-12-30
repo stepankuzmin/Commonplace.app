@@ -494,28 +494,38 @@ fn an_agent_looks_who_has_a_book_only_when_it_is_its_turn() {
     let mut events = serve(&store).unwrap();
     let mut host = Host::new(store.clone());
     let (open, opened) = std::sync::mpsc::channel();
+    let (ask, asked) = std::sync::mpsc::channel();
     let app = std::thread::spawn(move || {
-        let mut shown = None;
+        let (mut shown, mut left) = (None, 0);
         while let Some(event) = futures::executor::block_on(events.next()) {
             shown = shown.or_else(|| opened.try_recv().ok());
+            if let commonplace::mcp::Message::Call { name, .. } = &event.message {
+                ask.send(name.clone()).unwrap();
+            }
             let gone = matches!(event.message, commonplace::mcp::Message::Gone);
             host.receive(event, shown.as_mut_slice());
-            if gone {
+            left += usize::from(gone);
+            if left == 2 {
                 break;
             }
         }
         shown.unwrap()
     });
     let mut agent = Agent::start(&store);
-    agent.call("list_books", json!({}));
+    let mut reader = Agent::start(&store);
+    [&mut agent, &mut reader].into_iter().for_each(|agent| drop(agent.call("list_books", json!({}))));
     // Another agent is still saving when this one wants to add a card. The person opens the book in the meantime.
     let turn = store.wait_for_turn().unwrap();
     agent.begin("send_to_book", json!({"book_id":id, "operation_id":"add", "content":"Wet"}));
+    reader.begin("read_book", json!({"book_id":id}));
     std::thread::sleep(std::time::Duration::from_millis(300));
+    // Reading a closed book writes its working copy, so that waits too.
+    assert!(asked.try_iter().all(|name| name == "open_ids"));
     open.send(book).unwrap();
     drop(turn);
     agent.call("read_book", json!({"book_id":id}));
     drop(agent);
+    drop(reader);
     assert!(app.join().unwrap().nodes.values().any(|node| node.markdown == "Wet"));
     assert!(!std::fs::read_to_string(&path).unwrap().contains("Wet"), "the window saves it");
     std::fs::remove_dir_all(store.folder()).unwrap();

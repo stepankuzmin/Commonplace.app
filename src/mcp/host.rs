@@ -198,7 +198,8 @@ impl Host {
         let connection = reply.connection.clone();
         let is_cancelled = self.cancelled.iter().position(|call| *call == (connection.id, reply.id)).map(|index| self.cancelled.remove(index)).is_some();
         // It may have come on the screen while the file was read. What is on the screen is newer.
-        if find(&book_id, shown, &mut self.parked).is_none() {
+        let is_new = find(&book_id, shown, &mut self.parked).is_none();
+        if is_new {
             match loaded {
                 Some(Ok(book)) => drop(self.parked.insert(book_id.clone(), book)),
                 Some(Err(error)) => return reply.send(Err(error)),
@@ -208,6 +209,10 @@ impl Host {
         if !changes.is_null() {
             let book = find(&book_id, shown, &mut self.parked).expect("it was just found or added");
             if let Err(error) = super::open::apply_changes(&self.store, book, &changes) {
+                // Nobody works on it, so the next one reads the file again.
+                if is_new {
+                    self.parked.remove(&book_id);
+                }
                 return reply.send(Err(error));
             }
             self.changes.push(Change::Save(book_id.clone()));
