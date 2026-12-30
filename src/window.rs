@@ -240,6 +240,7 @@ fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
     let (store, saver, place) = (desk.store.clone(), desk.saver.clone(), desk.place.clone());
     let saved = store.preferences().get(PLACE).and_then(|place| serde_json::from_str(place.as_str()?).ok());
     let options = options(saved.unwrap_or_default(), cx);
+    let is_new = matches!(source, Source::File(_));
     // Reading starts before the window opens, so that the first frame already shows the document.
     let form = match &source {
         Source::Form(path) => Some(path.clone()),
@@ -259,7 +260,7 @@ fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
             // A long document may take longer. Then it appears when it is ready.
             match cx.foreground_executor().block_with_timeout(FIRST_FRAME, reading) {
                 Ok(result) => canvas.update(cx, |canvas, cx| show_contents(result, canvas, window, cx)),
-                Err(rest) => canvas.update(cx, |_, cx| show_later(rest, window, cx)),
+                Err(rest) => canvas.update(cx, |_, cx| show_later(rest, is_new, window, cx)),
             }
         }
         canvas.update(cx, |canvas, cx| canvas.look_for_recent(cx));
@@ -381,20 +382,28 @@ fn show_contents(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: 
             if store.is_current(&book) {
                 canvas.show(book, cards, window, cx);
             } else if let Some(Ok(reading)) = start_reading(Source::Book(book.id), store, cx) {
-                show_later(reading, window, cx);
+                show_later(reading, false, window, cx);
             }
         }
         Err(error) => canvas.file_error(error, cx),
     }
 }
 
-fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static, window: &mut Window, cx: &mut Context<Canvas>) {
+/// `is_new` says that the book was made from a file for this window.
+fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static, is_new: bool, window: &mut Window, cx: &mut Context<Canvas>) {
+    let store = cx.global::<Desk>().store.clone();
     cx.spawn_in(window, async move |canvas, cx| {
         let result = reading.await;
-        let _ = canvas.update_in(cx, |canvas, window, cx| match result {
+        let made = result.as_ref().ok().filter(|_| is_new).map(|(book, _)| book.id.clone());
+        let shown = canvas.update_in(cx, |canvas, window, cx| match result {
             Ok(contents) if !canvas.is_empty_for_opening() => open(Source::Ready(Box::new(contents)), cx).detach(),
             result => show_contents(result, canvas, window, cx),
         });
+        // The person has closed the window that waited for it.
+        if let (Err(_), Some(id)) = (shown, made) {
+            library::note_opened(&store, &id);
+            library::forget_new(&store, &id);
+        }
     })
     .detach();
 }
@@ -450,7 +459,7 @@ mod tests {
         let id = late.id.clone();
         window.update(cx, |canvas, window, cx| {
             let cards = read_cards(&late, cx.text_system());
-            show_later(Task::ready(Ok((late, cards))), window, cx);
+            show_later(Task::ready(Ok((late, cards))), true, window, cx);
             canvas.show(first.clone(), read_cards(&first, cx.text_system()), window, cx);
         }).unwrap();
         cx.run_until_parked();
@@ -458,6 +467,32 @@ mod tests {
             assert!(window.read(cx).unwrap().has_book(&first.id));
             assert!(showing(&id, cx).is_some());
         });
+    }
+
+    #[gpui::test]
+    fn a_new_book_does_not_come_back_after_its_window_was_closed(cx: &mut gpui::TestAppContext) {
+        let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+        cx.update(|cx| {
+            cx.set_global(Theme::light());
+            cx.set_global(Questions::default());
+            gpui_base::init(cx);
+            crate::canvas::agent::prepare(&store, cx);
+            prepare_windows(store.clone(), Saver::new(store.clone(), |_| {}), cx);
+        });
+        // The first one was made from a file for this window. The second one is a draft that the app had before.
+        let left = [true, false].map(|is_new| {
+            let window = cx.add_window(|_, cx| Canvas::new(store.clone(), Saver::new(store.clone(), |_| {}), cx));
+            let book = crate::ingest::save(&store, Book::new("Late", "Text", None)).unwrap();
+            let id = book.id.clone();
+            window.update(cx, |_, window, cx| {
+                show_later(Task::ready(Ok((book, vec![]))), is_new, window, cx);
+                window.remove_window();
+            }).unwrap();
+            cx.run_until_parked();
+            store.exists(&id)
+        });
+        assert_eq!(left, [false, true]);
+        std::fs::remove_dir_all(store.folder()).unwrap();
     }
 
     #[gpui::test]

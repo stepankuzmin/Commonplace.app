@@ -13,13 +13,13 @@ use super::{
 };
 use crate::{window, book::Book, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
 pub(super) use recent::ago;
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail};
 use futures::StreamExt;
 use gpui::{
     AnyElement, AppContext, Context, Div, ExternalPaths, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, StatefulInteractiveElement, Styled, Task, Window, actions,
     div, px,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 actions!(library, [NewDocument, OpenFile]);
 
@@ -65,7 +65,8 @@ impl Library {
 pub(super) struct Library {
     entry: Option<start::Entry>,
     status: Option<Status>,
-    loading: Option<Task<()>>,
+    /// What is being opened. The reading looks at the second part to see whether it is still wanted.
+    loading: Option<(Task<()>, Arc<()>)>,
 }
 
 impl Library {
@@ -85,13 +86,11 @@ pub fn first(store: &Store) -> Option<String> {
     last.filter(|id| store.exists(id)).or_else(|| store.list().into_iter().next().map(|summary| summary.id))
 }
 
-/// Ends the opening of a book that is not wanted any more. A new one without a file would come back at the next start.
-fn check_wanted(store: &Store, book: &Book, is_new: bool, is_wanted: bool) -> Result<()> {
-    if !is_wanted && is_new && store.file_of(&book.id).is_none() {
-        store.delete(&book.id)?;
+/// Forgets a book that was just made and is not wanted any more. Without a file it would come back at the next start.
+pub fn forget_new(store: &Store, id: &str) {
+    if store.file_of(id).is_none() {
+        let _ = store.delete(id);
     }
-    ensure!(is_wanted, "Something else was opened.");
-    Ok(())
 }
 
 pub fn note_opening(store: &Store, id: &str) -> Result<()> {
@@ -181,19 +180,22 @@ impl Canvas {
         self.library.status = Some(Status::Busy(busy.to_string()));
         let (store, saver, text_system) = (super::agent::store_for_opening(&self.store, cx), self.saver.clone(), cx.text_system().clone());
         let (sender, mut said) = futures::channel::mpsc::unbounded();
-        let is_new = from != Origin::Known;
+        let (is_new, wanted) = (from != Origin::Known, Arc::new(()));
+        let is_wanted = Arc::downgrade(&wanted);
         let work = cx.background_spawn(async move {
             saver.flush();
-            let words = sender.clone();
-            let book = read(&store, &move |said| drop(words.unbounded_send(said)))?;
-            // Nobody listens any more after something else was opened.
-            check_wanted(&store, &book, is_new, !sender.is_closed())?;
-            drop(sender);
+            let book = read(&store, &move |words| drop(sender.unbounded_send(words)))?;
+            if is_wanted.strong_count() == 0 {
+                if is_new {
+                    forget_new(&store, &book.id);
+                }
+                bail!("Something else was opened.");
+            }
             note_opening(&store, &book.id)?;
             let cards = read_cards(&book, &text_system);
             anyhow::Ok((book, cards))
         });
-        self.library.loading = Some(cx.spawn_in(window, async move |canvas, cx| {
+        let loading = cx.spawn_in(window, async move |canvas, cx| {
             while let Some(words) = said.next().await {
                 let _ = canvas.update(cx, |canvas, cx| {
                     canvas.library.status = Some(Status::Busy(words));
@@ -207,9 +209,8 @@ impl Canvas {
                 if !answer.await {
                     let _ = canvas.update(cx, |canvas, cx| {
                         note_opened(&canvas.store, &book.id);
-                        // A book that was just made has no other place, so it would come back at the next start.
-                        if from != Origin::Known && canvas.store.file_of(&book.id).is_none() {
-                            canvas.saver.delete(&book.id);
+                        if from != Origin::Known {
+                            forget_new(&canvas.store, &book.id);
                         }
                         canvas.library.end();
                         cx.notify();
@@ -240,7 +241,8 @@ impl Canvas {
                 }
                 Err(error) => canvas.file_error(error, cx),
             });
-        }));
+        });
+        self.library.loading = Some((loading, wanted));
         cx.notify();
     }
 

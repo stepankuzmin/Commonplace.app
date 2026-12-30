@@ -412,15 +412,42 @@ fn dialogs_replace_search_and_shortcuts_and_get_the_keyboard_back(cx: &mut TestA
     assert!(canvas.read_with(cx, |canvas, _| canvas.setup.is_open() && canvas.palette.is_none()));
 }
 
-#[test]
-fn only_a_new_book_without_a_file_is_deleted_when_something_else_was_opened() {
-    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
-    let made = || ingest::save(&store, Book::new("Title", "Text", None)).unwrap();
-    let (new, draft, wanted) = (made(), made(), made());
+#[gpui::test]
+fn a_book_that_is_not_wanted_any_more_while_it_is_read_is_forgotten(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
     std::fs::write(store.folder().join("river.canvas"), include_str!("../../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
-    let file = store.open_file(&store.folder().join("river.canvas")).unwrap();
-    let checked = [check_wanted(&store, &new, true, false), check_wanted(&store, &draft, false, false), check_wanted(&store, &file, true, false), check_wanted(&store, &wanted, true, true)];
-    assert_eq!(checked.map(|result| result.is_ok()), [false, false, false, true]);
-    assert_eq!([&new, &draft, &file, &wanted].map(|book| store.exists(&book.id)), [false, true, true, true]);
-    std::fs::remove_dir_all(store.folder()).unwrap();
+    type Make = fn(&Store) -> Result<Book>;
+    let new: Make = |store| ingest::save(store, Book::new("Title", "Text", None));
+    let file: Make = |store| store.open_file(&store.folder().join("river.canvas"));
+    // Something else is opened while the book is read, or not.
+    let mut left = |from: Origin, make: Make, is_left: bool| {
+        let (wanted, made) = (Arc::new(std::sync::Mutex::new(None::<Arc<()>>)), Arc::new(std::sync::Mutex::new(String::new())));
+        let (held, id) = (wanted.clone(), made.clone());
+        canvas.update_in(cx, |canvas, window, cx| {
+            let read = move |store: &Store, _: &dyn Fn(String)| {
+                let book = make(store)?;
+                *id.lock().unwrap() = book.id.clone();
+                if is_left {
+                    held.lock().unwrap().take();
+                }
+                Ok(book)
+            };
+            canvas.load_now("Opening…", from, read, window, cx);
+            let loading = canvas.library.loading.as_mut().unwrap();
+            *wanted.lock().unwrap() = Some(std::mem::replace(&mut loading.1, Arc::new(())));
+        });
+        cx.run_until_parked();
+        let id = made.lock().unwrap().clone();
+        let is_shown = canvas.read_with(cx, |canvas, _| canvas.has_book(&id));
+        if is_shown {
+            give_file(&canvas, cx);
+        }
+        (is_shown, store.exists(&id))
+    };
+    assert_eq!(left(Origin::File, new, true), (false, false));
+    assert_eq!(left(Origin::Known, new, true), (false, true), "the app had it before");
+    assert_eq!(left(Origin::File, file, true), (false, true));
+    assert_eq!(left(Origin::File, new, false), (true, true));
 }
