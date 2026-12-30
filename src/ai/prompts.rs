@@ -251,6 +251,12 @@ mod tests {
     }
 
     #[test]
+    fn the_model_is_told_how_an_answer_begins() {
+        let messages = Question::default().messages();
+        assert!(messages[0]["content"].as_str().unwrap().contains("TITLE: <short node title>"));
+    }
+
+    #[test]
     fn context_is_packed_as_expected() {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
         let optional = |value: &Value| value.as_str().map(str::to_string);

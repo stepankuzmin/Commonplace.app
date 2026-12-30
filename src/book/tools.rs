@@ -254,7 +254,7 @@ static SESSION: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tool(
             "answer",
             concat!("Answer a question from next_question. The card shows each part as soon as it is here. Send the parts in order with sequence 0, 1, 2 and so on, and the last one with final true. A part that \
-            you send again is not added twice. It returns at once: call next_question for the next question.\n\n", include_str!("../../assets/prompts/answer.txt")),
+            you send again is not added twice. It returns at once: call next_question for the next question.\n\n", include_str!("../../assets/prompts/authoring.txt")),
             object([
                 ("book", text("The id of the book")),
                 ("request", request()),
