@@ -3,7 +3,7 @@
 
 use super::{
     Book, Node,
-    change::{Work, finish, prepare, text, touched},
+    change::{Work, finish, in_the_way, prepare, text, touched},
     fold,
     log::digest,
     read::state,
@@ -272,8 +272,8 @@ impl Book {
             self.proposals[operation].base = states;
             return Err(Refusal::new("conflict", "The book has changed since. Look at the change again."));
         }
-        if let Some(id) = self.live.busy.iter().find(|id| touched(self, &proposal.args, id)) {
-            return Err(Refusal::new("busy", format!("Finish what you do with {} first.", self.node(id).map(named).unwrap_or_default())));
+        if let Some(id) = in_the_way(self, &proposal.args) {
+            return Err(Refusal::new("busy", format!("Wait for the answer of {}, or finish what you do with it.", self.node(id).map(named).unwrap_or_default())));
         }
         let mut work = prepare(self, &proposal.wanted(), &proposal.by, now, proposal.waiting.clone())?;
         work.book.proposals.shift_remove(operation);

@@ -156,6 +156,18 @@ impl Node {
         }
     }
 
+    /// Is where another state of this node is, below the same card, and shown in the same way.
+    pub(super) fn arrange_as(&mut self, other: &Node) {
+        (self.position, self.size, self.font_scale) = (other.position, other.size, other.font_scale);
+        (self.collapsed, self.parent_id) = (other.collapsed, other.parent_id.clone());
+        for name in ["canvas", "note"] {
+            match other.extensions.get(name) {
+                Some(view) => drop(self.extensions.insert(name.into(), view.clone())),
+                None => drop(self.extensions.shift_remove(name)),
+            }
+        }
+    }
+
     /// Stands where the other node stands, as large and pinned in the same place.
     fn take_place_of(&mut self, other: &Node) {
         self.shift((other.position.0 - self.position.0, other.position.1 - self.position.1));

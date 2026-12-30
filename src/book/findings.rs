@@ -153,6 +153,18 @@ mod tests {
     }
 
     #[test]
+    fn a_finding_can_be_suggested_and_applied_while_its_question_is_being_answered() {
+        let mut book = plan();
+        let root = book.root_id.clone();
+        let ask = crate::book::Ask { node_id: "please".into(), parent_id: Some("east".into()), question: "Bring this back".into(), is_followup: true, ..Default::default() };
+        book.ask(ask, "9").unwrap();
+        book.live.answering.insert("please".into());
+        assert_eq!(compact(&mut book, "o1", &root, &["east"], "branch")["status"], "needs_confirmation");
+        book.approve_and_fold("o1", "now").unwrap();
+        assert!(book.node(&finding_on(&book, &root)).is_some() && book.nodes["please"].is_pending);
+    }
+
+    #[test]
     fn only_a_connected_part_of_the_branch_can_be_brought_back() {
         let mut book = plan();
         let root = book.root_id.clone();

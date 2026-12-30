@@ -32,7 +32,7 @@ function nextCall(question, messages) {
   if (!question.includes("COMPACT") || results.length > 1) return null;
   if (results.length === 0) return { name: "read", arguments: { book, view: "ancestors", ids: [parent] } };
   const [target, source] = results[0].rows.slice(-2);
-  return { name: "compact", arguments: { book, revision: results[0].revision, operation_id: `compact-${card}`, target: target.id, sources: [source.id], text: "The harbour lies where the river **slows down**." } };
+  return { name: "compact", arguments: { book, revision: results[0].revision, operation_id: `compact-${card}`, target: target.id, sources: [source.id], scope: "branch", text: "The harbour lies where the river **slows down**." } };
 }
 
 const server = createServer(async (request, response) => {

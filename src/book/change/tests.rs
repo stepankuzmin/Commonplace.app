@@ -383,3 +383,24 @@ fn an_image_joins_a_question_with_the_person() {
         assert_eq!(run(&mut book, "o2", attach(id, name)).unwrap_err().code, "invalid_action");
     }
 }
+
+#[test]
+fn a_branch_is_arranged_while_an_answer_arrives_in_it_and_undo_keeps_the_answer() {
+    let mut book = plan();
+    book.ask(Ask { node_id: "why".into(), parent_id: Some("east".into()), question: "Tidy this branch".into(), is_followup: true, position: (600., 900.), ..Default::default() }, "9").unwrap();
+    book.live.answering.insert("why".into());
+    let place = book.nodes["why"].position;
+    run(&mut book, "o1", json!([{ "op": "move", "id": "east", "dx": 5, "dy": 0, "scope": "branch" }, { "op": "fold", "id": "east", "closed": true, "scope": "branch" }])).unwrap();
+    assert!(book.nodes["why"].position != place && book.nodes["why"].collapsed);
+    // Words and cards wait until the answer is there.
+    for action in [json!({ "op": "remove", "id": "east" }), json!({ "op": "revise", "target": "why", "field": "question", "value": "x" }), json!({ "op": "reparent", "id": "why", "parent": "west" })] {
+        assert_eq!(run(&mut book, "o2", json!([action])).unwrap_err().code, "busy");
+    }
+    book.live.answering.clear();
+    book.answer("why", None, Some("Done."), None);
+    let mut moved = book.clone();
+    book.undo_for_person("o1").unwrap();
+    assert_eq!((book.nodes["why"].markdown.as_str(), book.nodes["why"].is_pending, book.nodes["why"].position, book.nodes["why"].collapsed), ("Done.", false, place, false));
+    moved.update("why", Update { position: Some((1., 1.)), ..Default::default() });
+    assert_eq!(moved.undo_for_person("o1").unwrap_err().code, "conflict", "the person moved it since");
+}

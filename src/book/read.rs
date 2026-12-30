@@ -45,12 +45,16 @@ pub fn version(node: &Node) -> String {
 
 /// Names the words of a node together with everything about its place and how it is shown.
 pub(super) fn state(node: &Node) -> String {
+    short_digest([version(node), arrangement(node), format!("{} {} {}", node.is_pending, node.history.count(), node.extension("learn"))])
+}
+
+/// Names where a node is and how it is shown, without its words.
+pub(super) fn arrangement(node: &Node) -> String {
     // A file has only whole numbers, and a docked note has no place of its own.
     let rounded = |(a, b): (f64, f64)| (a.round() as i64, b.round() as i64);
     let place = (!node.is_docked()).then(|| (rounded(node.position), node.size.map(rounded)));
-    let shown = [&node.extension("canvas")["pin"], &node.extension("canvas")["collapse_stack"], node.extension("learn")].map(Value::to_string);
-    let is = [node.collapsed, node.is_pending, node.is_docked(), node.is_reaction()];
-    short_digest([version(node), format!("{place:?} {is:?} {:?} {} {} {shown:?}", node.parent_id, node.history.count(), node.font_scale)])
+    let shown = ["pin", "collapse_stack"].map(|name| node.extension("canvas")[name].to_string());
+    short_digest([format!("{place:?} {} {} {} {:?} {} {shown:?}", node.collapsed, node.is_docked(), node.is_reaction(), node.parent_id, node.font_scale)])
 }
 
 fn title(node: &Node) -> &str {

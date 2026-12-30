@@ -448,6 +448,10 @@ impl Canvas {
         card.share_sizes(&self.content.pictures.sizes);
         let before = &self.cards[index];
         (card.has_letters, card.settled) = (before.has_letters, before.settled);
+        // An answer goes on in the new card.
+        if self.running.contains_key(id) {
+            card.tail = before.tail.clone();
+        }
         // A note that was docked gets a card of its own, and the other way round.
         let is_new_place = before.is_docked != card.is_docked;
         card.scroll_by(before.scroll);

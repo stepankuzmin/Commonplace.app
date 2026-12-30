@@ -3,12 +3,22 @@
 
 use super::{
     Book, Node,
-    read::{short_digest, state},
+    read::{arrangement, short_digest, state},
     tools::Refusal,
     versions::Field,
 };
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
+
+/// Names a card as a change left it. The words of an answer that is still arriving come later and do not belong to the change.
+fn left(node: &Node) -> String {
+    if node.is_pending { format!("arranged {}", arrangement(node)) } else { state(node) }
+}
+
+/// Whether a card is still as a change left it.
+fn is_as_left(node: &Node, left: &str) -> bool {
+    left.strip_prefix("arranged ").map_or_else(|| state(node) == left, |known| arrangement(node) == known)
+}
 
 /// How many changes a book remembers.
 const MOST: usize = 20;
@@ -133,7 +143,7 @@ impl Book {
     pub(super) fn take_over(&mut self, changed: Book, change: Change, result: impl FnOnce(&Book, &[String]) -> Value) -> Value {
         let is_same = |node: &Arc<Node>, other: Option<&Arc<Node>>| other.is_some_and(|other| Arc::ptr_eq(node, other) || node == other);
         let before: Vec<(usize, Arc<Node>)> = self.nodes.values().enumerate().filter(|(_, node)| !is_same(node, changed.nodes.get(&node.id))).map(|(at, node)| (at, node.clone())).collect();
-        let after: Vec<(String, String)> = changed.nodes.values().filter(|node| !is_same(node, self.nodes.get(&node.id))).map(|node| (node.id.clone(), state(node))).collect();
+        let after: Vec<(String, String)> = changed.nodes.values().filter(|node| !is_same(node, self.nodes.get(&node.id))).map(|node| (node.id.clone(), left(node))).collect();
         let only_in = |these: &Book, those: &Book| {
             let known: HashSet<String> = those.edges().map(Value::to_string).collect();
             these.edges().filter(|edge| !known.contains(&edge.to_string())).cloned().collect::<Vec<Value>>()
@@ -200,7 +210,7 @@ impl Book {
     pub(super) fn put_back_change(&mut self, operation: &str) -> Result<(), Refusal> {
         let entry = self.log.find(operation).cloned().ok_or_else(|| Refusal::new("missing_source", format!("There is no change {operation} that can be undone.")))?;
         let conflict = |what: String| Err(Refusal::new("conflict", format!("{what} has changed since. Undo would lose that.")));
-        if let Some((id, _)) = entry.after.iter().find(|(id, after)| self.node(id).is_none_or(|node| state(node) != *after)) {
+        if let Some((id, _)) = entry.after.iter().find(|(id, after)| self.node(id).is_none_or(|node| !is_as_left(node, after))) {
             return conflict(format!("Card {id}"));
         }
         let added: Vec<&String> = entry.after.iter().map(|(id, _)| id).filter(|id| !entry.before.iter().any(|(_, node)| node.id == **id)).collect();
@@ -234,6 +244,8 @@ impl Book {
         self.nodes.retain(|id, _| !added.contains(&id));
         for (at, node) in &entry.before {
             match self.nodes.get_mut(&node.id) {
+                // The answer that arrived in the meantime stays, and only its card goes back.
+                Some(now) if node.is_pending && !now.is_pending => Arc::make_mut(now).arrange_as(node),
                 Some(now) => *now = node.clone(),
                 None => drop(self.nodes.shift_insert((*at).min(self.nodes.len()), node.id.clone(), node.clone())),
             }

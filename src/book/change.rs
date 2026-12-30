@@ -597,9 +597,23 @@ fn actions_of(args: &Value) -> &[Value] {
 
 /// Whether the actions of a call are about this card, by its name or because it is in a branch that they change.
 pub(super) fn touched(book: &Book, args: &Value, id: &str) -> bool {
+    touch(book, &actions_of(args).iter().collect::<Vec<_>>(), id)
+}
+
+fn touch(book: &Book, actions: &[&Value], id: &str) -> bool {
     let is_wide = |action: &&Value| matches!(text(action, "op"), Some("tidy" | "remove" | "reparent" | "version")) || matches!(text(action, "scope"), Some("children" | "branch"));
-    let is_named = |action: &Value| named(action).any(|named| named == id);
-    actions_of(args).iter().any(is_named) || actions_of(args).iter().filter(is_wide).any(|action| named(action).any(|named| book.lineage(id).iter().any(|above| above.id == named)))
+    let is_named = |action: &&Value| named(action).any(|named| named == id);
+    actions.iter().any(is_named) || actions.iter().copied().filter(is_wide).any(|action| named(action).any(|named| book.lineage(id).iter().any(|above| above.id == named)))
+}
+
+/// The card that keeps a call from happening now. The person's own work keeps everything away. An answer that is arriving can move with
+/// its branch, but its words and its card must stay. A finding only adds a note, so nothing at its sources is in its way.
+pub(super) fn in_the_way<'a>(book: &'a Book, args: &Value) -> Option<&'a str> {
+    let changing: Vec<&Value> = actions_of(args).iter().filter(|action| action["op"] != "compact").collect();
+    let only_arranges = |action: &&&Value| matches!(text(action, "op"), Some("add" | "react" | "link" | "move" | "resize" | "fold" | "tidy" | "pin" | "scale" | "attention" | "undock"));
+    let rewriting: Vec<&Value> = changing.iter().filter(|action| !only_arranges(action)).copied().collect();
+    let busy = book.live.busy.iter().find(|id| touch(book, &changing, id));
+    busy.or_else(|| book.live.answering.iter().find(|id| touch(book, &rewriting, id))).map(String::as_str)
 }
 
 /// Runs the actions of a call on a copy of a book.
@@ -670,7 +684,7 @@ pub fn change(book: &mut Book, args: &Value, by: &str, now: &str) -> Result<Valu
             return Err(Refusal::new("conflict", format!("{cards} changed since you read it. Its revision is {revision} now. Read again before you change it.")));
         }
     }
-    if let Some(id) = book.live.busy.iter().find(|id| touched(book, args, id)) {
+    if let Some(id) = in_the_way(book, args) {
         return Err(Refusal::new("busy", format!("The person works on card {id} now, or its answer is arriving.")));
     }
     let waiting = book.nodes.values().filter(|node| node.is_pending).map(|node| node.id.clone()).collect();

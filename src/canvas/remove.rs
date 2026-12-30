@@ -166,17 +166,18 @@ impl Canvas {
     /// Writes into the document what only the window knows.
     pub(super) fn note_live(&mut self) {
         let (heights, busy) = (self.cards.iter().map(|card| (card.id.clone(), card.open_height())).collect(), self.busy_cards());
+        let answering = self.running.keys().cloned().collect();
         if let Some(book) = &mut self.book {
-            (book.live.heights, book.live.busy) = (heights, busy);
+            (book.live.heights, book.live.busy, book.live.answering) = (heights, busy, answering);
         }
     }
 
-    /// The cards that the person writes in or holds now, and those with an answer that is arriving. An agent must not change them.
+    /// The cards that the person writes in or holds now. An agent must not change them.
     fn busy_cards(&self) -> HashSet<String> {
         let held = if let Drag::Cards { origins, .. } = &self.drag { origins.iter().map(|(card, ..)| *card).collect() } else { vec![] };
         let corner = if let Drag::Corner { card, .. } | Drag::Window { card, .. } = &self.drag { Some(*card) } else { None };
         let held = held.into_iter().chain(corner).map(|card| self.cards[card].id.clone());
-        held.chain(self.running.keys().cloned()).chain(self.card_in_writing()).chain(self.renaming.as_ref().map(|renaming| renaming.card().to_string())).collect()
+        held.chain(self.card_in_writing()).chain(self.renaming.as_ref().map(|renaming| renaming.card().to_string())).collect()
     }
 
     pub(super) fn take_book_back(&mut self, mut book: Book) {

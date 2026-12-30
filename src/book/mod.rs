@@ -153,8 +153,10 @@ pub struct Run {
 pub struct Live {
     /// How tall each card is with its text, by its id.
     pub heights: HashMap<String, f32>,
-    /// The cards that the person writes in or holds now, and those with an answer that is arriving.
+    /// The cards that the person writes in or holds now.
     pub busy: HashSet<String>,
+    /// The cards with an answer that is arriving.
+    pub answering: HashSet<String>,
     /// The states that agents were told about lately, by their revisions. They share the nodes with the book.
     pub seen: Vec<(String, IndexMap<String, Arc<Node>>)>,
 }

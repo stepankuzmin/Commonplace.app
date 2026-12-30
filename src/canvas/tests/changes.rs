@@ -338,3 +338,34 @@ fn the_person_changes_the_words_of_a_finding_before_applying_it(cx: &mut TestApp
     cx.run_until_parked();
     canvas.read_with(cx, |canvas, _| assert_eq!(canvas.book.as_ref().unwrap().preview("o2").unwrap()[0].after, "Moles too"));
 }
+
+#[gpui::test]
+fn the_question_that_is_being_answered_does_not_block_its_own_branch(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::beside(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.ask(canvas.index_of("b").unwrap(), None, "Bring this back and tidy", None, window, cx));
+    let asked = canvas.read_with(cx, |canvas, _| canvas.running.keys().next().unwrap().clone());
+    canvas.update(cx, |canvas, cx| canvas.receive(&asked, crate::ai::Part::Text("I sug".into()), cx));
+    cx.run_until_parked();
+    let is_writing = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| matches!(canvas.cards[canvas.index_of(&asked).unwrap()].tail, card::Tail::Writing(_)));
+    assert!(is_writing(cx));
+    let moved = change(&mut agent, &canvas, "o1", json!([{ "op": "move", "id": "b", "dx": 7, "dy": 0, "scope": "branch" }]), cx);
+    assert_eq!(moved["status"], "saved", "{moved}");
+    assert!(is_writing(cx), "the card still shows that its answer is being written");
+    let finding = change(&mut agent, &canvas, "o2", json!([{ "op": "compact", "target": "a", "sources": ["b"], "scope": "branch", "text": "Rabbits dig deep." }]), cx);
+    assert_eq!(finding["status"], "needs_confirmation", "{finding}");
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.prepare_review();
+        canvas.apply_proposal(false, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(is_writing(cx) && canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().children("a").any(|child| child.is_finding())));
+    canvas.update(cx, |canvas, cx| {
+        canvas.receive(&asked, crate::ai::Part::Text("gested it.".into()), cx);
+        canvas.receive(&asked, crate::ai::Part::End(Ok("m".into())), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(text(&canvas, &asked, cx).unwrap(), "I suggested it.");
+    let is_outdated = canvas.read_with(cx, |canvas, _| { let book = canvas.book.as_ref().unwrap(); book.is_outdated(&book.children("a").find(|child| child.is_finding()).unwrap().id) });
+    assert!(!is_outdated);
+}
