@@ -65,10 +65,16 @@ impl Agent {
 
     /// Waits for the result of a call.
     fn end(&mut self, id: u64) -> Value {
+        let result = self.end_whole(id);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        if result["isError"] == true { text.into() } else { serde_json::from_str(text).unwrap() }
+    }
+
+    /// The same with everything that the protocol adds.
+    fn end_whole(&mut self, id: u64) -> Value {
         loop {
             if let Some(result) = self.results.remove(&id) {
-                let text = result["content"][0]["text"].as_str().unwrap();
-                return if result["isError"] == true { text.into() } else { serde_json::from_str(text).unwrap() };
+                return result;
             }
             let mut message = self.receive();
             if let Some(id) = message["id"].as_u64() {
@@ -454,6 +460,16 @@ fn an_agent_writes_the_text_of_a_pdf() {
     let pdf = book.node(root).unwrap().extension("pdf");
     assert_eq!((&pdf["converting"], &pdf["converted"], &pdf["convert_request"]), (&json!(false), &json!(true), &json!(false)));
     assert!(agent.is_waiting(last) && store.asset(&book.id, "fig-p001-1.png").unwrap().is_file());
+    // It can look at the figure and at any page.
+    let mut look = |name: &str, page: u64| {
+        let id = agent.begin("asset", json!({ "book": book.id, "id": root, "name": name, "page": page }));
+        agent.end_whole(id)
+    };
+    let source = pdf["source"]["asset"].as_str().unwrap();
+    for result in [look("fig-p001-1.png", 1), look(source, 2)] {
+        assert_eq!((&result["content"][1]["type"], &result["content"][1]["mimeType"]), (&json!("image"), &json!("image/png")), "{}", result["content"][0]["text"]);
+    }
+    assert_eq!(look(source, 99)["isError"], true);
     drop(agent);
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();

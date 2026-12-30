@@ -157,7 +157,7 @@ impl Host {
                     "answer" => Ok(self.answer(&connection, &args, shown)),
                     "give_up_text" => Ok(self.pages_missing(&connection, &args, shown)),
                     "open_ids" => Ok(json!(shown.iter().map(|book| &book.id).chain(self.parked.keys()).collect::<Vec<_>>())),
-                    "read" | "search" => Ok(self.look(&connection, &name, &args, shown)),
+                    "read" | "search" | "asset" => Ok(self.look(&connection, &name, &args, shown)),
                     "change" => Ok(self.change(&connection, &args, shown)),
                     "app" => Ok(self.suggest(&args, shown)),
                     "files_for" => Ok(self.files_for(&connection, &args, shown)),

@@ -325,6 +325,32 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
     Ok(result)
 }
 
+/// What there is to know about a file of a card without the file itself: what it is, and for a PDF the words of one page. Only a file
+/// that the card itself shows counts, so no name in a text leads anywhere else.
+pub fn asset(book: &Book, args: &Value) -> Result<Value, Refusal> {
+    let text = |name: &str| args[name].as_str().map(clean_id).unwrap_or_default();
+    let (id, name) = (text("id"), text("name"));
+    let versions = book.all_versions(&id);
+    let node = versions.iter().find(|node| super::assets::references(node).contains(&name)).ok_or_else(|| Refusal::new("missing_source", format!("Card {id} has no file {name}.")))?;
+    let mut found = json!({ "book": book.id, "id": node.id, "name": name, "media_type": super::assets::content_type(&name) });
+    let pdf = node.extension("pdf");
+    if pdf["source"]["asset"] == name.as_str() {
+        let number = args["page"].as_u64().unwrap_or(1);
+        let pages = pdf["pages"].as_array().map_or(&[][..], Vec::as_slice);
+        let page = pages.iter().find(|page| page["n"].as_u64() == Some(number)).ok_or_else(|| Refusal::new("missing_source", format!("The PDF has {} pages, and no page {number}.", pages.len())))?;
+        (found["page"], found["pages"], found["draw"]) = (number.into(), pages.len().into(), page.clone());
+        // The lines belong to the text that came with the PDF. A model may have written another one since.
+        if pdf["converted"] != true && pdf["converting"] != true {
+            let units: Vec<u16> = node.markdown.encode_utf16().collect();
+            let place = |line: &Value, name: &str| line[name].as_u64().unwrap_or_default() as usize;
+            let lines = pdf["lines"].as_array().into_iter().flatten().filter(|line| line["p"].as_u64() == Some(number));
+            let lines = lines.filter_map(|line| units.get(place(line, "s")..place(line, "e"))).map(String::from_utf16_lossy);
+            found["text"] = lines.collect::<Vec<_>>().join("\n").into();
+        }
+    }
+    Ok(found)
+}
+
 /// One page of a list that is not part of a book, such as the list of all books.
 pub fn list(rows: Vec<Value>, args: &Value) -> Result<Value, Refusal> {
     let (revision, query) = (short_digest(rows.iter().map(Value::to_string)), query_of(args));

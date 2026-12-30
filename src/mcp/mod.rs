@@ -90,6 +90,17 @@ impl Call {
         if result.is_err() {
             eprintln!("[commonplace] {} failed: {}", self.name, result.as_ref().unwrap_err());
         }
+        // The app only says which file it is. Reading and drawing happen here, so that nobody at the canvas waits.
+        if self.name == "asset"
+            && let Ok(found) = result.as_ref().map(Value::clone)
+            && !found["error"].is_string()
+        {
+            std::thread::spawn(move || {
+                let result = pictures::with_file(&self.server.store, found).unwrap_or_else(|error| failed(Refusal::new("missing_source", format!("{error:#}")).write().to_string()));
+                self.send(result);
+            });
+            return;
+        }
         self.send(match result {
             // A tool that did nothing says why with a code.
             Ok(value) if value["error"].is_string() => failed(value.to_string()),
@@ -222,7 +233,7 @@ impl Server {
         let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, files: None, _progress: progress };
         match name {
             "library" => self.list(call, args),
-            "read" | "search" => self.look(call, name, args),
+            "read" | "search" | "asset" => self.look(call, name, args),
             "change" | "compact" => self.change(call, &tools::as_change(name, args)),
             "app" => match self.app() {
                 Some(app) => {

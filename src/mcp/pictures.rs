@@ -6,7 +6,8 @@ use crate::{
     pdf::{Region, convert, draw::Document, page::Page},
     store::Store,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use std::{collections::{HashMap, HashSet}, os::unix::fs::DirBuilderExt, path::PathBuf, sync::Mutex};
 
@@ -90,4 +91,51 @@ impl Pictures {
     pub fn forget_all(&self) {
         let _ = std::fs::remove_dir_all(&self.folder);
     }
+}
+
+/// The most bytes of an image that an agent gets.
+const LARGEST: usize = 5 * 1024 * 1024;
+
+/// Adds the file itself to what the book says about it: an image, the picture of a page or the source of a drawing. `found` names a
+/// file that a card shows.
+pub fn with_file(store: &Store, mut found: Value) -> Result<Value> {
+    let page = found.as_object_mut().and_then(|found| found.shift_remove("draw"));
+    let text = |name: &str| found[name].as_str().unwrap_or_default().to_string();
+    let (path, kind) = (store.asset(&text("book"), &text("name"))?, text("media_type"));
+    let image = match page {
+        Some(page) => {
+            let page = Page::read(&page).context("The PDF has a page that cannot be drawn.")?;
+            Some(("image/png", convert::picture(&Document::open(&path)?, &page)?))
+        }
+        None if kind == "image/svg+xml" => {
+            let source = std::fs::read(&path)?;
+            ensure!(source.len() <= LARGEST, "The image is too large to look at.");
+            found["text"] = String::from_utf8_lossy(&source).into_owned().into();
+            None
+        }
+        None if kind.starts_with("image/") => {
+            let bytes = std::fs::read(&path)?;
+            ensure!(bytes.len() <= LARGEST, "The image is too large to look at.");
+            Some((kind.as_str(), bytes))
+        }
+        None => None,
+    };
+    let mut result = json!({ "content": [{ "type": "text", "text": found.to_string() }] });
+    if let Some((kind, bytes)) = image {
+        result["content"].as_array_mut().expect("it is a list").push(json!({ "type": "image", "data": BASE64_STANDARD.encode(bytes), "mimeType": kind }));
+    }
+    Ok(result)
+}
+
+#[test]
+fn an_agent_gets_images_as_images_and_drawings_as_text() {
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    store.put_asset("book", "a.png", b"png").unwrap();
+    store.put_asset("book", "a.svg", b"<svg/>").unwrap();
+    let file = |name: &str, kind: &str| with_file(&store, json!({ "book": "book", "name": name, "media_type": kind }));
+    assert_eq!(file("a.png", "image/png").unwrap()["content"][1], json!({ "type": "image", "data": "cG5n", "mimeType": "image/png" }));
+    let drawing = file("a.svg", "image/svg+xml").unwrap();
+    assert!(drawing["content"].as_array().unwrap().len() == 1 && drawing["content"][0]["text"].as_str().unwrap().contains("<svg/>"));
+    assert!(file("gone.png", "image/png").is_err());
+    std::fs::remove_dir_all(store.folder()).unwrap();
 }

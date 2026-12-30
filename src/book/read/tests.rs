@@ -169,3 +169,25 @@ fn an_agent_can_read_only_what_has_changed() {
     assert_eq!((ids(&changes), &changes["gone"]), (vec!["west"], &json!(["why"])));
     assert_eq!(read(&book, &json!({ "view": "changes" })).unwrap_err().code, "invalid_action");
 }
+
+#[test]
+fn a_file_is_reached_only_through_a_card_that_shows_it() {
+    let mut book = plan();
+    let markdown = "Prices rise. ![](asset:chart.png) First page\nSecond page";
+    book.create(card("report", None, markdown, (0., 900.)), "9").unwrap();
+    let markdown = book.nodes["report"].markdown.clone();
+    let line = |page: u64, words: &str| { let start = markdown.find(words).unwrap(); json!({ "p": page, "s": start, "e": start + words.len() }) };
+    let pages = json!([{ "n": 1, "view": [0, 0, 9, 9] }, { "n": 2, "view": [0, 0, 9, 9] }]);
+    book.set_extension("report", "pdf", json!({ "version": 2, "source": { "asset": "a.pdf" }, "pages": pages, "lines": [line(1, "First page"), line(2, "Second page")] }));
+    let file = |args: Value| asset(&book, &args);
+    let image = file(json!({ "id": "report", "name": "chart.png" })).unwrap();
+    assert_eq!((&image["media_type"], image.get("page")), (&json!("image/png"), None));
+    let page = file(json!({ "id": "report", "name": "a.pdf", "page": 2 })).unwrap();
+    assert_eq!((&page["text"], &page["pages"], &page["draw"]["n"]), (&json!("Second page"), &json!(2), &json!(2)));
+    assert_eq!(file(json!({ "id": "report", "name": "a.pdf" })).unwrap()["text"], "First page");
+    for args in [json!({ "id": "report", "name": "a.pdf", "page": 3 }), json!({ "id": "east", "name": "chart.png" }), json!({ "id": "report", "name": "../secret.png" }), json!({ "id": "north", "name": "chart.png" })] {
+        assert_eq!(file(args).unwrap_err().code, "missing_source");
+    }
+    book.set_extension("report", "pdf", json!({ "converted": true, "source": { "asset": "a.pdf" }, "pages": pages, "lines": [line(1, "First page")] }));
+    assert!(asset(&book, &json!({ "id": "report", "name": "a.pdf" })).unwrap().get("text").is_none());
+}
