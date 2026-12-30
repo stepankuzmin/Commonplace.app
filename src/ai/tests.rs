@@ -176,6 +176,14 @@ fn both_tools_list_their_models() {
 }
 
 #[test]
+fn a_tool_may_spread_json_over_lines_and_print_other_lines() {
+    let (sender, values) = mpsc::channel();
+    agents::read_values("{\n  \"a\": 1\n}\nUpdate available\n{\"b\":2}\n".as_bytes(), &sender);
+    drop(sender);
+    assert_eq!(values.iter().collect::<Vec<_>>(), [json!({ "a": 1 }), json!({ "b": 2 })]);
+}
+
+#[test]
 fn a_server_lists_its_models() {
     let address = serve(|head, _, stream| {
         assert!(head.starts_with("GET /v1/models "));
