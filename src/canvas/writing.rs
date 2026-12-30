@@ -29,8 +29,6 @@ const READABLE: f32 = 0.6;
 
 /// The space around the words in a field, with its line.
 const INSET: (f32, f32) = (17., 15.);
-/// The height of a line in a field.
-const LINE: f32 = 24.;
 
 /// What is written, and where.
 #[derive(Clone, PartialEq)]
@@ -161,7 +159,14 @@ impl Canvas {
         let id = self.cards[card].id.clone();
         let Some((text, can_ask)) = self.book.as_ref().and_then(|book| Some((book.node(&id)?.markdown.clone(), book.can_become_question(&id)))) else { return };
         self.selection = None;
-        self.write(What::Note(id), &text, 40, can_ask, Pictures::InText, window, cx);
+        self.write(What::Note(id), &text, self.edit_rows(card), can_ask, Pictures::InText, window, cx);
+    }
+
+    fn edit_rows(&self, index: usize) -> usize {
+        let card = self.cards[index].live();
+        let room = card.max_h - HEAD - FOOT - 2. * INSET.1;
+        let letters = card::em_for(EM, card.text_scale) / EM;
+        (room / (composer::EDIT_LINE * letters)).max(1.) as usize
     }
 
     /// Changes an answer where it stands.
@@ -169,7 +174,14 @@ impl Canvas {
         self.selection = None;
         // In the reader the field has the height of the pane at most, and its text scrolls.
         let pane = self.reader.index_of(&id).filter(|_| self.reader.is_shown).map(|pane| &self.reader.panes[pane]);
-        let rows = pane.map_or(40, |pane| ((f32::from(self.reader_area().size.height) - BAR - FOOT - 3. * INSET.1) / (LINE * pane.em / EM)).max(3.) as usize);
+        let rows = if let Some(pane) = pane {
+            let room = f32::from(self.reader_area().size.height) - BAR - FOOT - 3. * INSET.1;
+            (room / (composer::EDIT_LINE * pane.em / EM)).max(3.) as usize
+        } else if let Some(card) = self.index_of(&id) {
+            self.edit_rows(card)
+        } else {
+            return;
+        };
         self.write(What::Answer(id), text, rows, false, Pictures::InText, window, cx);
     }
 
@@ -520,7 +532,7 @@ impl Canvas {
             What::Note(id) | What::Answer(id) | What::Question(id) => {
                 let card = self.index_of(id)?;
                 let (camera, live) = (self.camera_of(card), self.cards[card].live());
-                (camera, live.frame(), live.text_scale as f32, self.edge_of(card, live, camera.scale, &theme), live.writing.map(|_| live.question_origin()))
+                (camera, live.frame(), card::em_for(EM, live.text_scale) / EM, self.edge_of(card, live, camera.scale, &theme), live.writing.map(|_| live.question_origin()))
             }
         };
         let scale = camera.scale;
