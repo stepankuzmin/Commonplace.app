@@ -72,11 +72,6 @@ A person approves each exception. It names one rule, one file, an owner and an e
 
 | ID | Rule | File | Reason | Owner | Ends |
 | --- | --- | --- | --- | --- | --- |
-| W1 | removed-test | src/hole/anchor.rs | Moved to src/book/anchor.rs | Stepan Kuzmin | 2027-01-31 |
-| W2 | removed-test | src/hole/blocks.rs | Moved to src/book/blocks.rs | Stepan Kuzmin | 2027-01-31 |
-| W3 | removed-test | src/hole/loads.rs | Moved to src/book/loads.rs | Stepan Kuzmin | 2027-01-31 |
-| W4 | removed-test | src/hole/tests.rs | Moved to src/book/tests.rs, without the test for removed API key code | Stepan Kuzmin | 2027-01-31 |
-| W5 | removed-test | src/canvas/library/rail.rs | Moved to src/canvas/library/recent.rs with the code it tests, because the list of books is gone | Stepan Kuzmin | 2027-01-31 |
 
 ## Performance
 
