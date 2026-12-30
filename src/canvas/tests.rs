@@ -2,7 +2,11 @@
 
 mod active;
 mod arrange;
+mod keyboard;
+mod omnibox;
+mod shortcuts;
 mod versions;
+mod windows;
 mod zoom;
 
 use super::*;
@@ -50,6 +54,13 @@ pub(super) fn open(cx: &mut TestAppContext) -> (Entity<Canvas>, &mut VisualTestC
 
 pub(super) fn store_of(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Store {
     canvas.read_with(cx, |canvas, _| canvas.store.clone())
+}
+
+/// Puts the open book into a file, so that another one can take its place without a question.
+pub(super) fn give_file(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
+    let path = store_of(canvas, cx).folder().join("own.canvas");
+    canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(path, window, cx).detach());
+    cx.run_until_parked();
 }
 
 fn ids(canvas: &Entity<Canvas>, cx: &VisualTestContext) -> Vec<String> {
@@ -157,7 +168,7 @@ fn a_note_beside_its_text_is_changed_and_gets_a_place(cx: &mut TestAppContext) {
     cx.simulate_input("!");
     cx.simulate_keystrokes("enter");
     assert_eq!(markdown(&canvas, cx), "Words of docked!");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("cmd-shift-enter");
     canvas.read_with(cx, |canvas, _| {
         let index = canvas.index_of("docked").unwrap();
         assert!(!canvas.cards[index].is_docked && canvas.order.contains(&index) && canvas.note.is_none());
@@ -223,7 +234,7 @@ fn an_agent_answers_a_branch_that_is_removed_and_comes_back(cx: &mut TestAppCont
     let (connection, heard) = connection(1);
     let send = |id: u64, name: &str, args: Value, cx: &mut VisualTestContext| {
         let message = Message::Call { id, name: name.into(), args };
-        canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
+        TestAppContext::update(cx, |cx| agent::receive(Event { connection: connection.clone(), message }, cx));
         cx.run_until_parked();
     };
     let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
@@ -342,13 +353,14 @@ fn a_picture_in_the_text_of_a_note_is_deleted_when_the_change_is_dropped(cx: &mu
 fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     use crate::mcp::{Event, Message, connection};
     let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
     let store = canvas.read_with(cx, |canvas, _| canvas.store.clone());
     let mut book = example();
     store.save(&book, &book.updated_at).unwrap();
     let (connection, heard) = connection(1);
     let mut number = 0;
     let send = |message: Message, cx: &mut VisualTestContext| {
-        canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
+        TestAppContext::update(cx, |cx| agent::receive(Event { connection: connection.clone(), message }, cx));
         cx.run_until_parked();
     };
     let mut call = |name: &str, args: Value| {
@@ -412,12 +424,13 @@ fn a_pdf_waits_for_the_text_of_an_agent_and_shows_its_pages_again(cx: &mut TestA
     // The text of the pages is read on a thread of its own.
     cx.executor().allow_parking();
     let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
     let store = canvas.read_with(cx, |canvas, _| canvas.store.clone());
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdfs/mixed.pdf");
     let book = crate::ingest::open(&store, &file, &|_| {}).unwrap();
     let (connection, _heard) = connection(1);
     let send = |message: Message, cx: &mut VisualTestContext| {
-        canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: connection.clone(), message }, window, cx));
+        TestAppContext::update(cx, |cx| agent::receive(Event { connection: connection.clone(), message }, cx));
         cx.run_until_parked();
     };
     let shown = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| (canvas.cards[0].is_pdf, canvas.cards[0].is_converting, canvas.text_version_words(0)));
@@ -449,18 +462,17 @@ fn every_line_of_the_menu_bar_does_something(cx: &mut TestAppContext) {
         })
     };
     canvas.update_in(cx, |canvas, window, cx| window.focus(&canvas.focus, cx));
-    // These belong to a field in which someone writes.
-    assert_eq!(gray(cx), ["Redo", "Cut", "Paste"]);
+    // These belong to a field in which someone writes, and nothing was removed that could come back.
+    assert_eq!(gray(cx), ["Undo", "Redo", "Cut", "Paste"]);
     cx.dispatch_action(commands::ReadOrReturn);
     assert!(canvas.read_with(cx, |canvas, _| canvas.reader.is_shown));
-    assert_eq!(gray(cx), ["Redo", "Cut", "Paste", "Actual Size", "Zoom In", "Zoom Out"]);
+    assert_eq!(gray(cx), ["Undo", "Redo", "Cut", "Paste", "Actual Size", "Zoom In", "Zoom Out", "Tidy Up"]);
     cx.dispatch_action(commands::ReadOrReturn);
     let scale = canvas.read_with(cx, |canvas, _| canvas.camera.scale);
     cx.dispatch_action(commands::ZoomIn);
     cx.dispatch_action(commands::CopyDocument);
-    cx.dispatch_action(library::ToggleRail);
-    cx.dispatch_action(palette::Toggle);
-    canvas.read_with(cx, |canvas, _| assert!(canvas.camera.scale > scale && canvas.library.width() > 0. && canvas.palette.is_some()));
+    cx.dispatch_action(palette::Find);
+    canvas.read_with(cx, |canvas, _| assert!(canvas.camera.scale > scale && canvas.palette.is_some()));
     assert!(cx.read_from_clipboard().unwrap().text().unwrap().starts_with("# "));
 }
 
@@ -474,20 +486,20 @@ fn items_of_the_view_menu_say_what_they_will_do(cx: &mut TestAppContext) {
         let menus = cx.update(|_, cx| cx.get_menus()).expect("there are menus");
         let view = menus.into_iter().find(|menu| menu.name == "View").expect("there is a View menu");
         let names: Vec<String> = view.items.into_iter().filter_map(|item| if let OwnedMenuItem::Action { name, .. } = item { Some(name) } else { None }).collect();
-        [names[0].clone(), names[1].clone(), names[6].clone()]
+        [names[1].clone(), names[6].clone()]
     };
-    assert_eq!(said(cx), ["Show Books", "Open in Reader", "Use Dark Appearance"]);
-    cx.simulate_keystrokes("ctrl-cmd-s cmd-shift-l");
+    assert_eq!(said(cx), ["Open in Reader", "Use Dark Appearance"]);
+    cx.simulate_keystrokes("cmd-shift-l");
     cx.dispatch_action(commands::ReadOrReturn);
-    assert_eq!(said(cx), ["Hide Books", "Back to Canvas", "Use Light Appearance"]);
-    cx.simulate_keystrokes("ctrl-cmd-s cmd-shift-l");
+    assert_eq!(said(cx), ["Back to Canvas", "Use Light Appearance"]);
+    cx.simulate_keystrokes("cmd-shift-l");
     cx.dispatch_action(commands::ReadOrReturn);
-    assert_eq!(said(cx), ["Show Books", "Open in Reader", "Use Dark Appearance"]);
-    // The next window starts without the list, whatever the one before it showed.
-    cx.simulate_keystrokes("ctrl-cmd-s");
-    assert_eq!(said(cx)[0], "Hide Books");
+    assert_eq!(said(cx), ["Open in Reader", "Use Dark Appearance"]);
+    // The next window starts on the canvas, whatever the one before it showed.
+    cx.dispatch_action(commands::ReadOrReturn);
+    assert_eq!(said(cx)[0], "Back to Canvas");
     let (_next, cx) = open(cx);
-    assert_eq!(said(cx)[0], "Show Books");
+    assert_eq!(said(cx)[0], "Open in Reader");
 }
 
 #[gpui::test]
@@ -516,13 +528,17 @@ fn command_s_saves_the_book_at_once_with_the_words_that_are_still_written(cx: &m
     let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
     let saved = |node: &str| store.load(&id).unwrap().unwrap().node(node).unwrap().clone();
     let said = |words: &str, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.says(words)));
+    let file = store.folder().join("Root.canvas.d/root.canvas");
+    canvas.update_in(cx, |canvas, window, cx| canvas.save_book_to(file.clone(), window, cx).detach());
+    cx.run_until_parked();
+    assert!(said("Saved root.canvas.", cx));
 
     canvas.update_in(cx, |canvas, window, cx| canvas.write_on_card(canvas.index_of("placed").unwrap(), window, cx));
     cx.simulate_input(" and more");
     cx.simulate_keystrokes("cmd-s");
     cx.run_until_parked();
     assert_eq!(saved("placed").markdown, "Words of placed and more");
-    assert!(said("Saved “Root”", cx) && canvas.read_with(cx, |canvas, _| canvas.writing_in().is_none()));
+    assert!(said("Saved root.canvas.", cx) && std::fs::read_to_string(&file).unwrap().contains("Words of placed and more") && canvas.read_with(cx, |canvas, _| canvas.writing_in().is_none()));
 
     canvas.update_in(cx, |canvas, window, cx| canvas.open_note(canvas.index_of("docked").unwrap(), true, true, window, cx));
     cx.simulate_input(" too");
@@ -537,15 +553,14 @@ fn command_s_saves_the_book_at_once_with_the_words_that_are_still_written(cx: &m
     cx.run_until_parked();
     assert_eq!(saved("answer").title, "Burrows");
 
-    // A file stands where the folder of the library has to be.
-    std::fs::remove_dir_all(store.folder()).unwrap();
-    std::fs::write(store.folder(), "").unwrap();
+    // The file of the book is gone.
+    std::fs::remove_file(&file).unwrap();
     canvas.update_in(cx, |canvas, window, cx| canvas.rename(canvas.index_of("answer").unwrap(), window, cx));
     cx.simulate_input("Warrens");
     cx.simulate_keystrokes("cmd-s");
     cx.run_until_parked();
     assert!(canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.starts_with("Your last change is not saved yet."))));
-    std::fs::remove_file(store.folder()).unwrap();
+    std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
 #[gpui::test]

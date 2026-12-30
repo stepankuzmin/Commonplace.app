@@ -8,7 +8,7 @@ use crate::{
     text::layout::set_dark,
     theme::Theme,
 };
-use gpui::{AnyWindowHandle, AppContext, Context, Entity, Focusable, Subscription, Window};
+use gpui::{AnyWindowHandle, AppContext, Context, Entity, Focusable, Subscription, WeakFocusHandle, Window};
 use std::collections::HashSet;
 
 /// What waits until somebody can answer.
@@ -24,8 +24,12 @@ pub(super) struct Setup {
     _appearance: Option<Subscription>,
     sheet: Option<(Entity<Sheet>, Subscription)>,
     after: Vec<After>,
+    /// What had the keyboard before the settings opened.
+    pub before: Option<WeakFocusHandle>,
     /// Whether somebody can answer. It is known after a look into the Keychain.
     pub is_ready: Option<bool>,
+    /// Whether the images here were laid out for the dark theme.
+    was_dark: Option<bool>,
     /// The answers that were tried again with another model.
     retried: HashSet<String>,
 }
@@ -73,7 +77,13 @@ impl Canvas {
         }
     }
 
-    fn apply_theme(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Does something here and in every other window.
+    fn everywhere(&mut self, act: impl Fn(&mut Self, &mut Window, &mut Context<Self>), window: &mut Window, cx: &mut Context<Self>) {
+        act(self, window, cx);
+        crate::window::in_others(window, cx, act);
+    }
+
+    fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = settings::is_dark(&self.store);
         // The title bar tells GPUI about its change at once, so this waits until the canvas is free.
         cx.foreground_executor().spawn(async move { crate::window::set_appearance(chosen) }).detach();
@@ -87,7 +97,8 @@ impl Canvas {
             cx.refresh_windows();
             cx.notify();
         }
-        if set_dark(theme.is_dark) {
+        set_dark(theme.is_dark);
+        if self.setup.was_dark.replace(theme.is_dark).is_some_and(|was_dark| was_dark != theme.is_dark) {
             // Images take another size with the paper around them.
             let ids: Vec<String> = self.cards.iter().filter(|card| !card.layout.figures.is_empty()).map(|card| card.id.clone()).collect();
             ids.iter().for_each(|id| self.lay_out_soon(id, cx));
@@ -100,7 +111,7 @@ impl Canvas {
         if let Err(error) = self.store.set_preference("theme", Some(next)) {
             self.show_toast(format!("The theme could not be saved. {error:#}"), cx);
         }
-        self.apply_theme(window, cx);
+        self.everywhere(Self::apply_theme, window, cx);
     }
 
     /// Lays out every document again in another size.
@@ -119,24 +130,30 @@ impl Canvas {
     pub(super) fn open_setup(&mut self, purpose: Purpose, after: Option<After>, window: &mut Window, cx: &mut Context<Self>) {
         let wants_key = matches!(&purpose, Purpose::Recovery(_)) && settings::chosen(&self.store).has_key();
         self.open_sheet(Section::Model, purpose, window, cx);
+        let Some((sheet, _)) = &self.setup.sheet else { return };
         self.setup.after.extend(after);
-        if let Some((sheet, _)) = self.setup.sheet.as_ref().filter(|_| wants_key) {
+        if wants_key {
             sheet.update(cx, |sheet, cx| sheet.focus_key(window, cx));
         }
     }
 
     fn open_sheet(&mut self, section: Section, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.had_keyboard(window, cx);
+        if !self.dismiss_panels(window, cx) {
+            return;
+        }
         if let Some((sheet, _)) = &self.setup.sheet {
             return sheet.clone().update(cx, |sheet, cx| sheet.show_model(purpose, window, cx));
         }
+        self.setup.before = before;
         let store = self.store.clone();
         let sheet = cx.new(|cx| Sheet::new(store, section, purpose, window, cx));
         window.focus(&sheet.focus_handle(cx), cx);
         let events = cx.subscribe_in(&sheet, window, |canvas, _, event, window, cx| match event {
-            Event::Theme => canvas.apply_theme(window, cx),
-            Event::AutoTidy => canvas.read_auto_tidy(cx),
-            Event::ReadingSize(scale) => canvas.set_reading_scale(*scale, window, cx),
-            Event::Provider => canvas.look_if_ready(cx),
+            Event::Theme => canvas.everywhere(Self::apply_theme, window, cx),
+            Event::AutoTidy => canvas.everywhere(|canvas, _, cx| canvas.read_auto_tidy(cx), window, cx),
+            Event::ReadingSize(scale) => canvas.everywhere(|canvas, window, cx| canvas.set_reading_scale(*scale, window, cx), window, cx),
+            Event::Provider => canvas.everywhere(|canvas, _, cx| canvas.look_if_ready(cx), window, cx),
             Event::Close => canvas.close_settings(window, cx),
             Event::Ready => {
                 let after = std::mem::take(&mut canvas.setup.after);
@@ -155,9 +172,12 @@ impl Canvas {
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_panels(window, cx);
         self.setup.sheet = None;
         self.setup.after.clear();
-        window.focus(&self.focus, cx);
+        // A field that stayed open, such as the one below a card, goes on where it was.
+        let before = self.setup.before.take();
+        self.give_back(before, window, cx);
         self.look_if_ready(cx);
         self.forget_page_reader();
         cx.notify();

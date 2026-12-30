@@ -1,6 +1,6 @@
 # Start a book
 
-Start a book with a question, a file, pasted text or a link. Commonplace saves a copy in the library. A JSON Canvas file can already contain several cards.
+Start a book with a question, a file, pasted text or a link. A JSON Canvas file is changed in its place and can already contain several cards. Everything else becomes a new document without a file.
 
 ## Sub-features
 
@@ -8,12 +8,13 @@ Start a book with a question, a file, pasted text or a link. Commonplace saves a
 - `start-paste` opens pasted text or Markdown.
 - `start-link` opens an article, paper or web page.
 - `start-file` opens Markdown, a PDF, a `.canvas` file or a Commonplace HTML snapshot.
+- `start-recent` offers the files that were opened last, on a canvas without a document and in `Open Recent`.
 - `start-refuse` says why something cannot be opened.
 
 ## How to get to it (user POV)
 
-- Choose `New Book · N` at the top left, or `New Book` on the empty canvas.
-- Press `n` on the canvas, in the reader or in the list, or Command-N anywhere.
+- Choose `New Book · ⌘N` at the top left, or `New Book` on the empty canvas.
+- Press Command-N anywhere.
 - Choose `New Book…` or `Open…` in the `File` menu, or press Command-O.
 - Drop a file on the window, or open one from Finder.
 
@@ -23,14 +24,16 @@ Preconditions:
 
 - The baseline launch.
 
-- **Dialog.** Run `u press "New Book · N"`. A window `Start a book` offers `Ask a question`, `Open a document`, `Paste text or Markdown` and `Open a link`.
-- **Keyboard.** Close it with `u key escape` and run `u key n`. The same dialog appears.
+- **Dialog.** Run `u press "New Book · ⌘N"`. A window `Start a book` offers `Ask a question`, `Open a document`, `Paste text or Markdown` and `Open a link`.
+- **Keyboard.** Close it with `u key escape` and run `u key cmd-n`. The same dialog appears.
 - **Click beside.** Run `u click 60 400`. The dialog is gone. Open it again with `u key cmd-n`.
 - **Ask.** Run `u press "Ask a question"`, `u type "What is a fjord?"` and `u key enter`. Then `u wait "stand-in answered"`. The only card is `What is a fjord?`.
-- **Paste.** Run `u key n`, `u press "Paste text or Markdown"`, `u type "# Pasted title"` and `u key cmd-enter`. The only card is `Pasted title`.
-- **Refused link.** Run `u key n`, `u press "Open a link"`, `u type "http://192.168.0.1/x"` and `u key enter`. `u read` shows `Addresses in the local network cannot be opened.`
-- **File.** Run `$V stop NAME` and launch with the file. For Markdown, the filename without its extension becomes the title. For JSON Canvas, run `$V launch NAME "$PWD/tests/fixtures/corpus/05-deep-lineage.canvas"`. Run `u wait "Depth 0"`, then `u press "Books · S"` and `u wait "Deep lineage"`.
-- **Saved.** Check `build/verify/NAME/data/*.canvas`. The deep lineage fixture has seven nodes and six edges.
+- **Paste.** Run `u key cmd-n`, `u press "Paste text or Markdown"`, `u type "# Pasted title"` and `u key cmd-enter`. The only card is `Pasted title`.
+- **Refused link.** Run `u key cmd-n`, `u press "Open a link"`, `u type "http://192.168.0.1/x"` and `u key enter`. `u read` shows `Addresses in the local network cannot be opened.`
+- **File.** Run `$V stop NAME` and launch with the file. For Markdown, the filename without its extension becomes the title. For JSON Canvas, run `$V launch NAME "$PWD/tests/fixtures/corpus/05-deep-lineage.canvas"`. Run `u wait "Depth 0"`.
+- **Recent.** Run `u key cmd-shift-p`, `u type "lineage"` and `u wait "Open 05-deep-lineage.canvas"`. Press Escape, run `u key cmd-shift-n` and look at a picture of the new window. It has `05-deep-lineage` below its buttons.
+- **Saved.** Check `build/verify/NAME/files/05-deep-lineage.canvas`. The deep lineage fixture has seven nodes and six edges.
+- **Changed file.** Launch with a `.canvas` file, change its text in `build/verify/NAME/files` with another program, and open it again with `u key cmd-shift-p`, its name and `u key enter`. `u tree` has `Do you want to show the new version?`. `u press "Show New Version"` shows the new text.
 
 ## Gotchas
 

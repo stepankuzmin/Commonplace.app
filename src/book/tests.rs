@@ -159,10 +159,10 @@ fn a_book_comes_out_as_it_went_in() {
     assert_eq!(corpus.len(), 19);
     for (name, text) in corpus {
         let (book, files) = portable::import(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
-        let exported = portable::export(&book, &files);
+        let exported = portable::export(&book, &files).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&exported).unwrap(), serde_json::from_str::<Value>(&text).unwrap(), "{name}");
         // A second export must keep field order stable.
-        assert_eq!(portable::export(&portable::import(&exported).unwrap().0, &files), exported, "{name}");
+        assert_eq!(portable::export(&portable::import(&exported).unwrap().0, &files).unwrap(), exported, "{name}");
     }
 }
 
@@ -267,7 +267,7 @@ fn plain_canvas_keeps_order_types_and_all_connections() {
     let (mut book, files) = portable::import(&file.to_string()).unwrap();
     assert_eq!(book.lineage("b").iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     assert_eq!(book.nodes["b"].markdown, "Folder/A.md#Intro");
-    let mut exported: Value = serde_json::from_str(&portable::export(&book, &files)).unwrap();
+    let mut exported: Value = serde_json::from_str(&portable::export(&book, &files).unwrap()).unwrap();
     exported.as_object_mut().unwrap().shift_remove("commonplace");
     for node in exported["nodes"].as_array_mut().unwrap() {
         node.as_object_mut().unwrap().shift_remove("commonplace");

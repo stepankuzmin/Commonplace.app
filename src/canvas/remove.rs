@@ -37,6 +37,8 @@ fn closed_up(count: usize, gone: &[usize]) -> Vec<Option<usize>> {
 impl Canvas {
     pub(super) fn remove_branch(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.book.as_ref().map(|book| book.root_id.clone()).filter(|root| *root != self.cards[card].id) else { return };
+        // Undo brings back what was still being written too.
+        self.keep_note(window, cx);
         self.drop_toast(true);
         self.finish_removal(cx);
         let (id, parent) = (self.cards[card].id.clone(), self.cards[card].parent.clone());
@@ -144,20 +146,34 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Lets an agent work on the whole document. A branch that can still come back is there for it, because its answers must not get lost.
-    pub(super) fn with_removed(&mut self, work: impl FnOnce(&mut Option<Book>)) {
-        let (Some(removal), Some(book)) = (&mut self.removal, &mut self.book) else { return work(&mut self.book) };
-        book.put_back(std::mem::take(&mut removal.nodes));
-        work(&mut self.book);
-        let book = self.book.as_mut().expect("an agent does not close it");
-        // What the agent added below the branch goes with it.
-        let mut gone = vec![removal.root.clone()];
-        let mut next = 0;
-        while let Some(id) = gone.get(next) {
-            gone.extend(book.children(id).map(|child| child.id.clone()).collect::<Vec<_>>());
-            next += 1;
+    /// Works on the whole document, with a branch that can still come back.
+    pub(super) fn with_removed(&mut self, work: impl FnOnce(&mut Book)) {
+        if let Some(mut book) = self.lend_book() {
+            work(&mut book);
+            self.take_book_back(book);
         }
-        removal.nodes = book.take(&gone).expect("the first document cannot be removed");
+    }
+
+    /// Gives the whole document to an agent for a moment. A branch that can still come back is in it, because its answers must not get lost.
+    pub(super) fn lend_book(&mut self) -> Option<Book> {
+        if let (Some(removal), Some(book)) = (&mut self.removal, &mut self.book) {
+            book.put_back(std::mem::take(&mut removal.nodes));
+        }
+        self.book.take()
+    }
+
+    pub(super) fn take_book_back(&mut self, mut book: Book) {
+        if let Some(removal) = &mut self.removal {
+            // What the agent added below the branch goes with it.
+            let mut gone = vec![removal.root.clone()];
+            let mut next = 0;
+            while let Some(id) = gone.get(next) {
+                gone.extend(book.children(id).map(|child| child.id.clone()).collect::<Vec<_>>());
+                next += 1;
+            }
+            removal.nodes = book.take(&gone).expect("the first document cannot be removed");
+        }
+        self.book = Some(book);
     }
 
     /// The branch is gone for good, and so are the files that only it needed.

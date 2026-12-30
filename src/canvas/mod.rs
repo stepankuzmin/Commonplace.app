@@ -16,8 +16,10 @@ mod fold;
 pub mod camera;
 pub mod card;
 pub mod edges;
+mod focus;
 pub mod gesture;
 pub mod keys;
+mod leave;
 pub mod letters;
 mod menu;
 mod note;
@@ -36,6 +38,7 @@ pub mod save;
 mod tail;
 mod setup;
 mod share;
+mod shortcuts;
 mod taskbar;
 mod tidy;
 mod toast;
@@ -60,6 +63,7 @@ use gpui::{
     PinchEvent, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Task, TouchPhase, Window, div, prelude::FluentBuilder, px,
 };
 pub use keys::keys;
+use palette::Lead;
 use view::TextView;
 use serde_json::{Map, Value, json};
 use std::{
@@ -164,6 +168,8 @@ pub struct Canvas {
     library: library::Library,
     /// The open menu of the taskbar, with the keyboard.
     menu: Option<(library::Menu, FocusHandle)>,
+    /// Whether a question or save panel is waiting for an answer.
+    is_asking: bool,
     toasts: Vec<toast::Toast>,
     book: Option<Book>,
     setup: setup::Setup,
@@ -229,6 +235,7 @@ pub struct Canvas {
     /// The branch that can be brought back.
     removal: Option<remove::Removal>,
     palette: Option<palette::Palette>,
+    shortcuts: Option<shortcuts::Shortcuts>,
     /// The title of the banner about the agent that the person has closed.
     closed_banner: Option<&'static str>,
     reader: reader::Reader,
@@ -305,6 +312,8 @@ impl Canvas {
             conversions: HashMap::new(),
             removal: None,
             palette: None,
+            shortcuts: None,
+            is_asking: false,
             closed_banner: None,
             reader: reader::Reader::new(),
             tabs: Default::default(),
@@ -323,11 +332,10 @@ impl Canvas {
     }
 
     /// Saves the open book and ends everything that belongs to it.
-    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_entry(window, cx);
-        self.keep_all_text(window, cx);
-        window.focus(&self.focus, cx);
-        self.library.end();
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.keep_all_text(window, cx) {
+            return false;
+        }
         self.drop_removal_toast();
         self.finish_removal(cx);
         self.stop_all_answers();
@@ -348,11 +356,23 @@ impl Canvas {
         self.drawers.clear();
         (self.selection, self.active, self.hovered, self.drag) = (None, None, None, Drag::None);
         self.scroll.end();
+        true
     }
 
     /// Replaces everything on the canvas and returns to where the person was.
     pub fn show(&mut self, book: Book, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave(window, cx);
+        // Someone may be typing in the settings while a book arrives.
+        let before = self.had_keyboard(window, cx).filter(|_| self.setup.is_open());
+        if !self.leave(window, cx) {
+            return;
+        }
+        crate::window::opened(&book.id, cx);
+        self.library.end();
+        self.close_entry(window, cx);
+        self.give_back(before, window, cx);
+        if !self.has_book(&book.id) {
+            self.release_book(cx);
+        }
         let (book, changed) = self.latest(book, cx);
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
         self.pins = self.order.iter().copied().filter(|i| cards[*i].pin.is_some()).collect();
@@ -373,6 +393,10 @@ impl Canvas {
         let (state, opened) = (book.view_state.clone(), book.id.clone());
         self.book = Some(book);
         self.show_latest(changed, cx);
+        if let Some(copy) = self.store.take_damaged() {
+            self.show_toast_with("Your last changes to this book could not be read. This is what its file has.", "Show in Finder", move |_, _, cx| cx.reveal_path(&copy), cx);
+        }
+        self.look_for_recent(cx);
         self.undo_unfinished_texts(cx);
         self.restore_reader(&state, window, cx);
         // The book may have been left while its passages were looked for, or while its agent was between two questions.
@@ -434,6 +458,8 @@ impl Canvas {
 
     /// Stops all answers and returns when everything is on disk.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_entry(cx);
+        // Logout cannot wait for an open field. Save the rest of the book even if that field stays open.
         self.keep_all_text(window, cx);
         self.drop_toast(true);
         self.finish_removal(cx);
@@ -442,9 +468,22 @@ impl Canvas {
         self.save();
         self.book.iter().for_each(|book| library::note_opened(&self.store, &book.id));
         // An agent goes on with it, and it comes back with the next window.
-        self.put_away(cx);
+        self.release_book(cx);
         self.saver.flush();
-        self.store.forget_removed();
+    }
+
+    /// Whether a slow first book still has the window to itself.
+    pub fn is_empty_for_opening(&self) -> bool {
+        self.book.is_none() && !self.library.is_busy() && !self.library.has_entry() && !self.is_asking && self.writing.is_none() && !self.setup.is_open()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shown_title(&self) -> Option<String> {
+        self.book.as_ref().map(|book| book.title.clone())
+    }
+
+    pub fn has_book(&self, id: &str) -> bool {
+        self.book.as_ref().is_some_and(|book| book.id == id)
     }
 
     fn view_state(&self) -> Value {
@@ -458,11 +497,10 @@ impl Canvas {
         state
     }
 
-    /// The part of the canvas that no buttons and no list cover.
+    /// The part of the canvas that no buttons cover.
     fn clear_area(&self) -> Rect {
         let (w, h) = (f32::from(self.area.size.width), f32::from(self.area.size.height));
-        let list = self.library.width();
-        Rect { x: list, y: TASKBAR, w: w - list, h: h - TASKBAR }
+        Rect { x: 0., y: TASKBAR, w, h: h - TASKBAR }
     }
 
     /// Where all cards can be seen.
@@ -696,6 +734,9 @@ impl Canvas {
     fn press_card(&mut self, card: usize, part: Part, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (x, y) = self.camera_of(card).to_canvas(event.position.x.into(), event.position.y.into());
         self.active = Some(self.cards[card].id.clone());
+        if !self.is_keyed(card) {
+            self.keyed = None;
+        }
         self.raise(card);
         self.engage(card, cx);
         match part {
@@ -1010,17 +1051,6 @@ impl Canvas {
         }
     }
 
-    fn help(&mut self, cx: &mut Context<Self>) {
-        self.show_toast(
-            if self.reader.is_shown {
-                "j / k walk the highlights · ↵ open · ← / → move along the trail · f read alone · esc close · ⌘K search"
-            } else {
-                "space open the current card · t tidy · ⌘K search and commands"
-            },
-            cx,
-        );
-    }
-
     fn cursor(&self, position: Point<Pixels>) -> CursorStyle {
         match (&self.drag, self.hit(position)) {
             (Drag::Pan { .. } | Drag::Cards { .. } | Drag::Window { .. }, _) => CursorStyle::ClosedHand,
@@ -1180,7 +1210,8 @@ impl Render for Canvas {
             .bg(cx.global::<Theme>().background)
             .on_action(cx.listener(|canvas, _: &keys::NextStop, window, cx| canvas.step_stop(false, window, cx)))
             .on_action(cx.listener(|canvas, _: &keys::LastStop, window, cx| canvas.step_stop(true, window, cx)))
-            .on_action(cx.listener(|canvas, _: &palette::Toggle, window, cx| canvas.toggle_palette(window, cx)))
+            .on_action(cx.listener(|canvas, _: &palette::Find, window, cx| canvas.toggle_palette(Lead::Documents, window, cx)))
+            .on_action(cx.listener(|canvas, _: &palette::Commands, window, cx| canvas.toggle_palette(Lead::Commands, window, cx)))
             .child(keys)
             .when(shows_canvas, |view| view.child(div().absolute().size_full().child(paint::Surface(cx.entity()))))
             .children(canvas_content)
@@ -1207,10 +1238,11 @@ impl Render for Canvas {
             .children(self.open_menu(cx))
             .children(self.setup.sheet())
             .children(self.toasts(cx))
-            .children(self.palette(cx))
             .children(self.agent_banner(cx))
             .children(lightbox)
             .children(popup_above)
+            .children(self.palette(cx))
+            .children(self.shortcuts(cx))
     }
 }
 

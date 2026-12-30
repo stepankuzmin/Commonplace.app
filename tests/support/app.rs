@@ -44,13 +44,13 @@ impl App {
         let thread = std::thread::spawn(move || {
             for act in received {
                 match act {
-                    Act::Agent(event) => screen.host.receive(event, &mut screen.shown),
+                    Act::Agent(event) => screen.host.receive(event, screen.shown.as_mut_slice()),
                     Act::Person(event, answer) => {
                         screen.act(&event);
                         screen.change();
                         let _ = answer.send(screen.state());
                     }
-                    Act::Quit => return screen.host.close_all(&mut screen.shown),
+                    Act::Quit => return screen.host.close_all(screen.shown.as_mut_slice()),
                 }
                 screen.change();
             }
@@ -77,7 +77,7 @@ impl Screen {
     fn act(&mut self, event: &Value) {
         let text = |name: &str| event[name].as_str().map(str::to_string);
         if event["type"] == "wait_long" {
-            return self.host.check_quiet(Instant::now() + commonplace::mcp::QUIET, &mut self.shown);
+            return self.host.check_quiet(Instant::now() + commonplace::mcp::QUIET, self.shown.as_mut_slice());
         }
         let Some(book) = &mut self.shown else { return };
         let position = (0., 0.);
@@ -121,7 +121,7 @@ impl Screen {
             }
             "done" => {
                 let id = book.id.clone();
-                self.host.close(&id, "done", &mut self.shown);
+                self.host.close(&id, "done", self.shown.as_mut_slice());
             }
             "look" | "view_state" => {}
             other => panic!("unknown event {other}"),
@@ -137,7 +137,7 @@ impl Screen {
                 match change {
                     Change::Load(opening) => {
                         let loaded = self.store.load(&opening.book_id).transpose();
-                        self.host.open(opening, loaded, &mut self.shown);
+                        self.host.open(opening, loaded, self.shown.as_mut_slice());
                     }
                     Change::Show(id) if self.shown.as_ref().is_none_or(|book| book.id != id) => {
                         if let Some(book) = self.shown.take() {

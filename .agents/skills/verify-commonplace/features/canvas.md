@@ -16,10 +16,11 @@ A person moves and zooms the canvas, puts all cards in order, and can reach ever
 - Drag the canvas or scroll with two fingers, also over a card that is not active.
 - Click a card to make it active. It has a blue edge. Its top drags it, and its text can be selected and scrolled. Press Escape or click the empty canvas to leave it.
 - Turn the wheel of a mouse, pinch, scroll with Control, press Command-plus, Command-minus or Command-0, or use the buttons at the top left.
-- Choose `Zoom to fit` in the search.
-- Choose `Tidy up layout · T`, press `t`, or choose it in the search.
+- Press Shift-Command-8, or choose `Zoom to Fit` in the search.
+- Choose `Tidy up layout · ⇧⌘T`, press Shift-Command-T, or choose it in the search.
 - Choose `Actual Size`, `Zoom In`, `Zoom Out` or `Tidy Up` in the `View` menu.
-- Press `?` or choose `Keyboard Shortcuts` in the `Help` menu.
+- Choose `Keyboard Shortcuts` in the `Help` menu, or press Shift-Command-P and type `shortcuts` or `hotkeys`.
+- Press an arrow to select a card, Enter to open it, Tab to write a branch, Space to ask below it, Delete to delete it and Option-Period to collapse it.
 
 ## Driving it with verify
 
@@ -33,10 +34,11 @@ Preconditions:
 - **Scroll an active card.** Run `u key cmd-0`, `u click 520 300` and `u scroll 520 300 0 -60`. The text has moved and the heading has not. `u wheel 520 300 -2` moves the text too, and the number stays `100%`. Run `u scroll 300 400 200 0`, which starts beside the card. The canvas moves by 400, also when the card comes under the pointer. Run `u key escape`.
 - **Wheel.** Run `u wheel 150 600 1`. `u read` shows a larger number at the top left. `u wheel 150 600 -1` takes it back.
 - **Zoom.** Run `u key cmd-0`. `u read` shows `100%` at the top left. `u press "Zoom in"` shows a larger number. So does `u scroll 150 600 0 40 ctrl`.
-- **Show all.** Run `u key cmd-k`, `u type "Zoom to fit"` and `u key enter`. Every card is inside the window in `u shot`.
-- **Tidy.** Drag the note away, then run `u key t`. The note stands beside `tour` again.
-- **Keyboard.** Run `u key tab` twice and `u shot tab.png`. A blue frame is around the first button of the current card. `u tree` does not show this.
-- **Help.** Run `u key shift-/`. A message starts with `space open the current card`.
+- **Show all.** Run `u key cmd-f`, `u type "Zoom to fit"` and `u key enter`. Every card is inside the window in `u shot`.
+- **Tidy.** Drag the note away, then run `u key cmd-shift-t`. The note stands beside `tour` again.
+- **Keyboard.** Run `u key ctrl-tab` twice and `u shot tab.png`. A blue frame is around the first button of the current card. `u tree` does not show this.
+- **Branch.** Press Escape until no card has a blue edge. Run `u key tab`, which selects a card, then `u key tab`, `u type "A branch"` and `u key enter`. A card `Note` shows `A branch` and has a blue edge.
+- **Shortcuts.** Run `u key cmd-shift-p`, `u type hotkeys` and `u key enter`. The window `Keyboard Shortcuts` opens and `u tree` has `Tidy Up: ⇧⌘T`. `u key escape` closes it.
 
 ## Gotchas
 

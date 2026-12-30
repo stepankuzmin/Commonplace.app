@@ -26,6 +26,7 @@ This folder is the maintained source for verifying what a person can do in Commo
 - Treat labels as literal. They contain characters such as `·`, `…` and `↗`.
 - `X Y` stands for a place that `u tree` or `u read` has just printed.
 - Undo a change or stop the copy before the next recipe.
+- The document of the baseline launch has no file. Opening another one, or closing the window, asks `Do you want to keep “tour”?`. Run `u press Delete`, `u press Cancel` or `u press "Save…"`. `quit` does not answer. It ends the app, and the document is there at the next launch.
 
 ## Proof and skip reporting
 
@@ -50,13 +51,12 @@ Keep how the code works out of the map.
 
 - [Set up who answers](./model-setup.md): the first start, the five providers, keys and models.
 - [Start a book](./start-book.md): a question, a file, pasted text or a link.
-- [The list of books](./book-list.md): opening another one, deleting and undoing.
 - [Ask](./ask.md): about a passage or a document, quick questions, stopping and retrying.
 - [Notes and reactions](./notes.md): notes on a passage and on the canvas, thumbs, and turning a note into a question.
 - [Cards](./cards.md): moving, resizing, renaming, folding, pinning and deleting.
 - [Move around the canvas](./canvas.md): panning, zooming, tidying and the keyboard.
 - [Reader](./reader.md): the trail of documents beside each other.
-- [Search](./search.md): documents and commands with Command-K.
+- [Search](./search.md): documents with Command-F and commands with Shift-Command-P.
 - [What documents show](./document-content.md): formulas, code, diagrams, visuals, quizzes and pictures.
 - [PDFs](./pdf.md): pages, selections, areas and the text version.
 - [Save and share](./save-share.md): saving, JSON Canvas files, web pages and copying Markdown.

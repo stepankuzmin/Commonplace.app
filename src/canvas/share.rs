@@ -44,14 +44,15 @@ impl Canvas {
         self.show_toast(message, cx);
     }
 
-    pub(super) fn copy_current(&mut self, trail: bool, cx: &mut Context<Self>) {
-        let id = self.current.clone();
-        self.copy_document(&id, trail, cx);
+    pub(super) fn copy_at_hand(&mut self, trail: bool, cx: &mut Context<Self>) {
+        if let Some(card) = self.card_at_hand() {
+            self.copy_document(&self.cards[card].id.clone(), trail, cx);
+        }
     }
 
     pub(super) fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some_and(|(open, _)| open == menu) {
-            window.focus(&self.focus, cx);
+            self.give_back(None, window, cx);
         } else {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
@@ -62,7 +63,7 @@ impl Canvas {
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
-            window.focus(&self.focus, cx);
+            self.give_back(None, window, cx);
             cx.notify();
         }
     }
@@ -86,8 +87,8 @@ impl Canvas {
             Menu::Share => body
                 .aria_label("Share")
                 .w(px(272.))
-                .child(item("copy-trail", "Copy trail as Markdown", Some("trail"), |canvas, _, cx| canvas.copy_current(true, cx)))
-                .child(item("copy-document", "Copy document as Markdown", Some("copy"), |canvas, _, cx| canvas.copy_current(false, cx)))
+                .child(item("copy-trail", "Copy trail as Markdown", Some("trail"), |canvas, _, cx| canvas.copy_at_hand(true, cx)))
+                .child(item("copy-document", "Copy document as Markdown", Some("copy"), |canvas, _, cx| canvas.copy_at_hand(false, cx)))
                 .child(controls::line(&theme).mx(px(8.)))
                 .child(item("save-as", "Save as…", Some("download"), |canvas, window, cx| canvas.save_book_as(window, cx))),
             Menu::Project => {

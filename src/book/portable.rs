@@ -1,7 +1,7 @@
 //! Files to share: `.canvas` files and snapshots, which are pages that open in any browser.
 
 use super::{Book, assets, blocks, json_canvas, ids};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -10,11 +10,51 @@ const MB: usize = 1024 * 1024;
 const PAYLOAD_OPEN: &str = r#"<script type="application/json" id="commonplace-canvas">"#;
 const PAYLOAD_CLOSE: &str = "</script>";
 
+/// How many pictures and PDFs a file can have.
+pub const MOST_ASSETS: usize = 200;
+/// How long the text of a file can be, with its pictures and PDFs in it.
+const MOST_BYTES: usize = 150 * MB;
+
+/// Whether a file has room for pictures and PDFs of these sizes beside its document. Base64 takes a third more.
+pub fn check_room(document: usize, assets: &[usize]) -> Result<()> {
+    ensure!(assets.len() <= MOST_ASSETS, "A book can have at most {MOST_ASSETS} pictures and PDFs.");
+    let size = document + assets.iter().map(|size| size.div_ceil(3) * 4).sum::<usize>();
+    ensure!(size <= MOST_BYTES, "A book can have at most {} MB with its pictures and PDFs.", MOST_BYTES / MB);
+    Ok(())
+}
+
 pub type Files = BTreeMap<String, Vec<u8>>;
 
-/// The text of a `.canvas` file.
-pub fn export(book: &Book, files: &Files) -> String {
-    serde_json::to_string_pretty(&with_assets(json_canvas::write(book, &book.updated_at), files)).expect("JSON values can always be written") + "\n"
+fn check_payload(size: usize, action: &str) -> Result<()> {
+    ensure!(size <= MOST_BYTES, "{action} failed: portable payload exceeds {} MB.", MOST_BYTES / MB);
+    Ok(())
+}
+
+fn check_counts(file: &Value, count: usize, action: &str) -> Result<()> {
+    ensure!(file["nodes"].as_array().is_none_or(|nodes| nodes.len() <= 5000), "{action} failed: portable payload exceeds 5,000 nodes.");
+    ensure!(count <= MOST_ASSETS, "{action} failed: portable payload exceeds {MOST_ASSETS} assets.");
+    Ok(())
+}
+
+fn check_asset(name: &str, size: usize, total: &mut usize, action: &str) -> Result<()> {
+    ensure!(size <= assets::size_limit(name), "{action} failed: asset {name} exceeds {} MB.", assets::size_limit(name) / MB);
+    *total += size;
+    ensure!(*total <= 140 * MB, "{action} failed: decoded assets exceed 140 MB aggregate.");
+    Ok(())
+}
+
+/// Writes only books that fit the limits for opening a file again.
+pub fn export(book: &Book, files: &Files) -> Result<String> {
+    let file = json_canvas::write(book, &book.updated_at);
+    check_counts(&file, files.values().filter(|bytes| !bytes.is_empty()).count(), "Save")?;
+    let mut total = 0;
+    for (name, bytes) in files {
+        assets::check_name(name, "asset name")?;
+        check_asset(name, bytes.len(), &mut total, "Save")?;
+    }
+    let text = serde_json::to_string_pretty(&with_assets(file, files))? + "\n";
+    check_payload(text.len(), "Save")?;
+    Ok(text)
 }
 
 fn with_assets(mut book: Value, files: &Files) -> Value {
@@ -45,37 +85,24 @@ fn payload(page: &str) -> Result<&str> {
 }
 
 fn read(text: &str, what: &str) -> Result<(Book, Files)> {
-    if text.len() > 150 * MB {
-        bail!("Import failed: portable payload exceeds 150 MB.");
-    }
+    check_payload(text.len(), "Import")?;
     let Ok(mut file) = serde_json::from_str::<Value>(text) else { bail!("Import failed: {what} must be valid JSON.") };
     if !file.is_object() {
         bail!("Import failed: .canvas must be a JSON object.");
-    }
-    if file["nodes"].as_array().is_some_and(|nodes| nodes.len() > 5000) {
-        bail!("Import failed: portable payload exceeds 5,000 nodes.");
     }
     let encoded = match file.get_mut("commonplace").and_then(Value::as_object_mut).and_then(|meta| meta.shift_remove("assets")) {
         None => Map::new(),
         Some(Value::Object(files)) => files,
         _ => bail!("Import failed: file assets must be an object."),
     };
-    if encoded.len() > 200 {
-        bail!("Import failed: portable payload exceeds 200 assets.");
-    }
+    check_counts(&file, encoded.len(), "Import")?;
     let mut files = Files::new();
     let mut total = 0;
     for (name, data) in encoded {
         assets::check_name(&name, "asset name")?;
         let Some(data) = data.as_str() else { bail!("Import failed: asset {name} must be base64.") };
         let bytes = BASE64.decode(data.split_ascii_whitespace().collect::<String>()).ok().context("Import failed: asset data is not valid base64.")?;
-        if bytes.len() > assets::size_limit(&name) {
-            bail!("Import failed: asset {name} exceeds {} MB.", assets::size_limit(&name) / MB);
-        }
-        total += bytes.len();
-        if total > 140 * MB {
-            bail!("Import failed: decoded assets exceed 140 MB aggregate.");
-        }
+        check_asset(&name, bytes.len(), &mut total, "Import")?;
         files.insert(name, bytes);
     }
     for node in file.get_mut("nodes").and_then(Value::as_array_mut).into_iter().flatten() {
@@ -140,11 +167,20 @@ pub fn escape_html(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
-/// A name for a file made from a title.
+/// macOS takes names of up to 255 bytes, with the ending.
+const LONGEST_NAME: usize = 200;
+
+/// A name for a file made from a title, without the letters that Finder does not take.
 pub fn file_name(title: &str, extension: &str) -> String {
-    let words: Vec<String> = title.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_string).collect();
-    let name: String = words.join("-").chars().take(60).collect();
-    format!("{}.{extension}", if name.is_empty() { "untitled" } else { &name })
+    let name: String = title.chars().map(|letter| if matches!(letter, '/' | ':' | '\\') || letter.is_control() { '-' } else { letter }).collect();
+    let name = name[..name.floor_char_boundary(LONGEST_NAME)].trim_matches(|letter: char| letter == '.' || letter.is_whitespace());
+    format!("{}.{extension}", if name.is_empty() { "Untitled" } else { name })
+}
+
+#[test]
+fn a_title_becomes_a_name_that_the_disk_takes() {
+    assert_eq!(["Реки / 2026", "...", "", "a:b"].map(|title| file_name(title, "canvas")), ["Реки - 2026.canvas", "Untitled.canvas", "Untitled.canvas", "a-b.canvas"]);
+    assert_eq!(file_name(&"🐇".repeat(90), "canvas"), format!("{}.canvas", "🐇".repeat(50)));
 }
 
 /// Gives an imported copy its own id when that id is already taken.

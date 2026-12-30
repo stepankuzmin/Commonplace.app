@@ -152,7 +152,7 @@ impl Canvas {
                         }))
                     }))
                     .when(is_alone || self.reader.panes.len() > 1, |bar| {
-                        let (icon, label, hint) = if is_alone { ("contract", "Show the whole trail".to_string(), "Show the trail · F") } else { ("expand", format!("Read {title} alone"), "Read alone · F") };
+                        let (icon, label, hint) = if is_alone { ("contract", "Show the whole trail".to_string(), "Show the trail · ⌘D") } else { ("expand", format!("Read {title} alone"), "Read alone · ⌘D") };
                         bar.child(button("alone", icon, label, hint, is_alone).on_click(cx.listener(move |canvas, _, window, cx| canvas.toggle_alone(index, window, cx))))
                     })
                     .when(index > 0, |bar| bar.child(button("close", "close", format!("Close {title}"), "Close · Esc", false).on_click(cx.listener(move |canvas, _, window, cx| canvas.close_pane(index, window, cx))))),

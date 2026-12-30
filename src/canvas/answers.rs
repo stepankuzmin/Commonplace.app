@@ -41,6 +41,11 @@ impl Running {
     pub fn stop(&self) {
         self.stop.stop();
     }
+
+    #[cfg(test)]
+    pub fn is_stopped(&self) -> bool {
+        self.stop.is_stopped()
+    }
 }
 
 impl Canvas {

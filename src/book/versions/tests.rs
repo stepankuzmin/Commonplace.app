@@ -306,7 +306,7 @@ fn a_running_answer_without_the_version_before_it_is_only_unanswered() {
     let mut book = example();
     book.ask_again("a", false);
     book.begin_ready("2");
-    let mut file: Value = serde_json::from_str(&portable::export(&book, &Default::default())).unwrap();
+    let mut file: Value = serde_json::from_str(&portable::export(&book, &Default::default()).unwrap()).unwrap();
     for node in file["nodes"].as_array_mut().unwrap() {
         node["commonplace"]["extensions"].as_object_mut().unwrap().shift_remove(VERSIONS);
     }

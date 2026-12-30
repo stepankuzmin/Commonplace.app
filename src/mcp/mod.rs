@@ -203,7 +203,7 @@ impl Server {
         let progress = is_waiting.then(|| self.report_progress(&params["_meta"]["progressToken"])).flatten();
         let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, _progress: progress };
         match name {
-            "list_books" => call.end(Ok(stored::list(&self.store, args))),
+            "list_books" => self.list(call, args),
             "read_book" => self.read(call, args),
             "send_to_book" => self.publish(call, args),
             "answer_branch" => open::answer(call, args),
@@ -264,12 +264,32 @@ impl Server {
     }
 
     /// Lets the app do something with a document that it has open, or else does it with the file.
+    /// First comes the turn, and then the question who has the book. Otherwise the app could open it in between.
     fn open_or_saved(self: &Arc<Self>, call: Call, name: &str, args: &Value, saved: fn(&Store, &Value) -> Result<Value>) {
+        let turn = match self.store.wait_for_turn() {
+            Ok(turn) => turn,
+            Err(error) => return call.end(Err(error)),
+        };
         let Some(app) = self.app() else { return call.end(saved(&self.store, args)) };
         let own_args = args.clone();
         app.call(name, args, move |result| {
             let is_open = !matches!(&result, Ok(value) if value["is_open"] == false) && !matches!(&result, Err(error) if error.is::<Lost>());
             let result = if is_open { result } else { saved(&call.server.store, &own_args) };
+            drop(turn);
+            call.end(result);
+        });
+    }
+
+    fn list(&self, call: Call, args: &Value) {
+        let Some(app) = self.app() else { return call.end(Ok(stored::list(&self.store, args))) };
+        let args = args.clone();
+        app.call("open_ids", &Value::Null, move |result| {
+            let store = &call.server.store;
+            let result = match result {
+                Ok(ids) => serde_json::from_value(ids).map(|ids| stored::list(&store.keeping(ids), &args)).map_err(Into::into),
+                Err(error) if error.is::<Lost>() => Ok(stored::list(store, &args)),
+                Err(error) => Err(error),
+            };
             call.end(result);
         });
     }
@@ -288,15 +308,19 @@ impl Server {
         if let Err(error) = stored::check_publish(args) {
             return call.end(Err(error));
         }
-        self.open_or_saved(call, "publish", args, |store, args| {
-            let mut book = stored::load(store, &stored::required_id(args, "book_id")?)?;
-            let (node, is_duplicate) = stored::publish(&mut book, args)?;
-            if !is_duplicate {
-                store.save(&book, &crate::book::ids::now().into())?;
-            }
-            Ok(stored::published(&book.id, &node, is_duplicate))
-        });
+        self.open_or_saved(call, "publish", args, publish_saved);
     }
+}
+
+fn publish_saved(store: &Store, args: &Value) -> Result<Value> {
+    let mut book = stored::load(store, &stored::required_id(args, "book_id")?)?;
+    let (node, is_duplicate) = stored::publish(&mut book, args)?;
+    if is_duplicate {
+        store.finish_save(&book)?;
+    } else {
+        store.save(&book, &crate::book::ids::now().into())?;
+    }
+    Ok(stored::published(&book.id, &node, is_duplicate))
 }
 
 fn initialize(params: &Value, has_images: bool) -> Value {
@@ -318,4 +342,74 @@ fn check_base_url(args: &Value) -> Result<()> {
     let Some(url) = url else { anyhow::bail!("base_url must be an absolute http: or https: URL") };
     ensure!(url.username().is_empty() && url.password().is_none(), "base_url must not include credentials");
     Ok(())
+}
+
+#[test]
+fn a_repeated_publish_finishes_the_save_before_reporting_success() {
+    let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+    let path = store.folder().join("river.canvas");
+    crate::store::write(&path, include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+    let book = store.open_file(&path).unwrap();
+    let args = json!({"book_id":book.id,"operation_id":"learn","content":"A rocky planet."});
+    let away = store.folder().join(".Trash/river.canvas");
+    std::fs::create_dir(away.parent().unwrap()).unwrap();
+    std::fs::rename(&path, &away).unwrap();
+    assert!(publish_saved(&store, &args).is_err());
+    assert!(publish_saved(&store, &args).is_err());
+    std::fs::rename(&away, &path).unwrap();
+    assert_eq!(publish_saved(&store, &args).unwrap()["duplicate"], true);
+    assert!(store.is_safe(&book.id));
+    assert_eq!(std::fs::read_to_string(path).unwrap().matches("A rocky planet.").count(), 1);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
+    let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+    let path = store.folder().join("river.canvas");
+    crate::store::write(
+        &path,
+        include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas"),
+    )
+    .unwrap();
+    let book = store.open_file(&path).unwrap();
+    store.tidy();
+    std::fs::write(
+        &path,
+        include_str!("../../tests/fixtures/corpus/05-deep-lineage.canvas").replace("corpus-deep", "corpus-empty"),
+    )
+    .unwrap();
+    assert_eq!(
+        stored::list(&store, &json!({"query":"Empty root"}))["total"],
+        0
+    );
+    assert_eq!(
+        stored::list(&store, &json!({"query":"Deep lineage"}))["books"][0]["book_id"],
+        book.id
+    );
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[cfg(test)]
+fn publish_in_turn(store: &Store, args: &Value) -> Result<Value> {
+    let _turn = store.wait_for_turn()?;
+    publish_saved(store, args)
+}
+
+#[test]
+fn agents_that_add_at_the_same_time_keep_the_cards_of_each_other() {
+    let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
+    let path = store.folder().join("river.canvas");
+    crate::store::write(&path, include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+    let book = store.open_file(&path).unwrap();
+    std::thread::scope(|scope| {
+        for agent in 0..8 {
+            // Each agent has a process of its own.
+            let (store, id) = (Store::at(store.folder().to_owned()), book.id.clone());
+            scope.spawn(move || publish_in_turn(&store, &json!({"book_id":id, "operation_id":format!("o{agent}"), "content":format!("Card {agent}")})).unwrap());
+        }
+    });
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!((0..8).all(|agent| saved.contains(&format!("Card {agent}"))));
+    std::fs::remove_dir_all(store.folder()).unwrap();
 }

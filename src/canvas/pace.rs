@@ -36,7 +36,8 @@ thread_local! {
     /// When the last frame asked for its drawable.
     static ASKED: Cell<f64> = const { Cell::new(0.) };
     /// What the frame that is about to be drawn gets, if that was settled before. `Some(None)` leaves it out.
-    static TAKEN: Cell<Option<Option<Retained<AnyObject>>>> = const { Cell::new(None) };
+    /// The address says for which window it is.
+    static TAKEN: Cell<Option<(usize, Option<Retained<AnyObject>>)>> = const { Cell::new(None) };
 }
 
 /// A frame of the canvas that another one is sure to follow.
@@ -105,18 +106,19 @@ pub(super) fn frame_begins(refresh: f64, is_followed: bool) {
 /// new and the first one still has a chance.
 pub(super) fn second_frame_begins(layer: &AnyObject, shows_the_same: bool) {
     let too_soon = if shows_the_same { 0.004 } else { 0.0025 };
-    TAKEN.set(Some(if CACurrentMediaTime() - ASKED.get() < too_soon {
+    let taken = if CACurrentMediaTime() - ASKED.get() < too_soon {
         None
     } else {
         // SAFETY: The layer is a CAMetalLayer.
         unsafe { msg_send![layer, nextDrawable] }
-    }));
+    };
+    TAKEN.set(Some((std::ptr::from_ref(layer).addr(), taken)));
 }
 
 unsafe extern "C-unwind" fn next_drawable(layer: *mut AnyObject, selector: Sel) -> *mut AnyObject {
     let frame = FRAME.take();
     ASKED.set(CACurrentMediaTime());
-    let taken = TAKEN.take();
+    let taken = TAKEN.take().filter(|(own, _)| *own == layer.addr()).map(|(_, taken)| taken);
     let line = LINE.with(Arc::clone);
     if frame.is_some() && std::mem::take(&mut line.lock().expect("no thread panics with it").leaves_out_next) {
         return std::ptr::null_mut();
@@ -234,8 +236,8 @@ mod tests {
         assert!(second.is_none(), "it came while the first one was drawn");
         std::thread::sleep(std::time::Duration::from_millis(3));
         second_frame_begins(&layer, false);
-        let taken = TAKEN.take().flatten().expect("it is taken before the frame is drawn");
-        TAKEN.set(Some(Some(taken.clone())));
+        let taken = TAKEN.take().and_then(|(_, taken)| taken).expect("it is taken before the frame is drawn");
+        TAKEN.set(Some((std::ptr::from_ref(&*layer).addr(), Some(taken.clone()))));
         assert!(next().is_some_and(|given| std::ptr::eq(&*given, &*taken)));
         let third: Option<Retained<AnyObject>> = next();
         assert!(third.is_some(), "only the second frame is prepared");

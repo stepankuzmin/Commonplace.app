@@ -1,6 +1,6 @@
 //! Asks questions again and shows their versions. A new answer comes on top, and the ones before it stay below with their cards.
 
-use super::{Canvas, agent, asking::Passage, library::ago};
+use super::{Canvas, agent, asking::Passage, library::ago, reader::BAR};
 use crate::{
     book::{Book, Node, ids, shorten, versions::{State, Unsettled}},
     controls::{icon, popover, press, with_menu_keys},
@@ -18,6 +18,9 @@ use std::{
     sync::Arc,
     time::Instant,
 };
+
+/// How wide the list of versions is.
+const LIST: f32 = 340.;
 
 /// The open list of versions.
 struct List {
@@ -156,7 +159,7 @@ impl Canvas {
     /// Follows the passages after a text has changed, and asks what waited for it.
     pub(super) fn text_changed(&mut self, id: &str, cx: &mut Context<Self>) {
         // A branch that can still come back was not there when the text changed.
-        self.with_removed(|book| book.iter_mut().for_each(|book| book.unsettle_again(id)));
+        self.with_removed(|book| book.unsettle_again(id));
         self.go_on(cx);
     }
 
@@ -164,7 +167,7 @@ impl Canvas {
     pub(super) fn go_on(&mut self, cx: &mut Context<Self>) {
         self.ask_ready(cx);
         let mut searches = vec![];
-        self.with_removed(|book| searches = book.as_ref().map(Search::all).unwrap_or_default());
+        self.with_removed(|book| searches = Search::all(book));
         let Some(book) = self.book.as_ref().map(|book| book.id.clone()).filter(|_| !searches.is_empty()) else { return };
         let work = cx.background_spawn(async move { searches.into_iter().map(Search::run).collect::<Vec<Found>>() });
         cx.spawn(async move |canvas, cx| {
@@ -182,7 +185,7 @@ impl Canvas {
         if self.book.as_ref().is_none_or(|open| open.id != book) {
             return false;
         }
-        self.with_removed(|book| book.iter_mut().for_each(|book| found.iter().for_each(|found| found.apply(book))));
+        self.with_removed(|book| found.iter().for_each(|found| found.apply(book)));
         for found in found {
             if let Some(card) = self.index_of(&found.node.id).filter(|_| !self.layouts.contains_key(&found.node.id)) {
                 self.find_anchors_in(card);
@@ -194,8 +197,7 @@ impl Canvas {
 
     /// Asks every question that waits for nothing any more.
     pub(super) fn ask_ready(&mut self, cx: &mut Context<Self>) {
-        let Some(book) = &mut self.book else { return };
-        let ready = book.begin_ready(&ids::now());
+        let Some(ready) = self.change_cards(|book| book.begin_ready(&ids::now()), cx) else { return };
         self.sync_cards(&ready, cx);
         ready.iter().for_each(|id| self.start_answer(id, cx));
         self.save_soon(false, cx);
@@ -243,7 +245,7 @@ impl Canvas {
     }
 
     pub(super) fn can_stop(&self, id: &str) -> bool {
-        self.index_of(id).is_some_and(|card| self.cards[card].buttons().any(|(part, ..)| part == super::Part::Stop))
+        self.index_of(id).is_some_and(|card| self.cards[card].can_stop())
     }
 
     /// Does what the button below an answer says.
@@ -328,13 +330,22 @@ impl Canvas {
         true
     }
 
+    pub(super) fn has_answer(&self, card: usize) -> bool {
+        self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(|node| node.is_ask() && !node.is_pending)
+    }
+
     /// Opens the answer at a point of the window. A link and a marked passage do what they do with one click.
     pub(super) fn edit_answer_at(&mut self, card: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let id = self.cards[card].id.clone();
-        let Some(text) = self.book.as_ref().and_then(|book| book.node(&id)).filter(|node| node.is_ask() && !node.is_pending).map(|node| node.markdown.clone()) else { return false };
-        if self.passage_at(card, at).is_some() || self.text_view(card).link_at(at).is_some() {
+        self.has_answer(card) && self.passage_at(card, at).is_none() && self.text_view(card).link_at(at).is_none() && self.edit_answer(card, window, cx)
+    }
+
+    /// Opens the words of an answer. Returns whether the card has one.
+    pub(super) fn edit_answer(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.has_answer(card) {
             return false;
         }
+        let id = self.cards[card].id.clone();
+        let Some(text) = self.book.as_ref().and_then(|book| book.node(&id)).map(|node| node.markdown.clone()) else { return false };
         match self.obstacle(&id, cx) {
             Some(reason) => self.show_toast(reason, cx),
             None => self.write_answer(id, &text, window, cx),
@@ -377,11 +388,11 @@ impl Canvas {
         }
         self.drop_toast(true);
         self.finish_removal(cx);
-        let Some(book) = &mut self.book else { return };
-        let before = book.nodes.clone();
-        if let Err(error) = book.show_version(id, version) {
+        let Some(before) = self.book.as_ref().map(|book| book.nodes.clone()) else { return };
+        if let Some(Err(error)) = self.change_cards(|book| book.show_version(id, version), cx) {
             return self.show_toast(error.to_string(), cx);
         }
+        let Some(book) = &self.book else { return };
         // Both versions can have the same card, with another text in each.
         let is_same = |node: &Arc<Node>| before.get(&node.id).is_some_and(|before| Arc::ptr_eq(before, node));
         let changed: Vec<String> = book.nodes.values().filter(|node| !is_same(node)).map(|node| node.id.clone()).collect();
@@ -475,8 +486,12 @@ impl Canvas {
 
     // The list.
 
-    /// Opens the list of versions at the edges of the card.
+    /// Opens the list of versions at the edges of the card, or below the bar of its pane in the reader.
     pub(super) fn toggle_versions(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.reader.index_of(&self.cards[card].id).filter(|_| self.reader.is_shown) {
+            let pane = self.pane_view(pane).clip;
+            return self.toggle_versions_at(card, Bounds { origin: point(pane.right() - px(LIST), pane.top() + px(BAR)), size: Default::default() }, window, cx);
+        }
         let (shown, camera) = (self.cards[card].live(), self.camera_of(card));
         self.toggle_versions_at(card, camera.place_rect(shown.stack().unwrap_or(shown.frame())), window, cx);
     }
@@ -489,12 +504,20 @@ impl Canvas {
         if self.again.list.take().is_some_and(|list| list.card == id) {
             return window.focus(&self.focus, cx);
         }
+        // It would cover the list.
+        self.close_note(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.again.list = Some(List { card: id, place, opened_at: Instant::now(), focus });
     }
 
-    fn close_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the list is open and has the keyboard.
+    #[cfg(test)]
+    pub(super) fn is_choosing_version(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.again.list.as_ref().is_some_and(|list| list.focus.contains_focused(window, cx))
+    }
+
+    pub(super) fn close_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(list) = self.again.list.take() {
             if list.focus.contains_focused(window, cx) {
                 window.focus(&self.focus, cx);
@@ -547,7 +570,7 @@ impl Canvas {
                     }
                 })
             }))
-            .w(px(340.))
+            .w(px(LIST))
             .max_h(px(420.))
             .overflow_y_scroll()
             .p(px(6.))

@@ -3,26 +3,28 @@
 use super::{
     BUTTONS, Canvas,
     camera::Rect,
-    card::{self, EM, FOOT, HEAD, RADIUS, text_width},
+    card::{self, CHILD_SIZE, EM, FOOT, HEAD, RADIUS, text_width},
     reader::{BAR, strip_place},
     fold,
     versions::Scope,
 };
 use crate::{
     composer::{self, Composer, Pictures, Place, Purpose, QUESTION},
-    book::{Ask, New, assets, ids},
+    book::{Ask, Book, New, Update, assets, ids},
     pictures::Picture,
     text::markdown::PLAIN_LINE,
     theme::Theme,
 };
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Subscription, Window, div, px,
 };
 use std::time::Duration;
 
 /// A new note is this wide. It grows with its text, but not without end.
 const NEW: (f32, f32) = (300., 180.);
 const TALLEST: f32 = 460.;
+/// Below this zoom, nobody could read what they type in a new branch.
+const READABLE: f32 = 0.6;
 
 /// The space around the words in a field, with its line.
 const INSET: (f32, f32) = (17., 15.);
@@ -49,8 +51,18 @@ impl What {
     }
 }
 
+/// The part of a card that someone changes.
+enum Open {
+    Title(String),
+    Note(String),
+    Answer(String),
+    Question(String),
+}
+
 pub(super) struct Writing {
     what: What,
+    /// The card that a new one branches from.
+    parent: Option<String>,
     field: Entity<Composer>,
     /// Files that were saved for pictures in the text.
     saved: Vec<String>,
@@ -69,6 +81,69 @@ impl Canvas {
     pub(super) fn start_note_in_the_middle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ((x, y), scale) = (self.clear_area().center(), self.camera.scale);
         self.start_note(gpui::point(px(x - NEW.0 * scale / 2.), px(y - NEW.1 * scale / 2.)), window, cx);
+    }
+
+    /// Starts a new card that branches from another, with the keyboard in it.
+    pub(super) fn start_branch(&mut self, parent: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.make_readable(cx);
+        let (x, y) = self.place_child(parent, true);
+        let place = (x as f32, y as f32);
+        self.bring_into_view(Rect { x: place.0, y: place.1, w: CHILD_SIZE.0, h: NEW.1 }, cx);
+        self.write(What::New(place), "", 15, true, Pictures::Ignored, window, cx);
+        self.writing.as_mut().expect("it is open").parent = Some(self.cards[parent].id.clone());
+    }
+
+    fn make_readable(&mut self, cx: &mut Context<Self>) {
+        if self.camera.scale < READABLE {
+            self.zoom(self.area.center(), 1. / self.camera.scale, cx);
+        }
+    }
+
+    /// Opens a card on the canvas and brings it close enough that its words can be changed. In the reader they can be read already.
+    fn bring_close(&mut self, card: usize, cx: &mut Context<Self>) {
+        if self.reader.is_shown {
+            return;
+        }
+        if self.cards[card].is_collapsed {
+            self.fold(card, fold::Scope::Card, cx);
+        }
+        if self.cards[card].pin.is_none() {
+            self.make_readable(cx);
+            self.bring_into_view(self.cards[card].frame(), cx);
+        }
+    }
+
+    /// Changes the words that the person wrote: a question, or a note on the canvas.
+    pub(super) fn edit_own_words(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_close(card, cx);
+        if !self.edit_question(card, window, cx) && self.can_edit_note(card) {
+            self.write_on_card(card, window, cx);
+        }
+    }
+
+    pub(super) fn edit_whole_answer(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.bring_close(card, cx);
+        self.edit_answer(card, window, cx);
+    }
+
+    /// Notes are only changed on the canvas.
+    pub(super) fn can_edit_note(&self, card: usize) -> bool {
+        self.cards[card].is_note && !self.reader.is_shown
+    }
+
+    /// Tab on a card starts a branch. On a button it goes to the next one.
+    pub(super) fn branch_or_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_on_card(window) {
+            return self.step_stop(false, window, cx);
+        }
+        self.with_selected(Self::start_branch, window, cx);
+    }
+
+    /// Where a new branch comes from, and where it is written.
+    pub(super) fn branch_in_writing(&self) -> Option<(Rect, Rect)> {
+        let writing = self.writing.as_ref()?;
+        let (Some(parent), What::New((x, y))) = (self.index_of(writing.parent.as_ref()?), &writing.what) else { return None };
+        Some((self.cards[parent].frame(), Rect { x: *x, y: *y, w: CHILD_SIZE.0, h: NEW.1 }))
     }
 
     /// Changes a note on its card.
@@ -140,8 +215,14 @@ impl Canvas {
         };
         let field = cx.new(|cx| Composer::with_words(text, rows, purpose, pictures, window, cx));
         window.focus(&field.focus_handle(cx), cx);
-        let events = cx.subscribe_in(&field, window, |canvas, field, event, window, cx| canvas.writing_event(field.clone(), event, window, cx));
-        self.writing = Some(Writing { what, field, saved: vec![], _events: events });
+        let events = cx.subscribe_in(&field, window, |canvas, field, event, window, cx| {
+            // A panel borrows the keyboard. An explicit save must still be able to finish the edit.
+            if matches!(event, composer::Event::Left) && (canvas.palette.is_some() || canvas.shortcuts.is_some()) {
+                return;
+            }
+            canvas.writing_event(field.clone(), event, window, cx);
+        });
+        self.writing = Some(Writing { what, parent: None, field, saved: vec![], _events: events });
         cx.notify();
     }
 
@@ -203,14 +284,16 @@ impl Canvas {
     }
 
     /// Saves pictures with the document. Returns whether all of them are saved.
-    fn save_pictures(&mut self, pictures: &[Picture], cx: &mut Context<Self>) -> bool {
+    pub(super) fn save_pictures(&mut self, pictures: &[Picture], cx: &mut Context<Self>) -> bool {
         let Some(book) = &self.book else { return false };
-        let saved: Vec<bool> = pictures.iter().map(|picture| self.store.put_asset(&book.id, &picture.name, &picture.bytes).is_ok()).collect();
-        if saved.contains(&false) {
-            let names: Vec<String> = pictures.iter().zip(saved).filter(|(_, is_saved)| *is_saved).map(|(picture, _)| picture.name.clone()).collect();
-            self.delete_assets(&names);
-            self.show_toast("Couldn't save those images. Try again.", cx);
-            return false;
+        let mut saved = vec![];
+        for picture in pictures {
+            if let Err(error) = self.store.put_asset(&book.id, &picture.name, &picture.bytes) {
+                self.delete_assets(&saved);
+                self.show_toast(format!("Couldn't save those images. {error:#}"), cx);
+                return false;
+            }
+            saved.push(picture.name.clone());
         }
         true
     }
@@ -228,6 +311,18 @@ impl Canvas {
                 && !(asks && self.turn_into_question(card, Some(text), window, cx))
             {
                 self.write_note(card, text, cx);
+            }
+            return;
+        }
+        // Without the card it came from, a branch becomes a card of its own in the same place.
+        if let Some(parent) = writing.parent.as_ref().and_then(|parent| self.index_of(parent)) {
+            let has_keyboard = writing.field.focus_handle(cx).contains_focused(window, cx);
+            self.end_writing(window, cx);
+            let count = self.cards.len();
+            if asks && !self.cards[parent].is_busy() { self.ask(parent, None, text, None, window, cx) } else { self.add_note(parent, None, text, true, cx) }
+            // The new card is selected, so that the next key goes on from it.
+            if has_keyboard && self.cards.len() > count {
+                self.reach(count, window, cx);
             }
             return;
         }
@@ -260,6 +355,58 @@ impl Canvas {
         }
     }
 
+    /// Changes the document in a way that can take cards off the canvas. Words that someone still writes on such a card go with it.
+    /// So do words on a card that gives way to the same card of another version. Otherwise they wait for the end of the edit, because Escape takes them back.
+    pub(super) fn change_cards<T>(&mut self, change: impl Fn(&mut Book) -> T, cx: &App) -> Option<T> {
+        let words = self.open_words(cx);
+        let book = self.book.as_mut()?;
+        if words.is_empty() {
+            return Some(change(book));
+        }
+        let mut with_words = book.clone();
+        for (what, text) in &words {
+            match what {
+                Open::Title(id) => with_words.update(id, Update { title: Some(text.clone()), ..Default::default() }),
+                Open::Note(id) => with_words.update(id, Update { markdown: Some(text.clone()), ..Default::default() }),
+                Open::Question(id) if with_words.node(id).is_some_and(|node| node.whole_question() == *text) => {}
+                Open::Question(id) => with_words.set_draft(id, Some(text)),
+                Open::Answer(id) => drop(with_words.edit_answer(id, text, &ids::now())),
+            }
+        }
+        let read = |book: &Book| -> Vec<_> {
+            let card = |(Open::Title(id) | Open::Note(id) | Open::Question(id) | Open::Answer(id), _): &(Open, String)| {
+                let node = book.node(id)?;
+                Some((node.title.clone(), node.markdown.clone(), book.draft(id).map(str::to_string)))
+            };
+            words.iter().map(card).collect()
+        };
+        let written = read(&with_words);
+        let result = change(&mut with_words);
+        if read(&with_words) == written {
+            return Some(change(book));
+        }
+        // The document has these words now. A field that stayed open would put them into the other version too.
+        *book = with_words;
+        (self.writing, self.note, self.renaming) = (None, None, None);
+        Some(result)
+    }
+
+    /// What someone writes on cards at the moment.
+    fn open_words(&self, cx: &App) -> Vec<(Open, String)> {
+        let writing = self.writing.as_ref().and_then(|writing| {
+            let what = match writing.what.clone() {
+                What::New(_) => return None,
+                What::Note(id) => Open::Note(id),
+                What::Answer(id) => Open::Answer(id),
+                What::Question(id) => Open::Question(id),
+            };
+            Some((what, writing.field.read(cx).draft(cx)))
+        });
+        let note = self.note.as_ref().and_then(|note| note.typed(cx)).map(|(id, text)| (Open::Note(id), text));
+        let title = self.renaming.as_ref().map(|renaming| renaming.typed(cx)).map(|(id, text)| (Open::Title(id), text));
+        [writing, note, title].into_iter().flatten().collect()
+    }
+
     /// Takes nothing over.
     fn drop_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let saved = self.writing.as_mut().map(|writing| std::mem::take(&mut writing.saved)).unwrap_or_default();
@@ -269,7 +416,10 @@ impl Canvas {
 
     fn end_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(writing) = self.writing.take() {
-            if writing.field.focus_handle(cx).contains_focused(window, cx) {
+            // Saving can end the edit while a panel still offers commands for it.
+            if self.palette.is_some() || self.shortcuts.is_some() || writing.field.focus_handle(cx).contains_focused(window, cx) {
+                self.palette = None;
+                self.shortcuts = None;
                 window.focus(&self.focus, cx);
             }
             cx.notify();
@@ -307,7 +457,7 @@ impl Canvas {
         }
         let theme = *cx.global::<Theme>();
         let (camera, area, letters, (edge, line), question) = match &writing.what {
-            What::New((x, y)) => (self.camera, Rect { x: *x, y: *y, w: NEW.0, h: 0. }, 1., (theme.note_border, px(self.camera.scale.max(0.5))), None),
+            What::New((x, y)) => (self.camera, Rect { x: *x, y: *y, w: if writing.parent.is_some() { CHILD_SIZE.0 } else { NEW.0 }, h: 0. }, 1., (theme.note_border, px(self.camera.scale.max(0.5))), None),
             What::Note(id) | What::Answer(id) | What::Question(id) => {
                 let card = self.index_of(id)?;
                 let (camera, live) = (self.camera_of(card), self.cards[card].live());
@@ -316,6 +466,7 @@ impl Canvas {
         };
         let scale = camera.scale;
         let can_ask = self.book.as_ref().is_some_and(|book| book.nodes.is_empty() || book.node(&book.root_id).is_some_and(|root| !root.is_pending));
+        let can_ask = writing.parent.as_ref().map_or(can_ask, |parent| self.index_of(parent).is_some_and(|parent| !self.cards[parent].is_busy()));
         let is_new = writing.what.card().is_none();
         // The field ends on the same pixels as the card that is painted behind it.
         let frame = camera.place_rect(area);

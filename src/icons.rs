@@ -46,7 +46,6 @@ icons!(
     "pin-active",
     "plus",
     "question",
-    "rail",
     "regenerate",
     "rename",
     "restore",

@@ -198,6 +198,12 @@ impl Canvas {
     }
 
     pub(super) fn open_drawer(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cards[card].is_busy() {
+            return;
+        }
+        if self.cards[card].is_collapsed {
+            self.fold(card, super::fold::Scope::Card, cx);
+        }
         self.engage(card, cx);
         let id = self.cards[card].id.clone();
         let drawer = self.drawer(&id, window, cx);

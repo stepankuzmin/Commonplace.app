@@ -496,7 +496,7 @@ fn write_and_go(goes: impl FnOnce(&mut Canvas, &mut Window, &mut Context<Canvas>
 #[gpui::test]
 fn what_someone_still_writes_is_kept_when_the_book_goes_away(cx: &mut TestAppContext) {
     type Go = fn(&mut Canvas, &mut Window, &mut Context<Canvas>);
-    let ways: [Go; 2] = [|canvas, window, cx| canvas.close(window, cx), |canvas, window, cx| canvas.leave(window, cx)];
+    let ways: [Go; 2] = [|canvas, window, cx| canvas.close(window, cx), |canvas, window, cx| assert!(canvas.leave(window, cx))];
     for goes in ways {
         let book = write_and_go(goes, |canvas, window, cx| canvas.write_answer("c".into(), "Old words.", window, cx), cx);
         assert_eq!((book.node("c").unwrap().markdown.as_str(), book.versions("c").len()), ("Old words. MORE", 2));
@@ -766,22 +766,22 @@ struct Agent {
 impl Agent {
     fn open(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Agent {
         let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
-        Agent::open_saved(canvas, &book, cx)
+        Agent::open_saved(&book, cx)
     }
 
-    fn open_saved(canvas: &Entity<Canvas>, book: &str, cx: &mut VisualTestContext) -> Agent {
+    fn open_saved(book: &str, cx: &mut VisualTestContext) -> Agent {
         let (connection, heard) = crate::mcp::connection(1);
         let mut agent = Agent { connection, heard, session: Value::Null, calls: 0 };
-        agent.call(canvas, "open", json!({ "book_id": book }), cx);
+        agent.call("open", json!({ "book_id": book }), cx);
         agent.session = agent.heard.recv().unwrap()["opened"].clone();
         agent
     }
 
-    fn call(&mut self, canvas: &Entity<Canvas>, name: &str, args: Value, cx: &mut VisualTestContext) {
+    fn call(&mut self, name: &str, args: Value, cx: &mut VisualTestContext) {
         use crate::mcp::{Event, Message};
         self.calls += 1;
         let message = Message::Call { id: self.calls, name: name.into(), args };
-        canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(Event { connection: self.connection.clone(), message }, window, cx));
+        TestAppContext::update(cx, |cx| agent::receive(Event { connection: self.connection.clone(), message }, cx));
         cx.run_until_parked();
     }
 
@@ -790,8 +790,8 @@ impl Agent {
         self.heard.try_iter().map(|said| said["value"].clone()).find(|value| value["status"] == "branch_request")
     }
 
-    fn answer(&mut self, canvas: &Entity<Canvas>, asked: &Value, content: &str, cx: &mut VisualTestContext) {
-        self.call(canvas, "answer", json!({ "session_id": self.session, "request_id": asked["request_id"], "title": "New", "content": content }), cx);
+    fn answer(&mut self, asked: &Value, content: &str, cx: &mut VisualTestContext) {
+        self.call("answer", json!({ "session_id": self.session, "request_id": asked["request_id"], "title": "New", "content": content }), cx);
     }
 }
 
@@ -803,15 +803,15 @@ fn an_agent_gets_each_question_when_it_is_ready_with_the_new_text_above_it(cx: &
     assert!(running(&canvas, cx).is_empty(), "the provider does not answer in a book of an agent");
     let first = agent.question().unwrap();
     assert_eq!((&first["node_id"], agent.question()), (&json!("a"), None));
-    agent.answer(&canvas, &first, "Today rabbits sleep.", cx);
+    agent.answer(&first, "Today rabbits sleep.", cx);
     // This one has no passage to look for, so it is ready first.
     let second = agent.question().unwrap();
     assert_eq!(second["node_id"], "d");
     // It answers one after another and takes the next one from the queue.
-    agent.answer(&canvas, &second, "New d.", cx);
+    agent.answer(&second, "New d.", cx);
     let third = agent.question().unwrap();
     assert_eq!((&third["node_id"], &third["selected_text"]), (&json!("b"), &json!("rabbits")));
-    agent.answer(&canvas, &third, "New b.", cx);
+    agent.answer(&third, "New b.", cx);
     let fourth = agent.question().unwrap();
     assert_eq!(fourth["node_id"], "c");
 
@@ -822,7 +822,7 @@ fn an_agent_gets_each_question_when_it_is_ready_with_the_new_text_above_it(cx: &
         let cards = card::read_cards(&other, cx.text_system());
         canvas.show(other, cards, window, cx);
     });
-    agent.answer(&canvas, &fourth, "New c.", cx);
+    agent.answer(&fourth, "New c.", cx);
     canvas.update_in(cx, |canvas, window, cx| {
         let mut read = Book::new("Root", "", None);
         read.id = id;
@@ -846,7 +846,7 @@ fn an_agent_goes_on_with_a_branch_in_a_book_that_is_not_on_the_screen(cx: &mut T
         let cards = card::read_cards(&other, cx.text_system());
         canvas.show(other, cards, window, cx);
     });
-    agent.answer(&canvas, &first, "Today rabbits sleep.", cx);
+    agent.answer(&first, "Today rabbits sleep.", cx);
     let second = agent.question().unwrap();
     assert_eq!((&second["node_id"], &second["parent_node_title"]), (&json!("b"), &json!("New")));
     std::fs::remove_dir_all(store_of(&canvas, cx).folder()).ok();
@@ -866,17 +866,17 @@ fn an_agent_gets_no_question_whose_passage_is_still_looked_for(cx: &mut TestAppC
         args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         args
     };
-    let send = |event: Event, cx: &mut VisualTestContext| canvas.update_in(cx, |canvas, window, cx| canvas.receive_from_agent(event, window, cx));
+    let send = |event: Event, cx: &mut VisualTestContext| TestAppContext::update(cx, |cx| agent::receive(event, cx));
     send(call(10, reply(&first, json!({ "delegated": true }))), cx);
     let book = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
     send(Event { connection: agent.connection.clone(), message: Message::Call { id: 11, name: "open".into(), args: json!({ "book_id": book }) } }, cx);
     let second = agent.question().unwrap();
     assert_eq!((&first["node_id"], &second["node_id"]), (&json!("a"), &json!("other")));
     // Nothing else runs between the two answers.
-    canvas.update_in(cx, |canvas, window, cx| {
-        canvas.receive_from_agent(call(12, reply(&first, json!({ "title": "New", "content": "Nothing is the same." }))), window, cx);
-        canvas.receive_from_agent(call(13, reply(&second, json!({ "title": "New", "content": "New." }))), window, cx);
-        assert!(["d", "below"].iter().all(|id| canvas.is_with_agent(id, cx)) && !canvas.is_with_agent("b", cx));
+    TestAppContext::update(cx, |cx| {
+        agent::receive(call(12, reply(&first, json!({ "title": "New", "content": "Nothing is the same." }))), cx);
+        agent::receive(call(13, reply(&second, json!({ "title": "New", "content": "New." }))), cx);
+        canvas.update(cx, |canvas, cx| assert!(["d", "below"].iter().all(|id| canvas.is_with_agent(id, cx)) && !canvas.is_with_agent("b", cx)));
     });
     cx.run_until_parked();
     assert_eq!((state(&canvas, "b", cx), state(&canvas, "d", cx)), (Some(State::Lost), Some(State::Running)));
@@ -889,13 +889,14 @@ fn an_agent_that_opens_a_book_gets_a_waiting_question_only_with_its_passage(cx: 
     cx.executor().allow_parking();
     for (text, is_there) in [("Many rabbits dig.", true), ("Hares can dig.", false)] {
         let (canvas, cx) = open(cx);
+        give_file(&canvas, cx);
         let store = store_of(&canvas, cx);
         let mut book = tree();
         book.ask(Ask { node_id: "first".into(), parent_id: Some("a".into()), question: "Why?".into(), selected_text: "rabbits".into(), anchor: json!({ "offset_start": 4, "offset_end": 11 }), ..Default::default() }, "1").unwrap();
         // The app ended right after this, before it looked for the passages.
         assert!(book.edit_answer("a", text, "2"));
         store.save(&book, &book.updated_at).unwrap();
-        let agent = Agent::open_saved(&canvas, &book.id, cx);
+        let agent = Agent::open_saved(&book.id, cx);
         cx.run_until_parked();
         let asked = agent.question();
         assert_eq!(asked.as_ref().map(|asked| asked["node_id"].clone()), is_there.then(|| json!("first")));
@@ -915,7 +916,7 @@ fn stop_takes_a_question_back_from_the_agent_and_a_change_by_hand_reaches_it(cx:
     canvas.update(cx, |canvas, cx| canvas.stop("a", cx));
     cx.run_until_parked();
     assert_eq!((text(&canvas, "a", cx).as_str(), cards(&canvas, cx).len()), ("All rabbits can dig.", 5));
-    agent.answer(&canvas, &asked, "Too late.", cx);
+    agent.answer(&asked, "Too late.", cx);
     assert_eq!(text(&canvas, "a", cx), "All rabbits can dig.");
 
     let thread = |agent: &Agent| agent.question().unwrap()["thread"].to_string();
@@ -945,7 +946,7 @@ fn a_file_from_elsewhere_asks_nothing_when_it_opens(cx: &mut TestAppContext) {
     assert!(lost.asking("b").unwrap().state == State::Lost && lost.unsettled().any(|(id, _)| id == "b"));
     let (canvas, cx) = open_book(tree(), cx);
     for book in [queued, lost] {
-        let text = crate::book::portable::export(&book, &Default::default());
+        let text = crate::book::portable::export(&book, &Default::default()).unwrap();
         canvas.update_in(cx, |canvas, window, cx| {
             let book = canvas.store.import(&text).unwrap();
             let cards = card::read_cards(&book, cx.text_system());
@@ -991,7 +992,7 @@ fn importing_an_unfinished_answer_restores_the_branch_and_its_drafts(cx: &mut Te
     book.ask_again("a", false);
     assert_eq!(book.begin_ready("2"), ["a"]);
     assert!(book.node("b").is_none());
-    let file = crate::book::portable::export(&book, &Default::default());
+    let file = crate::book::portable::export(&book, &Default::default()).unwrap();
     let imported = store.import(&file).unwrap();
     assert_eq!(imported.node("a").unwrap().markdown, "All rabbits can dig.");
     assert_eq!(imported.draft("a"), Some("Changed question"));
@@ -1006,7 +1007,7 @@ fn an_imported_question_stays_unsent_when_its_passage_returns(cx: &mut TestAppCo
     let store = store_of(&canvas, cx);
     lose_passage(&canvas, cx);
     canvas.update(cx, |canvas, cx| canvas.keep_draft("b", Some("Changed words"), cx));
-    let file = canvas.read_with(cx, |canvas, _| crate::book::portable::export(canvas.book.as_ref().unwrap(), &Default::default()));
+    let file = canvas.read_with(cx, |canvas, _| crate::book::portable::export(canvas.book.as_ref().unwrap(), &Default::default()).unwrap());
     let book = store.import(&file).unwrap();
     assert_eq!(book.draft("b"), Some("Changed words"));
     canvas.update_in(cx, |canvas, window, cx| {
@@ -1169,9 +1170,530 @@ fn retry_sends_the_draft_to_the_agent(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let asked = agent.question().unwrap();
     assert_eq!(asked["question"], "When?");
-    agent.answer(&canvas, &asked, "Now.", cx);
+    agent.answer(&asked, "Now.", cx);
     canvas.read_with(cx, |canvas, _| {
         let book = canvas.book.as_ref().unwrap();
         assert_eq!((book.nodes["first"].whole_question().as_str(), book.draft("first")), ("When?", None));
     });
+}
+
+/// The names of the commands that the palette has for some words.
+fn offered(words: &str, canvas: &Entity<Canvas>, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input(words);
+    let names = canvas.read_with(cx, |canvas, _| canvas.found_commands());
+    cx.simulate_keystrokes("escape");
+    names
+}
+
+fn run(words: &str, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input(words);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+fn versions_of(canvas: &Entity<Canvas>, id: &str, cx: &VisualTestContext) -> usize {
+    canvas.read_with(cx, |canvas, _| canvas.cards[canvas.index_of(id).unwrap()].versions)
+}
+
+#[gpui::test]
+fn the_palette_has_everything_for_questions_on_the_canvas_and_in_the_reader(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(two_branches(), cx);
+    canvas.update(cx, |canvas, cx| {
+        canvas.keep_answer("a", "All rabbits can dig well.", cx);
+        canvas.active = Some("a".into());
+    });
+    cx.run_until_parked();
+    let all = ["Edit Question", "Edit Answer", "Rewrite", "Rewrite Branch", "Rewrite Siblings", "Rewrite Tree", "Versions"];
+    let has = |names: &[String]| all.map(|name| names.iter().filter(|own| *own == name).count());
+    assert_eq!(has(&offered("", &canvas, cx)), [1; 7]);
+    // The list of versions opens with the keyboard in it, here and in the reader.
+    for place in ["canvas", "reader"] {
+        run("versions", cx);
+        assert!(canvas.update_in(cx, |canvas, window, cx| canvas.is_choosing_version(window, cx)), "{place}");
+        cx.simulate_keystrokes("escape");
+        canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader("a", window, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(has(&offered("", &canvas, cx)), [1; 7]);
+    // A document that nobody asked for has none of its own.
+    let root = canvas.read_with(cx, |canvas, _| canvas.cards[0].id.clone());
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader(&root, window, cx));
+    cx.run_until_parked();
+    assert_eq!(has(&offered("", &canvas, cx)), [0, 0, 0, 0, 0, 1, 0]);
+}
+
+#[gpui::test]
+fn keys_edit_and_rewrite_the_selected_card(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    // From far away, the words that are changed come close enough to be read.
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.reach(canvas.index_of("a").unwrap(), window, cx);
+        canvas.camera.scale = 0.2;
+    });
+    cx.simulate_keystrokes("cmd-e");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a") && canvas.camera.scale >= 0.6));
+    cx.simulate_keystrokes("cmd-right");
+    cx.simulate_input(" Now?");
+    // The keys do not reach the card while its words are changed, so nothing that was typed gets lost.
+    cx.simulate_keystrokes("cmd-shift-e cmd-r");
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")) && running(&canvas, cx).is_empty());
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    assert_eq!(running(&canvas, cx), ["a"]);
+    answer(&canvas, "a", "Rabbits dig.", cx);
+    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().node("a").unwrap().whole_question()), "What is a? Now?");
+
+    // A folded card opens for it.
+    canvas.update(cx, |canvas, cx| canvas.fold(canvas.index_of("a").unwrap(), fold::Scope::Card, cx));
+    cx.simulate_keystrokes("cmd-shift-e cmd-right");
+    assert!(canvas.read_with(cx, |canvas, _| !canvas.cards[canvas.index_of("a").unwrap()].is_collapsed));
+    cx.simulate_input(" Often.");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!((text(&canvas, "a", cx).as_str(), versions_of(&canvas, "a", cx)), ("Rabbits dig. Often.", 3));
+    cx.simulate_keystrokes("cmd-r");
+    cx.run_until_parked();
+    assert_eq!(running(&canvas, cx), ["a"]);
+}
+
+#[gpui::test]
+fn a_key_rewrites_the_branch_in_the_reader(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader("a", window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-shift-r");
+    cx.run_until_parked();
+    assert_eq!((running(&canvas, cx), state(&canvas, "d", cx)), (vec!["a".to_string()], Some(State::Queued)));
+}
+
+#[gpui::test]
+fn the_stop_key_also_takes_back_a_question_that_waits(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    regenerate(&canvas, "a", Scope::Branch, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("d").unwrap(), window, cx));
+    assert_eq!(state(&canvas, "d", cx), Some(State::Queued));
+    cx.simulate_keystrokes("cmd-.");
+    cx.run_until_parked();
+    assert_eq!((state(&canvas, "d", cx), running(&canvas, cx)), (None, vec!["a".to_string()]));
+    // The selected card has nothing to stop any more, so the key is for the answer that is written.
+    cx.simulate_keystrokes("cmd-.");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.running["a"].is_stopped()));
+}
+
+#[gpui::test]
+fn the_palette_selects_a_lost_passage_again(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    lose_passage(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("b").unwrap(), window, cx));
+    let offered = offered("", &canvas, cx);
+    assert!(offered.contains(&"Select Passage Again".to_string()) && !offered.contains(&"Retry Answer".to_string()), "{offered:?}");
+    run("select passage", cx);
+    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.active.clone()).as_deref(), Some("a"));
+    canvas.update_in(cx, |canvas, window, cx| canvas.show_popup(canvas.index_of("a").unwrap(), asking::Passage::Text(5..9), window, cx));
+    cx.run_until_parked();
+    assert_eq!((passage(&canvas, "b", cx).as_deref(), running(&canvas, cx)), (Some("cats"), vec!["b".to_string()]));
+}
+
+#[gpui::test]
+fn last_rewrite_stops_first(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    regenerate(&canvas, "d", Scope::One, cx);
+    regenerate(&canvas, "b", Scope::One, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
+    assert_eq!(running(&canvas, cx), ["b", "d"]);
+    cx.simulate_keystrokes("cmd-.");
+    canvas.read_with(cx, |canvas, _| {
+        assert!(canvas.running["b"].is_stopped());
+        assert!(!canvas.running["d"].is_stopped());
+    });
+}
+
+#[gpui::test]
+fn stop_prefers_the_latest_agent_rewrite_to_older_and_queued_questions(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let _agent = Agent::open(&canvas, cx);
+    regenerate(&canvas, "d", Scope::One, cx);
+    regenerate(&canvas, "b", Scope::Branch, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
+    assert_eq!((state(&canvas, "b", cx), state(&canvas, "c", cx)), (Some(State::Running), Some(State::Queued)));
+    cx.simulate_keystrokes("cmd-.");
+    assert_eq!((state(&canvas, "b", cx), state(&canvas, "d", cx)), (Some(State::Failed), Some(State::Running)));
+    cx.simulate_keystrokes("cmd-.");
+    assert_eq!(state(&canvas, "d", cx), Some(State::Failed));
+}
+
+#[gpui::test]
+fn space_opens_a_folded_card_before_typing(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
+    cx.simulate_keystrokes("alt-. space");
+    cx.simulate_input("Why?");
+    canvas.read_with(cx, |canvas, _| {
+        assert!(!canvas.cards[canvas.index_of("a").unwrap()].is_collapsed);
+        assert_eq!(canvas.book.as_ref().unwrap().unsent(Field::Below("a")), "Why?");
+    });
+}
+
+#[gpui::test]
+fn busy_cards_offer_neither_space_nor_the_command_to_write_below_them(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("a").unwrap(), window, cx));
+    regenerate(&canvas, "a", Scope::One, cx);
+    assert!(!cx.update(|window, cx| window.is_action_available(&keys::Write, cx)));
+    assert!(offered("Ask or note about card", &canvas, cx).is_empty());
+}
+
+#[gpui::test]
+fn question_keys_leave_the_card_behind_the_new_book_form_alone(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.reach(canvas.index_of("a").unwrap(), window, cx);
+        canvas.setup.is_ready = Some(true);
+        canvas.new_document(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-r cmd-shift-r cmd-e cmd-shift-e");
+    assert!(running(&canvas, cx).is_empty());
+    assert!(canvas.read_with(cx, |canvas, _| canvas.library.has_entry() && canvas.writing.is_none()));
+}
+
+#[gpui::test]
+fn opening_a_changed_file_keeps_the_agents_book_separate(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    give_file(&canvas, cx);
+    let store = store_of(&canvas, cx);
+    let path = store.folder().join("own.canvas");
+    let id = store.book_at(&path).unwrap();
+    let _agent = Agent::open(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.show_nothing(window, cx));
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, cx| {
+        assert!(canvas.book.is_none());
+        assert!(cx.global::<agent::Agents>().has(&id));
+        assert!(canvas.saver.flush().is_none());
+    });
+    assert!(store.is_safe(&id));
+    std::fs::write(&path, include_bytes!("../../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_path(path.clone(), window, cx));
+    cx.run_until_parked();
+    let reopened = store.book_at(&path).unwrap();
+    assert_ne!(reopened, id);
+    assert!(canvas.read_with(cx, |canvas, _| canvas.has_book(&reopened)));
+    assert!(store.file_of(&id).is_none());
+}
+
+fn edit_in_place(canvas: &Entity<Canvas>, id: &str, answer: bool, cx: &mut VisualTestContext) {
+    canvas.update_in(cx, |canvas, window, cx| {
+        let card = canvas.index_of(id).unwrap();
+        canvas.active = Some(id.into());
+        if answer { canvas.edit_whole_answer(card, window, cx) } else { canvas.edit_own_words(card, window, cx) }
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Fresh words");
+    cx.simulate_keystrokes("cmd-a");
+}
+
+#[gpui::test]
+fn the_palette_formats_the_selected_answer_and_escape_keeps_the_selection(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    for (command, expected) in [("Bold", "**Fresh words**"), ("Italic", "*Fresh words*"), ("", "Replaced")] {
+        edit_in_place(&canvas, "a", true, cx);
+        cx.simulate_keystrokes("cmd-/ escape cmd-shift-p");
+        assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+        if command.is_empty() {
+            cx.simulate_keystrokes("escape");
+            cx.simulate_input("Replaced");
+        } else {
+            cx.simulate_input(command);
+            cx.simulate_keystrokes("enter");
+        }
+        canvas.update_in(cx, |canvas, window, cx| {
+            let field = canvas.writing_in().unwrap();
+            assert!(field.focus_handle(cx).contains_focused(window, cx));
+            assert_eq!(field.read(cx).draft(cx), expected);
+        });
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+#[gpui::test]
+fn leaving_the_palette_for_a_command_or_card_keeps_the_answer(cx: &mut TestAppContext) {
+    for command in ["Tidy Up", "Imported words", "Settings", "Copy Document as Markdown", "Edit Answer"] {
+        let (canvas, cx) = open_book(tree(), cx);
+        edit_in_place(&canvas, "a", true, cx);
+        cx.simulate_keystrokes("cmd-shift-p");
+        cx.simulate_input(command);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+        cx.simulate_keystrokes("enter");
+        if command == "Edit Answer" {
+            // The new answer moves the passages below it. Editing again must wait for them.
+            assert!(canvas.read_with(cx, |canvas, _| canvas.toasts.iter().any(|toast| toast.starts_with("Still looking for the passages"))));
+            assert_eq!(text(&canvas, "a", cx), "Fresh words");
+            cx.simulate_keystrokes("cmd-shift-p");
+            cx.simulate_input(command);
+            cx.simulate_keystrokes("enter");
+        }
+        canvas.read_with(cx, |canvas, cx| {
+            assert_eq!(canvas.book.as_ref().unwrap().node("a").unwrap().markdown, "Fresh words", "{command}");
+            assert_eq!(canvas.writing_in().is_some(), command == "Edit Answer", "{command}");
+            if let Some(field) = canvas.writing_in() {
+                assert_eq!(field.read(cx).draft(cx), "Fresh words");
+            }
+            if command == "Imported words" {
+                assert_eq!(canvas.active.as_ref(), Some(&canvas.book.as_ref().unwrap().root_id));
+            }
+            assert_eq!(canvas.setup.is_open(), command == "Settings");
+        });
+        if command == "Copy Document as Markdown" {
+            assert!(cx.read_from_clipboard().unwrap().text().unwrap().contains("Fresh words"));
+        }
+    }
+}
+
+#[gpui::test]
+fn settings_over_a_panel_keeps_the_note_and_the_question_draft(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    edit_in_place(&canvas, "placed", false, cx);
+    cx.simulate_keystrokes("cmd-/");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("placed")));
+    cx.simulate_keystrokes("cmd-,");
+    assert_eq!(keyboard::node("placed", &canvas, cx).markdown, "Fresh words");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.writing_in().is_none() && canvas.setup.is_open()));
+    let (canvas, cx) = open_book(tree(), cx);
+    edit_in_place(&canvas, "a", false, cx);
+    cx.simulate_keystrokes("cmd-f");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+    cx.simulate_keystrokes("cmd-,");
+    canvas.read_with(cx, |canvas, _| {
+        assert!(canvas.writing_in().is_none() && canvas.setup.is_open());
+        assert_eq!(canvas.book.as_ref().unwrap().draft("a"), Some("Fresh words"));
+    });
+}
+
+#[gpui::test]
+fn closing_or_replacing_a_book_with_the_palette_open_keeps_the_answer(cx: &mut TestAppContext) {
+    for close in [true, false] {
+        let (canvas, cx) = open_book(tree(), cx);
+        let store = store_of(&canvas, cx);
+        let id = canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().id.clone());
+        edit_in_place(&canvas, "a", true, cx);
+        cx.simulate_keystrokes("cmd-shift-p");
+        assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+        canvas.update_in(cx, |canvas, window, cx| {
+            if close {
+                canvas.close(window, cx);
+            } else {
+                let book = example();
+                let cards = card::read_cards(&book, cx.text_system());
+                canvas.show(book, cards, window, cx);
+            }
+            assert!(canvas.writing_in().is_none() && canvas.saver.flush().is_none());
+        });
+        assert_eq!(store.load(&id).unwrap().unwrap().node("a").unwrap().markdown, "Fresh words");
+    }
+}
+
+#[gpui::test]
+fn the_new_book_form_drops_an_empty_edit_under_search(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update(cx, |canvas, _| canvas.setup.is_ready = Some(true));
+    edit_in_place(&canvas, "a", true, cx);
+    cx.simulate_keystrokes("backspace cmd-f");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+    cx.simulate_keystrokes("cmd-n");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.library.has_entry() && canvas.writing_in().is_none()));
+    assert_eq!(text(&canvas, "a", cx), "All rabbits can dig.");
+}
+
+#[gpui::test]
+fn copying_selected_words_in_the_palette_leaves_the_answer_open(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    edit_in_place(&canvas, "a", true, cx);
+    cx.simulate_keystrokes("cmd-/ cmd-shift-p");
+    cx.simulate_input("Copy");
+    cx.simulate_keystrokes("enter");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "Fresh words");
+    cx.simulate_keystrokes("cmd-f cmd-,");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.setup.is_open() && canvas.writing_in().is_none()));
+    assert_eq!(text(&canvas, "a", cx), "Fresh words");
+}
+
+#[gpui::test]
+fn saving_an_answer_under_search_closes_the_commands_for_that_field(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    give_file(&canvas, cx);
+    edit_in_place(&canvas, "a", true, cx);
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert!(canvas.read_with(cx, |canvas, _| canvas.found_commands().iter().any(|name| name == "Bold")));
+    cx.simulate_keystrokes("cmd-s");
+    canvas.update_in(cx, |canvas, window, _| {
+        assert!(canvas.writing_in().is_none() && canvas.palette.is_none());
+        assert!(canvas.focus.is_focused(window));
+    });
+    assert_eq!(text(&canvas, "a", cx), "Fresh words");
+}
+
+/// Whether the document or one of its versions has these words.
+fn has_words(canvas: &Entity<Canvas>, words: &str, cx: &VisualTestContext) -> bool {
+    canvas.read_with(cx, |canvas, _| format!("{:?}", canvas.book.as_ref().unwrap()).contains(words))
+}
+
+fn edit_docked_note(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.active = Some("a".into());
+        canvas.open_note(canvas.index_of("n").unwrap(), true, true, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("A long new thought");
+}
+
+#[gpui::test]
+fn words_in_an_open_note_go_with_the_answer_that_is_rewritten(cx: &mut TestAppContext) {
+    for how in ["cmd-r", "cmd-shift-r", "cmd-e cmd-enter", "palette"] {
+        let (canvas, cx) = open_book(tree(), cx);
+        TestAppContext::update(cx, crate::menu_bar::install);
+        edit_docked_note(&canvas, cx);
+        assert!(!has_words(&canvas, "A long new thought", cx));
+        if how == "palette" {
+            cx.simulate_keystrokes("cmd-shift-p");
+            cx.simulate_input("rewrite");
+            cx.simulate_keystrokes("enter");
+        } else {
+            how.split(' ').for_each(|keys| cx.simulate_keystrokes(keys));
+        }
+        cx.run_until_parked();
+        assert_eq!(running(&canvas, cx), ["a"], "{how}");
+        // With its branch the note stays open, and Return keeps it as usual.
+        cx.simulate_keystrokes("enter");
+        assert!(has_words(&canvas, "A long new thought", cx), "{how}");
+    }
+}
+
+#[gpui::test]
+fn words_in_an_open_note_are_there_after_undo(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    edit_docked_note(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.remove_branch(canvas.index_of("a").unwrap(), window, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.undo(window, cx));
+    cx.run_until_parked();
+    assert!(text(&canvas, "n", cx).contains("A long new thought"));
+}
+
+#[gpui::test]
+fn undo_brings_back_a_note_with_the_words_that_were_still_written(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    TestAppContext::update(cx, crate::menu_bar::install);
+    edit_docked_note(&canvas, cx);
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("delete note");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.index_of("n").is_none()));
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert!(text(&canvas, "n", cx).contains("A long new thought"));
+}
+
+#[gpui::test]
+fn an_edit_ends_when_its_card_goes_away_behind_the_palette(cx: &mut TestAppContext) {
+    for keys in ["cmd-e", "cmd-shift-e"] {
+        let (canvas, cx) = open_book(tree(), cx);
+        let_b_wait(&canvas, cx);
+        canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("c").unwrap(), window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(keys);
+        cx.simulate_input("A long new thought");
+        cx.simulate_keystrokes("cmd-shift-p");
+        answer(&canvas, "a", "All rabbits can dig.", cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(canvas.read_with(cx, |canvas, _| canvas.index_of("c").is_none() && canvas.writing.is_none()), "{keys}");
+        assert!(has_words(&canvas, "A long new thought", cx), "{keys}");
+    }
+}
+
+#[gpui::test]
+fn words_in_an_open_note_go_with_the_version_that_is_put_away(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    regenerate(&canvas, "a", Scope::One, cx);
+    answer(&canvas, "a", "New answer.", cx);
+    canvas.update(cx, |canvas, cx| canvas.show_version("a", 0, cx));
+    cx.run_until_parked();
+    edit_docked_note(&canvas, cx);
+    canvas.update(cx, |canvas, cx| canvas.show_version("a", 1, cx));
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.index_of("n").is_none()) && has_words(&canvas, "A long new thought", cx));
+}
+
+/// `a` is asked again with its branch, and `b` waits for it. When `a` has its answer, `b` begins and `c` below it goes into the old version.
+fn let_b_wait(canvas: &Entity<Canvas>, cx: &mut VisualTestContext) {
+    regenerate(canvas, "a", Scope::Branch, cx);
+    canvas.update(cx, |canvas, cx| canvas.stop("b", cx));
+    regenerate(canvas, "b", Scope::One, cx);
+    assert_eq!(running(canvas, cx), ["a"]);
+}
+
+#[gpui::test]
+fn words_on_a_card_stay_when_a_question_above_it_begins(cx: &mut TestAppContext) {
+    // A new branch, the question, the answer and the title of `c`.
+    for keys in ["tab", "cmd-e", "cmd-shift-e", "title"] {
+        let (canvas, cx) = open_book(tree(), cx);
+        let_b_wait(&canvas, cx);
+        canvas.update_in(cx, |canvas, window, cx| canvas.reach(canvas.index_of("c").unwrap(), window, cx));
+        cx.run_until_parked();
+        match keys {
+            "title" => canvas.update_in(cx, |canvas, window, cx| canvas.rename(canvas.index_of("c").unwrap(), window, cx)),
+            keys => cx.simulate_keystrokes(keys),
+        }
+        cx.simulate_input("A long new thought");
+        answer(&canvas, "a", "All rabbits can dig.", cx);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.index_of("c").is_none()), "{keys}");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(has_words(&canvas, "A long new thought", cx), "{keys}");
+    }
+}
+
+#[gpui::test]
+fn escape_still_takes_back_the_words_on_a_card_that_stays(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    edit_docked_note(&canvas, cx);
+    regenerate(&canvas, "b", Scope::One, cx);
+    assert_eq!(running(&canvas, cx), ["b"]);
+    cx.simulate_keystrokes("escape");
+    assert_eq!((has_words(&canvas, "A long new thought", cx), text(&canvas, "n", cx).as_str()), (false, "A note."));
+}
+
+#[gpui::test]
+fn words_in_an_open_note_stay_in_the_version_in_which_they_were_written(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    // Both versions have the note, because an answer that was changed by hand keeps its cards.
+    canvas.update(cx, |canvas, cx| canvas.keep_answer("a", "All rabbits can dig well.", cx));
+    cx.run_until_parked();
+    edit_docked_note(&canvas, cx);
+    canvas.update(cx, |canvas, cx| canvas.show_version("a", 0, cx));
+    cx.run_until_parked();
+    canvas.update_in(cx, |canvas, window, cx| canvas.keep_all_text(window, cx));
+    assert_eq!(text(&canvas, "n", cx), "A note.");
+    canvas.update(cx, |canvas, cx| canvas.show_version("a", 1, cx));
+    cx.run_until_parked();
+    assert!(text(&canvas, "n", cx).contains("A long new thought"));
+}
+
+#[gpui::test]
+fn the_list_of_versions_takes_the_place_of_an_open_note(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update(cx, |canvas, cx| canvas.keep_answer("a", "All rabbits can dig well.", cx));
+    cx.run_until_parked();
+    edit_docked_note(&canvas, cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.toggle_versions(canvas.index_of("a").unwrap(), window, cx));
+    cx.run_until_parked();
+    assert!(canvas.update_in(cx, |canvas, window, cx| canvas.note.is_none() && canvas.is_choosing_version(window, cx)));
+    assert!(text(&canvas, "n", cx).contains("A long new thought"));
 }

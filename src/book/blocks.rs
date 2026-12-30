@@ -39,11 +39,11 @@ fn with_ids_from(markdown: &str, mut new_id: impl FnMut() -> String) -> String {
         let line = whole.trim_end_matches('\n').trim_end_matches('\r');
         match (open, fence(line)) {
             (Some(opened), Some((_, close, rest))) if close.starts_with(opened) && rest.trim_matches([' ', '\t']).is_empty() => open = None,
-            (None, Some((indent, marks, rest))) => {
+            (None, Some((_, marks, rest))) => {
                 open = Some(marks);
                 let (kind, id) = info(rest);
-                if KINDS.contains(&kind.as_str()) {
-                    out += &format!("{indent}{marks}{kind} id={}{}", id.unwrap_or_else(&mut new_id), &whole[line.len()..]);
+                if id.is_none() && KINDS.contains(&kind.as_str()) {
+                    out += &format!("{line} id={}{}", new_id(), &whole[line.len()..]);
                     continue;
                 }
             }
@@ -136,8 +136,9 @@ mod tests {
     #[test]
     fn blocks_get_ids_and_everything_else_stays() {
         let id = || "abcde".to_string();
-        assert_eq!(with_ids_from("a\r\n```Mermaid\r\ngraph\r\n```\nb", id), "a\r\n```mermaid id=abcde\r\ngraph\r\n```\nb");
-        assert_eq!(with_ids_from("~~~~show id=ab12 x\n~~~\n~~~~\n", id), "~~~~show id=ab12\n~~~\n~~~~\n");
+        assert_eq!(with_ids_from("a\r\n```Mermaid\r\ngraph\r\n```\nb", id), "a\r\n```Mermaid id=abcde\r\ngraph\r\n```\nb");
+        assert_eq!(with_ids_from("~~~~show id=ab12 x\n~~~\n~~~~\n", id), "~~~~show id=ab12 x\n~~~\n~~~~\n");
+        assert_eq!(with_ids_from("```check theme=dark", id), "```check theme=dark id=abcde");
         let nested = "````md\n```show\n```\n````\n```js\n```";
         assert_eq!(with_ids_from(nested, id), nested);
         assert!(!contains(nested, "show") && contains("  ```show\n", "show"));

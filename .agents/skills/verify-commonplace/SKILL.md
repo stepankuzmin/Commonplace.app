@@ -23,7 +23,7 @@ $V launch NAME .agents/skills/verify-commonplace/seed/tour.md
 
 It builds the app with `make bench-app` (about 90 seconds the first time, seconds after that), starts it and returns when the window can be driven. The last line is `NAME is ready: process …`. Any other ending is a failure with its reason.
 
-- The file is optional. It can be Markdown, a PDF, a JSON Canvas file (`.canvas`) or a Commonplace HTML snapshot. Without it, the last document of that copy opens.
+- The file is optional. It can be Markdown, a PDF, a JSON Canvas file (`.canvas`) or a Commonplace HTML snapshot. Without it, the last document of that copy opens. The app changes a `.canvas` file in its place, so `launch` gives it a copy in `build/verify/NAME/files`.
 - `launch NAME --new` starts without a provider, as at the first start.
 - `quit NAME` ends the app with Command-Q and keeps its data. The next `launch NAME` shows what was saved.
 
@@ -70,7 +70,7 @@ Rules that every recipe follows:
 - Prefer `press` and `key`. Use `click-words` for words in a document. Use places only for dragging and scrolling.
 - After an action, `wait` for the text it leads to. Animations take up to a second.
 - `press` clicks the middle of the element. Scroll an element into view first. A press on one that is scrolled out hits what is in front of it, and in a dialog that closes the dialog.
-- Letters are shortcuts while no field has the keyboard. Check `tree` for the field before `type`. A field on the canvas needs a moment to open.
+- Letters open the search while no field has the keyboard. Check `tree` for the field before `type`. A field on the canvas needs a moment to open.
 
 What the stand-in provider does depends on the question: `SLOW` writes for a minute, `FAIL` is refused with HTTP 500, `PICTURE` answers with a picture from the web, and everything else gets the title `Stand-in answer` at once.
 
@@ -88,7 +88,7 @@ $V ui NAME tree > build/verify/NAME/evidence/after.txt
 
 - Use the path of a person: buttons, keys and the menu bar. Do not write into the data folder to reach a state.
 - Capture the action and the state before and after it, not only the last screen.
-- Check the side effect too: the document in `build/verify/NAME/data/*.canvas` about a second after a change, the request in `provider.jsonl`, or the file from `Save As…`.
+- Check the side effect too: the document in `build/verify/NAME/data/books/*.canvas`, or its file in `build/verify/NAME/files`, about a second after a change, the request in `provider.jsonl`, or the file from `Save As…`.
 - For anything that is saved, run `quit`, then `launch NAME`, and look again.
 - The provider and the agents are stand-ins. A pass says nothing about a real provider.
 

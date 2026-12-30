@@ -28,10 +28,10 @@ Preconditions:
 
 - **Docked note.** Run `u click-words water 2`, `u wait "Thumbs up"`, `u type Wet` and `u key enter`. `u tree` has a link `Note on this passage` and a button `Note: Wet`.
 - **Change it.** Run `u press "Note: Wet"`. A window `Note` has `Delete note`, `Ask` and `Place on canvas`. Run `u key enter`, `u type " indeed"` and `u key enter`. The button is `Note: Wet indeed`.
-- **Place it.** Run `u key cmd-enter`. The button is gone, and a card `Note` shows `Wet indeed`.
+- **Place it.** Run `u key cmd-shift-enter`. The button is gone, and a card `Note` shows `Wet indeed`.
 - **Placed at once.** Run `u click-words land 2`, `u wait "Thumbs up"`, `u type Placed` and `u key cmd-shift-enter`. A card `Note` shows `Placed`.
 - **Change a card.** Run `u click-words Placed 2`, `u key cmd-a`, `u type Edited` and `u key enter`. The card shows `Edited`.
-- **On the canvas.** Run `u key cmd-k`, `u type "New note"`, `u key enter`, `u type "Canvas thought"` and `u key enter`. A card `Note` shows `Canvas thought`.
+- **On the canvas.** Run `u key cmd-f`, `u type "New note"`, `u key enter`, `u type "Canvas thought"` and `u key enter`. A card `Note` shows `Canvas thought`.
 - **With a double-click.** Run `u click 150 600 2`, `u shot field.png`, `u type "Second thought"` and `u key enter`. A card `Note` at that place shows `Second thought`.
 - **Turn into a question.** Open the menu of the card `Canvas thought` with `u press "Card menu" N` and run `u press "Ask"`. The card becomes `Stand-in answer` with `“Canvas thought”` above the text.
 - **Delete.** Make another docked note `Dock` on `high`. Run `u press "Note: Dock"` and `u press "Delete note"`. The button is gone.
@@ -40,7 +40,7 @@ Preconditions:
 ## Gotchas
 
 - `Remove reaction` disappears a moment after the pointer leaves. Press it right after the passage.
-- After a double-click on the canvas, take a picture before you type. It waits for the field, and letters typed earlier are shortcuts.
+- After a double-click on the canvas, take a picture before you type. It waits for the field, and letters typed earlier open the search.
 - An empty note keeps the words it had.
 - `Ask` is only there for a note that can be a question.
 - Not driven yet: bold and italic, pasted pictures, and `Ask` in an open note.

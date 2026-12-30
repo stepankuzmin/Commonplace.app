@@ -1,24 +1,32 @@
-//! The search over all documents of a book, with commands for the canvas. Command-F and Command-K open and close it everywhere.
+//! One field for everything: the documents of the book, and every command that works at the moment. Shift-Command-P starts with the commands, Command-F with the documents.
 
-use super::{Canvas, card::Card, fold};
-use crate::{controls, search, settings::questions::Questions, theme::Theme};
-use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, ScrollHandle, StatefulInteractiveElement,
-    Styled, StyledText, Subscription, Window, actions, div, point, prelude::FluentBuilder, px, svg,
+use super::{
+    Canvas, Part,
+    card::{Card, Tail},
+    commands::{Alone, EditAnswer, EditQuestion, Help, LastMark, NewNote, NextMark, Rewrite, RewriteBranch, Source, StopAnswer, ZoomToFit},
+    fold,
+    keys::{Branch, Delete, Fold, Left, OpenMark, Right, Write},
+    menu::Item,
+    note,
+    shortcuts::{joined, keys_of},
+    toast, versions,
 };
-use gpui_base::input::{Input, InputEvent, InputState};
+use crate::{composer, controls, menu_bar, search, settings::questions::Questions, theme::Theme};
+use gpui::{
+    Action, AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MenuItem, MouseButton, ParentElement, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, WeakFocusHandle, Window, actions, div, point, prelude::FluentBuilder, px, svg,
+};
+use gpui_base::input::{Copy, Cut, Input, InputEvent, InputState, Paste, Redo, SelectAll, Undo};
+use std::rc::Rc;
 
-actions!(palette, [Toggle, Next, Last, Choose, Close]);
+actions!(palette, [Find, Commands, Next, Last, Choose, Close]);
 
 pub(super) fn keys() -> Vec<KeyBinding> {
     const FIELD: Option<&str> = Some("Palette > Input");
     vec![
-        KeyBinding::new("cmd-f", Toggle, None),
-        KeyBinding::new("cmd-f", Toggle, Some("Input")),
-        KeyBinding::new("cmd-k", Toggle, None),
-        KeyBinding::new("cmd-k", Toggle, Some("Input")),
-        KeyBinding::new("ctrl-k", Toggle, None),
-        KeyBinding::new("ctrl-k", Toggle, Some("Input")),
+        KeyBinding::new("cmd-shift-p", Commands, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-f", Find, Some("Input")),
         KeyBinding::new("down", Next, FIELD),
         KeyBinding::new("up", Last, FIELD),
         KeyBinding::new("enter", Choose, FIELD),
@@ -26,41 +34,97 @@ pub(super) fn keys() -> Vec<KeyBinding> {
     ]
 }
 
+/// Commands of one place that are not in the menu bar.
+const OF_PLACES: [(&str, &dyn Action); 16] = [
+    ("Stop Answer", &StopAnswer),
+    ("Ask About Note", &note::Ask),
+    ("Edit Note", &note::Edit),
+    ("Place Note on Canvas", &note::Place),
+    ("Delete Note", &note::Delete),
+    ("Bold", &composer::Bold),
+    ("Italic", &composer::Italic),
+    ("Open Highlight", &OpenMark),
+    ("Next Highlight", &NextMark),
+    ("Previous Highlight", &LastMark),
+    ("Go to Source", &Source),
+    ("Next Document", &Right),
+    ("Previous Document", &Left),
+    ("Read Alone", &Alone),
+    ("New Note", &NewNote),
+    ("Zoom to Fit", &ZoomToFit),
+];
+
+/// What the list starts with.
 #[derive(Clone, Copy, PartialEq)]
-enum Command {
-    Note,
-    Fit,
-    Tidy,
-    Settings,
+pub(super) enum Lead {
+    Commands,
+    Documents,
+}
+
+#[derive(Clone)]
+struct Command {
+    name: SharedString,
+    /// Other words that find it.
+    also: &'static str,
+    keys: String,
+    deletes: bool,
+    keeps_editor: bool,
+    run: toast::Action,
 }
 
 #[derive(Clone)]
 enum Found {
     Card(String),
-    Command(Command, &'static str, Option<&'static str>),
+    Command(Command),
 }
 
 pub(super) struct Palette {
+    lead: Lead,
     field: Entity<InputState>,
-    words: Vec<String>,
+    pub(super) words: Vec<String>,
+    /// Everything that could be done when the palette was opened.
+    commands: Vec<Command>,
+    /// What had the keyboard then. The commands are about it.
+    pub(super) before: Option<WeakFocusHandle>,
     found: Vec<Found>,
     chosen: usize,
     rows: ScrollHandle,
     _events: Subscription,
 }
 
+/// Writes the words of a button as the menu bar of macOS writes its items.
+fn titled(label: &str) -> String {
+    let word = |word: &str| match word {
+        "as" | "on" | "or" | "to" => word.to_string(),
+        _ => word[..1].to_uppercase() + &word[1..],
+    };
+    label.split(' ').map(word).collect::<Vec<_>>().join(" ")
+}
+
 impl Canvas {
-    pub(super) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_some() {
+    pub(super) fn toggle_palette(&mut self, lead: Lead, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.as_ref().is_some_and(|palette| palette.lead == lead) {
             return self.close_palette(window, cx);
         }
-        if self.book.is_none() {
+        let hint = match lead {
+            Lead::Commands => "Search commands and documents…",
+            Lead::Documents => "Search this book…",
+        };
+        if let Some(palette) = &mut self.palette {
+            palette.lead = lead;
+            palette.field.update(cx, |field, cx| field.set_placeholder(hint, window, cx));
+            return self.search(cx);
+        }
+        if self.book.is_none() && lead == Lead::Documents {
             return;
         }
-        (self.popup, self.card_menu) = (None, None);
-        self.close_note(true, window, cx);
+        self.close_shortcuts(window, cx);
+        let before = window.focused(cx).map(|focus| focus.downgrade());
+        let commands = self.commands_now(window, cx);
+        self.card_menu = None;
+        self.close_versions(window, cx);
         let theme = *cx.global::<Theme>();
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Search this book…"));
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         controls::bare_field(&field, &theme, cx);
         window.focus(&field.focus_handle(cx), cx);
         let events = cx.subscribe(&field, |canvas, _, event, cx| {
@@ -68,28 +132,160 @@ impl Canvas {
                 canvas.search(cx);
             }
         });
-        self.palette = Some(Palette { field, words: vec![], found: vec![], chosen: 0, rows: ScrollHandle::new(), _events: events });
+        self.palette = Some(Palette { lead, field, words: vec![], commands, before, found: vec![], chosen: 0, rows: ScrollHandle::new(), _events: events });
         self.search(cx);
     }
 
+    /// A letter that is typed where nobody writes starts a search.
+    pub(super) fn type_to_search(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (held, typed) = (event.keystroke.modifiers, event.keystroke.key_char.clone().unwrap_or_default());
+        if held.platform || held.control || held.alt || held.function || !typed.chars().all(char::is_alphanumeric) || typed.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        self.toggle_palette(if self.book.is_some() { Lead::Documents } else { Lead::Commands }, window, cx);
+        if let Some(palette) = &self.palette {
+            palette.field.clone().update(cx, |field, cx| field.insert(typed, window, cx));
+            self.search(cx);
+        }
+    }
+
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.take().is_some() {
-            window.focus(&self.focus, cx);
+        if let Some(palette) = self.palette.take() {
+            self.give_back(palette.before, window, cx);
             cx.notify();
         }
     }
 
+    /// Everything that can be done now: what belongs to the place of the keyboard, then to the card, then to the app.
+    fn commands_now(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Command> {
+        // Behind a dialog, neither the card nor the canvas can be used.
+        let is_behind = self.is_behind();
+        let of_action = |name: SharedString, action: Box<dyn Action>| {
+            let is_here = window.is_action_available(&*action, cx);
+            // In a field below a card, the commands of the canvas are still at hand.
+            if !is_here && (is_behind || !window.is_action_available_in(&*action, &self.focus, cx)) {
+                return None;
+            }
+            let (keys, is_help) = (joined(&keys_of(&[&*action], cx)), action.partial_eq(&Help));
+            let deletes = action.partial_eq(&note::Delete) || action.partial_eq(&Delete);
+            // Copy, Select All and Undo can belong to both the field and the canvas.
+            let editing: &[&dyn Action] = &[&composer::Bold, &composer::Italic, &Copy, &Cut, &Paste, &SelectAll, &Undo, &Redo];
+            let keeps_editor = is_help || action.partial_eq(&Find) || (is_here && editing.iter().any(|edit| action.partial_eq(*edit)));
+            let run = move |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| {
+                if !is_here {
+                    window.focus(&canvas.focus, cx);
+                }
+                window.dispatch_action(action.boxed_clone(), cx);
+            };
+            let also = if is_help { "hotkeys" } else { "" };
+            Some(Command { name, also, keys, deletes, keeps_editor, run: Rc::new(run) })
+        };
+        let of_places = OF_PLACES.iter().filter(|_| !is_behind);
+        let mut commands: Vec<Command> = of_places.filter_map(|(name, action)| of_action((*name).into(), action.boxed_clone())).collect();
+        if let Some(card) = self.selected_card().filter(|_| !is_behind) {
+            commands.extend(self.commands_of_card(card, cx));
+        }
+        let mut menus: Vec<_> = menu_bar::menus(&self.shown(cx)).into_iter().collect();
+        // The menu with the name of the app has what is needed least.
+        menus.rotate_left(1);
+        for item in menus.into_iter().flat_map(|menu| menu.items) {
+            match item {
+                MenuItem::Action { name, action, .. } if !action.partial_eq(&Commands) => commands.extend(of_action(name, action)),
+                MenuItem::Submenu(menu) => {
+                    let items = menu.items.into_iter().filter_map(|item| if let MenuItem::Action { name, action, .. } = item { Some((name, action)) } else { None });
+                    commands.extend(items.filter_map(|(name, action)| of_action(format!("Open {name}").into(), action)));
+                }
+                _ => {}
+            }
+        }
+        commands
+    }
+
+    /// What the card's menu and its buttons do, by the names they have there.
+    fn commands_of_card(&self, card: usize, cx: &App) -> Vec<Command> {
+        const BRANCH: &str = "New branch";
+        const WRITE: &str = "Ask or note about card";
+        const NOTE: &str = "Edit note";
+        const ANSWER: &str = "Edit answer";
+        let id = self.cards[card].id.clone();
+        let command = |name: &str, act: fn(&mut Canvas, usize, Option<Item>, &mut Window, &mut Context<Canvas>), item: Option<Item>| {
+            let id = id.clone();
+            let run = move |canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>| {
+                if let Some(card) = canvas.index_of(&id) {
+                    act(canvas, card, item, window, cx);
+                }
+            };
+            let key: &[&dyn Action] = match (name, item) {
+                (BRANCH, _) => &[&Branch],
+                (WRITE, _) => &[&Write],
+                (_, Some(Item::Fold(fold::Scope::Card))) => &[&Fold],
+                (_, Some(Item::Delete)) => &[&Delete],
+                (NOTE, _) | (_, Some(Item::EditQuestion)) => &[&EditQuestion],
+                (ANSWER, _) => &[&EditAnswer],
+                (_, Some(Item::Again(versions::Scope::One))) => &[&Rewrite],
+                (_, Some(Item::Again(versions::Scope::Branch))) => &[&RewriteBranch],
+                _ => &[],
+            };
+            Command { name: titled(name).into(), also: "", keys: joined(&keys_of(key, cx)), deletes: item == Some(Item::Delete), keeps_editor: false, run: Rc::new(run) }
+        };
+        let run_item = |canvas: &mut Canvas, card, item: Option<Item>, window: &mut Window, cx: &mut Context<Canvas>| canvas.run_item(card, item.expect("it is given"), window, cx);
+        let mut commands = vec![];
+        if self.cards[card].tail_button().is_some() {
+            let name = if matches!(self.cards[card].tail, Tail::Lost(_)) { "Select passage again" } else { "Retry answer" };
+            commands.push(command(name, |canvas, card, _, window, cx| canvas.press_button(card, Part::Retry, true, window, cx), None));
+        }
+        if self.has_answer(card) {
+            commands.push(command(ANSWER, |canvas, card, _, window, cx| canvas.edit_whole_answer(card, window, cx), None));
+        }
+        if self.reader.is_shown {
+            commands.extend(self.question_items(&id).into_iter().map(|(item, _, label)| command(label, run_item, Some(item))));
+        } else {
+            // An open note has a command with this name.
+            if self.can_edit_note(card) && self.note.is_none() {
+                commands.push(command(NOTE, |canvas, card, _, window, cx| canvas.edit_own_words(card, window, cx), None));
+            }
+            commands.push(command(BRANCH, |canvas, card, _, window, cx| canvas.start_branch(card, window, cx), None));
+            if !self.cards[card].is_busy() {
+                commands.push(command(WRITE, |canvas, card, _, window, cx| canvas.open_drawer(card, window, cx), None));
+            }
+            if self.cards[card].pin.is_some() {
+                commands.push(command("Show card on canvas", |canvas, card, _, window, cx| canvas.press_button(card, Part::Locate, true, window, cx), None));
+            }
+            // The menu bar has Copy Document as Markdown.
+            let items = self.menu_items(card).into_iter().flatten().filter(|(item, ..)| *item != Item::Copy);
+            commands.extend(items.map(|(item, _, label)| command(label, run_item, Some(item))));
+        }
+        let sizes = [("Increase text size", Item::Larger), ("Decrease text size", Item::Smaller), ("Reset text size", Item::UsualSize)];
+        commands.extend(sizes.map(|(label, item)| command(label, run_item, Some(item))));
+        commands
+    }
+
     fn search(&mut self, cx: &mut Context<Self>) {
-        let (Some(palette), Some(book)) = (&mut self.palette, &self.book) else { return };
+        let is_behind = self.is_behind();
+        let Some(palette) = &mut self.palette else { return };
         palette.words = search::words(palette.field.read(cx).value().as_ref());
-        let documents = self.cards.iter().filter_map(|card| book.node(&card.id).map(|node| (node, card.words(node))));
-        palette.found = search::find(&palette.words, documents).into_iter().map(|id| Found::Card(id.to_string())).collect();
-        let canvas = [(Command::Note, "New note", None), (Command::Fit, "Zoom to fit", None), (Command::Tidy, "Tidy up layout", Some("T"))];
-        let commands = canvas.into_iter().filter(|_| !self.reader.is_shown).chain([(Command::Settings, "Open settings", None)]);
-        palette.found.extend(commands.filter(|(_, name, _)| search::has_all(&palette.words, name)).map(|(command, name, key)| Found::Command(command, name, key)));
+        let commands = palette.commands.iter().filter(|command| palette.lead == Lead::Commands || !command.deletes);
+        let commands = commands.filter(|command| search::has_all(&palette.words, &format!("{} {}", command.name, command.also))).cloned().map(Found::Command);
+        // Without words, the commands stand alone.
+        let shows_documents = !is_behind && (palette.lead == Lead::Documents || !palette.words.is_empty());
+        let documents = self.book.iter().filter(|_| shows_documents).flat_map(|book| {
+            let documents = self.cards.iter().filter_map(|card| book.node(&card.id).map(|node| (node, card.words(node))));
+            search::find(&palette.words, documents).into_iter().map(|id| Found::Card(id.to_string())).collect::<Vec<_>>()
+        });
+        palette.found = match palette.lead {
+            Lead::Commands => commands.chain(documents).collect(),
+            Lead::Documents => documents.chain(commands).collect(),
+        };
         palette.chosen = 0;
         palette.rows.set_offset(point(px(0.), px(0.)));
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn found_commands(&self) -> Vec<String> {
+        let found = self.palette.as_ref().map_or(&[][..], |palette| &palette.found);
+        found.iter().filter_map(|found| if let Found::Command(command) = found { Some(command.name.to_string()) } else { None }).collect()
     }
 
     #[cfg(test)]
@@ -107,13 +303,20 @@ impl Canvas {
 
     fn choose_found(&mut self, is_keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = self.palette.as_ref().and_then(|palette| palette.found.get(palette.chosen)).cloned() else { return };
-        self.close_palette(window, cx);
+        if self.writing.is_some() && !matches!(&found, Found::Command(command) if command.keeps_editor) {
+            if !self.dismiss_panels(window, cx) {
+                return;
+            }
+            window.focus(&self.focus, cx);
+        } else {
+            self.close_palette(window, cx);
+        }
         match found {
-            Found::Command(Command::Note, ..) => self.start_note_in_the_middle(window, cx),
-            Found::Command(Command::Fit, ..) => self.show_all(true, cx),
-            Found::Command(Command::Tidy, ..) => self.tidy(true, cx),
-            Found::Command(Command::Settings, ..) => self.toggle_settings(window, cx),
+            Found::Command(command) => (command.run)(self, window, cx),
             Found::Card(id) => {
+                self.popup = None;
+                self.close_note(window, cx);
+                window.focus(&self.focus, cx);
                 let Some(card) = self.index_of(&id) else { return };
                 if self.cards[card].is_collapsed && !self.cards[card].is_note {
                     self.fold(card, fold::Scope::Card, cx);
@@ -131,6 +334,8 @@ impl Canvas {
         } else {
             // A note opens at its dot, so the dot must be there at once.
             self.dive_to(shown, is_instant || shown != card, cx);
+            // The next key is about the card that was found.
+            self.active = Some(self.cards[shown].id.clone());
         }
         self.engage(shown, cx);
         if shown != card {
@@ -141,7 +346,7 @@ impl Canvas {
     pub(super) fn palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let palette = self.palette.as_ref()?;
         let theme = *cx.global::<Theme>();
-        let key = |key: &'static str| div().flex_shrink_0().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(theme.text.opacity(0.08)).text_size(px(9.5)).font_weight(FontWeight::MEDIUM).text_color(theme.faint).child(key);
+        let key = |key: SharedString| div().flex_shrink_0().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(theme.text.opacity(0.08)).text_size(px(9.5)).font_weight(FontWeight::MEDIUM).text_color(theme.faint).child(key);
         let head = div()
             .flex()
             .items_center()
@@ -150,14 +355,17 @@ impl Canvas {
             .py(px(13.))
             .child(svg().path("search").size(px(15.)).flex_shrink_0().text_color(theme.faint))
             .child(div().flex_1().min_w_0().text_size(px(14.)).child(Input::new(&palette.field)))
-            .child(key("esc"));
+            .child(key("Esc".into()));
         let rows = palette.found.iter().enumerate().map(|(at, found)| {
             let is_chosen = at == palette.chosen;
             let row = div().id(("found", at)).role(gpui::Role::ListBoxOption).aria_selected(is_chosen).px(px(10.)).py(px(8.)).rounded(px(8.)).cursor_pointer().when(is_chosen, |row| row.bg(theme.highlight).aria_active_descendant());
             let title = div().flex().items_center().gap(px(7.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.heading);
             let name = |name: String| div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name);
             let row = match found {
-                Found::Command(_, label, shortcut) => row.aria_label(*label).child(title.justify_between().child(name(label.to_string())).children(shortcut.map(key))),
+                Found::Command(command) => {
+                    let signs = div().flex_none().font_weight(FontWeight::NORMAL).text_color(theme.dim).child(command.keys.clone());
+                    row.aria_label(command.name.clone()).child(title.justify_between().child(name(command.name.to_string())).child(signs))
+                }
                 Found::Card(id) => {
                     let label = self.title_of(id);
                     let card = self.index_of(id).map(|card| &self.cards[card]);
@@ -190,12 +398,12 @@ impl Canvas {
             .border_t_1()
             .border_color(theme.border)
             .children(rows)
-            .when(is_empty, |list| list.child(div().px(px(12.)).pt(px(18.)).pb(px(14.)).text_center().text_size(px(12.)).text_color(theme.faint).child("Nothing in this book matches that.")));
+            .when(is_empty, |list| list.child(div().px(px(12.)).pt(px(18.)).pb(px(14.)).text_center().text_size(px(12.)).text_color(theme.faint).child("Nothing matches that.")));
         let width = (f32::from(self.area.size.width) * 0.92).min(560.);
         let panel = div()
             .id("palette")
             .role(gpui::Role::Dialog)
-            .aria_label("Search this book")
+            .aria_label(if palette.lead == Lead::Commands { "Command Palette" } else { "Search this book" })
             .key_context("Palette")
             .on_action(cx.listener(|canvas, _: &Next, _, cx| canvas.step_palette(1, cx)))
             .on_action(cx.listener(|canvas, _: &Last, _, cx| canvas.step_palette(-1, cx)))

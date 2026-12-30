@@ -146,6 +146,10 @@ pub struct Book {
     pub root_id: String,
     pub created_at: Value,
     pub updated_at: Value,
+    /// The id that the file has in it. The app may know the book by another one.
+    pub(crate) file_id: Option<String>,
+    /// The working copy this book was read from. Never written into the document.
+    pub(crate) copy_stamp: Option<String>,
     /// Where the person was: the camera, the open document and how far each text is scrolled.
     pub view_state: Value,
     /// Nodes are shared with copies of the book, so that saving a copy costs little.
@@ -214,6 +218,8 @@ impl Book {
             root_id: root.id.clone(),
             created_at: now.clone().into(),
             updated_at: now.into(),
+            file_id: None,
+            copy_stamp: None,
             view_state: Value::Null,
             nodes: IndexMap::from([(root.id.clone(), Arc::new(root))]),
             json_canvas: Default::default(),

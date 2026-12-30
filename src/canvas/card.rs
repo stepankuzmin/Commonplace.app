@@ -314,10 +314,14 @@ impl Card {
         13. + if self.title_mark.is_some() { 21. } else { 0. } + if self.is_window { 23. } else { 0. }
     }
 
+    /// Whether its answer is written now, or waits to be written again.
+    pub fn can_stop(&self) -> bool {
+        self.asking.is_some_and(|asking| asking.state != State::Failed) || self.is_pending && matches!(self.tail, Tail::Writing(_))
+    }
+
     /// The buttons in the head from right to left: what each does, its icon and where it starts, counted from the right edge.
     pub fn buttons(&self) -> impl Iterator<Item = (Part, &'static str, f32)> + use<> {
-        let is_asked_again = self.asking.is_some_and(|asking| asking.state != State::Failed);
-        let stop = (is_asked_again || self.is_pending && matches!(self.tail, Tail::Writing(_))).then_some((Part::Stop, "stop"));
+        let stop = self.can_stop().then_some((Part::Stop, "stop"));
         let locate = self.is_window.then_some((Part::Locate, "locate"));
         let fold = (Part::Fold, if self.is_collapsed { "restore" } else { "collapse" });
         // A line stands between the menu and the others.

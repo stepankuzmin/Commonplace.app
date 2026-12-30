@@ -231,6 +231,11 @@ impl Session {
         }
     }
 
+    /// The cards the agent was asked about, with the most recent request first.
+    pub fn questions(&self) -> impl Iterator<Item = &str> {
+        self.requests.values().rev().filter_map(|request| request.node.as_deref())
+    }
+
     /// What happens with the question of a card.
     pub fn work(&self, node: &str) -> Option<Work> {
         let (id, request) = self.requests.iter().find(|(_, request)| request.node.as_deref() == Some(node))?;

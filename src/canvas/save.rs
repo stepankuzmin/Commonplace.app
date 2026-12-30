@@ -1,15 +1,19 @@
-//! Saving the open book, and saving a copy of it as another file.
+//! Saving the open book, and choosing the file it belongs to.
 
 use super::Canvas;
 use crate::{book::portable, composer};
+use anyhow::Context as _;
 use futures::channel::oneshot;
-use gpui::{AppContext, Context, Focusable, Window};
+use gpui::{AppContext, Context, Focusable, Task, Window};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::{NSModalResponseOK, NSOpenSavePanelDelegate, NSSavePanel, NSView};
 use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString};
 use objc2_uniform_type_identifiers::UTType;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{cell::Cell, path::PathBuf};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+};
 
 /// The files that a book can be saved as: the ending and the name of each. The first one is chosen at the start.
 const FORMATS: [(&str, &str); 2] = [("canvas", "JSON Canvas"), ("html", "Web Page")];
@@ -73,69 +77,108 @@ fn choose_place(name: &str, window: &Window) -> Option<oneshot::Receiver<Option<
     Some(chosen)
 }
 
+fn name_of(file: &Path) -> String {
+    file.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 impl Canvas {
-    /// Writes the open book to the library now and says when it is there.
+    /// Writes the open book to its file now and says when it is there. A new book first gets a file.
     pub(super) fn save_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep_open_text(window, cx);
+        if !self.keep_all_text(window, cx) {
+            return;
+        }
         self.save();
         let Some(book) = &self.book else { return };
-        let title = book.title.clone();
+        let Some(file) = self.store.file_of(&book.id) else { return self.save_book_as(window, cx) };
         let saver = self.saver.clone();
-        let saved = cx.background_spawn(async move { saver.flush() });
+        let id = book.id.clone();
+        let store = self.store.clone();
+        let saved = cx.background_spawn(async move {
+            saver.flush_for(Some(id.clone())).or_else(|| store.check_saved(&id).err().map(|error| error.to_string()))
+        });
         cx.spawn(async move |canvas, cx| {
             let error = saved.await;
             let _ = canvas.update(cx, |canvas, cx| match error {
-                None => canvas.show_toast(format!("Saved “{}”", crate::book::shorten(if title.is_empty() { "Untitled" } else { &title }, 40)), cx),
+                None => canvas.show_toast(format!("Saved {}.", name_of(&file)), cx),
                 Some(error) => canvas.say_unsaved(&error, cx),
             });
         })
         .detach();
     }
 
-    /// Asks for a place and a format, and saves a copy of the open book there.
+    /// Asks for a place and a format, and puts the open book there.
     pub(super) fn save_book_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(book) = &self.book else { return };
-        let Some(chosen) = choose_place(&portable::file_name(&book.title, FORMATS[0].0), window) else { return };
-        cx.spawn_in(window, async move |canvas, cx| {
-            if let Ok(Some(path)) = chosen.await {
-                let _ = canvas.update_in(cx, |canvas, window, cx| canvas.save_copy(path, window, cx));
-            }
-        })
-        .detach();
+        self.save_with_panel(window, cx).detach();
     }
 
-    /// Writes a copy of the open book. The ending of the name says in which format.
-    pub(super) fn save_copy(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep_open_text(window, cx);
+    /// The place chosen in the sheet belongs only to the book that asked for it.
+    pub(super) fn save_with_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.is_asking || !self.keep_all_text(window, cx) {
+            return Task::ready(false);
+        }
+        let Some(book) = &self.book else { return Task::ready(false) };
+        let name = self.store.file_of(&book.id).map_or_else(|| portable::file_name(&book.title, FORMATS[0].0), |file| name_of(&file));
+        let Some(chosen) = choose_place(&name, window) else { return Task::ready(false) };
+        self.save_when_chosen(chosen, window, cx)
+    }
+
+    fn save_when_chosen(&mut self, chosen: oneshot::Receiver<Option<PathBuf>>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        let Some(id) = self.book.as_ref().map(|book| book.id.clone()) else { return Task::ready(false) };
+        self.is_asking = true;
+        cx.spawn_in(window, async move |canvas, cx| {
+            let path = chosen.await.ok().flatten();
+            let Ok(saved) = canvas.update_in(cx, |canvas, window, cx| {
+                canvas.is_asking = false;
+                let Some(path) = path.filter(|_| canvas.has_book(&id)) else { return Task::ready(false) };
+                canvas.save_book_to(path, window, cx)
+            }) else { return false };
+            saved.await
+        })
+    }
+
+    /// Puts the open book into a `.canvas` file, which it belongs to from now on, or writes a web page as a copy. The ending of the name says which.
+    /// The answer is whether it worked.
+    pub(super) fn save_book_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if !self.keep_all_text(window, cx) {
+            return Task::ready(false);
+        }
         let state = self.view_state();
-        let Some(mut book) = self.book.clone() else { return };
+        let Some(mut book) = self.book.clone() else { return Task::ready(false) };
         book.set_view_state(&state);
-        let store = self.store.clone();
-        let work = cx.background_spawn(async move {
-            let files = store.files(&book.id)?;
-            let is_page = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm"));
-            let body = if is_page { portable::snapshot(&book, &files) } else { portable::export(&book, &files) };
-            crate::store::write(&path, body.as_bytes())?;
-            anyhow::Ok(path)
-        });
+        let is_page = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm"));
+        let work = if is_page {
+            let store = self.store.clone();
+            cx.background_spawn(async move {
+                crate::store::write(&path, portable::snapshot(&book, &store.files(&book.id)?).as_bytes())?;
+                anyhow::Ok(path)
+            })
+        } else {
+            let wait = self.saver.save_to(book, path.clone());
+            cx.background_spawn(async move {
+                wait.recv().context("The thread that saves has ended.")??;
+                anyhow::Ok(path)
+            })
+        };
         cx.spawn(async move |canvas, cx| {
             let result = work.await;
+            let is_saved = result.is_ok();
             let _ = canvas.update(cx, |canvas, cx| match result {
                 Ok(path) => {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    canvas.show_toast_with(format!("Saved {name}."), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx);
+                    canvas.look_for_recent(cx);
+                    canvas.show_toast_with(format!("Saved {}.", name_of(&path)), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx);
                 }
                 Err(error) => canvas.show_toast(format!("Couldn't save the file. {error:#}"), cx),
             });
+            is_saved
         })
-        .detach();
     }
 
     /// Takes over everything that someone still writes, because the book goes away now.
-    pub(super) fn keep_all_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn keep_all_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // A field that still makes a picture ready would take it later, and then the book is gone.
         self.finish_pictures(window, cx);
         self.keep_open_text(window, cx);
+        self.writing_in().is_none()
     }
 
     /// Takes over a title and a note that someone still writes, as a click beside them does.
@@ -149,4 +192,25 @@ impl Canvas {
             self.writing_event(field, &composer::Event::Left, window, cx);
         }
     }
+}
+
+#[gpui::test]
+fn a_save_panel_cannot_save_the_book_that_replaced_its_own(cx: &mut gpui::TestAppContext) {
+    let (canvas, cx) = super::tests::open(cx);
+    let path = super::tests::store_of(&canvas, cx).folder().join("first.canvas");
+    let (reply, chosen) = oneshot::channel();
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.save_when_chosen(chosen, window, cx).detach();
+        assert!(canvas.needs_answer_to_leave(cx));
+        let other = crate::book::Book::new("Other", "Text", None);
+        let cards = super::card::read_cards(&other, cx.text_system());
+        canvas.show(other, cards, window, cx);
+    });
+    reply.send(Some(path.clone())).unwrap();
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        assert!(!canvas.is_asking);
+        assert!(canvas.saver.flush().is_none());
+        assert!(!path.exists());
+    });
 }

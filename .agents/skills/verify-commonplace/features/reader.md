@@ -26,11 +26,11 @@ Preconditions:
 
 - The baseline launch, and the answer to `Why there?` from [ask.md](./ask.md).
 
-- **Open.** Run `u key space` and `u wait "Back to canvas"`. `u tree` has the paragraphs of the current document as separate items.
+- **Open.** Run `u key enter` and `u wait "Back to canvas"`. `u tree` has the paragraphs of the current document as separate items.
 - **Trail.** Go back with `u key escape`, run `u press "Expand document" 1` and `u press "Answer: Why there?"`. There are two documents, and the second has `See this in its original context` and `Close Stand-in answer`.
 - **Scroll.** Run `u scroll 300 500 0 -200`. Only `tour` has moved in `u read`. `u scroll 300 500 0 200` takes it back.
-- **Alone.** Run `u key f`. `tour` is a tab named `Show tour`, and a button `Show the whole trail` appears. Run `u scroll 640 600 800 0`. `tour` is open, and the answer is a tab named `Show Stand-in answer`. `u scroll 640 600 -800 0` goes back. `u key f` brings both back.
-- **Marks.** Run `u key left`, `u key j` and `u shot mark.png`. The passage `delta` is highlighted.
+- **Alone.** Run `u key cmd-d`. `tour` is a tab named `Show tour`, and a button `Show the whole trail` appears. Run `u scroll 640 600 800 0`. `tour` is open, and the answer is a tab named `Show Stand-in answer`. `u scroll 640 600 -800 0` goes back. `u key f` brings both back.
+- **Marks.** Run `u key left`, `u key cmd-g` and `u shot mark.png`. The passage `delta` is highlighted.
 - **Close.** Run `u key escape`. The answer closes first. The next `u key escape` shows the group `Cards` again.
 - **Double-click.** Take the place of `Collapse card` from `u tree` and run `u click X Y 2` 120 points left of it. `Back to canvas` is there.
 - **Text size.** Run `u press "Increase text size"`. The words in `u shot` are larger.
@@ -39,6 +39,6 @@ Preconditions:
 
 - Bug: Tab shows no frame around the current link or button. It should show a blue one, as on the canvas. `u tree` gives places for them that are 738 points too low, so take places in the reader from `u read`.
 - Space opens the card that was used last, which is not always the first one.
-- The keys are `j`, `k`, Enter, Left, Right, `f`, Backspace, the arrows, Page Up, Page Down, Home and End.
+- The keys are Command-G, Shift-Command-G, Enter, Command-D, Command-L, the arrows, Page Up, Page Down, Home and End.
 - Paragraphs below the window are in `u tree` too.
-- Not driven yet: `More` and `Less` on a long question, and Backspace to the source.
+- Not driven yet: `More` and `Less` on a long question, and Command-L to the source.

@@ -3,7 +3,7 @@
 //! Cards and texts are painted, so there are no elements that could have the keyboard or a name. This lays clear elements over them: over the
 //! card that the keyboard has reached and the one under the pointer, and over everything while a screen reader runs.
 
-use super::{Canvas, Part, asking::HANDLE, camera::Rect, card::HEAD, fold};
+use super::{Canvas, Part, asking::HANDLE, camera::Rect, card::HEAD, edges::Side, fold};
 use crate::{controls::tip, text::{figure, markdown::{Block, Document, Kind}}, theme::Theme};
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -26,6 +26,25 @@ fn reading_order(parents: &[Option<usize>], children: &[Vec<usize>]) -> Vec<(usi
         }
     }
     found
+}
+
+/// The nearest place on one side of another. Places that are entirely on that side come first.
+fn nearest(from: &Rect, places: &[Rect], side: Side) -> Option<usize> {
+    let gap = |a: (f32, f32), b: (f32, f32)| (b.0 - a.1).max(a.0 - b.1).max(0.);
+    let measure = |to: &Rect| {
+        let (across, down) = (gap((from.x, from.right()), (to.x, to.right())), gap((from.y, from.bottom()), (to.y, to.bottom())));
+        let ((x, y), (to_x, to_y)) = (from.center(), to.center());
+        // How far the middle is on that side, whether all of it is there, and how far it is away in both directions.
+        let (ahead, is_past, along, beside) = match side {
+            Side::Left => (x - to_x, to.right() <= from.x, across, down),
+            Side::Right => (to_x - x, to.x >= from.right(), across, down),
+            Side::Top => (y - to_y, to.bottom() <= from.y, down, across),
+            Side::Bottom => (to_y - y, to.y >= from.bottom(), down, across),
+        };
+        (ahead > 0.).then_some((!is_past, along + 2. * beside))
+    };
+    let found = places.iter().enumerate().filter_map(|(at, place)| Some((at, measure(place)?)));
+    found.min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))).map(|(at, _)| at)
 }
 
 /// A clear element over something that is painted.
@@ -64,26 +83,88 @@ impl Canvas {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.keyed = Some(Keyed { card: self.cards[card].id.clone(), focus });
+        self.active = Some(self.cards[card].id.clone());
         if self.cards[card].pin.is_none() {
-            const EDGE: f32 = 24.;
-            let (area, clear) = (self.place_rect(self.cards[card].frame()), self.clear_area());
-            // A card that is larger than the window shows its start.
-            let shift = |from: f32, to: f32, low: f32, high: f32| if from < low { low - from } else if to > high { (high - to).max(low - from) } else { 0. };
-            let dx = shift(area.left().into(), area.right().into(), clear.x + EDGE, clear.right() - EDGE);
-            let dy = shift(area.top().into(), area.bottom().into(), clear.y + EDGE, clear.bottom() - EDGE);
-            if (dx, dy) != (0., 0.) {
-                self.glide = None;
-                (self.camera.x, self.camera.y) = (self.camera.x + dx, self.camera.y + dy);
-                self.save_soon(true, cx);
-            }
+            self.bring_into_view(self.cards[card].frame(), cx);
         }
         self.raise(card);
         self.engage(card, cx);
         cx.notify();
     }
 
+    /// Moves the canvas only as far as needed to see a place on it. Of one that is larger than the window it shows the start.
+    pub(super) fn bring_into_view(&mut self, place: Rect, cx: &mut Context<Self>) {
+        const EDGE: f32 = 24.;
+        let (area, clear) = (self.place_rect(place), self.clear_area());
+        let shift = |from: f32, to: f32, low: f32, high: f32| if from < low { low - from } else if to > high { (high - to).max(low - from) } else { 0. };
+        let dx = shift(area.left().into(), area.right().into(), clear.x + EDGE, clear.right() - EDGE);
+        let dy = shift(area.top().into(), area.bottom().into(), clear.y + EDGE, clear.bottom() - EDGE);
+        if (dx, dy) != (0., 0.) {
+            self.glide = None;
+            (self.camera.x, self.camera.y) = (self.camera.x + dx, self.camera.y + dy);
+            self.save_soon(true, cx);
+        }
+    }
+
+    /// The card with the blue edge on the canvas, or the document in front in the reader.
+    pub(super) fn selected_card(&self) -> Option<usize> {
+        if self.reader.is_shown { self.index_of(&self.current) } else { self.active.as_ref().and_then(|id| self.index_of(id)) }
+    }
+
+    /// The card that commands are about which change nothing. Without a selected card it is the one that was open last.
+    pub(super) fn card_at_hand(&self) -> Option<usize> {
+        self.selected_card().or_else(|| self.index_of(&self.current))
+    }
+
+    /// Whether the keyboard is on a card or the canvas, and not on a button.
+    pub(super) fn is_on_card(&self, window: &Window) -> bool {
+        self.focus.is_focused(window) || self.keyed.as_ref().is_some_and(|keyed| keyed.focus.is_focused(window))
+    }
+
+    /// Does something with the selected card. Without one, it selects the card where the person was last. On a button the key keeps its usual meaning.
+    pub(super) fn with_selected(&mut self, act: fn(&mut Self, usize, &mut Window, &mut Context<Self>), window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_on_card(window) {
+            return cx.propagate();
+        }
+        match (self.selected_card(), self.index_of(&self.current)) {
+            (Some(card), _) => act(self, card, window, cx),
+            (None, Some(card)) => self.reach(card, window, cx),
+            (None, None) => {}
+        }
+    }
+
+    /// Selects the nearest card in a direction.
+    pub(super) fn select_toward(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.selected_card() else {
+            return if let Some(card) = self.index_of(&self.current) { self.reach(card, window, cx) };
+        };
+        let others: Vec<usize> = self.reachable().into_iter().map(|(card, _)| card).filter(|card| *card != from).collect();
+        let places: Vec<Rect> = others.iter().map(|card| self.cards[*card].frame()).collect();
+        if let Some(at) = nearest(&self.cards[from].frame(), &places, side) {
+            self.reach(others[at], window, cx);
+        }
+    }
+
+    /// Deletes a card with everything below it, and selects the card it came from.
+    pub(super) fn delete_card(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent) = self.cards[card].parent.clone() else { return self.remove_branch(card, window, cx) };
+        self.remove_branch(card, window, cx);
+        if let Some(parent) = self.index_of(&parent) {
+            self.reach(parent, window, cx);
+        }
+    }
+
+    pub(super) fn read_card_at_hand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(card) = self.card_at_hand() {
+            self.open_in_reader(&self.cards[card].id.clone(), window, cx);
+        }
+    }
+
     /// What had the keyboard is gone, such as a button that was pressed. Without this no key would do anything.
     pub(super) fn keep_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.has_entry() || self.setup.is_open() {
+            return self.give_back(None, window, cx);
+        }
         match self.keyed.as_ref().and_then(|keyed| self.index_of(&keyed.card)).filter(|_| !self.reader.is_shown) {
             Some(card) => self.reach(card, window, cx),
             None => window.focus(&self.focus, cx),
@@ -440,6 +521,17 @@ fn heading_level(document: &Document, block: &Block) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_arrow_selects_the_nearest_card_on_its_side() {
+        let place = |x: f32, y: f32, h: f32| Rect { x, y, w: 400., h };
+        // A tall document with two answers beside it and a note below.
+        let (document, first, second, below) = (place(0., 0., 900.), place(500., 0., 300.), place(500., 400., 300.), place(0., 1000., 200.));
+        let from = |from: &Rect, side| nearest(from, &[document, first, second, below], side);
+        assert_eq!([from(&document, Side::Right), from(&document, Side::Bottom), from(&document, Side::Left)], [Some(1), Some(3), None]);
+        assert_eq!([from(&first, Side::Bottom), from(&second, Side::Top), from(&second, Side::Left), from(&second, Side::Right)], [Some(2), Some(1), Some(0), None]);
+        assert_eq!(from(&below, Side::Top), Some(0));
+    }
 
     #[test]
     fn the_keyboard_goes_through_the_tree_branch_by_branch() {

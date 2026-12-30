@@ -1,11 +1,16 @@
 //! The keys of the canvas and the reader, and what they do.
 
-use super::{Canvas, commands, library, note, palette, rename};
-use gpui::{Context, InteractiveElement, KeyBinding, actions};
+use super::{Canvas, commands, edges::Side, fold, note, palette, rename};
+use gpui::{Context, InteractiveElement, KeyBinding, actions, prelude::FluentBuilder};
 // The menu bar has one Copy for the fields and the canvas.
 use gpui_base::input::{Copy, SelectAll, Undo};
 
-actions!(canvas, [Help, Tidy, Read, Back, Alone, NextMark, LastMark, Left, Right, OpenMark, Source, LineUp, LineDown, PageUp, PageDown, Top, End, NextStop, LastStop, LeaveCard]);
+actions!(
+    canvas,
+    [
+        SelectLeft, SelectRight, SelectUp, SelectDown, Read, Branch, Write, Delete, Fold, Back, Left, Right, OpenMark, LineUp, LineDown, PageUp, PageDown, Top, End, NextStop, LastStop, LeaveCard
+    ]
+);
 
 /// The keys of the canvas and the reader.
 pub fn keys() -> Vec<KeyBinding> {
@@ -15,17 +20,22 @@ pub fn keys() -> Vec<KeyBinding> {
     const ON_CANVAS: Option<&str> = Some("Canvas && !Stop");
     const IN_READER: Option<&str> = Some("Reader && !Stop");
     let mut keys = vec![
-        KeyBinding::new("t", Tidy, CANVAS),
-        KeyBinding::new("space", Read, ON_CANVAS),
+        KeyBinding::new("left", SelectLeft, CANVAS),
+        KeyBinding::new("right", SelectRight, CANVAS),
+        KeyBinding::new("up", SelectUp, CANVAS),
+        KeyBinding::new("down", SelectDown, CANVAS),
+        KeyBinding::new("enter", Read, ON_CANVAS),
+        KeyBinding::new("tab", Branch, CANVAS),
+        KeyBinding::new("space", Write, CANVAS),
+        KeyBinding::new("backspace", Delete, CANVAS),
+        KeyBinding::new("delete", Delete, CANVAS),
+        KeyBinding::new("alt-.", Fold, CANVAS),
         KeyBinding::new("escape", Back, CANVAS),
         KeyBinding::new("escape", Back, READER),
-        KeyBinding::new("f", Alone, READER),
-        KeyBinding::new("j", NextMark, READER),
-        KeyBinding::new("k", LastMark, READER),
+        KeyBinding::new("tab", NextStop, READER),
         KeyBinding::new("left", Left, READER),
         KeyBinding::new("right", Right, READER),
         KeyBinding::new("enter", OpenMark, IN_READER),
-        KeyBinding::new("backspace", Source, IN_READER),
         KeyBinding::new("up", LineUp, READER),
         KeyBinding::new("down", LineDown, READER),
         KeyBinding::new("pageup", PageUp, READER),
@@ -38,14 +48,13 @@ pub fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-down", End, READER),
     ];
     for context in [CANVAS, READER] {
-        keys.extend([KeyBinding::new("cmd-c", Copy, context), KeyBinding::new("cmd-a", SelectAll, context), KeyBinding::new("cmd-z", Undo, context), KeyBinding::new("?", Help, context)]);
-        keys.extend([KeyBinding::new("tab", NextStop, context), KeyBinding::new("shift-tab", LastStop, context)]);
+        keys.extend([KeyBinding::new("cmd-c", Copy, context), KeyBinding::new("cmd-a", SelectAll, context), KeyBinding::new("cmd-z", Undo, context)]);
+        keys.extend([KeyBinding::new("shift-tab", LastStop, context), KeyBinding::new("ctrl-tab", NextStop, context), KeyBinding::new("ctrl-shift-tab", LastStop, context)]);
     }
     keys.push(KeyBinding::new("escape", LeaveCard, Some("Canvas && Stop")));
     for field in ["Composer", "Composer > Input"] {
         keys.extend([KeyBinding::new("tab", NextStop, Some(field)), KeyBinding::new("shift-tab", LastStop, Some(field))]);
     }
-    keys.extend(library::keys());
     keys.extend(commands::keys());
     keys.extend(rename::keys());
     keys.extend(palette::keys());
@@ -55,42 +64,44 @@ pub fn keys() -> Vec<KeyBinding> {
 
 impl Canvas {
     /// Gives an element the keys of the canvas or of the reader. `extra` adds to its context, such as `Stop` for something the keyboard can press.
-    pub(super) fn with_keys<E: InteractiveElement>(&self, element: E, extra: &str, cx: &mut Context<Self>) -> E {
+    pub(super) fn with_keys<E: InteractiveElement + FluentBuilder>(&self, element: E, extra: &str, cx: &mut Context<Self>) -> E {
+        if self.is_behind() {
+            return element;
+        }
         let page = f32::from(self.reader_area().size.height) * 0.85;
         let context = format!("{} {extra}", if self.reader.is_shown { "Reader" } else { "Canvas" });
-        element
+        let element = element
             .key_context(context.trim())
-            .on_action(cx.listener(|canvas, _: &Tidy, _, cx| if !canvas.reader.is_shown { canvas.tidy(true, cx) }))
             .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(|canvas, _: &Undo, window, cx| canvas.undo(window, cx)))
-            .on_action(cx.listener(|canvas, _: &Help, _, cx| canvas.help(cx)))
             .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(|canvas, _: &Read, window, cx| {
-                let id = canvas.current.clone();
-                canvas.open_in_reader(&id, window, cx);
-            }))
+            .on_key_down(cx.listener(Self::type_to_search))
             .on_action(cx.listener(|canvas, _: &Back, window, cx| canvas.step_back(window, cx)))
-            .on_action(cx.listener(|canvas, _: &Alone, window, cx| canvas.toggle_alone(canvas.reader.index_of(&canvas.current).unwrap_or(0), window, cx)))
-            .on_action(cx.listener(|canvas, _: &NextMark, _, cx| canvas.step_mark(1, cx)))
-            .on_action(cx.listener(|canvas, _: &LastMark, _, cx| canvas.step_mark(-1, cx)))
+            .when(self.removal.is_some(), |element| element.on_action(cx.listener(|canvas, _: &Undo, window, cx| canvas.undo(window, cx))));
+        // Each place has only its own commands, so that the menu bar and the command palette offer only what works there.
+        if !self.reader.is_shown {
+            return element
+                .on_action(cx.listener(|canvas, _: &SelectLeft, window, cx| canvas.select_toward(Side::Left, window, cx)))
+                .on_action(cx.listener(|canvas, _: &SelectRight, window, cx| canvas.select_toward(Side::Right, window, cx)))
+                .on_action(cx.listener(|canvas, _: &SelectUp, window, cx| canvas.select_toward(Side::Top, window, cx)))
+                .on_action(cx.listener(|canvas, _: &SelectDown, window, cx| canvas.select_toward(Side::Bottom, window, cx)))
+                .on_action(cx.listener(|canvas, _: &Branch, window, cx| canvas.branch_or_step(window, cx)))
+                .when(self.selected_card().is_none_or(|card| !self.cards[card].is_busy()), |element| {
+                    element.on_action(cx.listener(|canvas, _: &Write, window, cx| canvas.with_selected(Self::open_drawer, window, cx)))
+                })
+                .on_action(cx.listener(|canvas, _: &Delete, window, cx| canvas.with_selected(Self::delete_card, window, cx)))
+                .on_action(cx.listener(|canvas, _: &Fold, window, cx| canvas.with_selected(|canvas, card, _, cx| canvas.fold(card, fold::Scope::Card, cx), window, cx)))
+                .on_action(cx.listener(|canvas, _: &Read, window, cx| canvas.read_card_at_hand(window, cx)))
+                .on_action(cx.listener(|canvas, _: &LeaveCard, window, cx| canvas.leave_card(window, cx)));
+        }
+        element
             .on_action(cx.listener(|canvas, _: &Left, window, cx| canvas.step_pane(-1, window, cx)))
             .on_action(cx.listener(|canvas, _: &Right, window, cx| canvas.step_pane(1, window, cx)))
-            .on_action(cx.listener(|canvas, _: &OpenMark, window, cx| {
-                if let Some(mark) = canvas.reader.mark {
-                    canvas.lead_to(mark, true, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|canvas, _: &Source, window, cx| {
-                let id = canvas.current.clone();
-                let has_source = canvas.index_of(&id).is_some_and(|card| canvas.cards[card].parent.is_some());
-                if has_source { canvas.jump_to_source(&id, true, window, cx) } else { canvas.close_reader(window, cx) }
-            }))
+            .when_some(self.reader.mark, |element, mark| element.on_action(cx.listener(move |canvas, _: &OpenMark, window, cx| canvas.lead_to(mark, true, window, cx))))
             .on_action(cx.listener(|canvas, _: &LineUp, _, cx| canvas.scroll_current(-40., cx)))
             .on_action(cx.listener(|canvas, _: &LineDown, _, cx| canvas.scroll_current(40., cx)))
             .on_action(cx.listener(move |canvas, _: &PageUp, _, cx| canvas.scroll_current(-page, cx)))
             .on_action(cx.listener(move |canvas, _: &PageDown, _, cx| canvas.scroll_current(page, cx)))
             .on_action(cx.listener(|canvas, _: &Top, _, cx| canvas.scroll_current(f32::MIN, cx)))
             .on_action(cx.listener(|canvas, _: &End, _, cx| canvas.scroll_current(f32::MAX, cx)))
-            .on_action(cx.listener(|canvas, _: &LeaveCard, window, cx| canvas.leave_card(window, cx)))
     }
 }

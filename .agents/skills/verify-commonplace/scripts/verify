@@ -45,6 +45,12 @@ launch() {
       const own = { provider: "custom", "custom-address": address, "custom-model": "stand-in", "custom-transcribe-model": "stand-in", setup: `custom ${address} stand-in` };
       fs.writeFileSync(file, JSON.stringify({ version: 1, values: { ...old, ...own } }));' "$data/preferences.json" "$address"
   fi
+  # The app changes a JSON Canvas file in its place, so it gets one of its own.
+  if [[ ${1:-} == *.canvas ]]; then
+    mkdir -p "$run/files"
+    cp "$1" "$run/files/"
+    set -- "$run/files/${1##*/}"
+  fi
   # An empty script keeps the window drawing while other windows cover it.
   : >"$run/no-script"
   COMMONPLACE_APP_DIR=$link COMMONPLACE_AGENT_DIR=$repo/tests/stubs COMMONPLACE_BENCH_OPENROUTER=$address COMMONPLACE_BENCH_SCRIPT=$run/no-script \
