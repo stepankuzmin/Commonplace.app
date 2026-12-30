@@ -1,4 +1,4 @@
-//! Colors code with the grammars of highlight.js, as the original does.
+//! Colors code with the grammars of highlight.js.
 
 use super::{
     markdown::{Document, Ink, Style, Weight},
@@ -25,7 +25,7 @@ pub(super) fn highlight(document: &mut Document, language: &str, range: Range<us
     if !spans.iter().flat_map(|(_, text)| text.bytes()).eq(source.bytes()) {
         return;
     }
-    // Pieces with the same scopes stand in the same element of the original's page.
+    // Pieces with the same scopes stand in the same element of an exported page.
     let pieces: Vec<&[(String, String)]> = spans.chunk_by(|a, b| a.0 == b.0).collect();
     let mut at = range.start;
     for (index, piece) in pieces.iter().enumerate() {

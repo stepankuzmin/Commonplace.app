@@ -97,7 +97,7 @@ mod tests {
     }
 
     #[test]
-    fn framing_centers_the_content_and_never_zooms_past_the_original_limit() {
+    fn framing_centers_the_content_and_never_zooms_past_the_limit() {
         let camera = Camera::framing(Rect { x: 100., y: 100., w: 50., h: 50. }, 1000., 800.);
         assert_eq!((camera.scale, camera.x + 125. * 1.2, camera.y + 125. * 1.2), (1.2, 500., 400.));
     }

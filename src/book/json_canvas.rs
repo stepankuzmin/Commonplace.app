@@ -353,7 +353,7 @@ pub fn normalize_base(node: &mut Node) {
     (node.base_url_source, node.base_url) = (source.map(str::to_string), address);
 }
 
-/// The original knows four names and drops the empty ones. It keeps every other name as it is.
+/// Four names are known, and the empty ones of them are dropped. Every other name stays as it is.
 fn extensions(raw: &Map<String, Value>) -> Map<String, Value> {
     const KNOWN: [&str; 4] = ["pdf", "canvas", "note", "learn"];
     let mut out: Map<String, Value> = raw.iter().filter(|(name, _)| !KNOWN.contains(&name.as_str())).map(|(name, value)| (name.clone(), value.clone())).collect();
@@ -378,7 +378,7 @@ fn extensions(raw: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
-/// The original also takes numbers written as text.
+/// Also takes numbers written as text.
 fn loose_number(value: &Value) -> Option<f64> {
     value.as_f64().or_else(|| value.as_str()?.trim().parse().ok()).filter(|number: &f64| number.is_finite())
 }

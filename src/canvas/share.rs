@@ -97,7 +97,6 @@ impl Canvas {
                     .w(px(264.))
                     .child(div().flex().items_center().gap(px(10.)).px(px(10.)).pt(px(8.)).pb(px(12.)).child(controls::icon("mark", 20., theme.heading)).child(words))
                     .child(item("about", "About Commonplace", None, |_, _, _| crate::menu_bar::about()))
-                    .child(item("github", "The original on GitHub", None, |_, _, cx| cx.open_url(crate::menu_bar::PROJECT)).child(div().flex_1()).child(div().text_size(px(10.)).text_color(theme.faint).child("↗")))
             }
         };
         let place = div().absolute().top(px(60.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(body);

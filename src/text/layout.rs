@@ -529,14 +529,14 @@ impl Builder<'_> {
         }
         if is_revealed {
             y += 0.75 * em;
-            // The original shows the box even without an explanation in it.
+            // The box is there even without an explanation in it.
             let text = self.words(check.explanation.as_deref().unwrap_or_default(), BODY, 1.45, right - left - 1.6 * em - 3.);
             let height = text.height + 1.4 * em;
             self.shape_behind(left, y, right - left, height, Paint::Explanation);
             self.inset(text, left + 0.8 * em + 3., y + 0.7 * em);
             y += height;
         }
-        // On the page of the original this button is there before an answer too.
+        // This button is there before an answer too.
         y += 0.75 * em;
         let again = self.words("Try again", BODY, 1.72, 1e4);
         let (w, h) = (again.lines[0].width + 1.4 * em + 2., again.height + 0.9 * em + 2.);

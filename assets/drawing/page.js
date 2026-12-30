@@ -1,5 +1,5 @@
 // Draws formulas, diagrams and pages of HTML. It runs in a world of its own: the page has no scripts,
-// and what documents bring is cleaned by DOMPurify with the rules of the original (src/ui/visuals.js).
+// and what documents bring is cleaned by DOMPurify.
 const ALLOWED_ADDRESS = /^(?:(?:https?:)?\/\/|https?:|\/|\.\/|\.\.\/|#|data:image\/(?:png|jpe?g|gif|webp);base64,|[^:]*$)/i;
 const RULES = {
   USE_PROFILES: { html: true, svg: true, svgFilters: true },
@@ -12,7 +12,7 @@ const RULES = {
 };
 DOMPurify.addHook("uponSanitizeAttribute", (_node, data) => {
   if (/^on/i.test(data.attrName)) data.keepAttr = false;
-  // The page of the original has an address with https, and this page has none.
+  // This page has no address with https, so an address without a scheme gets one.
   if (data.attrValue.startsWith("//")) data.attrValue = `https:${data.attrValue}`;
 });
 const clean = (html) => DOMPurify.sanitize(html, RULES);
@@ -200,7 +200,7 @@ const EMPTY = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmc
 
 async function diagram({ source, dark, open }) {
   if (!open) source = source.replace(/(\bimg"?\s*:\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,}]+)/g, (whole, name) => (/https:|\/\//i.test(whole) ? `${name}"${EMPTY}"` : whole));
-  // The bundle of the original leaves the module under this name.
+  // The bundle of Mermaid leaves the module under this name.
   const mermaid = globalThis.mermaid?.render ? globalThis.mermaid : __esbuild_esm_mermaid_nm.mermaid.default;
   mermaid.initialize({
     startOnLoad: false,

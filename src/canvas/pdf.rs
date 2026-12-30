@@ -47,7 +47,7 @@ pub(super) enum Surface {
     Reader,
 }
 
-/// What the original calls the place where a person was on a surface.
+/// The name under which the place where a person was on a surface is kept.
 fn place_key(id: &str, surface: Surface) -> String {
     format!("{id}:{}", if surface == Surface::Reader { "reader" } else { "canvas" })
 }
@@ -97,7 +97,7 @@ struct PageText {
 #[derive(Default)]
 pub(super) struct Pdfs {
     open: HashMap<String, Pdf>,
-    /// Where the person was in each, by the names of the original.
+    /// Where the person was in each, by the names from `place_key`.
     places: HashMap<String, Place>,
     /// The widths of the words on the bar, long and short.
     widths: Option<[[f32; 2]; 2]>,

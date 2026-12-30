@@ -1,4 +1,4 @@
-//! Pictures that a person puts into a note or a question. They are made small enough for a model, as in the original.
+//! Pictures that a person puts into a note or a question. They are made small enough for a model.
 
 use crate::{ai::prompts, book::{assets, ids}, pdf::Region, store::Store};
 use anyhow::{Result, bail};

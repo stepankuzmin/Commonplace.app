@@ -1,4 +1,4 @@
-//! Where the pages of a PDF stand and how far they are scrolled and zoomed, on a card or in the reader. The numbers are the original's.
+//! Where the pages of a PDF stand and how far they are scrolled and zoomed, on a card or in the reader.
 
 use super::page::{Page, Point};
 use serde_json::{Value, json};

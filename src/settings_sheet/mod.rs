@@ -163,7 +163,7 @@ impl Sheet {
                 .on_click(cx.listener(move |sheet, _, window, cx| sheet.show(section, window, cx)))
                 .child(*name)
         });
-        let identity = div().px(px(6.)).text_size(px(11.)).text_color(theme.faint).child(div().font_weight(FontWeight::MEDIUM).text_color(theme.dim).child("Commonplace")).child("This Mac").child(concat!("v", env!("CARGO_PKG_VERSION")));
+        let identity = div().px(px(6.)).text_size(px(11.)).text_color(theme.faint).child(div().font_weight(FontWeight::MEDIUM).text_color(theme.dim).child("Commonplace")).child("This Mac").child(version(option_env!("COMMONPLACE_COMMIT")));
         div()
             .w(px(176.))
             .flex_none()
@@ -180,6 +180,12 @@ impl Sheet {
             .child(div().flex_1())
             .child(identity)
     }
+}
+
+/// `make` gives the commit. Without it, only the version is there.
+fn version(commit: Option<&str>) -> String {
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    commit.map_or(version.into(), |commit| format!("{version} ({commit})"))
 }
 
 /// One line of the settings: what it is, what it does, and the control.

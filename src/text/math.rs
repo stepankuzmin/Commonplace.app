@@ -1,6 +1,6 @@
-//! Finds formulas in Markdown by the rules of the original, and asks KaTeX for their text.
+//! Finds formulas in Markdown, and asks KaTeX for their text.
 //!
-//! The Markdown parser does not know these rules, so each formula is replaced by a mark before it reads the text.
+//! The Markdown parser does not know formulas, so each formula is replaced by a mark before it reads the text.
 
 use super::script::{self, Function};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
@@ -234,7 +234,7 @@ thread_local! {
     static TYPESET: Function = Function::new(concat!(include_str!("../../assets/drawing/katex.min.js"), "\n;", include_str!("../../assets/drawing/katex_text.js")));
 }
 
-/// The characters that a formula adds to the text of the original page, by its TeX. None when KaTeX cannot read it.
+/// The characters that a formula adds to the text of a document, by its TeX. None when KaTeX cannot read it.
 static TEXTS: LazyLock<Mutex<HashMap<(String, bool), Option<String>>>> = LazyLock::new(Default::default);
 
 pub fn text(formula: &Formula) -> Option<String> {

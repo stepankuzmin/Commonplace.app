@@ -8,7 +8,7 @@ use std::{ops::Range, sync::LazyLock};
 /// A piece of text on one line.
 #[derive(Clone, Debug)]
 pub struct Piece {
-    /// Places in the text count UTF-16 units, as in the original.
+    /// Places in the text count UTF-16 units.
     pub text: Vec<u16>,
     /// Where the line of the text starts, and its direction with a length of 1.
     start: Point,

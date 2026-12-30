@@ -136,7 +136,7 @@ pub fn run(store: Store, mut input: impl BufRead, output: impl Write + Send + 's
         if line.is_empty() {
             break;
         }
-        // Like the original, this ignores what is no message.
+        // This ignores what is no message.
         if let Ok(message) = serde_json::from_slice::<Value>(&line)
             && message["jsonrpc"] == "2.0"
         {

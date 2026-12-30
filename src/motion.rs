@@ -1,4 +1,4 @@
-//! How things move and fade, as in the original.
+//! How things move and fade.
 
 use std::time::{Duration, Instant};
 

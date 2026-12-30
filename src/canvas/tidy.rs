@@ -67,9 +67,8 @@ impl Canvas {
 mod tests {
     use super::*;
 
-    // The expected places come from running the original's tidy.js on this tree.
     #[test]
-    fn every_card_goes_where_the_original_puts_it() {
+    fn every_card_goes_to_its_place() {
         let parents = [None, Some(0), Some(0), Some(0), Some(1), Some(1), Some(0), Some(3), Some(6), Some(2)];
         let is_followup = [false, false, false, true, false, true, true, false, false, false];
         let sizes = [(480., 580.), (420., 300.), (420., 120.), (700., 200.), (420., 460.), (420., 90.), (420., 460.), (300., 250.), (420., 36.), (420., 800.), (400., 180.)];

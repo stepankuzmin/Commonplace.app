@@ -1,7 +1,7 @@
 //! The reader's trail: the documents from the start of the tree to the open answer, beside each other.
 //!
 //! Everything follows from three numbers: `p`, the first open pane, the width of the tabs of folded panes, and the width
-//! every pane gains so that the trail fills the window. The geometry is the original's, from src/ui/trail/layout.js.
+//! every pane gains so that the trail fills the window.
 
 use std::time::{Duration, Instant};
 
@@ -366,9 +366,8 @@ mod tests {
         frames.iter().map(|frame| (frame.x.round() as i32, frame.z, frame.exposed.round() as i32)).collect()
     }
 
-    // The expected numbers come from running the original's layout.js.
     #[test]
-    fn panes_are_where_the_original_puts_them() {
+    fn panes_are_in_their_places() {
         let metrics = Metrics::new(1280.);
         assert_eq!((metrics.pane, metrics.column), (600., 520.));
         assert_eq!(metrics.shape(1, false), (1, 40., 680.));

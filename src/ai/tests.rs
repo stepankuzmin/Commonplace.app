@@ -125,7 +125,7 @@ fn stopping_closes_the_connection() {
 #[test]
 fn both_tools_answer() {
     for (tool, model) in [(Agent::Claude, "claude-sonnet-fake"), (Agent::Codex, "m")] {
-        // An answer without a title ends with a line break, as in the original.
+        // An answer without a title ends with a line break.
         assert_eq!(collect(agent(tool, "m"), question("hello"), Some("Fallback")), (Some("Fallback".into()), "OK\n".into(), Ok(model.into())), "{tool:?}");
     }
 }

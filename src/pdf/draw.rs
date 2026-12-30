@@ -98,7 +98,7 @@ impl<Name: Clone + PartialEq + Send + 'static> Drawer<Name> {
                 }
                 let tile = wanted.tiles[0].clone();
                 drop(wanted);
-                // A page that cannot be drawn stays white, as in the original.
+                // A page that cannot be drawn stays white.
                 let picture = document.draw(&tile.page, tile.scale, tile.area, false).unwrap_or_else(|_| image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
                 lock.lock().expect("no thread panics with it").tiles.retain(|other| other.name != tile.name);
                 done(Some((tile.name, Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))));

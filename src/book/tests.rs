@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-/// The fixtures of the original leave fields out. This fills them in, as the original does when it reads a document.
+/// The fixtures leave fields out. This fills them in.
 fn complete(book: &Value) -> Value {
     let nodes = book["nodes"].as_array().cloned().unwrap_or_default();
     let nodes: Vec<Value> = nodes
@@ -43,7 +43,7 @@ fn pair(value: &Value, names: (&str, &str)) -> Option<(f64, f64)> {
     value.is_object().then(|| (part(names.0).unwrap_or(0.), part(names.1).unwrap_or(0.)))
 }
 
-/// Applies an event of the original through the methods this app uses.
+/// Applies an event of a fixture through the methods this app uses.
 fn apply(book: &mut Book, event: &Value, now: &str) -> Result<()> {
     let text = |name: &str| event[name].as_str().map(str::to_string);
     let id = text("node_id").unwrap_or_default();
@@ -83,7 +83,7 @@ fn apply(book: &mut Book, event: &Value, now: &str) -> Result<()> {
         }
         "node_answered" => {
             if book.node(&id).is_none() {
-                // The app always asks before it answers. The original also takes an answer that nobody asked for.
+                // The app always asks before it answers. The fixtures also have an answer that nobody asked for.
                 let node = json!({ "book_id": "x", "root_id": id, "nodes": [{ "id": id, "parent_id": event["parent_id"], "origin": event["origin"], "created_at": event["created_at"], "status": "pending" }] });
                 let mut answer = Arc::unwrap_or_clone(json_canvas::read(complete(&node))?.nodes[&id].clone());
                 answer.parent_id = text("parent_id");
@@ -105,7 +105,7 @@ fn apply(book: &mut Book, event: &Value, now: &str) -> Result<()> {
             for event in event["nodes"].as_array().into_iter().flatten() {
                 let id = event["node_id"].as_str().unwrap_or_default();
                 book.update(id, Update { title: None, markdown: None, ..update(event) });
-                // The original forgets a size without a width or a height. This app never sets one.
+                // The fixtures forget a size without a width or a height. This app never sets one.
                 if let Some(node) = book.node_mut(id).filter(|node| node.size.is_some_and(|(w, h)| w == 0. || h == 0.)) {
                     node.size = None;
                 }
@@ -122,7 +122,7 @@ fn apply(book: &mut Book, event: &Value, now: &str) -> Result<()> {
 }
 
 #[test]
-fn every_change_does_what_it_does_in_the_original() {
+fn every_change_does_what_the_fixtures_expect() {
     let cases: Vec<Value> = serde_json::from_str(include_str!("../../tests/fixtures/reducer-cases.json")).unwrap();
     let mut wrong = vec![];
     for case in &cases {
@@ -133,7 +133,7 @@ fn every_change_does_what_it_does_in_the_original() {
         if let Some(expected) = case["expected_error"].as_str() {
             let error = result.err().map(|error| error.to_string());
             if error.as_deref() != Some(expected) {
-                wrong.push(format!("{name}\n  ours     {error:?}\n  original {expected:?}"));
+                wrong.push(format!("{name}\n  ours     {error:?}\n  expected {expected:?}"));
             }
             continue;
         }
@@ -141,7 +141,7 @@ fn every_change_does_what_it_does_in_the_original() {
         let ours = json_canvas::write(&book, &Value::Null);
         let expected = json_canvas::write(&json_canvas::read(complete(&case["expected"])).unwrap_or_else(|error| panic!("{name}: {error}")), &Value::Null);
         if ours != expected {
-            wrong.push(format!("{name}\n  ours     {ours}\n  original {expected}"));
+            wrong.push(format!("{name}\n  ours     {ours}\n  expected {expected}"));
         }
     }
     assert!(wrong.is_empty(), "{} of {} differ\n{}", wrong.len(), cases.len(), wrong.join("\n"));
