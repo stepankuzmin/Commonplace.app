@@ -789,7 +789,8 @@ impl Canvas {
             self.resize(index, (card.w, card.open_height()), window);
             return self.keep_window(index, cx);
         }
-        let is_free = card.parent.is_none() && !card.is_root;
+        // A note or a question that was written on the empty canvas is narrower than the others.
+        let is_free = card.parent.is_none() && !card.is_root && (card.is_note || card.question.is_some());
         self.resize(index, if card.is_root { card::ROOT_SIZE } else if is_free { writing::FREE } else { card::CHILD_SIZE }, window);
         let card = &mut self.cards[index];
         card.is_fixed = false;
