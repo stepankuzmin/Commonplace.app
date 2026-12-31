@@ -223,6 +223,20 @@ fn files_of_removed_cards_are_removed_unless_another_card_shows_them() {
 }
 
 #[test]
+fn a_note_that_becomes_a_question_keeps_the_size_that_was_chosen() {
+    let mut book = Book::new("t", "one two", None);
+    for id in ["chosen", "usual"] {
+        book.create(New { id: id.into(), markdown: "Why?".into(), is_note: true, size: Some((300., 180.)), ..Default::default() }, "now").unwrap();
+    }
+    book.resize("chosen", (500., 700.));
+    for id in ["chosen", "usual"] {
+        book.turn_into_question(id, "Why?", None, "now");
+    }
+    let size = |id: &str| (book.nodes[id].size, book.nodes[id].has_fixed_height());
+    assert_eq!((size("chosen"), size("usual")), ((Some((500., 700.)), true), (Some((300., 180.)), false)));
+}
+
+#[test]
 fn a_note_becomes_the_question_it_asks() {
     let mut book = Book::new("t", "one two", None);
     let root = book.root_id.clone();

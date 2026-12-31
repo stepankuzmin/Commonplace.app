@@ -514,3 +514,28 @@ fn a_card_can_be_smaller_than_its_text_and_still_shows_a_question_that_is_change
     cx.run_until_parked();
     canvas.read_with(cx, |canvas, _| assert_eq!(canvas.cards[card].height(), SMALLEST.1));
 }
+
+#[gpui::test]
+fn the_reason_of_a_failure_fits_into_a_card_that_gets_narrower(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let reason = "The provider did not answer in time, so there is nothing to show here yet.";
+    for tail in [|system: &_, reason: &str| card::unanswered(reason, 420., system), |system: &_, reason: &str| card::failed(reason, true, 420., system)] {
+        canvas.update_in(cx, |canvas, window, cx| {
+            let card = canvas.index_of("answer").unwrap();
+            let system = canvas.system(cx);
+            canvas.cards[card].change(|card| card.tail = tail(&system, reason));
+            for width in [420., 200.] {
+                canvas.resize(card, (width, 300.), window);
+                let (card::Tail::Unanswered(shown) | card::Tail::Failed { reason: shown, .. }) = &canvas.cards[card].tail else { panic!("it still says why") };
+                assert_eq!(shown.document.text, reason);
+                assert!(shown.lines.iter().all(|line| line.width <= card::text_width(width)), "{width}: {:?}", shown.lines);
+            }
+            // A pinned window has a width of its own.
+            canvas.resize(card, (420., 300.), window);
+            canvas.book.as_mut().unwrap().set_extension("answer", "canvas", json!({ "pin": { "x": 0, "y": 0, "scale": 1, "w": 200, "h": 300 } }));
+            let pin = pins::Pin::read(canvas.book.as_ref().unwrap().node("answer").unwrap(), &canvas.cards[card], &system).unwrap();
+            let (card::Tail::Unanswered(shown) | card::Tail::Failed { reason: shown, .. }) = &pin.card.tail else { panic!("it says why too") };
+            assert!(shown.lines.iter().all(|line| line.width <= card::text_width(200.)), "in the window: {:?}", shown.lines);
+        });
+    }
+}

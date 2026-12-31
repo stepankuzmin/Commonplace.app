@@ -44,6 +44,7 @@ impl Pin {
         let mut window = Card::sized(node, card.document.clone(), (w, h), own_size.unwrap_or(node.font_scale), system);
         (window.x, window.y, window.is_window, window.is_root, window.is_pdf) = (0., 0., true, card.is_root, card.is_pdf);
         (window.tail, window.asking) = (card.tail.clone(), card.asking);
+        window.tail.fit(w, system);
         window.set_title(&node.title, system);
         window.sizes = card.sizes.clone();
         Some(Pin { camera, card: window, has_text_size: own_size.is_some() })

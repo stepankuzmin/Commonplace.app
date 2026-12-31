@@ -400,6 +400,9 @@ impl Book {
             ..Default::default()
         };
         self.ask(ask, now).expect("the parent is in the document");
+        if let Some(size) = note.size.filter(|_| note.has_fixed_height()) {
+            self.resize(id, size);
+        }
     }
 
     /// Adds a note or a finished document.

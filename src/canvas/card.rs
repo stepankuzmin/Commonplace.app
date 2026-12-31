@@ -83,6 +83,17 @@ impl Tail {
         }
     }
 
+    /// Lays out the reason again, for a card of another width.
+    pub fn fit(&mut self, card_width: f32, system: &WindowTextSystem) {
+        let (Tail::Unanswered(reason) | Tail::Lost(reason) | Tail::Failed { reason, .. }) = self else { return };
+        let text = reason.document.text.clone();
+        *self = match self {
+            Tail::Failed { can_retry, .. } => failed(&text, *can_retry, card_width, system),
+            Tail::Lost(_) => Tail::Lost(plain_reason(&text, card_width, system)),
+            _ => unanswered(&text, card_width, system),
+        };
+    }
+
     /// When the text that still arrives began, and whether its caret moves.
     pub fn caret(&self) -> Option<(Instant, bool)> {
         match self {
@@ -442,6 +453,7 @@ impl Card {
             self.w = w;
             self.set_title(&node.title, system);
             self.question = question_layout(node, text_width(w), system);
+            self.tail.fit(w, system);
             let layout = lay_out(self.document.clone(), self.room(), system);
             self.set_text(self.document.clone(), Arc::new(layout));
         }
