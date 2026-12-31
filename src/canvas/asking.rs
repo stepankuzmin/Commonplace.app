@@ -137,7 +137,7 @@ impl Canvas {
         match event {
             composer::Event::Ask(question) => self.ask(card, passage, question, None, window, cx),
             composer::Event::Reaction(key) => {
-                let (anchor, selected_text) = self.anchor_for(card, &passage);
+                let (anchor, selected_text) = passage.as_ref().map(|p| self.anchor_for(card, p)).unwrap_or_default();
                 self.add_reaction(card, anchor, selected_text, key, cx);
             }
             composer::Event::Quick(key, question) => self.ask(card, passage, question, Some(key), window, cx),

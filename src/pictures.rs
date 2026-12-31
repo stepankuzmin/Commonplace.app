@@ -92,7 +92,7 @@ fn encode(picture: DynamicImage, is_jpeg: bool) -> Result<Picture> {
 fn shown(picture: DynamicImage) -> Arc<RenderImage> {
     let mut pixels = picture.to_rgba8();
     // GPUI takes blue first.
-    pixels.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+    pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.swap(0, 2));
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 

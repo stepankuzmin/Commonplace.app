@@ -82,7 +82,7 @@ pub fn decode(bytes: &[u8]) -> Result<Image> {
 fn pixels(mut frames: Vec<Frame>, (w, h): (u32, u32)) -> Image {
     // GPUI takes blue first.
     for frame in &mut frames {
-        frame.buffer_mut().chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+        frame.buffer_mut().as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.swap(0, 2));
         *frame = Frame::from_parts(edge::add(frame.buffer()), 0, 0, frame.delay());
     }
     Image::Pixels(Arc::new(RenderImage::new(frames)), (w as f32, h as f32))
@@ -167,7 +167,7 @@ pub fn draw(tree: &usvg::Tree, scale: f32) -> Result<Arc<RenderImage>> {
     let mut map = tiny_skia::Pixmap::new(w, h).context("Invalid image dimensions.")?;
     resvg::render(tree, tiny_skia::Transform::from_scale(w as f32 / size.width(), h as f32 / size.height()), &mut map.as_mut());
     let mut pixels = map.take();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         let alpha = u32::from(pixel[3]);
         if alpha != 0 {

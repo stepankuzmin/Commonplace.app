@@ -298,7 +298,7 @@ fn plan_and_draw(call: &Call, app: &Arc<App>, book: &str, args: &Value) -> Resul
     let stopped = || (call.stop.is_stopped() || !is_open()).then(|| Failure::new("session_closed", "The agent session closed during image generation."));
     let store = &call.server.store;
     let mut end = json!({ "book": args["book"], "request": args["request"] });
-    let result = (|| -> Result<(String, Vec<u8>, (u32, u32), Picture), Failure> {
+    let result = (|| {
         // Codex may have been removed or signed out since the tool was offered.
         let (codex, home) = ready(store)?;
         let picture = run(&codex, &home, args, plan["thread_id"].as_str(), plan["reference"].as_str(), stopped)?;

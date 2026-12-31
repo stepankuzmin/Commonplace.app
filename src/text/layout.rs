@@ -607,7 +607,7 @@ impl Builder<'_> {
             let shaped = self.shape(range.clone(), 0..0, false, None);
             widest = widest.max(shaped.width);
             let inner = column.start + inset_x..column.end - inset_x;
-            bottom = self.line(shaped, range, column.start + inset_x, bottom, block.line * self.em, inner, Some(wide));
+            bottom = self.line(shaped, range, (inner.start, bottom), block.line * self.em, inner, Some(wide));
         }
         bottom += inset_y;
         self.layout.shapes[box_index].h = bottom - y;
@@ -691,7 +691,7 @@ impl Builder<'_> {
                 for end in shaped.ends(&document.text, &cuts, column.end - column.start) {
                     let line = shaped.take(end.glyph - taken);
                     taken = end.glyph;
-                    y = self.line(line, start..end.text, column.start, y, height, column.clone(), wide);
+                    y = self.line(line, start..end.text, (column.start, y), height, column.clone(), wide);
                     start = end.text;
                 }
                 start = stop;
@@ -709,7 +709,7 @@ impl Builder<'_> {
                 };
                 // Right-to-left paragraphs start at the right edge.
                 let x = if is_right_to_left && starts_right_to_left(&document.text[start..stop]) { (column.end - line.width).max(column.start) } else { column.start };
-                y = self.line(line, range, x, y, height, column.clone(), wide);
+                y = self.line(line, range, (x, y), height, column.clone(), wide);
                 start = end;
             }
             start = stop;
@@ -754,7 +754,7 @@ impl Builder<'_> {
         cuts
     }
 
-    fn line(&mut self, shaped: Shaped, range: Range<usize>, x: f32, y: f32, height: f32, column: Range<f32>, wide: Option<u32>) -> f32 {
+    fn line(&mut self, shaped: Shaped, range: Range<usize>, (x, y): (f32, f32), height: f32, column: Range<f32>, wide: Option<u32>) -> f32 {
         let document = self.layout.document.clone();
         let (first_glyph, first_span) = (self.layout.glyphs.len(), self.layout.spans.len());
         // Letters stand where the block's main font would put them, so that lines of mixed fonts stay evenly spaced.

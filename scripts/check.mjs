@@ -141,13 +141,27 @@ for (const file of [".gitleaks.toml", ".gitleaksignore", "osv-scanner.toml", ".c
 
 const withoutTests = (text) => text.split(/^#\[cfg\(test\)\]\s*mod \w+\s*\{/m)[0];
 const isTestFile = (file) => !file.startsWith("src/") || /(^|\/)tests(\.rs$|\/)/.test(file);
-const allowed = new Map(table(contract, "Module links").map(([name, uses]) => [name, uses.split(",").map((one) => one.trim())]));
-const modules = [...readFileSync("src/lib.rs", "utf8").matchAll(/^pub mod (\w+);/gm)].map((match) => match[1]);
+const library = readFileSync("src/lib.rs", "utf8").replace(/#\[cfg\(test\)\]\s*mod \w+/g, "");
+const modules = new Set([...library.matchAll(/^(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*[;{]/gm)].map((match) => match[1]));
+const allowed = new Map();
+for (const [name, uses] of table(contract, "Module links")) {
+  if (!modules.has(name) || allowed.has(name)) problems.push(`Unknown or duplicate module in CONSTRAINTS.md: ${name}`);
+  allowed.set(name, new Set(uses === "nothing" ? [] : uses.split(",").map((one) => one.trim())));
+}
+for (const name of modules) {
+  if (!allowed.has(name)) problems.push(`Missing module in CONSTRAINTS.md: ${name}`);
+}
+if (allowed.get("settings_sheet")?.has("canvas")) problems.push("The settings sheet must not import canvas.");
+const imports = new Map([...modules].map((name) => [name, new Map()]));
 for (const file of lines(git("ls-files", "--cached", "--others", "--exclude-standard", "src")).filter((file) => file.endsWith(".rs") && existsSync(file) && !isTestFile(file))) {
   const from = /^src\/(\w+)/.exec(file)[1];
-  if (!modules.includes(from)) continue;
-  const text = withoutTests(readFileSync(file, "utf8")).replace(/\/\/.*/g, "");
-  const names = [...text.matchAll(/\bcrate::(\w+)/g)].map((match) => match[1]);
+  if (!modules.has(from)) continue;
+  const moduleDepth = file.split("/").length - (file.endsWith("/mod.rs") ? 2 : 1);
+  const text = withoutTests(readFileSync(file, "utf8"))
+    .replace(/\/\/.*/g, "")
+    .replace(/\s*::\s*/g, "::")
+    .replace(/\b(?:super::)+/g, (path) => path === "super::".repeat(moduleDepth) ? "crate::" : path);
+  const names = [...text.matchAll(/\bcrate::(\w+|\*)/g)].map((match) => match[1]);
   for (const group of text.matchAll(/\bcrate::\{/g)) {
     let depth = 1;
     let top = "";
@@ -156,12 +170,37 @@ for (const file of lines(git("ls-files", "--cached", "--others", "--exclude-stan
       if (depth === 1) top += text[at];
       if (text[at] === "{") depth++;
     }
-    names.push(...[...top.matchAll(/(?:^|,)\s*(\w+)/g)].map((match) => match[1]));
+    names.push(...[...top.matchAll(/(?:^|,)\s*(\w+|\*)/g)].map((match) => match[1]));
   }
   for (const to of new Set(names)) {
-    if (modules.includes(to) && to !== from && !allowed.get(from)?.includes(to)) report("module-link", file, `${file} uses ${to}, and ${from} may not`);
+    if (to === "*") report("module-link", file, `${file} imports every module`);
+    if (!modules.has(to) || to === from) continue;
+    const links = imports.get(from);
+    if (!links.has(to)) links.set(to, []);
+    links.get(to).push(file);
+    if (!allowed.get(from)?.has(to)) report(`module-link:${to}`, file, `${file} uses ${to}, and ${from} may not`);
   }
 }
+
+for (const [from, links] of allowed) {
+  for (const to of links) {
+    if (!imports.get(from)?.has(to)) problems.push(`Remove the unused link from ${from} to ${to} in CONSTRAINTS.md`);
+  }
+}
+
+// Start each cycle at its alphabetically first module so it has one name.
+function checkCycles(path) {
+  const first = path[0];
+  for (const [next, files] of imports.get(path.at(-1))) {
+    if (next === first) {
+      const rule = `module-cycle:${path.join("/")}`;
+      for (const file of files) report(rule, file, `${file} closes the cycle by importing ${first}`);
+    } else if (next > first && !path.includes(next)) {
+      checkCycles([...path, next]);
+    }
+  }
+}
+for (const name of modules) checkCycles([name]);
 
 // ---- Tools ----
 
@@ -204,7 +243,7 @@ async function packages() {
 async function clippy() {
   const result = await run("cargo", ["clippy", "--workspace", "--all-targets", "--all-features", "--locked", "--message-format=json"]);
   if (result.code !== 0) return problems.push(`clippy: the code does not compile\n${tail(result.err)}`);
-  const warnings = new Set(lines(result.out).map((line) => JSON.parse(line)).filter((item) => item.reason === "compiler-message" && item.message.spans.length).map((item) => item.message.rendered));
+  const warnings = new Set(lines(result.out).map((line) => JSON.parse(line)).filter((item) => item.reason === "compiler-message" && item.message.level === "warning").map((item) => item.message.rendered));
   notes.push(`Clippy warnings: ${warnings.size}`);
   if (warnings.size > limit("Clippy warnings")) {
     const touched = [...warnings].filter((text) => rust.some((file) => text.includes(file)));

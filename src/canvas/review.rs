@@ -121,8 +121,8 @@ impl Canvas {
         match (op, card) {
             ("ask", Some(parent)) => {
                 // Without a place, the words are looked for before the question goes out.
-                let quote = text("quote").unwrap_or_default().to_string();
-                self.ask_with_anchor(parent, Value::Null, quote.clone(), quote.is_empty(), text("question").unwrap_or_default(), None, window, cx);
+                let selection = text("quote").filter(|quote| !quote.is_empty()).map(|quote| (Value::Null, quote.to_string()));
+                self.ask_with_anchor(parent, selection, text("question").unwrap_or_default(), None, window, cx);
             }
             ("regenerate", Some(_)) => {
                 let scope = match text("scope").unwrap_or("one") {

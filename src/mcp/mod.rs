@@ -89,8 +89,8 @@ impl Call {
         if let Some(files) = self.files.take().filter(|_| result.as_ref().map_or(true, |value| value["error"].is_string())) {
             files.remove(&self.server.store);
         }
-        if result.is_err() {
-            eprintln!("[commonplace] {} failed: {}", self.name, result.as_ref().unwrap_err());
+        if let Err(error) = &result {
+            eprintln!("[commonplace] {} failed: {error}", self.name);
         }
         // The app only says which file it is. Reading and drawing happen here, so that nobody at the canvas waits.
         if self.name == "asset"

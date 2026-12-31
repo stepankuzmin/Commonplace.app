@@ -180,8 +180,7 @@ mod tests {
 
     #[test]
     fn linking_keeps_independent_followups_and_restoring_retains_the_custom_slot() {
-        let mut presets = Questions::default();
-        presets.linked = false;
+        let mut presets = Questions { linked: false, ..Questions::default() };
         presets.edit(false, "eli5", "Why?", "Give the reason.");
         presets.remove(true, "explain", true);
         presets.edit(true, "custom", "Relate", "Give analogies.");

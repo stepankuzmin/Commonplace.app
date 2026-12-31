@@ -47,7 +47,7 @@ pub fn draw(pdf: &[u8], area: Area, scale: f32, background: gpui::Rgba, is_opaqu
 /// GPUI takes colors that are not multiplied by their opacity. Empty pixels get a color too, because a stretched picture mixes neighbours.
 fn straighten(pixels: &mut [u8], empty: gpui::Rgba) {
     let empty = [empty.b, empty.g, empty.r].map(|part| (part * 255.).round() as u8);
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         match u32::from(pixel[3]) {
             0 => pixel[..3].copy_from_slice(&empty),
             255 => {}

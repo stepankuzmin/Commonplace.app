@@ -59,7 +59,7 @@ pub fn listen(store: &Store, cx: &mut App) {
             let wanted = cx.update(|cx| cx.global::<Agents>().0.wants_to_show(&event).filter(|_| window::front(cx).is_none()));
             if let Some(book) = wanted {
                 // The window shows it from its first frame on.
-                let _ = store.set_preference(crate::canvas::library::LAST, Some(&book));
+                let _ = store.set_preference(crate::store::LAST, Some(&book));
                 cx.update(|cx| window::open(Source::Last, cx)).await;
             }
             cx.update(|cx| {

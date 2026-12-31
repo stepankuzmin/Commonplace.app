@@ -389,7 +389,10 @@ impl Card {
     }
 
     pub fn live_mut(&mut self) -> &mut Card {
-        if self.pin.is_some() { &mut self.pin.as_mut().expect("it is pinned").card } else { self }
+        match self {
+            Card { pin: Some(pin), .. } => &mut pin.card,
+            card => card,
+        }
     }
 
     /// Shows an empty text that a model or an agent will write, instead of the pages of a PDF.

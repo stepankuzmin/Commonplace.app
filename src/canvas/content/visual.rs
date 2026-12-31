@@ -138,14 +138,14 @@ impl Canvas {
             cx.notify();
             return true;
         }
-        if let Some(id) = figure.id.clone().filter(|_| !is_image) {
-            if chip_of(&view, placed).contains(&event.position)
-                && let Some(last) = self.branches_of_block(card, &id).last().copied()
-            {
-                let id = self.cards[last].id.clone();
-                if self.reader.is_shown { self.open_in_reader(&id, window, cx) } else { self.dive_to(last, false, cx) }
-                return true;
-            }
+        if !is_image
+            && let Some(id) = &figure.id
+            && chip_of(&view, placed).contains(&event.position)
+            && let Some(last) = self.branches_of_block(card, id).last().copied()
+        {
+            let id = self.cards[last].id.clone();
+            if self.reader.is_shown { self.open_in_reader(&id, window, cx) } else { self.dive_to(last, false, cx) }
+            return true;
         }
         let resizes = is_on_corner.then(|| f32::from(corner.x) / view.scale);
         self.drag = Drag::Figure(Press { card, placed: index, at: event.position, has_moved: false, resizes });

@@ -16,7 +16,7 @@ These rules are the same for every coding agent. Hooks start the first two comma
 
 ## Basics
 
-- Never lose what a person has written. It is still there after they quit, close the window or open another book, and after a failure or a damaged file. Only the person throws it away, for example with Escape or Delete.
+- Never lose what a person has written. It is still there after they quit, close the window or open another canvas, and after a failure or a damaged file. Only the person throws it away, for example with Escape or Delete.
 - All tests pass.
 - No new lint suppressions, such as `#[allow(...)]`, and no new marks that hide code from a check.
 - No stubs, such as `todo!()`, and no `TODO` or `FIXME` in the code.
@@ -28,8 +28,8 @@ These rules are the same for every coding agent. Hooks start the first two comma
 
 | Measurement | Limit | Tool | Reason |
 | --- | --- | --- | --- |
-| Clippy warnings | at most 23 | `cargo clippy` | The number on 2026-12-28. |
-| Coverage of the app | at least 82.0% | `cargo llvm-cov` | 82.5% on 2026-12-28, less half a point, because the result moves a little between runs. Test code does not count. |
+| Clippy warnings | at most 0 | `cargo clippy` | Every warning must be fixed before handoff. |
+| Coverage of the app | at least 87.4% | `cargo llvm-cov` | 87.9% on 2026-12-31, less half a point, because the result moves a little between runs. Test code does not count. |
 | Coverage of changed lines | at least 80% | `cargo llvm-cov` | Forces a test, and leaves room for a line that is hard to test. |
 | Test strength | at least 49% | `cargo mutants` | On 2026-12-28 the tests noticed 29 of 59 deliberate breaks spread over the whole app. Only changed lines are tried. |
 | Breaks tried each night | at least 20 | `cargo mutants` | Each takes about 15 seconds. A change with fewer possible breaks tries them all. |
@@ -38,12 +38,12 @@ When a measurement improves, tighten its limit.
 
 ## Module links
 
-What each module in `src` may use. Test code may use anything.
+List each top-level module in `src/lib.rs` once. List only the modules it uses in production. The check rejects unlisted links, unused links, and imports of the entire crate. Test code may use anything.
 
 | Module | May use |
 | --- | --- |
 | ai | book |
-| bench | canvas |
+| bench | nothing |
 | book | nothing |
 | canvas | ai, bench, book, composer, controls, drawing, ingest, mcp, menu_bar, motion, pdf, pictures, search, settings, settings_sheet, sideways, store, text, theme, trail, window |
 | composer | book, controls, pictures, settings, text, theme |
@@ -51,14 +51,14 @@ What each module in `src` may use. Test code may use anything.
 | drawing | text |
 | icons | nothing |
 | ingest | ai, book, pdf, store |
-| mcp | ai, book, canvas, pdf, settings, store |
+| mcp | ai, book, pdf, settings, store |
 | menu_bar | canvas, window |
 | motion | nothing |
 | pdf | ai, book, settings, store |
 | pictures | ai, book, pdf, store |
 | search | book |
 | settings | ai, book, store |
-| settings_sheet | ai, book, canvas, controls, settings, store, theme |
+| settings_sheet | ai, book, controls, settings, store, theme |
 | sideways | nothing |
 | store | book |
 | text | book |
@@ -66,12 +66,23 @@ What each module in `src` may use. Test code may use anything.
 | trail | nothing |
 | window | bench, book, canvas, ingest, settings, store, text, theme |
 
+The settings sheet must not import `canvas`. Production modules must not form cycles, even through links in the table.
+
 ## Exceptions
 
-A person approves each exception. It names one rule, one file, an owner and an end date at most 90 days away. Rules: `suppression`, `stub`, `skipped-test`, `removed-test`, `removed-assertion`, `module-link`, `package`. To push an approved exception or a looser limit, a person runs `CONSTRAINTS_APPROVED=1 git push`.
+A person approves each exception. It names one rule, one file, an owner and an end date at most 90 days away. The rules are `suppression`, `stub`, `skipped-test`, `removed-test`, `removed-assertion`, `module-link`, `module-link:target`, `module-cycle:path`, and `package`. To push an approved exception or a looser limit, a person runs `CONSTRAINTS_APPROVED=1 git push`.
+
+For a forbidden import, name the target module. For a cycle, list the modules in dependency order, separated by slashes. Start with the first module alphabetically. Name the file that imports it from the last module.
 
 | ID | Rule | File | Reason | Owner | Ends |
 | --- | --- | --- | --- | --- | --- |
+| W1 | module-link:canvas | src/settings_sheet/fonts.rs | The font picker gets font names and choices from canvas. | Commonplace maintainers | 2027-03-31 |
+| W2 | module-link:canvas | src/settings_sheet/simple.rs | The sheet reads the fonts and reading scale from canvas. | Commonplace maintainers | 2027-03-31 |
+| W3 | module-cycle:canvas/settings_sheet | src/settings_sheet/fonts.rs | Canvas opens the sheet, whose font picker imports card types. | Commonplace maintainers | 2027-03-31 |
+| W4 | module-cycle:canvas/settings_sheet | src/settings_sheet/simple.rs | Canvas opens the sheet, which reads the card text settings. | Commonplace maintainers | 2027-03-31 |
+| W5 | module-cycle:canvas/menu_bar | src/menu_bar.rs | The palette uses the menus, which dispatch canvas commands. | Commonplace maintainers | 2027-03-31 |
+| W6 | module-cycle:canvas/window | src/window.rs | Canvas opens windows, which host the canvas. | Commonplace maintainers | 2027-03-31 |
+| W7 | module-cycle:canvas/menu_bar/window | src/window.rs | Canvas uses the menu bar, which opens windows that host the canvas. | Commonplace maintainers | 2027-03-31 |
 
 ## Performance
 
@@ -81,12 +92,12 @@ A person approves each exception. It names one rule, one file, an owner and an e
 - Zero dropped frames at 120 Hz is the optimization goal. The budget is 8.33 ms per refresh.
 - Every input is visible within two refreshes.
 
-Run each test five times on two books, 9 cards and 525 cards, with about 2.4 KB of Markdown per card. Use a release build.
+Run each test five times on two canvases, 9 cards and 525 cards, with about 2.4 KB of Markdown per card. Use a release build.
 
 | Measurement | Limit |
 | --- | --- |
-| Launch with the small book until it is visible and responds, median | 260 ms |
-| Open the large book in the running app, median | 200 ms |
+| Launch with the small canvas until it is visible and responds, median | 260 ms |
+| Open the large canvas in the running app, median | 200 ms |
 | Missed refreshes in each pan, zoom, drag and card-scroll run | 0 |
 | Late time across all movement runs, worst | 0.1 ms per second of movement |
 | Worst gap between visible motion updates | 1.1 refresh intervals |

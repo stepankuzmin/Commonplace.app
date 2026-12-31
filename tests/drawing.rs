@@ -28,7 +28,7 @@ fn pixels(drawing: &Drawing) -> Vec<[u8; 4]> {
     let width = image.size(0).width.0 as usize;
     // Without the edge around it.
     let rows = image.as_bytes(0).unwrap().chunks_exact(width * 4).skip(1);
-    rows.flat_map(|row| row[4..].chunks_exact(4).take(width - 2)).map(|pixel| pixel.try_into().unwrap()).collect()
+    rows.flat_map(|row| row[4..].as_chunks::<4>().0.iter().take(width - 2)).copied().collect()
 }
 
 fn main() -> Result<()> {

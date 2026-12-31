@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     book::{Node, SMALLEST, Update},
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{
     App, Bounds, Context, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, PinchEvent, Pixels, ScrollEvent, Style,
@@ -156,7 +156,7 @@ impl Canvas {
         let area = Bounds { origin: frame.center() - point(px(w / 2.), px(h / 2.)), size: size(px(w), px(h)) };
         window.paint_quad(quad(area, px(6. * scale), theme.card, px(scale.max(0.5)), theme.border, Default::default()));
         super::paint::paint_icon("pin-active", area.origin + point(px(19. * scale), px(h / 2.)), 14., scale, theme.accent, window, cx);
-        TailPainter { origin: area.origin + point(px(32. * scale), px(0.)), width: 0., scale, theme: *theme }.words("Pinned to screen", (0., 0.), 12., 28., theme.heading, window, cx);
+        TailPainter { origin: area.origin + point(px(32. * scale), px(0.)), width: 0., scale, theme: *theme }.words("Pinned to screen", (0., 0.), (MEDIUM, 12., 28.), theme.heading, window, cx);
     }
 
     fn paint_windows(&mut self, theme: &Theme, window: &mut Window, cx: &mut App) {

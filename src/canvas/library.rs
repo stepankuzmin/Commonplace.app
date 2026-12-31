@@ -11,7 +11,7 @@ use super::{
     setup::After,
     taskbar::{button, icon},
 };
-use crate::{window, book::Book, ingest, settings_sheet::Purpose, store::Store, theme::Theme};
+use crate::{window, book::Book, ingest, settings_sheet::Purpose, store::{LAST, Store}, theme::Theme};
 pub(super) use recent::ago;
 use anyhow::{Result, bail, ensure};
 use futures::StreamExt;
@@ -23,8 +23,6 @@ use std::{path::PathBuf, sync::Arc};
 
 actions!(library, [NewDocument, OpenFile]);
 
-/// The book that was open last, by its id.
-pub const LAST: &str = "last-book";
 /// The one that is being opened now. It is still there at the next start if opening it ended the app.
 pub(crate) const OPENING: &str = "opening-book";
 /// After this long nothing of a book is new any more, not even an image from the web.

@@ -1148,7 +1148,7 @@ impl Canvas {
 
     fn pane_moved(&mut self, pane: usize, is_over: bool, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
-        if is_over && std::mem::replace(&mut self.reader.hovered, Some(pane)) != Some(pane) {
+        if is_over && self.reader.hovered.replace(pane) != Some(pane) {
             cx.notify();
         }
         if !event.dragging() {

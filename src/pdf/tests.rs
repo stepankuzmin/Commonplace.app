@@ -204,7 +204,7 @@ fn a_pdf_gets_its_own_text_back_when_the_model_fails() {
     assert!(matches!(&steps[..], [convert::Step::Text { .. }, convert::Step::End(Err(failure))] if failure.message == "Provider returned HTTP 413"), "{steps:?}");
     book.progress(&root, "Some", None);
     // The app may also end at this moment.
-    assert_eq!(convert::undo_unfinished(&mut book), [root.clone()]);
+    assert_eq!(convert::undo_unfinished(&mut book), std::slice::from_ref(&root));
     let after = book.node(&root).unwrap();
     assert_eq!((after.markdown.as_str(), Source::shown(after)), (before.markdown.as_str(), Source::shown(&before)));
     std::fs::remove_dir_all(store.folder()).unwrap();

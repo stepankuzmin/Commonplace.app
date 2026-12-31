@@ -23,7 +23,7 @@ fn waited(time: Duration) -> String {
 
 /// Paints a small label of the app in capitals.
 pub(super) fn paint_label(label: &'static str, at: Point<Pixels>, color: Hsla, window: &mut Window, cx: &mut App) {
-    TailPainter { origin: at, width: 0., scale: 1., theme: *cx.global::<Theme>() }.words(label, (0., 0.), 10., 18., color, window, cx);
+    TailPainter { origin: at, width: 0., scale: 1., theme: *cx.global::<Theme>() }.words(label, (0., 0.), (MEDIUM, 10., 18.), color, window, cx);
 }
 
 /// Where the tail starts in the window, how wide the text is, and the zoom.
@@ -40,16 +40,8 @@ impl TailPainter {
     }
 
     /// Paints words of the app and returns how wide they are.
-    pub(super) fn words(&self, words: impl Into<SharedString>, at: (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) -> f32 {
-        self.words_in(MEDIUM, words.into(), at, size, line, color, window, cx)
-    }
-
-    fn bold(&self, words: &'static str, at: (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) {
-        self.words_in(FontWeight::BOLD, words.into(), at, size, line, color, window, cx);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn words_in(&self, weight: FontWeight, words: SharedString, (x, y): (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) -> f32 {
+    pub(super) fn words(&self, words: impl Into<SharedString>, (x, y): (f32, f32), (weight, size, line): (FontWeight, f32, f32), color: Hsla, window: &mut Window, cx: &mut App) -> f32 {
+        let words = words.into();
         let mut face = font(".SystemUIFont");
         face.weight = weight;
         let run = TextRun { len: words.len(), font: face, color, background_color: None, underline: None, strikethrough: None };
@@ -77,8 +69,8 @@ impl TailPainter {
                         Tail::Agent { words, .. } => *words,
                         _ => if is_empty { "Thinking" } else { "Writing" },
                     };
-                    let width = left + self.words(words, (left, 0.), 12., 22., theme.dim, window, cx);
-                    self.words(waited(since.elapsed()), (width + 9., 0.), 11., 22., theme.dim, window, cx);
+                    let width = left + self.words(words, (left, 0.), (MEDIUM, 12., 22.), theme.dim, window, cx);
+                    self.words(waited(since.elapsed()), (width + 9., 0.), (MEDIUM, 11., 22.), theme.dim, window, cx);
                 }
                 if is_empty {
                     for (line, share) in [0.96, 0.88, 0.93, 0.61].into_iter().enumerate() {
@@ -90,12 +82,12 @@ impl TailPainter {
             Tail::Unanswered(reason) | Tail::Lost(reason) if has_words => {
                 let mut y = 0.;
                 for line in &reason.lines {
-                    self.words(reason.document.text[line.range.clone()].trim_end().to_string(), (0., y), 12., line.height, theme.dim, window, cx);
+                    self.words(reason.document.text[line.range.clone()].trim_end().to_string(), (0., y), (MEDIUM, 12., line.height), theme.dim, window, cx);
                     y += line.height;
                 }
                 let retry = tail.button().expect("a question without an answer can be asked again");
                 window.paint_quad(fill(self.place(retry), theme.highlight).corner_radii(px(8. * self.scale)));
-                self.words(tail.action(), (retry.x + 13., retry.y), 12., RETRY, theme.accent, window, cx);
+                self.words(tail.action(), (retry.x + 13., retry.y), (MEDIUM, 12., RETRY), theme.accent, window, cx);
             }
             Tail::Failed { reason, .. } => {
                 let edge = px(self.scale.max(0.5));
@@ -104,13 +96,13 @@ impl TailPainter {
                 let retry = retry_place(reason);
                 window.paint_quad(quad(self.place(retry), px(6. * self.scale), theme.bar, edge, theme.border, BorderStyle::Solid));
                 if has_words {
-                    self.bold("Couldn't get an answer", (BOX, BOX), 13., 16., theme.heading, window, cx);
+                    self.words("Couldn't get an answer", (BOX, BOX), (FontWeight::BOLD, 13., 16.), theme.heading, window, cx);
                     let mut y = BOX + BOX_TITLE;
                     for line in &reason.lines {
-                        self.words(reason.document.text[line.range.clone()].trim_end().to_string(), (BOX, y), 13., line.height, theme.text, window, cx);
+                        self.words(reason.document.text[line.range.clone()].trim_end().to_string(), (BOX, y), (MEDIUM, 13., line.height), theme.text, window, cx);
                         y += line.height;
                     }
-                    self.bold("Retry", (retry.x + 12., retry.y), 13., retry.h, theme.text, window, cx);
+                    self.words("Retry", (retry.x + 12., retry.y), (FontWeight::BOLD, 13., retry.h), theme.text, window, cx);
                 }
             }
             Tail::Unanswered(_) | Tail::Lost(_) => {}

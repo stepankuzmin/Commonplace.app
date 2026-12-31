@@ -297,7 +297,7 @@ impl Canvas {
         let glow = BoxShadow { color: theme.accent.opacity(0.28), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2. * scale), inset: false };
         let controls = self.options(card).into_iter().map(|(block, option, _, area)| {
             div()
-                .id(("option", block * 10 + option.map_or(9, |option| option)))
+                .id(("option", block * 10 + option.unwrap_or(9)))
                 .absolute()
                 .left(area.left())
                 .top(area.top())

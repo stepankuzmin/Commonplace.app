@@ -68,6 +68,8 @@ struct Shown {
     _drawn: Task<()>,
 }
 
+type PageQuads = Vec<(usize, Vec<Quad>)>;
+
 struct Selected {
     surface: Surface,
     /// The word or letter where the selection started.
@@ -210,14 +212,14 @@ impl Pdf {
     }
 
     /// The selected text, and its corners on each page.
-    fn selection(&self) -> Option<(String, Vec<(usize, Vec<Quad>)>)> {
+    fn selection(&self) -> Option<(String, PageQuads)> {
         let (from, to) = self.selected.as_ref()?.range;
         let pages = (from.page..=to.page).filter_map(|page| Some((page, &self.text(page)?.pieces)));
         let (texts, quads): (Vec<String>, Vec<_>) = pages.map(|(page, pieces)| (select::text(pieces, page, from, to), (page, select::quads(pieces, page, from, to)))).unzip();
         Some((texts.join("\n").trim().to_string(), quads.into_iter().filter(|(_, quads)| !quads.is_empty()).collect()))
     }
 
-    fn passage(&self, surface: Surface, kind: &str, text: String, quads: Vec<(usize, Vec<Quad>)>) -> PagePassage {
+    fn passage(&self, surface: Surface, kind: &str, text: String, quads: PageQuads) -> PagePassage {
         let fragments: Vec<Value> = quads.iter().map(|(page, quads)| json!({ "page": self.source.pages[*page].number, "quads": quads })).collect();
         let pdf = json!({ "version": 2, "source_sha256": self.source.sha256, "kind": kind, "fragments": fragments });
         let areas = quads.into_iter().filter_map(|(page, quads)| Some((page, around(quads.into_iter().flatten())?))).collect();
@@ -836,8 +838,8 @@ impl Canvas {
                 let place = Bounds { origin: bar.origin + point(px(rect.x * scale), px(rect.y * scale)), size: size(px(rect.w * scale), px(rect.h * scale)) };
                 if press == Press::Cancel {
                     window.paint_quad(quad(place, px(6. * scale), theme.text.opacity(if under == Some(press) { 0.04 } else { 0. }), px(scale.max(0.5)), theme.border, BorderStyle::Solid));
-                    painter.words("Cancel", (rect.x + (rect.w - text_width("Cancel", window)) / 2., rect.y), 11., rect.h, theme.dim, window, cx);
-                    painter.words(self.text_version_words(look.index).unwrap_or_default(), (12., 4.), 11., 26., theme.dim, window, cx);
+                    painter.words("Cancel", (rect.x + (rect.w - text_width("Cancel", window)) / 2., rect.y), (MEDIUM, 11., rect.h), theme.dim, window, cx);
+                    painter.words(self.text_version_words(look.index).unwrap_or_default(), (12., 4.), (MEDIUM, 11., 26.), theme.dim, window, cx);
                     continue;
                 }
                 let is_on = press == Press::Area && pdf.is_some_and(|pdf| pdf.draws_area == Some(surface));
@@ -850,7 +852,7 @@ impl Canvas {
                     Press::Smaller | Press::Larger => theme.faint,
                     _ => theme.dim,
                 };
-                let ground = if is_on { 0.09 } else if press == Press::Text { 0.05 } else if under == Some(press) { 0.05 } else { 0. };
+                let ground = if is_on { 0.09 } else if press == Press::Text || under == Some(press) { 0.05 } else { 0. };
                 let edge = if is_on { 0.32 } else if press == Press::Text { 0.12 } else { 0. };
                 window.paint_quad(quad(place, px(6. * scale), color.opacity(ground), px(scale.max(0.5)), color.opacity(edge), BorderStyle::Solid));
                 let middle = if has_words { rect.x + 9. + 6.5 } else { rect.x + rect.w / 2. };
@@ -858,17 +860,17 @@ impl Canvas {
                     let zoom = self.pdf_view(look.index, surface).map_or(1., |view| view.zoom);
                     let words = format!("{:.0}%", zoom * 100.);
                     let width = text_width(&words, window);
-                    painter.words(words, (rect.x + (rect.w - width) / 2., rect.y), 11., 26., color, window, cx);
+                    painter.words(words, (rect.x + (rect.w - width) / 2., rect.y), (MEDIUM, 11., 26.), color, window, cx);
                     continue;
                 }
                 paint_icon(press.icon(), bar.origin + point(px(middle * scale), px((rect.y + 13.) * scale)), 13., scale, color, window, cx);
                 if has_words {
-                    painter.words(WORDS[usize::from(press == Press::Text)][0], (rect.x + 27., rect.y), 11., 26., color, window, cx);
+                    painter.words(WORDS[usize::from(press == Press::Text)][0], (rect.x + 27., rect.y), (MEDIUM, 11., 26.), color, window, cx);
                 }
             }
             self.paint_margin(look.index, white(), theme, window, cx);
             if pdf.is_some_and(|pdf| pdf.has_failed) {
-                painter.words("PDF unavailable", ((body.w - text_width("PDF unavailable", window)) / 2., 4.), 11., 26., theme.warn, window, cx);
+                painter.words("PDF unavailable", ((body.w - text_width("PDF unavailable", window)) / 2., 4.), (MEDIUM, 11., 26.), theme.warn, window, cx);
             }
         });
     }

@@ -103,7 +103,6 @@ pub fn next_mark(text: &str, count: usize) -> Option<(Range<usize>, usize)> {
 }
 
 /// A formula of its own at `start`, and where it ends. Without an end it has no text, and it takes everything up to `limit`.
-#[allow(clippy::type_complexity)]
 fn display(source: &str, start: usize, limit: usize) -> Option<(Option<&str>, usize)> {
     let text = &source[start..limit.max(start)];
     let body = |open: &str| open.len() + text[open.len()..].len() - text[open.len()..].trim_start_matches([' ', '\t']).len();
@@ -234,8 +233,10 @@ thread_local! {
     static TYPESET: Function = Function::new(concat!(include_str!("../../assets/drawing/katex.min.js"), "\n;", include_str!("../../assets/drawing/katex_text.js")));
 }
 
+type FormulaTexts = HashMap<(String, bool), Option<String>>;
+
 /// The characters that a formula adds to the text of a document, by its TeX. None when KaTeX cannot read it.
-static TEXTS: LazyLock<Mutex<HashMap<(String, bool), Option<String>>>> = LazyLock::new(Default::default);
+static TEXTS: LazyLock<Mutex<FormulaTexts>> = LazyLock::new(Default::default);
 
 pub fn text(formula: &Formula) -> Option<String> {
     let key = (formula.tex.clone(), formula.is_display);

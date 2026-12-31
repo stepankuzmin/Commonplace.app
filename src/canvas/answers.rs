@@ -134,12 +134,11 @@ impl Canvas {
     }
 
     /// Where a passage is, as files store it.
-    pub(super) fn anchor_for(&self, card: usize, passage: &Option<Passage>) -> (Value, String) {
+    pub(super) fn anchor_for(&self, card: usize, passage: &Passage) -> (Value, String) {
         let range = match passage {
-            Some(Passage::Text(range)) => range,
-            Some(Passage::Block { block, text, .. }) => return (json!({ "block": { "block_id": block, "selected_text": text } }), text.clone()),
-            Some(Passage::Page(passage)) => return (json!({ "offset_start": 0, "offset_end": 0, "pdf": passage.anchor }), passage.text.clone()),
-            None => return (Value::Null, String::new()),
+            Passage::Text(range) => range,
+            Passage::Block { block, text, .. } => return (json!({ "block": { "block_id": block, "selected_text": text } }), text.clone()),
+            Passage::Page(passage) => return (json!({ "offset_start": 0, "offset_end": 0, "pdf": passage.anchor }), passage.text.clone()),
         };
         let document = &self.cards[card].document;
         (json!({ "offset_start": document.place_in_file(range.start), "offset_end": document.place_in_file(range.end) }), document.words(range).trim().to_string())
@@ -147,14 +146,16 @@ impl Canvas {
 
     /// Asks about a passage of a card, or about all of it.
     pub(super) fn ask(&mut self, parent: usize, passage: Option<Passage>, question: &str, quick: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let (anchor, selected_text) = self.anchor_for(parent, &passage);
-        self.ask_with_anchor(parent, anchor, selected_text, passage.is_none(), question, quick, window, cx);
+        let selection = passage.as_ref().map(|p| self.anchor_for(parent, p));
+        self.ask_with_anchor(parent, selection, question, quick, window, cx);
     }
 
-    pub(super) fn ask_with_anchor(&mut self, parent: usize, anchor: Value, selected_text: String, is_followup: bool, question: &str, quick: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_with_anchor(&mut self, parent: usize, selection: Option<(Value, String)>, question: &str, quick: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         if self.cards[parent].is_busy() {
             return;
         }
+        let is_followup = selection.is_none();
+        let (anchor, selected_text) = selection.unwrap_or_default();
         let ask = Ask {
             node_id: ids::uuid(),
             parent_id: Some(self.cards[parent].id.clone()),
@@ -201,7 +202,7 @@ impl Canvas {
 
     /// Writes a note on a passage of a card or on all of it, or puts it beside the card.
     pub(super) fn add_note(&mut self, parent: usize, passage: Option<Passage>, text: &str, is_placed: bool, cx: &mut Context<Self>) {
-        let (anchor, selected_text) = self.anchor_for(parent, &passage);
+        let (anchor, selected_text) = passage.as_ref().map(|p| self.anchor_for(parent, p)).unwrap_or_default();
         let new = New {
             id: ids::uuid(),
             parent_id: Some(self.cards[parent].id.clone()),

@@ -18,6 +18,8 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
+pub(crate) const LAST: &str = "last-book";
+
 #[derive(Clone, Debug)]
 pub struct Store {
     folder: PathBuf,

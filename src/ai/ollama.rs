@@ -111,7 +111,7 @@ pub fn download(address: &str, model: &str, started: impl FnOnce(Cancel), mut pr
     let mut response = post(&native(address, "pull"), json!({ "name": model, "stream": true }), web::THINKING, started)?;
     ensure!(response.status == 200, "Ollama returned HTTP {} while downloading the model.", response.status);
     let mut reader = Reader::default();
-    while let Some(data) = response.next()? {
+    while let Some(data) = response.next_chunk()? {
         reader.push(&data, &mut progress)?;
     }
     reader.push(b"\n", &mut progress)

@@ -305,7 +305,7 @@ impl Canvas {
             self.again.selecting = None;
             return false;
         }
-        let (anchor, words) = self.anchor_for(card, &Some(passage.clone()));
+        let (anchor, words) = self.anchor_for(card, passage);
         self.again.selecting = None;
         (self.selection, self.content.picked) = (None, None);
         self.close_lightbox(window, cx);

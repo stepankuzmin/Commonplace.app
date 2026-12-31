@@ -81,7 +81,7 @@ fn ask(server: &Server, messages: &Value, temperature: f64, tools: Option<(&Tool
         return Err(if is_about_tools { Failure::new(Kind::Model, "This model cannot use tools, so it cannot work with your books. Choose another model in Settings.") } else { failure });
     }
     let mut events = Events::default();
-    while let Some(data) = response.next().map_err(network)? {
+    while let Some(data) = response.next_chunk().map_err(network)? {
         events.push(&data, &mut text)?;
     }
     events.finish(&mut text)?;

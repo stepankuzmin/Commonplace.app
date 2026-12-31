@@ -80,7 +80,7 @@ impl Canvas {
     pub(super) fn start_note(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.book.is_some() {
             let place = self.to_canvas(at);
-            self.write(What::New(place), "", 15, true, Pictures::Below, window, cx);
+            self.write(What::New(place), "", 15, Pictures::Below, window, cx);
             self.writing.as_ref().expect("it is open").field.update(cx, |field, _| field.has_source = false);
         }
     }
@@ -98,7 +98,7 @@ impl Canvas {
         self.bring_into_view(Rect { x: place.0, y: place.1, w: CHILD_SIZE.0, h: NEW.1 }, cx);
         let id = self.cards[parent].id.clone();
         let unsent = self.book.as_ref().map(|book| book.unsent(Field::Below(&id)).to_string()).unwrap_or_default();
-        self.write(What::New(place), &unsent, 15, true, Pictures::Ignored, window, cx);
+        self.write(What::New(place), &unsent, 15, Pictures::Ignored, window, cx);
         self.writing.as_mut().expect("it is open").parent = Some(id);
     }
 
@@ -164,9 +164,9 @@ impl Canvas {
     /// Changes a note on its card.
     pub(super) fn write_on_card(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.cards[card].id.clone();
-        let Some((text, can_ask)) = self.book.as_ref().and_then(|book| Some((book.node(&id)?.markdown.clone(), book.can_become_question(&id)))) else { return };
+        let Some(text) = self.book.as_ref().and_then(|book| book.node(&id)).map(|node| node.markdown.clone()) else { return };
         self.selection = None;
-        self.write(What::Note(id), &text, self.edit_rows(card), can_ask, Pictures::InText, window, cx);
+        self.write(What::Note(id), &text, self.edit_rows(card), Pictures::InText, window, cx);
     }
 
     /// On a low card the field grows past the card, as far as a new note does. It has the size that a person gave the card.
@@ -191,7 +191,7 @@ impl Canvas {
         } else {
             return;
         };
-        self.write(What::Answer(id), text, rows, false, Pictures::InText, window, cx);
+        self.write(What::Answer(id), text, rows, Pictures::InText, window, cx);
     }
 
     /// Changes a question where it stands.
@@ -207,7 +207,7 @@ impl Canvas {
             live.scroll = 0.;
             rows = ((live.max_h - HEAD - FOOT - 2. * card::INSET.2) / (QUESTION * PLAIN_LINE * card::em_for(EM, live.text_scale) / EM)).clamp(1., 10.) as usize;
         }
-        self.write(What::Question(id), text, rows, true, Pictures::Ignored, window, cx);
+        self.write(What::Question(id), text, rows, Pictures::Ignored, window, cx);
     }
 
     /// Gives the question that is changed on its card as much room as its words need. The answer moves down.
@@ -236,12 +236,11 @@ impl Canvas {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn write(&mut self, what: What, text: &str, rows: usize, can_ask: bool, pictures: Pictures, window: &mut Window, cx: &mut Context<Self>) {
+    fn write(&mut self, what: What, text: &str, rows: usize, pictures: Pictures, window: &mut Window, cx: &mut Context<Self>) {
         self.glide = None;
         let purpose = match what {
             What::New(_) => Purpose::New,
-            What::Note(_) => Purpose::Note { can_ask },
+            What::Note(ref id) => Purpose::Note { can_ask: self.book.as_ref().is_some_and(|book| book.can_become_question(id)) },
             What::Answer(ref id) if self.book.as_ref().and_then(|book| book.node(id)).is_some_and(|node| node.is_ask()) => Purpose::Answer,
             What::Answer(_) => Purpose::Document,
             What::Question(_) => Purpose::Question,
@@ -572,7 +571,7 @@ impl Canvas {
         } else {
             place.top(below).occlude().child(field)
         };
-        Some(place.into_any_element()).filter(|_| scale >= BUTTONS / 2.)
+        (scale >= BUTTONS / 2.).then(|| place.into_any_element())
     }
 }
 

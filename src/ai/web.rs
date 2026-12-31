@@ -136,7 +136,7 @@ pub fn send(request: Request, started: impl FnOnce(Cancel)) -> Result<Response> 
 
 impl Response {
     /// The next piece, or none at the end.
-    pub fn next(&mut self) -> Result<Option<Vec<u8>>> {
+    pub(super) fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
         match self.data.recv() {
             Ok(Message::Data(data)) => Ok(Some(data)),
             Ok(Message::End(Some(error))) => bail!("{error}"),
@@ -147,7 +147,7 @@ impl Response {
     /// Everything, up to a limit.
     pub fn all(mut self, limit: usize) -> Result<Vec<u8>> {
         let mut all = vec![];
-        while let Some(data) = self.next()? {
+        while let Some(data) = self.next_chunk()? {
             all.extend(data);
             if all.len() > limit {
                 bail!("The response is larger than {} MB.", limit / 1024 / 1024);
