@@ -539,3 +539,55 @@ fn the_reason_of_a_failure_fits_into_a_card_that_gets_narrower(cx: &mut TestAppC
         });
     }
 }
+
+#[gpui::test]
+fn a_double_click_on_the_corner_leaves_the_size_to_the_text_again(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let (_, answer) = answered(&canvas, "Why?", "They dig.", cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_note(point(px(900.), px(900.)), window, cx));
+    cx.simulate_input("A note of my own");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    show_all_cards(&canvas, cx);
+    let (root, note) = canvas.read_with(cx, |canvas, _| (canvas.cards[0].id.clone(), canvas.cards.last().unwrap().id.clone()));
+    let frame = |id: &str, cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.cards[canvas.index_of(id).unwrap()].live().frame());
+    let double_click = |id: &str, cx: &mut VisualTestContext| {
+        show_all_cards(&canvas, cx);
+        let corner = canvas.read_with(cx, |canvas, _| {
+            let card = canvas.index_of(id).unwrap();
+            let frame = canvas.cards[card].live().frame();
+            canvas.camera_of(card).place(frame.right() - 5., frame.bottom() - 5.)
+        });
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent { position: corner, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+            cx.simulate_event(MouseUpEvent { position: corner, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+        }
+        cx.run_until_parked();
+    };
+    for id in [&root, &answer, &note] {
+        let before = frame(id, cx);
+        drag_corner(&canvas, id, (60., 90.), cx);
+        assert!(frame(id, cx).w > before.w && frame(id, cx).h > before.h);
+        double_click(id, cx);
+        assert_eq!((frame(id, cx).w, frame(id, cx).h), (before.w, before.h));
+        canvas.read_with(cx, |canvas, _| {
+            let node = &canvas.book.as_ref().unwrap().nodes[id.as_str()];
+            assert!(!node.has_fixed_height() && node.extension("canvas").is_null());
+            assert_eq!(node.size.unwrap().0 as f32, before.w, "it is in the file too");
+        });
+    }
+    // A window goes back to the size of its card, and the card keeps its own.
+    let card = canvas.read_with(cx, |canvas, _| canvas.index_of(&answer).unwrap());
+    let before = canvas.update_in(cx, |canvas, window, cx| {
+        canvas.set_pinned(card, true, window, cx);
+        canvas.cards[card].frame()
+    });
+    cx.run_until_parked();
+    drag_corner(&canvas, &answer, (60., 90.), cx);
+    double_click(&answer, cx);
+    assert_eq!((frame(&answer, cx).w, frame(&answer, cx).h), (before.w, before.h));
+    canvas.read_with(cx, |canvas, _| {
+        let node = &canvas.book.as_ref().unwrap().nodes[&answer];
+        assert_eq!((node.extension("canvas")["pin"]["w"].as_f64(), node.has_fixed_height()), (Some(before.w.into()), false));
+    });
+}

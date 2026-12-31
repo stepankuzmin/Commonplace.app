@@ -564,6 +564,18 @@ impl Book {
         node.extensions.insert("canvas".into(), view.into());
     }
 
+    /// Lets what is in a card decide its height again, up to the one of `size`.
+    pub fn fit_to_text(&mut self, id: &str, size: (f64, f64)) {
+        let Some(node) = self.node_mut(id) else { return };
+        node.size = Some(size);
+        let mut view = node.extension("canvas").as_object().cloned().unwrap_or_default();
+        view.shift_remove(FIXED_HEIGHT);
+        node.extensions.shift_remove("canvas");
+        if !view.is_empty() {
+            node.extensions.insert("canvas".into(), view.into());
+        }
+    }
+
     pub fn set_origin(&mut self, id: &str, origin: Value) {
         if let Some(node) = self.node_mut(id) {
             node.origin = origin;

@@ -754,6 +754,7 @@ impl Canvas {
                 let origins = moving.into_iter().map(|i| (i, self.cards[i].x, self.cards[i].y)).collect();
                 self.drag = Drag::Cards { grab: (x, y), origins, has_moved: false };
             }
+            Part::Corner if event.click_count == 2 => self.reset_size(card, window, cx),
             Part::Corner => {
                 let card_shown = self.cards[card].live();
                 self.drag = Drag::Corner { card, grab: (x - card_shown.w, y - card_shown.height()), has_moved: false };
@@ -779,6 +780,27 @@ impl Canvas {
         if let Some(node) = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)) {
             self.cards[card].live_mut().resize(node, (w.max(SMALLEST.0), h.max(SMALLEST.1)), &system);
         }
+    }
+
+    /// Gives a card the size back that it had before someone changed it. A window gets the one of its card.
+    fn reset_size(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        let card = &self.cards[index];
+        if card.pin.is_some() {
+            self.resize(index, (card.w, card.open_height()), window);
+            return self.keep_window(index, cx);
+        }
+        let is_free = card.parent.is_none() && !card.is_root;
+        self.resize(index, if card.is_root { card::ROOT_SIZE } else if is_free { writing::FREE } else { card::CHILD_SIZE }, window);
+        let card = &mut self.cards[index];
+        card.is_fixed = false;
+        if is_free && card.is_note {
+            card.max_h = writing::note_height(card);
+        }
+        card.scroll_by(0.);
+        if let Some(book) = &mut self.book {
+            book.fit_to_text(&card.id, (card.w.into(), card.max_h.into()));
+        }
+        self.save_soon(false, cx);
     }
 
     /// A card and every card below it.
