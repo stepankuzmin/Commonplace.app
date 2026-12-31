@@ -1,4 +1,4 @@
-//! The colors of the app.
+//! The colors of the app, and the weight of its labels.
 
 use crate::text::markdown::Ink;
 use gpui::{FontWeight, Global, Hsla, Rgba, WindowAppearance, rgb, rgba};
