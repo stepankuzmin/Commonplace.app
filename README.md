@@ -34,6 +34,18 @@ Ask it to bring a branch back into the card above, and it suggests a finding: a 
 
 The model reaches only the open canvas. The link button at the top right gives it other canvases and files, and lets it use the web until you quit.
 
+## Give the model an MCP server
+
+An MCP server gives the model tools of another service. For example, [Consensus](https://docs.consensus.app/consensus-mcp) searches research papers:
+
+1. Open **Settings** and choose **MCP servers**.
+2. Enter `https://mcp.consensus.app/mcp` and press Return.
+3. Approve Commonplace in your browser.
+
+From then on, the model can use every tool of that server in every answer, without asking you first. That includes tools that change or delete something in your account there. The sign-in is stored only in your Keychain. **Remove** deletes it from this Mac.
+
+The server must be on the web or on this Mac and speak Streamable HTTP. If it needs an account, it must let apps register themselves. Commonplace does not support servers that take only an API key.
+
 ## Connect Claude Code or Codex
 
 A coding agent can open documents in Commonplace and answer the questions you ask there.

@@ -200,6 +200,10 @@ _Avoid_: Agent, backend, model
 The AI model of a **Provider** that writes an **Answer** or a **Transcription**. The person can pick a different one for each.
 _Avoid_: Provider, AI
 
+**MCP Server**:
+A service outside the app whose tools the **Model** may use while it writes an **Answer**. The person adds it in the settings by its address and, if it needs an account, signs in to it in the browser.
+_Avoid_: Connector, plugin, integration
+
 **Agent**:
 A program outside the app that opens a **Canvas** in it and answers its **Questions** in place of the **Provider**, or sends **Documents** to a saved **Canvas**. Claude Code and Codex are **Agents** when they connect to the app.
 _Avoid_: Provider, assistant, bot

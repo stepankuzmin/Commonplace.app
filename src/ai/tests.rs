@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod service;
+
 /// Answers one request after another. `reply` gets the first line and headers, and the body.
 pub(crate) fn serve(reply: impl Fn(&str, &str, &mut TcpStream) + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

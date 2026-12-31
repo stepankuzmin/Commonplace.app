@@ -221,3 +221,82 @@ fn canvas_settings_switches_the_minimap_on_and_off(cx: &mut TestAppContext) {
         sheet.read_with(cx, |sheet, _| assert_eq!(sheet.store.preferences().get("minimap").is_some_and(|value| value == "on"), shown));
     }
 }
+
+fn wait_for(cx: &mut VisualTestContext, is_there: impl Fn(&mut VisualTestContext) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !is_there(cx) {
+        assert!(std::time::Instant::now() < deadline, "it never came");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn a_server_is_added_by_its_address_and_a_sign_in_in_the_browser(cx: &mut TestAppContext) {
+    use crate::{ai::tests::service::service, settings::servers::{self, tests::{Place, browse}}};
+    cx.executor().allow_parking();
+    let (address, state) = service(true);
+    let (sheet, is_closed, cx) = open(Section::Model, cx);
+    sheet.update_in(cx, |sheet, window, cx| sheet.show(Section::Servers, window, cx));
+    let place = Place(sheet.read_with(cx, |sheet, _| sheet.store.clone()));
+    let rows = |cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, _| sheet.servers.as_ref().unwrap().rows());
+    let typed = |cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, cx| sheet.servers.as_ref().unwrap().typed(cx));
+    let problem = |cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, _| sheet.servers.as_ref().unwrap().problem.clone());
+
+    // What does not work stays in the field.
+    cx.simulate_input("mcp.example.com");
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, |cx| !problem(cx).is_empty());
+    assert_eq!((problem(cx).as_str(), typed(cx).as_str()), ("Enter a full URL, like https://mcp.example.com/mcp.", "mcp.example.com"));
+
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input(&address);
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, |cx| cx.opened_url().is_some());
+    assert!(rows(cx).is_empty() && problem(cx).is_empty());
+    browse(cx.opened_url().unwrap());
+    wait_for(cx, |cx| !rows(cx).is_empty());
+    assert_eq!((rows(cx), typed(cx)), (vec![("Paper Search".to_string(), "2 tools".to_string())], String::new()));
+
+    // The server takes the sign-in back. The person sees it the next time and signs in again.
+    state.lock().unwrap().token = Some("another".into());
+    state.lock().unwrap().is_revoked = true;
+    sheet.update_in(cx, |sheet, window, cx| sheet.show(Section::Appearance, window, cx));
+    sheet.update_in(cx, |sheet, window, cx| sheet.show(Section::Servers, window, cx));
+    assert_eq!(rows(cx)[0].1, "Connecting…");
+    wait_for(cx, |cx| rows(cx)[0].1 == "Signed out");
+    let button = cx.debug_bounds("server-sign-in").expect("there is a way to sign in");
+    let before = cx.opened_url();
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    wait_for(cx, |cx| cx.opened_url() != before);
+    browse(cx.opened_url().unwrap());
+    wait_for(cx, |cx| rows(cx)[0].1 == "2 tools");
+
+    let button = cx.debug_bounds("server-remove").unwrap();
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    wait_for(cx, |cx| rows(cx).is_empty());
+    assert!(servers::list(&place.0).is_empty() && !is_closed.get());
+}
+
+#[gpui::test]
+fn a_sign_in_that_the_person_cancels_leaves_the_address_and_no_server(cx: &mut TestAppContext) {
+    use crate::{ai::tests::service::service, settings::servers::{self, tests::Place}};
+    cx.executor().allow_parking();
+    let (address, state) = service(true);
+    let (sheet, _, cx) = open(Section::Model, cx);
+    sheet.update_in(cx, |sheet, window, cx| sheet.show(Section::Servers, window, cx));
+    let place = Place(sheet.read_with(cx, |sheet, _| sheet.store.clone()));
+    cx.simulate_input(&address);
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, |cx| cx.opened_url().is_some());
+    cx.run_until_parked();
+    let cancel = cx.debug_bounds("server-cancel").expect("there is a way back");
+    cx.simulate_click(cancel.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let (typed, problem) = sheet.read_with(cx, |sheet, cx| (sheet.servers.as_ref().unwrap().typed(cx), sheet.servers.as_ref().unwrap().problem.clone()));
+    assert_eq!((typed, problem), (address, String::new()));
+    let redirect = state.lock().unwrap().asked["registered"].clone();
+    let port = url::Url::parse(&redirect).unwrap().port().unwrap();
+    wait_for(cx, |_| std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    assert!(servers::list(&place.0).is_empty());
+}

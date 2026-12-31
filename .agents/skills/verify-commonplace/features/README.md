@@ -60,7 +60,7 @@ Keep how the code works out of the map.
 - [What documents show](./document-content.md): formulas, code, diagrams, visuals, quizzes and pictures.
 - [PDFs](./pdf.md): pages, selections, areas and transcription.
 - [Save and share](./save-share.md): saving, JSON Canvas files, snapshots and copying Markdown.
-- [Settings](./settings.md): theme, reading size, auto-collapse, quick questions and drawing with Codex.
+- [Settings](./settings.md): theme, reading size, auto-collapse, quick questions, drawing with Codex and MCP servers.
 - [Agents](./agents.md): Claude Code and Codex through the MCP server, and the command line.
 - [The model works on the canvas](./model-tools.md): what it adds, what waits for the person, findings, other canvases and the web.
 - [Window and menu bar](./window-menu.md): the menus, the project menu, and what comes back after a restart.

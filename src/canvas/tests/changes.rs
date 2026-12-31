@@ -385,6 +385,21 @@ fn the_model_of_an_answer_works_on_the_open_canvas_and_on_those_it_was_given(cx:
 }
 
 #[gpui::test]
+fn the_model_of_an_answer_uses_the_servers_that_the_person_added(cx: &mut TestAppContext) {
+    use crate::{ai::{Stop, tests::service::service}, settings::servers};
+    cx.executor().allow_parking();
+    let (canvas, cx) = open_canvas(tree(), cx);
+    let store = store_of(&canvas, cx);
+    let (address, state) = service(false);
+    servers::add(&store, &address, &Stop::default(), |_| panic!("nobody has to sign in")).unwrap();
+    let (tools, _calls) = canvas.update(cx, |canvas, cx| canvas.tools_for_answer("The model", false, cx).unwrap());
+    assert!(["read", "paper_search_search"].iter().all(|name| tools.list.iter().any(|tool| tool["name"] == *name)));
+    assert_eq!(as_model(&tools, "paper_search_search", json!({ "query": "deltas" }), cx), json!({ "text": "Two papers." }));
+    assert_eq!(state.lock().unwrap().calls.len(), 1);
+    std::fs::remove_dir_all(store.folder()).ok();
+}
+
+#[gpui::test]
 fn the_menu_shows_what_the_model_may_use(cx: &mut TestAppContext) {
     let (canvas_view, cx) = open_canvas(tree(), cx);
     canvas_view.update(cx, |canvas_view, cx| canvas_view.toggle_web(cx));

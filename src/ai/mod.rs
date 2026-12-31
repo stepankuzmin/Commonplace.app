@@ -1,9 +1,11 @@
 //! Gets answers from AI providers.
 
 pub mod agents;
+pub mod client;
 pub mod ollama;
 pub mod openai;
 pub mod prompts;
+pub mod sign_in;
 pub mod title;
 pub mod tools;
 pub mod web;

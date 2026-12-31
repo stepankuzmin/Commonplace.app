@@ -4,6 +4,7 @@ mod fonts;
 mod model;
 mod picker;
 mod questions;
+mod servers;
 mod simple;
 #[cfg(test)]
 mod tests;
@@ -46,10 +47,17 @@ pub enum Section {
     Questions,
     Images,
     Model,
+    Servers,
 }
 
-const SECTIONS: [(Section, &str); 5] =
-    [(Section::Appearance, "Appearance"), (Section::Canvas, "Canvas"), (Section::Questions, "Quick questions"), (Section::Images, "Images"), (Section::Model, "Model")];
+const SECTIONS: [(Section, &str); 6] = [
+    (Section::Appearance, "Appearance"),
+    (Section::Canvas, "Canvas"),
+    (Section::Questions, "Quick questions"),
+    (Section::Images, "Images"),
+    (Section::Model, "Model"),
+    (Section::Servers, "MCP servers"),
+];
 
 pub struct Sheet {
     store: Store,
@@ -59,6 +67,8 @@ pub struct Sheet {
     editor: Option<questions::Editor>,
     fonts: Option<fonts::Picker>,
     model: model::Pane,
+    /// It is there from the first look at it, so that a typed address stays.
+    servers: Option<servers::Pane>,
     /// Why the last choice could not be saved.
     problem: String,
 }
@@ -74,7 +84,7 @@ impl Focusable for Sheet {
 impl Sheet {
     pub fn new(store: Store, section: Section, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let model = model::Pane::new(&store, purpose, window, cx);
-        let mut sheet = Self { store, focus: cx.focus_handle(), section, scroll: ScrollHandle::new(), editor: None, fonts: None, model, problem: String::new() };
+        let mut sheet = Self { store, focus: cx.focus_handle(), section, scroll: ScrollHandle::new(), editor: None, fonts: None, model, servers: None, problem: String::new() };
         if section == Section::Model {
             sheet.look_up(window, cx);
         }
@@ -105,6 +115,9 @@ impl Sheet {
         if section == Section::Model {
             self.model = model::Pane::new(&self.store, Purpose::Settings, window, cx);
             self.look_up(window, cx);
+        }
+        if section == Section::Servers {
+            self.look_at_servers(window, cx);
         }
         cx.notify();
     }
@@ -215,6 +228,7 @@ impl Render for Sheet {
             Section::Questions => self.questions(&theme, window, cx).into_any_element(),
             Section::Images => self.images(&theme, cx).into_any_element(),
             Section::Model => self.model(&theme, window, cx).into_any_element(),
+            Section::Servers => self.servers(&theme, window, cx).into_any_element(),
         };
         let (hover, bold) = (theme.highlight, theme.heading);
         let close = press("close-settings", "Close settings", &theme).debug_selector(|| "close-settings".into()).justify_center().size(px(28.)).rounded(px(6.)).hover(move |style| style.bg(hover).text_color(bold)).child(controls::icon("close", 16., theme.dim)).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close)));

@@ -1,5 +1,5 @@
 //! What the model that answers in the app may use besides the open canvas: other canvases that the person gives it, and the web. Both end
-//! when the app quits.
+//! when the app quits. The MCP servers in the settings stay until the person removes them.
 
 use super::{CanvasView, agent, library::Menu};
 use crate::{
@@ -7,6 +7,7 @@ use crate::{
     controls::{self, icon, menu_item, press},
     ingest::link,
     mcp::model,
+    settings::servers::Offer,
     store::Store,
     theme::Theme,
 };
@@ -47,10 +48,14 @@ fn tools(store: Store, by: &'static str, canvases: Vec<String>, web: bool, reads
             "inputSchema": { "type": "object", "properties": { "url": { "type": "string", "description": "The http address" }, "from": { "type": "integer", "minimum": 0, "description": "The byte to go on from" } }, "required": ["url"], "additionalProperties": false },
         }));
     }
+    let servers = Offer::new(&store, &mut list);
     let calls = Mutex::new(calls);
     let run = move |name: &str, args: &Value| {
         if name == "web_page" && web {
             return web_page(args);
+        }
+        if let Some(said) = servers.run(name, args) {
+            return said;
         }
         model::run(&store, name, args, by, &canvases, |name, args| {
             let (answer, result) = mpsc::channel();

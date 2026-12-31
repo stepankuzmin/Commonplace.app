@@ -1,7 +1,7 @@
 //! Web requests through macOS, so that they use the Mac's proxy settings and certificates. Dropping a response cancels it.
 
 use anyhow::{Result, bail};
-use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send, rc::Retained, runtime::ProtocolObject};
+use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send, rc::Retained, runtime::{AnyObject, ProtocolObject}};
 use objc2_foundation::{
     NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
     NSURLSessionDataDelegate, NSURLSessionDataTask, NSURLSessionDelegate, NSURLSessionResponseDisposition, NSURLSessionTask, NSURLSessionTaskDelegate,
@@ -11,9 +11,17 @@ use std::{
     time::Duration,
 };
 
+/// What comes before the data.
+struct Head {
+    status: u16,
+    content_type: String,
+    /// The address after redirects.
+    address: String,
+    headers: Vec<(String, String)>,
+}
+
 enum Message {
-    /// The status, the content type and the address after redirects.
-    Start(u16, String, String),
+    Start(Head),
     Data(Vec<u8>),
     End(Option<String>),
 }
@@ -49,10 +57,16 @@ define_class!(
     unsafe impl NSURLSessionDataDelegate for Listener {
         #[unsafe(method(URLSession:dataTask:didReceiveResponse:completionHandler:))]
         fn started(&self, _: &NSURLSession, _: &NSURLSessionDataTask, response: &NSURLResponse, answer: &block2::DynBlock<dyn Fn(NSURLSessionResponseDisposition)>) {
-            let status = response.downcast_ref::<NSHTTPURLResponse>().map_or(0, |response| response.statusCode() as u16);
-            let kind = response.MIMEType().map(|kind| kind.to_string()).unwrap_or_default();
+            let http = response.downcast_ref::<NSHTTPURLResponse>();
+            let status = http.map_or(0, |response| response.statusCode() as u16);
+            let content_type = response.MIMEType().map(|kind| kind.to_string()).unwrap_or_default();
             let address = response.URL().and_then(|url| url.absoluteString()).map(|url| url.to_string()).unwrap_or_default();
-            let _ = self.ivars().sender.send(Message::Start(status, kind, address));
+            let words = |value: &AnyObject| value.downcast_ref::<NSString>().map(NSString::to_string);
+            let headers = http.map(|response| response.allHeaderFields()).map(|fields| {
+                let (names, values) = fields.to_vecs();
+                names.iter().zip(&values).filter_map(|(name, value)| Some((words(name)?, words(value)?))).collect()
+            });
+            let _ = self.ivars().sender.send(Message::Start(Head { status, content_type, address, headers: headers.unwrap_or_default() }));
             answer.call((NSURLSessionResponseDisposition::Allow,));
         }
 
@@ -77,6 +91,7 @@ pub struct Response {
     pub status: u16,
     pub content_type: String,
     pub address: String,
+    headers: Vec<(String, String)>,
     data: Receiver<Message>,
     cancel: Cancel,
 }
@@ -125,7 +140,7 @@ pub fn send(request: Request, started: impl FnOnce(Cancel)) -> Result<Response> 
     started(cancel.clone());
     session.dataTaskWithRequest(&native).resume();
     match data.recv() {
-        Ok(Message::Start(status, content_type, address)) => Ok(Response { status, content_type, address, data, cancel }),
+        Ok(Message::Start(Head { status, content_type, address, headers })) => Ok(Response { status, content_type, address, headers, data, cancel }),
         Ok(Message::End(Some(error))) => {
             cancel.cancel();
             bail!("{error}")
@@ -135,6 +150,10 @@ pub fn send(request: Request, started: impl FnOnce(Cancel)) -> Result<Response> 
 }
 
 impl Response {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+    }
+
     /// The next piece, or none at the end.
     pub(super) fn next_chunk(&mut self) -> Result<Option<Vec<u8>>> {
         match self.data.recv() {
