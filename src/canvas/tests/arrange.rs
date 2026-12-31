@@ -718,8 +718,40 @@ fn minimap_shortcut_and_palette_share_the_saved_setting(cx: &mut TestAppContext)
     check(false, cx);
     cx.simulate_keystrokes("cmd-shift-m");
     check(true, cx);
+    let map = cx.debug_bounds("minimap").unwrap();
+    assert!(map.size.width <= px(160.) && map.size.height <= px(106.), "{map:?}");
     cx.simulate_keystrokes("cmd-shift-p");
     cx.simulate_input("toggle minimap");
     cx.simulate_keystrokes("enter");
     check(false, cx);
+}
+
+#[gpui::test]
+fn minimap_centers_a_click_and_drags_the_view_without_changing_zoom(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, _, cx| {
+        canvas.camera = Camera { x: 0., y: 0., scale: 2. };
+        cx.notify();
+    });
+    cx.simulate_keystrokes("cmd-shift-m");
+    cx.run_until_parked();
+    let center = cx.debug_bounds("minimap").unwrap().center();
+    let (x, y) = canvas.read_with(cx, |canvas, _| canvas.card_bounds().unwrap().union(&canvas.visible()).center());
+    cx.simulate_click(center, Modifiers::none());
+    let before = canvas.read_with(cx, |canvas, _| {
+        let (cx, cy) = canvas.visible().center();
+        assert!((cx - x).hypot(cy - y) < 0.001);
+        canvas.camera
+    });
+    let grab = center + point(px(4.), px(2.));
+    cx.simulate_mouse_down(grab, gpui::MouseButton::Left, Modifiers::none());
+    canvas.read_with(cx, |canvas, _| assert_eq!(canvas.camera, before));
+    let end = grab + point(px(20.), px(-10.));
+    cx.simulate_mouse_move(end, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    canvas.read_with(cx, |canvas, _| {
+        assert!(canvas.camera.x < before.x && canvas.camera.y > before.y);
+        assert_eq!(canvas.camera.scale, 2.);
+        assert!(matches!(canvas.drag, Drag::None));
+    });
 }

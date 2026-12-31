@@ -21,7 +21,7 @@ use crate::{
     theme::{Theme, between},
 };
 use gpui::{
-    InteractiveElement, ParentElement, div,
+    InteractiveElement, ParentElement, StatefulInteractiveElement, div,
     App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, LineCap, PathBuilder, PathStyle, StrokeOptions, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Style, Styled, TransformationMatrix, Window, bounds, fill, linear_color_stop,
     linear_gradient, point, px, quad, relative, rgb, size,
@@ -112,34 +112,58 @@ pub(super) fn pointer(canvas: Entity<Canvas>) -> impl IntoElement {
 }
 
 pub(super) fn minimap(canvas: Entity<Canvas>, theme: &Theme) -> impl IntoElement {
-    let map = gpui::canvas(|_, _, _| (), move |area, _, window, cx| {
+    let map = gpui::canvas(|area, window, _| window.insert_hitbox(area, HitboxBehavior::Normal), move |area, hitbox, window, cx| {
+        let entity = canvas.clone();
         let canvas = canvas.read(cx);
         let Some(cards) = canvas.card_bounds() else { return };
         let visible = canvas.visible();
-        let mut map = Camera::minimap(cards.union(&visible), area.size.width.into(), area.size.height.into());
-        map.x += f32::from(area.left());
-        map.y += f32::from(area.top());
+        let map = if let Drag::Minimap { map, .. } = canvas.drag {
+            map
+        } else {
+            let mut map = Camera::minimap(cards.union(&visible), area.size.width.into(), area.size.height.into());
+            map.x += f32::from(area.left());
+            map.y += f32::from(area.top());
+            map
+        };
+        let viewport = map.place_rect(visible);
+        let cursor = if matches!(canvas.drag, Drag::Minimap { .. }) { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand };
+        window.set_cursor_style(cursor, &hitbox);
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                entity.update(cx, |canvas, cx| {
+                    let press = event.position;
+                    let grab = if viewport.contains(&press) { press - viewport.center() } else { Point::default() };
+                    canvas.glide = None;
+                    canvas.drag = Drag::Minimap { map, press, grab, moved: false };
+                    cx.notify();
+                });
+            }
+        });
         let theme = cx.global::<Theme>();
         for &index in &canvas.order {
             let card = &canvas.cards[index];
-            let color = if canvas.is_active(index) { theme.accent } else if card.is_note { theme.note_ink } else { theme.dim };
+            let color = if canvas.is_active(index) { theme.edge_anchor } else if card.is_note { theme.note_border } else { theme.border_strong };
             window.paint_quad(fill(map.place_rect(card.frame()), color));
         }
-        window.paint_quad(quad(map.place_rect(visible), px(2.), theme.accent.opacity(0.1), px(1.5), theme.accent, BorderStyle::Solid));
+        window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+            window.paint_quad(quad(viewport, px(2.), theme.accent.opacity(0.04), px(1.), theme.edge_anchor, BorderStyle::Solid));
+        });
     });
     div()
         .absolute()
         .right(px(14.))
         .bottom(px(14.))
+        .id("minimap")
+        .role(gpui::Role::Group)
+        .aria_label("Canvas minimap")
         .debug_selector(|| "minimap".into())
-        .bg(theme.bar)
+        .bg(theme.background.opacity(0.92))
         .border_1()
         .border_color(theme.border)
-        .rounded(px(10.))
-        .shadow_md()
+        .rounded(px(8.))
         .occlude()
-        .p(px(8.))
-        .child(map.w(px(180.)).h(px(112.)))
+        .p(px(6.))
+        .child(map.w(px(144.)).h(px(90.)))
 }
 
 impl Surface {

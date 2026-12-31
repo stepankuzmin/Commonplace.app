@@ -114,6 +114,7 @@ enum Drag {
     None,
     /// The canvas follows the pointer. A press that is released before it moves was a click.
     Pan { press: MouseDownEvent, camera: Camera, has_moved: bool },
+    Minimap { map: Camera, press: Point<Pixels>, grab: Point<Pixels>, moved: bool },
     /// Cards keep their distance to the pointer on the canvas. They stay where they are until the press is more than a click.
     Cards { grab: (f32, f32), origins: Vec<(usize, f32, f32)>, has_moved: bool },
     /// The corner of a card keeps its distance to the pointer.
@@ -852,6 +853,7 @@ impl Canvas {
     fn drag_to(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         match &self.drag {
             Drag::None => return,
+            Drag::Minimap { .. } => self.pan_from_minimap(at, false, cx),
             Drag::Pan { press, camera, has_moved } => {
                 let moved = at - press.position;
                 if !has_moved && moved.magnitude() <= STILL {
@@ -943,7 +945,25 @@ impl Canvas {
         }
     }
 
+    fn pan_from_minimap(&mut self, at: Point<Pixels>, released: bool, cx: &mut Context<Self>) {
+        let Drag::Minimap { map, press, grab, moved } = &mut self.drag else { return };
+        *moved |= (at - *press).magnitude() > STILL;
+        if !*moved && !released {
+            return;
+        }
+        let center = if *moved { at - *grab } else { *press };
+        let (x, y) = map.to_canvas(center.x.into(), center.y.into());
+        self.camera.x = f32::from(self.area.size.width) / 2. - x * self.camera.scale;
+        self.camera.y = f32::from(self.area.size.height) / 2. - y * self.camera.scale;
+        self.save_soon(true, cx);
+    }
+
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.drag, Drag::Minimap { .. }) {
+            self.pan_from_minimap(event.position, true, cx);
+            self.drag = Drag::None;
+            return cx.notify();
+        }
         let mut drag = std::mem::replace(&mut self.drag, Drag::None);
         if let Drag::Pan { press, has_moved: false, .. } = &drag {
             let press = press.clone();
@@ -1097,7 +1117,7 @@ impl Canvas {
 
     fn cursor(&self, position: Point<Pixels>) -> CursorStyle {
         match (&self.drag, self.hit(position)) {
-            (Drag::Pan { .. } | Drag::Cards { .. } | Drag::Window { .. }, _) => CursorStyle::ClosedHand,
+            (Drag::Pan { .. } | Drag::Minimap { .. } | Drag::Cards { .. } | Drag::Window { .. }, _) => CursorStyle::ClosedHand,
             (Drag::Corner { .. }, _) => CursorStyle::ResizeUpLeftDownRight,
             (Drag::None, Some((_, Part::Corner))) => CursorStyle::ResizeUpLeftDownRight,
             (Drag::Select, _) => CursorStyle::IBeam,
