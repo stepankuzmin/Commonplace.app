@@ -266,6 +266,11 @@ pub fn reading_scale(store: &Store) -> f32 {
     (value.clamp(0.8, 1.4) * 100.).round() / 100.
 }
 
+/// The name of a font that the person has chosen.
+pub fn font(store: &Store, setting: &str) -> Option<String> {
+    Some(store.preferences().get(setting)?.as_str()?.to_string())
+}
+
 /// Seconds until a branch that the person has left folds itself.
 pub const TIDY_DELAYS: [u32; 5] = [30, 60, 120, 300, 600];
 pub const TIDY_DELAY: u32 = 120;

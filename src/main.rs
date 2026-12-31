@@ -58,6 +58,7 @@ fn main() {
         cx.bind_keys(settings_sheet::keys());
         let store = Store::standard();
         canvas::card::set_reading_scale(settings::reading_scale(&store));
+        canvas::card::load_fonts(&store, cx.text_system());
         window::prepare(store.clone(), cx);
         canvas::agent::prepare(&store, cx);
         let first = first.or_else(|| received.try_recv().ok().and_then(|list| last_file(&list)));

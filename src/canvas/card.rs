@@ -5,7 +5,8 @@ use crate::{
     book::{Book, Node, assets, versions::{Asking, State}},
     pdf::Source,
     composer::QUESTION,
-    settings::questions::asked,
+    settings::{self, questions::asked},
+    store::Store,
     text::{
         figure::Sizes,
         layout::{Room, TextLayout, lay_out},
@@ -38,6 +39,7 @@ pub(super) const BAR: f32 = 11.;
 /// How far the edge of each other version stands out.
 pub(super) const EDGE: f32 = 7.;
 pub use crate::book::{CHILD_SIZE, ROOT_SIZE};
+pub use crate::text::layout::{ChosenFont, READING_FONT, WRITING_FONT, font_names};
 
 /// The text in another card that a card was asked about.
 #[derive(Clone, Debug, PartialEq)]
@@ -443,6 +445,11 @@ impl Card {
         self.scroll_by(0.);
     }
 
+    /// Lays out the question again, in another font.
+    pub fn fit_question(&mut self, node: &Node, system: &WindowTextSystem) {
+        self.question = question_layout(node, text_width(self.w), system);
+    }
+
     /// Finds the highlighted text in the parent. Positions in a saved document count UTF-16 units, and here they count bytes.
     pub fn find_anchor(&mut self, node: &Node, parent: Option<&Document>) {
         let offset = |name: &str| node.origin["anchor"][name].as_f64().map(|n| n as usize);
@@ -594,6 +601,13 @@ pub fn reading_scale() -> f32 {
 
 pub fn set_reading_scale(scale: f32) {
     READING_SCALE.store((scale * 100.).round() as u32, Ordering::Relaxed);
+}
+
+/// Takes the fonts that the person has chosen.
+pub fn load_fonts(store: &Store, system: &gpui::TextSystem) {
+    for font in [&READING_FONT, &WRITING_FONT] {
+        font.choose(settings::font(store, font.setting), system);
+    }
 }
 
 /// The size of a text whose usual size is `base`, in whole pixels.
