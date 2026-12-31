@@ -162,9 +162,10 @@ impl Canvas {
         self.write(What::Note(id), &text, self.edit_rows(card), can_ask, Pictures::InText, window, cx);
     }
 
+    /// On a low card the field grows past the card, as far as a new note does.
     fn edit_rows(&self, index: usize) -> usize {
         let card = self.cards[index].live();
-        let room = card.max_h - HEAD - FOOT - 2. * INSET.1;
+        let room = card.max_h.max(TALLEST) - HEAD - FOOT - 2. * INSET.1;
         let letters = card::em_for(EM, card.text_scale) / EM;
         (room / (composer::EDIT_LINE * letters)).max(1.) as usize
     }
@@ -498,7 +499,10 @@ impl Canvas {
         let is_answer = matches!(writing.what, What::Answer(_));
         let top = strip_place(shown, &view).filter(|_| !is_answer).map_or(view.origin.y, |(strip, _)| strip.top());
         let letters = if is_answer { shown.em / EM } else { 1. };
-        writing.field.update(cx, |field, _| (field.scale, field.letters, field.least, field.place) = (1., letters, 0., Place::Alone));
+        writing.field.update(cx, |field, cx| {
+            (field.least, field.place) = (0., Place::Alone);
+            field.set_size(1., letters, cx);
+        });
         // It never reaches over the bar or below the window, however far the text is scrolled.
         let (first, last) = (view.clip.top() + px(BAR), view.clip.bottom() - writing.field.read(cx).height - px(INSET.1));
         let field = div().absolute().left(view.origin.x - px(INSET.0)).top((top - px(INSET.1)).min(last).max(first)).w(px(shown.layout_width() + 2. * INSET.0));
@@ -513,7 +517,7 @@ impl Canvas {
         let can_ask = if writing.parent.is_some() { self.parent_in_writing().is_some_and(|parent| !self.cards[parent].is_busy()) } else { is_complete };
         let hint = self.field_hint(cx);
         writing.field.update(cx, |field, cx| {
-            field.scale = scale;
+            field.set_size(scale, 1., cx);
             field.set_can_ask(can_ask, hint, window, cx);
         });
         let width = if writing.parent.is_some() { CHILD_SIZE.0 } else { NEW.0 };
@@ -548,8 +552,7 @@ impl Canvas {
         };
         writing.field.update(cx, |field, cx| {
             field.place = place;
-            field.scale = scale;
-            field.letters = letters;
+            field.set_size(scale, letters, cx);
             field.least = room;
             field.set_can_ask(true, HINT, window, cx);
         });

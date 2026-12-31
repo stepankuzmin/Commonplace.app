@@ -104,7 +104,7 @@ pub struct Composer {
     text: Entity<TextareaState>,
     /// Whether the text was styled for the dark theme. None after the text has changed.
     styled: Option<bool>,
-    /// Everything is this much larger, to match the zoom of the canvas.
+    /// Everything is this much larger, to match the zoom of the canvas. `set_size` changes it.
     pub scale: f32,
     /// Whether the document is complete, so that questions about it make sense.
     can_ask: bool,
@@ -141,6 +141,28 @@ fn between(above: &str, below: &str) -> (&'static str, &'static str) {
 #[test]
 fn a_picture_in_a_text_gets_its_own_paragraph() {
     assert_eq!([between("", ""), between("a", "b"), between("a\n", "\n\nb"), between("a\n\n", "\nb")], [("", ""), ("\n\n", "\n\n"), ("\n", ""), ("", "\n")]);
+}
+
+#[gpui::test]
+fn the_same_lines_stay_in_sight_while_the_canvas_zooms(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(Questions::default());
+        gpui_base::init(cx);
+    });
+    let (field, cx) = cx.add_window_view(|window, cx| Composer::with_words(&["A line."; 300].join("\n"), 5, Purpose::Answer, Pictures::Ignored, window, cx));
+    cx.run_until_parked();
+    field.update(cx, |field, cx| field.text.update(cx, |text, cx| text.set_scroll_offset(gpui::point(px(0.), px(-10. * EDIT_LINE)), cx)));
+    cx.run_until_parked();
+    for scale in [0.8, 0.5, 1.5] {
+        field.update(cx, |field, cx| {
+            field.set_size(scale, 1., cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let above = field.read_with(cx, |field, cx| -f32::from(field.text.read(cx).scroll_offset().y) / (EDIT_LINE * scale));
+        assert!((above - 10.).abs() < 0.1, "{above} lines are above the field at {scale}");
+    }
 }
 
 pub const HINT: &str = "Ask or note…";
@@ -194,6 +216,16 @@ impl Composer {
     /// Whether there is something to keep or to ask.
     pub fn has_content(&self, cx: &App) -> bool {
         !self.pictures.is_empty() || !self.draft(cx).is_empty()
+    }
+
+    /// Follows the zoom of the canvas and the text size of the card. A field that grows with its text keeps its scroll in pixels, so it is scaled too.
+    pub fn set_size(&mut self, scale: f32, letters: f32, cx: &mut Context<Self>) {
+        let ratio = scale * letters / (self.scale * self.letters);
+        (self.scale, self.letters) = (scale, letters);
+        let scroll = self.text.read(cx).scroll_offset();
+        if ratio != 1. && scroll.y != px(0.) {
+            self.text.update(cx, |text, cx| text.set_scroll_offset(scroll * ratio, cx));
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -467,7 +499,7 @@ impl Render for Composer {
             let note = |label: &'static str, is_on: bool, is_main: bool, hint: &'static str| self.button("note", label, "↵", (is_on, is_main), &theme).tooltip(tip(hint)).on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx)));
             let ask = |label: &'static str, is_on: bool, hint: &'static str| self.button("ask", label, "⌘↵", (is_on, true), &theme).tooltip(tip(hint)).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)));
             let buttons = buttons.justify_end().when(!is_new, |row| {
-                row.child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().pl(px(10. * scale)).text_size(px(11. * scale)).text_color(theme.accent).child("Editing"))
+                row.child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().pl(px(10. * scale)).text_size(px(11. * scale)).text_color(theme.accent).debug_selector(|| "editing".into()).child("Editing"))
             });
             match self.purpose {
                 Purpose::Question => buttons.child(ask("Rewrite", self.can_ask, "Rewrite the answer (Command+Enter)")),

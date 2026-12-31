@@ -684,6 +684,33 @@ fn retry_works_after_a_failure_but_not_after_a_refused_key(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn only_a_card_that_is_changed_says_editing(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.start_note(point(px(300.), px(700.)), window, cx));
+    cx.simulate_input("New");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("editing").is_none());
+    cx.simulate_keystrokes("escape");
+    canvas.update_in(cx, |canvas, window, cx| canvas.write_on_card(canvas.index_of("placed").unwrap(), window, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("editing").is_some());
+}
+
+#[gpui::test]
+fn a_long_note_on_a_low_card_has_room_while_it_is_changed(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let card = canvas.index_of("placed").unwrap();
+        canvas.cards[card].max_h = 160.;
+        canvas.write_note(card, &["A line."; 10].join("\n"), cx);
+        canvas.write_on_card(card, window, cx);
+    });
+    cx.run_until_parked();
+    let height = canvas.read_with(cx, |canvas, cx| f32::from(canvas.writing_in().unwrap().read(cx).height));
+    assert!(height > 10. * crate::composer::EDIT_LINE, "all ten lines are in sight: {height}");
+}
+
+#[gpui::test]
 fn styled_markdown_is_written_selected_and_undone_like_plain_text(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, window, cx| canvas.write_on_card(canvas.index_of("placed").unwrap(), window, cx));
