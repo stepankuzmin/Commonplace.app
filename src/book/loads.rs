@@ -40,7 +40,7 @@ impl Loads {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::book::{Ask, Canvas, New, json_canvas};
+    use crate::book::{Ask, Canvas, New, state};
 
     #[test]
     fn a_picture_loads_only_after_the_person_loads_it_or_all_of_them() {
@@ -62,8 +62,8 @@ mod tests {
         let root = canvas.root_id.clone();
         canvas.ask(Ask { document_id: "answer".into(), parent_id: Some(root.clone()), question: "Why?".into(), ..Default::default() }, "now").unwrap();
         canvas.create(New { id: "own".into(), parent_id: Some(root), markdown: "words".into(), is_note: true, ..Default::default() }, "now").unwrap();
-        let saved = json_canvas::write(&canvas, &canvas.updated_at);
+        let saved = state::write(&canvas, &canvas.updated_at);
         assert!(!saved.to_string().contains("loads"));
-        assert_eq!(json_canvas::read(saved).unwrap().documents, canvas.documents);
+        assert_eq!(state::read(saved).unwrap().documents, canvas.documents);
     }
 }

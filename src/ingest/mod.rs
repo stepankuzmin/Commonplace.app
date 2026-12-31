@@ -36,10 +36,7 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Canvas> 
         "canvas" => {
             check(WHOLE)?;
             let _turn = store.turn_soon();
-            let mut canvas = store.open_file(path)?;
-            // The app may have ended in the middle of an answer.
-            canvas.give_up_unfinished();
-            Ok(canvas)
+            store.open_file(path)
         }
         "html" | "htm" => store.import(&String::from_utf8_lossy(&read(WHOLE)?)),
         _ => bail!("Choose a Markdown, PDF, .canvas, or snapshot HTML file."),
@@ -71,7 +68,7 @@ pub fn decode(text: &str) -> Option<String> {
 }
 
 pub fn save(store: &Store, mut canvas: Canvas) -> Result<Canvas> {
-    portable::avoid_id(&mut canvas, |id| store.exists(id));
+    canvas.id = portable::free_id(canvas.id, |id| store.exists(id));
     store.save_new(&mut canvas)?;
     Ok(canvas)
 }

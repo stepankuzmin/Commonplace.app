@@ -1,11 +1,12 @@
 //! Working copies of the canvases that are open or have no file yet, and the way to the `.canvas` files of the person.
 //!
-//! A canvas with a file is written to its working copy first, and then to the file. The copy goes away when the canvas is closed.
+//! A canvas with a file is written to its working copy first, and then to the file. The copy goes away when the canvas is closed, and
+//! only the state stays here, because the file has none of it.
 
 mod saver;
 pub use saver::Saver;
 
-use crate::book::{Canvas, assets, json_canvas, ids, portable, portable::Files};
+use crate::book::{Canvas, assets, ids, portable, portable::Files, state::{self, Saved}};
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use objc2_foundation::{NSData, NSFileManager, NSFileManagerItemReplacementOptions, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions};
@@ -103,8 +104,8 @@ struct Home {
     file_id: Option<String>,
     /// The file as the app read or wrote it last.
     stamp: Option<String>,
-    /// Whether this app has written the file as it is now, and not someone else.
-    is_own: bool,
+    /// What was in the file then. None if the file still has the state in it, as files had before.
+    content: Option<String>,
     /// Whether the app has changes that are not in the file.
     is_behind: bool,
     /// When the person opened it last, in nanoseconds since 1970.
@@ -114,8 +115,8 @@ struct Home {
 }
 
 impl Home {
-    fn is_replaced_by(&self, canvas: &Canvas) -> bool {
-        canvas.file_id != self.file_id
+    fn is_replaced_by(&self, file_id: Option<&str>) -> bool {
+        file_id != self.file_id.as_deref()
     }
 
     fn check_file(&self) -> Result<()> {
@@ -200,6 +201,11 @@ impl Store {
         Ok(self.canvases.join(format!("{}.summary.json", check_id(id)?)))
     }
 
+    /// What only the app knows about a canvas that is closed.
+    fn state(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.canvases.join("states").join(format!("{}.json", check_id(id)?)))
+    }
+
     /// Where the person was, when only that changed since the canvas was saved.
     fn view(&self, id: &str) -> Result<PathBuf> {
         Ok(self.canvases.join("views").join(format!("{}.json", check_id(id)?)))
@@ -274,7 +280,7 @@ impl Store {
             if current.is_some() && current != home.stamp && !self.keeps_copy(id, &home) {
                 // Leave the cached summary with its stamp in case the original returns.
                 let (mut canvas, _) = portable::import(&String::from_utf8_lossy(&fs::read(&home.path).ok()?)).ok()?;
-                if home.is_replaced_by(&canvas) {
+                if home.is_replaced_by(canvas.file_id.as_deref()) {
                     return None;
                 }
                 canvas.id = id.to_owned();
@@ -345,7 +351,7 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             bytes => bytes?,
         };
-        let mut canvas = json_canvas::read(serde_json::from_slice(&bytes)?)?;
+        let mut canvas = Saved::from_copy(serde_json::from_slice(&bytes)?).open()?;
         canvas.copy_stamp = copy_stamp;
         canvas.id = id.to_owned();
         self.restore_place(&mut canvas)?;
@@ -401,8 +407,8 @@ impl Store {
     /// Whether the file of an open canvas has another canvas now.
     pub(crate) fn is_replaced(&self, id: &str) -> bool {
         let Some(home) = self.home(id).ok().flatten().filter(|home| stamp(&home.path).is_some_and(|now| home.stamp.as_ref() != Some(&now))) else { return false };
-        let read = fs::read(&home.path).ok().and_then(|bytes| portable::import(&String::from_utf8_lossy(&bytes)).ok());
-        read.is_some_and(|(canvas, _)| home.is_replaced_by(&canvas))
+        let read = fs::read(&home.path).ok().and_then(|bytes| portable::read(&String::from_utf8_lossy(&bytes)).ok());
+        read.is_some_and(|(file, _)| home.is_replaced_by(file.file_id()))
     }
 
     /// Whether the file of a canvas could still be written with these pictures and PDFs in it.
@@ -442,7 +448,7 @@ impl Store {
         let mut canvas = canvas.clone();
         canvas.updated_at = updated_at.clone();
         replace(&home, portable::export(&canvas, &self.files(&canvas.id)?)?.as_bytes())?;
-        self.write_home(&canvas.id, &Home { file_id: Some(canvas.id.clone()), is_own: true, stamp: stamp(&home.path), bookmark: bookmark(&home.path), is_behind: false, ..home })
+        self.write_home(&canvas.id, &Home { file_id: Some(canvas.id.clone()), stamp: stamp(&home.path), bookmark: bookmark(&home.path), content: Some(self.content(&canvas)?), is_behind: false, ..home })
     }
 
     /// Opens a `.canvas` file of the person. From now on, changes to the canvas go to this file.
@@ -467,32 +473,31 @@ impl Store {
             }
             return Ok(canvas);
         }
-        let (mut canvas, files) = portable::import(&String::from_utf8_lossy(&fs::read(&path)?))?;
-        // What the person left waiting in this app waits again. A file that someone else has written must not ask anything.
-        let is_own = known.as_ref().is_some_and(|(_, home)| home.is_own && home.stamp == stamp);
-        if !is_own {
-            canvas.cancel_imported_requests();
-            canvas.forget_agents();
+        let (file, files) = portable::read(&String::from_utf8_lossy(&fs::read(&path)?))?;
+        let is_same = known.as_ref().is_some_and(|(_, home)| home.stamp == stamp);
+        // A canvas with changes of its own, or whose place another one has taken, is not the one in this file any more.
+        let has_changes = |id: &str, home: &Home| Ok::<_, anyhow::Error>(self.keeps_copy(id, home) && self.has_copy(id)?);
+        let (own, other) = match known {
+            Some((id, home)) if !is_same && (has_changes(&id, &home)? || home.is_replaced_by(file.file_id())) => (None, Some((id, home))),
+            known => (known.map(|(id, _)| id), None),
+        };
+        let file_id = file.file_id().map(str::to_string);
+        let id = own.unwrap_or_else(|| portable::free_id(file_id.clone().unwrap_or_else(ids::whimsical), |id| self.id_taken(id)));
+        let is_old = file.is_old();
+        let mut canvas = match self.load_state(&id)? {
+            Some(state) => file.with_state(state, !is_same),
+            None => file,
         }
-        match known {
-            Some((id, home)) if home.stamp != stamp && self.keeps_copy(&id, &home) && self.has_copy(&id)? => {
-                remove(&self.home_file(&id)?)?;
-                portable::avoid_id(&mut canvas, |id| self.id_taken(id));
-            }
-            Some((id, home)) if home.stamp != stamp && home.is_replaced_by(&canvas) => {
-                self.delete(&id)?;
-                portable::avoid_id(&mut canvas, |id| self.id_taken(id));
-            }
-            Some((id, home)) => {
-                if home.stamp != stamp {
-                    self.delete(&id)?;
-                }
-                canvas.id = id;
-            }
-            None => portable::avoid_id(&mut canvas, |id| self.id_taken(id)),
+        .open()?;
+        canvas.id = id;
+        match other {
+            Some((id, home)) if has_changes(&id, &home)? => remove(&self.home_file(&id)?)?,
+            Some((id, _)) => self.forget(&id)?,
+            None => self.close(&canvas.id)?,
         }
         self.unpack(&mut canvas, &files)?;
-        self.write_home(&canvas.id, &Home { file_id: canvas.file_id.clone(), is_own, bookmark: bookmark(&path), path, stamp, is_behind: false, opened_at })?;
+        let content = if is_old { None } else { Some(self.content(&canvas)?) };
+        self.write_home(&canvas.id, &Home { file_id, bookmark: bookmark(&path), path, stamp, content, is_behind: false, opened_at })?;
         self.restore_place(&mut canvas)?;
         Ok(canvas)
     }
@@ -502,12 +507,61 @@ impl Store {
         if !canvas.updated_at.is_string() {
             canvas.updated_at = ids::now().into();
         }
+        let copy = self.working_copy(&canvas.id)?;
         let saved = self.write_copy(canvas, &canvas.updated_at).and_then(|()| files.iter().try_for_each(|(name, bytes)| self.replace_asset(&canvas.id, name, bytes)));
         if saved.is_err() {
-            let _ = self.delete(&canvas.id);
+            let _ = remove(&copy);
         }
-        canvas.copy_stamp = stamp(&self.working_copy(&canvas.id)?);
+        canvas.copy_stamp = stamp(&copy);
         saved
+    }
+
+    /// The state of a canvas, from its working copy or from when it was closed.
+    fn load_state(&self, id: &str) -> Result<Option<Value>> {
+        let read = |path: PathBuf| fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let copy = read(self.working_copy(id)?).map(|copy| Saved::from_copy(copy).state);
+        Ok(copy.or(read(self.state(id)?)))
+    }
+
+    /// Takes away the working copy and keeps the state, with the pictures that only the state has.
+    fn close(&self, id: &str) -> Result<()> {
+        if !self.has_copy(id)? {
+            return Ok(());
+        }
+        let copy: Value = serde_json::from_slice(&fs::read(self.working_copy(id)?)?)?;
+        let state = Saved::from_copy(copy).state;
+        let keep = portable::references(&state);
+        write(&self.state(id)?, &serde_json::to_vec(&state)?)?;
+        remove(&self.working_copy(id)?)?;
+        let folder = self.assets(id)?;
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if !entry.file_name().to_str().is_some_and(|name| keep.contains(name)) {
+                remove(&entry.path())?;
+            }
+        }
+        // It stays if something is in it.
+        let _ = fs::remove_dir(folder);
+        Ok(())
+    }
+
+    /// Forgets a canvas whose file is gone or was opened long ago. Words that only the app has wait until the file is opened again.
+    fn forget(&self, id: &str) -> Result<()> {
+        self.close(id)?;
+        if self.load_state(id)?.is_some_and(|state| state::has_words(&state)) {
+            remove(&self.summary(id)?)?;
+            return remove(&self.home_file(id)?);
+        }
+        self.delete(id)
+    }
+
+    /// Names what the file of a canvas has in it. A change of the state alone leaves the name as it is.
+    fn content(&self, canvas: &Canvas) -> Result<String> {
+        let file = Saved::of(canvas, &Value::Null).file;
+        let pictures = fs::read_dir(self.assets(&canvas.id)?).into_iter().flatten().flatten().filter_map(|entry| Some((entry.file_name().into_string().ok()?, stamp(&entry.path())?)));
+        let mut names = portable::references(&file);
+        names.extend(canvas.state.attachments.iter().cloned());
+        let shown: std::collections::BTreeMap<_, _> = pictures.filter(|(name, _)| names.contains(name)).collect();
+        Ok(crate::book::loads::digest(&format!("{file}{shown:?}")))
     }
 
     /// Removes the working copy of a canvas that is closed and whose file has everything.
@@ -523,8 +577,7 @@ impl Store {
         if !self.is_safe(id) {
             return Ok(());
         }
-        remove(&self.working_copy(id)?)?;
-        remove_folder(&self.assets(id)?)
+        self.close(id)
     }
 
     /// Removes working copies that the last run of the app has left.
@@ -547,7 +600,7 @@ impl Store {
             let _opening = self.opening.lock();
             let is_same = self.home(&id).ok().flatten().is_some_and(|home| home.opened_at == old.opened_at && !home.is_behind);
             if is_same && self.has_copy(&id).is_ok_and(|has_copy| !has_copy) {
-                let _ = self.delete(&id);
+                let _ = self.forget(&id);
             }
         }
     }
@@ -561,7 +614,7 @@ impl Store {
         if let Some(other) = self.canvas_at(&path).filter(|other| *other != canvas.id) {
             remove(&self.home_file(&other)?)?;
         }
-        self.write_home(&canvas.id, &Home { file_id: Some(canvas.id.clone()), is_own: true, stamp: stamp(&path), bookmark: bookmark(&path), path, is_behind: false, opened_at: now() })
+        self.write_home(&canvas.id, &Home { file_id: Some(canvas.id.clone()), stamp: stamp(&path), bookmark: bookmark(&path), path, content: Some(self.content(canvas)?), is_behind: false, opened_at: now() })
     }
 
     /// The file that a canvas belongs to. A new canvas has none.
@@ -597,18 +650,20 @@ impl Store {
         Ok(saved.and_then(|saved| {
             let (path, bookmark) = (PathBuf::from(text(&saved, "path")?), text(&saved, "bookmark"));
             let path = if path.exists() { path } else { bookmark.as_deref().and_then(follow).unwrap_or(path) };
-            Some(Home { path, bookmark, file_id: text(&saved, "file_id"), is_own: saved["is_own"] == true, stamp: text(&saved, "stamp"), is_behind: saved["is_behind"] == true, opened_at: saved["opened_at"].as_u64().unwrap_or_default() })
+            Some(Home { path, bookmark, file_id: text(&saved, "file_id"), stamp: text(&saved, "stamp"), content: text(&saved, "content"), is_behind: saved["is_behind"] == true, opened_at: saved["opened_at"].as_u64().unwrap_or_default() })
         }))
     }
 
     fn write_home(&self, id: &str, home: &Home) -> Result<()> {
         let path = home.path.to_str().context("The name of the file has letters that cannot be saved.")?;
-        write(&self.home_file(id)?, json!({ "path": path, "file_id": home.file_id, "is_own": home.is_own, "stamp": home.stamp, "is_behind": home.is_behind, "opened_at": home.opened_at, "bookmark": home.bookmark }).to_string().as_bytes())
+        write(&self.home_file(id)?, json!({ "path": path, "file_id": home.file_id, "stamp": home.stamp, "content": home.content, "is_behind": home.is_behind, "opened_at": home.opened_at, "bookmark": home.bookmark }).to_string().as_bytes())
     }
 
     fn save_copy(&self, canvas: &Canvas, updated_at: &Value) -> Result<()> {
-        // Until the file is written, the copy is the newer one, even if Save As fails.
-        if let Some(home) = self.home(&canvas.id)? {
+        // Until the file is written, the copy is the newer one, even if Save As fails. The file does not change with the state.
+        if let Some(home) = self.home(&canvas.id)?.filter(|home| !home.is_behind)
+            && home.content != Some(self.content(canvas)?)
+        {
             self.write_home(&canvas.id, &Home { is_behind: true, ..home })?;
         }
         self.write_copy(canvas, updated_at)?;
@@ -619,7 +674,7 @@ impl Store {
         let (working_copy, summary_file) = (self.working_copy(&canvas.id)?, self.summary(&canvas.id)?);
         // The list must never know more than the working copy, so the old summary goes first.
         remove(&summary_file)?;
-        write(&working_copy, json_canvas::write(canvas, updated_at).to_string().as_bytes())?;
+        write(&working_copy, Saved::of(canvas, updated_at).into_copy().to_string().as_bytes())?;
         write(&summary_file, summary(canvas, updated_at).to_string().as_bytes())
     }
 
@@ -628,7 +683,7 @@ impl Store {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
-        for path in [self.working_copy(id)?, self.summary(id)?, self.view(id)?, self.home_file(id)?] {
+        for path in [self.working_copy(id)?, self.summary(id)?, self.state(id)?, self.view(id)?, self.home_file(id)?] {
             remove(&path)?;
         }
         remove_folder(&self.assets(id)?)
@@ -680,11 +735,11 @@ impl Store {
     /// Starts a canvas with what a snapshot or a `.canvas` text has.
     pub fn import(&self, text: &str) -> Result<Canvas> {
         let (mut canvas, files) = portable::import(text)?;
-        portable::avoid_id(&mut canvas, |id| self.id_taken(id));
-        // A file from elsewhere must not ask anything when it opens.
-        canvas.cancel_imported_requests();
-        canvas.forget_agents();
-        self.unpack(&mut canvas, &files)?;
+        canvas.id = portable::free_id(canvas.id, |id| self.id_taken(id));
+        if let Err(error) = self.unpack(&mut canvas, &files) {
+            let _ = self.delete(&canvas.id);
+            return Err(error);
+        }
         Ok(canvas)
     }
 
@@ -727,12 +782,32 @@ mod tests {
     }
 
     #[test]
+    fn unsent_words_and_pictures_survive_close_without_touching_the_file() {
+        use crate::book::versions::Field;
+        let store = temporary();
+        let path = file(&store, "");
+        let mut canvas = Canvas::new("Title", "Done", None);
+        store.save_to(&canvas, &path).unwrap();
+        let original = fs::read(&path).unwrap();
+        store.put_asset(&canvas.id, "draft.png", b"picture").unwrap();
+        canvas.set_unsent(Field::Reader, "Private ![](asset:draft.png)");
+        store.save(&canvas, &ids::now().into()).unwrap();
+        store.release(&canvas.id).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!store.has_copy(&canvas.id).unwrap());
+        let again = store.open_file(&path).unwrap();
+        assert_eq!(again.unsent(Field::Reader), canvas.unsent(Field::Reader));
+        assert_eq!(store.files(&again.id).unwrap()["draft.png"], b"picture");
+        fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
     fn a_saved_canvas_comes_back_with_the_last_place() {
         let store = temporary();
         let mut canvas = Canvas::new("Title", "# Text", None);
         store.save(&canvas, &ids::now().into()).unwrap();
         canvas.set_view_state(&json!({ "mode": "canvas", "node_id": canvas.root_id, "view": { "x": 4, "y": 5.5, "scale": 1 } }));
-        store.save_view(&canvas.id, &canvas.view_state).unwrap();
+        store.save_view(&canvas.id, &canvas.state.view_state).unwrap();
         assert_eq!(store.load(&canvas.id).unwrap().unwrap(), canvas);
         assert_eq!(store.list().iter().map(|s| (s.title.as_str(), s.count)).collect::<Vec<_>>(), [("Title", 1)]);
         assert!(store.load("missing").unwrap().is_none() && store.load("../x").is_err());
@@ -749,13 +824,13 @@ mod tests {
         // The place where the person was is not in the file.
         let root = canvas.root_id.clone();
         canvas.set_view_state(&json!({ "mode": "canvas", "node_id": root, "view": { "x": 4, "y": 5.5, "scale": 1 } }));
-        store.save_view(&canvas.id, &canvas.view_state).unwrap();
+        store.save_view(&canvas.id, &canvas.state.view_state).unwrap();
         let (before, files, list) = (store.load(&canvas.id).unwrap().unwrap(), store.files(&canvas.id).unwrap(), store.list());
         store.release(&canvas.id).unwrap();
         assert!(!store.has_copy(&canvas.id).unwrap() && store.files(&canvas.id).unwrap().is_empty());
         assert_eq!((list.len(), store.list()), (1, list), "agents still find it");
         let again = store.load(&canvas.id).unwrap().unwrap();
-        assert_eq!((again.view_state.clone(), again.documents.clone(), again.id.clone()), (before.view_state, before.documents, before.id));
+        assert_eq!((again.state.view_state.clone(), again.documents.clone(), again.id.clone()), (before.state.view_state, before.documents, before.id));
         assert_eq!(store.files(&canvas.id).unwrap(), files);
         // A canvas without a file, or with changes that are not in it, is not taken away.
         let draft = store.import(include_str!("../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
@@ -821,7 +896,7 @@ mod tests {
         );
         let mut canvas = store.open_file(&path).unwrap();
         canvas.set_view_state(&json!({ "mode": "canvas", "node_id": canvas.root_id, "view": { "x": 4, "y": 5.5, "scale": 1 } }));
-        store.save_view(&canvas.id, &canvas.view_state).unwrap();
+        store.save_view(&canvas.id, &canvas.state.view_state).unwrap();
         store.release(&canvas.id).unwrap();
         let modified = path.metadata().unwrap().modified().unwrap();
         let copy = path.with_file_name("copy.canvas");
@@ -838,7 +913,7 @@ mod tests {
             .unwrap()
             .set_modified(modified)
             .unwrap();
-        assert_eq!(store.open_file(&path).unwrap().view_state, canvas.view_state);
+        assert_eq!(store.open_file(&path).unwrap().state.view_state, canvas.state.view_state);
         fs::remove_dir_all(store.folder()).unwrap();
     }
 
@@ -1085,7 +1160,7 @@ mod tests {
     fn only_closed_files_opened_long_ago_are_forgotten() {
         let store = temporary();
         let path = file(&store, include_str!("../tests/fixtures/corpus/01-empty-root.canvas"));
-        let home = |opened_at: usize, is_behind| Home { path: path.clone(), file_id: None, is_own: false, stamp: stamp(&path), is_behind, opened_at: opened_at as u64, bookmark: None };
+        let home = |opened_at: usize, is_behind| Home { path: path.clone(), file_id: None, content: None, stamp: stamp(&path), is_behind, opened_at: opened_at as u64, bookmark: None };
         for at in 0..MOST_KNOWN + 3 {
             store.write_home(&format!("b{at}"), &home(at, at == 1)).unwrap();
         }
@@ -1383,6 +1458,7 @@ mod tests {
         let original = fs::read(&path).unwrap();
         let mut canvas = store.open_file(&path).unwrap();
         for i in 0..201 {
+            canvas.state.attachments.insert(format!("{i}.png"));
             store.replace_asset(&canvas.id, &format!("{i}.png"), b"picture").unwrap();
         }
         for save_as in [true, false] {

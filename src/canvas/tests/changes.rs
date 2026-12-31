@@ -138,7 +138,8 @@ fn a_deleted_card_that_an_agent_had_changed_leaves_nothing_behind(cx: &mut TestA
     assert_eq!(change(&mut agent, &canvas_view, "o3", json!([{ "op": "edit", "id": "d", "text": "My salary, better." }]), cx)["status"], "needs_confirmation");
     let saved = |cx: &mut VisualTestContext| {
         canvas_view.update(cx, |canvas_view, _| (canvas_view.save(), drop(canvas_view.saver.flush())));
-        store.export(&id).unwrap()
+        let canvas = store.load(&id).unwrap().unwrap();
+        crate::book::state::write(&canvas, &canvas.updated_at).to_string()
     };
     canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.remove_branch(canvas_view.index_of("d").unwrap(), window, cx));
     assert!(saved(cx).contains("salary"), "it can still come back");

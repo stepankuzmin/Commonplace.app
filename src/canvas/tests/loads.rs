@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    book::json_canvas,
+    book::state,
     settings::access::{self, Kind},
     text::{figure::Web, layout::Allow},
 };
@@ -110,9 +110,9 @@ fn nothing_on_the_disk_says_what_was_loaded(cx: &mut TestAppContext) {
     let (canvas_view, cx) = open(cx);
     let id = note(&canvas_view, CAT, cx);
     canvas_view.update(cx, |canvas_view, cx| {
-        let before = json_canvas::write(canvas_view.canvas.as_ref().unwrap(), &json!("2"));
+        let before = state::write(canvas_view.canvas.as_ref().unwrap(), &json!("2"));
         canvas_view.load_pictures(canvas_view.index_of(&id).unwrap(), cx);
-        assert_eq!(json_canvas::write(canvas_view.canvas.as_ref().unwrap(), &json!("2")), before);
+        assert_eq!(state::write(canvas_view.canvas.as_ref().unwrap(), &json!("2")), before);
         canvas_view.save_soon(false, cx);
         canvas_view.save();
         assert!(canvas_view.saver.flush().is_none());

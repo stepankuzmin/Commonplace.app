@@ -145,7 +145,8 @@ mod tests {
         assert!(std::fs::read_to_string(&path).unwrap().contains("From a script"));
         let remove = tool("change", json!({ "revision": add["revision"], "operation_id": "o2", "actions": [{ "op": "edit", "id": root, "text": "x" }] }));
         assert_eq!(remove["status"], "needs_confirmation", "{remove}");
-        assert!(std::fs::read_to_string(&path).unwrap().contains("o2"), "the app shows it when it opens the file");
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("o2"));
+        assert_eq!(store.open_file(&path).unwrap().proposals().len(), 1);
         assert_eq!(tool("read", json!({ "view": "all" }))["error"], "invalid_action");
         let name = tool("read", json!({ "ids": [root] }))["rows"][0]["files"][0].clone();
         assert!(Path::new(tool("asset", json!({ "id": root, "name": name }))["path"].as_str().unwrap()).is_file());

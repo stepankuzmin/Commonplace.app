@@ -1028,7 +1028,7 @@ fn selected_words_are_for_a_new_question_when_the_old_one_does_not_wait_any_more
 }
 
 #[gpui::test]
-fn importing_an_unfinished_answer_restores_the_branch_and_its_drafts(cx: &mut TestAppContext) {
+fn importing_an_unfinished_answer_restores_only_the_finished_branch(cx: &mut TestAppContext) {
     let (canvas_view, cx) = open_canvas(tree(), cx);
     let store = store_of(&canvas_view, cx);
     let mut canvas = tree();
@@ -1040,9 +1040,10 @@ fn importing_an_unfinished_answer_restores_the_branch_and_its_drafts(cx: &mut Te
     let file = crate::book::portable::export(&canvas, &Default::default()).unwrap();
     let imported = store.import(&file).unwrap();
     assert_eq!(imported.document("a").unwrap().markdown, "All rabbits can dig.");
-    assert_eq!(imported.draft("a"), Some("Changed question"));
-    assert_eq!(imported.draft("b"), Some("Unsent follow-up"));
-    assert_eq!(imported.asking("a").unwrap().state, State::Failed);
+    assert_eq!(imported.draft("a"), None);
+    assert_eq!(imported.draft("b"), None);
+    assert!(imported.document("b").is_some());
+    assert!(imported.asking("a").is_none());
     std::fs::remove_dir_all(store.folder()).ok();
 }
 
@@ -1054,7 +1055,7 @@ fn an_imported_question_stays_unsent_when_its_passage_returns(cx: &mut TestAppCo
     canvas_view.update(cx, |canvas_view, cx| canvas_view.keep_draft("b", Some("Changed words"), cx));
     let file = canvas_view.read_with(cx, |canvas_view, _| crate::book::portable::export(canvas_view.canvas.as_ref().unwrap(), &Default::default()).unwrap());
     let canvas = store.import(&file).unwrap();
-    assert_eq!(canvas.draft("b"), Some("Changed words"));
+    assert_eq!(canvas.draft("b"), None);
     canvas_view.update_in(cx, |canvas_view, window, cx| {
         let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);

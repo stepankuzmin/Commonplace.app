@@ -54,7 +54,6 @@ fn apply(canvas: &mut Canvas, event: &Value, now: &str) -> Result<()> {
         size: pair(&event["size"], ("w", "h")),
         collapsed: event["collapsed"].as_bool(),
         font_scale: event["font_scale"].as_f64(),
-        read: event["read"].as_bool(),
     };
     match event["type"].as_str().unwrap_or_default() {
         "branch_request" => {
@@ -85,7 +84,7 @@ fn apply(canvas: &mut Canvas, event: &Value, now: &str) -> Result<()> {
             if canvas.document(&id).is_none() {
                 // The app always asks before it answers. The fixtures also have an answer that nobody asked for.
                 let document = json!({ "book_id": "x", "root_id": id, "nodes": [{ "id": id, "parent_id": event["parent_id"], "origin": event["origin"], "created_at": event["created_at"], "status": "pending" }] });
-                let mut answer = Arc::unwrap_or_clone(json_canvas::read(complete(&document))?.documents[&id].clone());
+                let mut answer = Arc::unwrap_or_clone(state::read(complete(&document))?.documents[&id].clone());
                 answer.parent_id = text("parent_id");
                 canvas.insert(answer);
             }
@@ -128,7 +127,7 @@ fn every_change_does_what_the_fixtures_expect() {
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         // A canvas always has documents, so the case without any gets its first one here.
-        let mut canvas = json_canvas::read(complete(&case["initial"])).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let mut canvas = state::read(complete(&case["initial"])).unwrap_or_else(|error| panic!("{name}: {error}"));
         let result = case["events"].as_array().unwrap().iter().try_for_each(|step| apply(&mut canvas, &step["event"], step["options"]["now"].as_str().unwrap_or("now")));
         if let Some(expected) = case["expected_error"].as_str() {
             let error = result.err().map(|error| error.to_string());
@@ -138,8 +137,10 @@ fn every_change_does_what_the_fixtures_expect() {
             continue;
         }
         result.unwrap_or_else(|error| panic!("{name}: {error}"));
-        let ours = json_canvas::write(&canvas, &Value::Null);
-        let expected = json_canvas::write(&json_canvas::read(complete(&case["expected"])).unwrap_or_else(|error| panic!("{name}: {error}")), &Value::Null);
+        // The reducer fixtures describe all cards, including pending ones, and the person's view.
+        let result = |canvas: &Canvas| json!([json_canvas::write(canvas, &Value::Null), canvas.state.view_state]);
+        let ours = result(&canvas);
+        let expected = result(&state::read(complete(&case["expected"])).unwrap_or_else(|error| panic!("{name}: {error}")));
         if ours != expected {
             wrong.push(format!("{name}\n  ours     {ours}\n  expected {expected}"));
         }
@@ -160,7 +161,18 @@ fn a_canvas_comes_out_as_it_went_in() {
     for (name, text) in corpus {
         let (canvas, files) = portable::import(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
         let exported = portable::export(&canvas, &files).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&exported).unwrap(), serde_json::from_str::<Value>(&text).unwrap(), "{name}");
+        let mut expected: Value = serde_json::from_str(&text).unwrap();
+        expected["commonplace"].as_object_mut().unwrap().shift_remove("view_state");
+        let nodes = expected["nodes"].as_array_mut().unwrap();
+        nodes.retain(|node| node["commonplace"]["status"] == "answered");
+        for node in nodes.iter_mut() {
+            let meta = node["commonplace"].as_object_mut().unwrap();
+            meta.shift_remove("read");
+            meta.shift_remove("status");
+        }
+        let ids: HashSet<_> = nodes.iter().map(|node| node["id"].as_str().unwrap().to_string()).collect();
+        expected["edges"].as_array_mut().unwrap().retain(|edge| ids.contains(edge["toNode"].as_str().unwrap()));
+        assert_eq!(serde_json::from_str::<Value>(&exported).unwrap(), expected, "{name}");
         // A second export must keep field order stable.
         assert_eq!(portable::export(&portable::import(&exported).unwrap().0, &files).unwrap(), exported, "{name}");
     }
@@ -172,7 +184,10 @@ fn a_snapshot_can_be_imported_again() {
         let (canvas, files) = portable::import(&text).unwrap();
         let page = portable::snapshot(&canvas, &files);
         let (again, again_files) = portable::import(&page).unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_eq!(again, canvas, "{name}");
+        let mut finished = canvas;
+        finished.documents.retain(|_, document| !document.is_pending);
+        finished.state = Default::default();
+        assert_eq!(again, finished, "{name}");
         assert!(again_files.iter().all(|(file, bytes)| files[file] == *bytes), "{name}");
     }
 }
@@ -217,21 +232,24 @@ fn a_snapshot_leaves_out_what_nobody_sees() {
     let reaction = New { id: "up".into(), parent_id: Some(root.clone()), markdown: "👍".into(), instruction: Some("I am in a hurry.".into()), is_note: true, is_docked: true, ..Default::default() };
     canvas.create(reaction, "2").unwrap();
     canvas.set_extension("up", "note", json!({ "docked": true, "reaction": true }));
-    let pdf = |is_converting: bool| json!({ "version": 2, "converting": is_converting, "converted": !is_converting, "original_markdown": "Old text" });
-    canvas.set_extension(&root, "pdf", pdf(false));
+    canvas.set_extension(&root, "pdf", json!({ "version": 2 }));
+    canvas.begin_transcription(&root, false);
+    canvas.progress(&root, "The new text.", None);
+    canvas.end_transcription(&root, true);
     let page = portable::snapshot(&canvas, &Default::default());
-    assert!(!page.contains("I am dyslexic.") && !page.contains("I am in a hurry.") && !page.contains("Old text"));
+    assert!(!page.contains("I am dyslexic.") && !page.contains("I am in a hurry.") && !page.contains("New text"));
     let read = portable::import(&page).unwrap().0;
     assert_eq!((read.documents["ask"].markdown.as_str(), &read.documents["ask"].origin["lens"]), ("An answer.", &json!("eli5")));
     assert!(read.documents["up"].is_reaction() && read.documents["up"].markdown == "👍");
-    // A file of the person keeps all of it.
+    // A file of the person keeps the instructions.
     let saved = portable::export(&canvas, &Default::default()).unwrap();
-    assert!(["I am dyslexic.", "I am in a hurry.", "Old text"].iter().all(|text| saved.contains(text)));
-    // A PDF whose text is not finished gets its own text back when the snapshot is opened.
-    canvas.set_extension(&root, "pdf", pdf(true));
-    let mut read = portable::import(&portable::snapshot(&canvas, &Default::default())).unwrap().0;
-    assert_eq!(crate::pdf::convert::undo_unfinished(&mut read), std::slice::from_ref(&root));
-    assert_eq!(read.documents[&root].markdown, "Old text");
+    assert!(["I am dyslexic.", "I am in a hurry."].iter().all(|text| saved.contains(text)));
+    // A PDF whose text is not finished has its own text.
+    canvas.begin_transcription(&root, false);
+    canvas.progress(&root, "Half of", None);
+    let read = portable::import(&portable::snapshot(&canvas, &Default::default())).unwrap().0;
+    assert!(!read.documents[&root].is_transcribing());
+    assert_eq!(read.documents[&root].markdown, "The new text.");
 }
 
 #[test]
@@ -315,14 +333,14 @@ fn plain_canvas_keeps_order_types_and_all_connections() {
     }
     assert_eq!(exported, file);
     canvas.create(New { id: "new".into(), parent_id: Some("a".into()), markdown: "More".into(), position: (2.6, -1.7), ..Default::default() }, "now").unwrap();
-    let saved = json_canvas::write(&canvas, &Value::Null);
+    let saved = state::write(&canvas, &Value::Null);
     assert_eq!(saved["nodes"][4]["x"], 3);
     assert_eq!(saved["nodes"][4]["y"], -2);
     assert_eq!(saved["edges"][3], json!({"id":"edge-new_","fromNode":"a","toNode":"new"}));
     let removed = canvas.take(&["b".into()]).unwrap();
-    assert_eq!(json_canvas::write(&canvas, &Value::Null)["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(state::write(&canvas, &Value::Null)["edges"].as_array().unwrap().len(), 1);
     canvas.put_back(removed);
-    assert_eq!(json_canvas::write(&canvas, &Value::Null), saved);
+    assert_eq!(state::write(&canvas, &Value::Null), saved);
 }
 
 #[test]
@@ -330,7 +348,7 @@ fn a_canvas_starts_with_a_card_and_not_with_the_group_behind_it() {
     let document = |id: &str, kind: &str, text: &str| json!({"id":id,"type":kind,"label":text,"text":text,"x":0,"y":0,"width":200,"height":80});
     let (group, card) = (document("g", "group", "Ideas"), document("a", "text", "Main topic"));
     let start = |documents: Value, edges: Value| {
-        let canvas = json_canvas::read(json!({"nodes":documents,"edges":edges})).unwrap();
+        let canvas = state::read(json!({"nodes":documents,"edges":edges})).unwrap();
         (canvas.root_id, canvas.title)
     };
     assert_eq!(start(json!([group, card]), json!([])), ("a".into(), "Main topic".into()));
@@ -340,7 +358,7 @@ fn a_canvas_starts_with_a_card_and_not_with_the_group_behind_it() {
 
 #[test]
 fn a_question_with_a_picture_can_start_a_canvas() {
-    let mut canvas = json_canvas::read(json!({})).unwrap();
+    let mut canvas = state::read(json!({})).unwrap();
     let ask = |id: &str, parent: Option<&str>| Ask { document_id: id.into(), parent_id: parent.map(str::to_string), question: "What is this?".into(), attachments: vec!["paste-1.png".into()], ..Default::default() };
     assert!(canvas.ask(ask("lost", Some("missing")), "now").is_err());
     canvas.ask(ask("q", None), "now").unwrap();
@@ -357,16 +375,16 @@ fn notes_on_a_card_lie_beside_all_cards_in_the_file() {
     for (id, parent) in [("one", root.as_str()), ("two", &root), ("three", "card")] {
         canvas.create(new(id, parent, true, (0., 0.)), "now").unwrap();
     }
-    let saved = json_canvas::write(&canvas, &Value::Null);
+    let saved = state::write(&canvas, &Value::Null);
     let places: Vec<_> = saved["nodes"].as_array().unwrap().iter().map(|document| (document["x"].as_i64().unwrap(), document["y"].as_i64().unwrap())).collect();
     assert_eq!(places, [(0, 0), (550, 700), (1040, 0), (1040, 490), (1040, 980)]);
-    assert_eq!(json_canvas::write(&json_canvas::read(saved.clone()).unwrap(), &Value::Null), saved);
+    assert_eq!(state::write(&state::read(saved.clone()).unwrap(), &Value::Null), saved);
 }
 
 #[test]
 fn cards_from_other_apps_are_named_after_their_first_line() {
     let document = |id: &str, text: &str| json!({"id":id,"type":"text","text":text,"x":0,"y":0,"width":200,"height":80});
-    let canvas = json_canvas::read(json!({"nodes":[document("a", "\n## Main topic\nMore"), document("b", "Detail"), document("c", "")]})).unwrap();
+    let canvas = state::read(json!({"nodes":[document("a", "\n## Main topic\nMore"), document("b", "Detail"), document("c", "")]})).unwrap();
     assert_eq!(canvas.title, "Main topic");
     assert_eq!(canvas.documents.values().map(|document| document.title.as_str()).collect::<Vec<_>>(), ["Main topic", "Detail", ""]);
 }
@@ -390,7 +408,7 @@ fn arrays_are_optional_and_broken_graphs_are_refused() {
     for (name, value) in [("x", json!(0.1)), ("width", json!(0)), ("text", Value::Null), ("type", json!("unknown")), ("commonplace", json!(1))] {
         let mut bad = document.clone();
         bad[name] = value;
-        assert!(json_canvas::read(json!({"nodes":[bad]})).is_err());
+        assert!(state::read(json!({"nodes":[bad]})).is_err());
     }
 }
 
@@ -405,7 +423,7 @@ fn a_size_that_was_chosen_is_in_the_file_and_no_other_card_has_one() {
     let before = canvas.revision();
     canvas.resize("chosen", (420., 460.));
     assert_ne!(canvas.revision(), before, "agents learn of it");
-    let read = json_canvas::read(json_canvas::write(&canvas, &Value::Null)).unwrap();
+    let read = state::read(state::write(&canvas, &Value::Null)).unwrap();
     let document = &read.documents["chosen"];
     assert_eq!((document.size, document.has_fixed_height(), &document.extension("canvas")["collapse_stack"]), (Some((420., 460.)), true, &json!(1)));
     assert!(read.documents.values().all(|document| document.id == "chosen" || !document.has_fixed_height()));
@@ -414,11 +432,11 @@ fn a_size_that_was_chosen_is_in_the_file_and_no_other_card_has_one() {
 #[test]
 fn another_editor_can_resize_an_automatically_sized_card() {
     let canvas = Canvas::new("Root", "Text", None);
-    let mut file = json_canvas::write(&canvas, &Value::Null);
+    let mut file = state::write(&canvas, &Value::Null);
     file["nodes"][0]["width"] = 700.into();
-    let changed = json_canvas::read(file).unwrap();
+    let changed = state::read(file).unwrap();
     assert_eq!(changed.documents[0].size, Some((700., 580.)));
-    assert_eq!(json_canvas::write(&changed, &Value::Null)["nodes"][0]["width"], 700);
+    assert_eq!(state::write(&changed, &Value::Null)["nodes"][0]["width"], 700);
 }
 
 #[test]
@@ -429,7 +447,7 @@ fn a_person_changes_answers_and_documents_but_no_pdf_link_or_note() {
         { "id": "file", "type": "file", "x": 0, "y": 600, "width": 300, "height": 200, "file": "a.md" },
         { "id": "group", "type": "group", "x": 0, "y": 900, "width": 300, "height": 200, "label": "Group" },
     ] });
-    let mut canvas = json_canvas::read(file).unwrap();
+    let mut canvas = state::read(file).unwrap();
     canvas.ask(Ask { document_id: "why".into(), parent_id: Some("text".into()), question: "Why?".into(), ..Default::default() }, "1").unwrap();
     assert!(!canvas.can_edit_text("why"), "it has no answer yet");
     canvas.answer("why", None, Some("Because."), None);

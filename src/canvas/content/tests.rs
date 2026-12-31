@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::{
     canvas::{card::read_cards, tests::open},
     drawing::{Drawing, Letters},
-    book::{json_canvas, loads::digest},
+    book::{state, loads::digest},
     text::{
         figure::{Measure, Piece},
         markdown,
@@ -126,7 +126,7 @@ fn a_quiz_keeps_its_answers_and_never_changes_the_text() {
         state
     };
     canvas.choose(&id, "test1", Some(0), 1);
-    let mut canvas = json_canvas::read(json_canvas::write(&canvas, &canvas.updated_at)).unwrap();
+    let mut canvas = state::read(state::write(&canvas, &canvas.updated_at)).unwrap();
     assert_eq!(state(&canvas), json!({ "attempts": 1, "last": { "option": 0, "correct": false }, "revealed": true }));
     canvas.choose(&id, "test1", None, 1);
     canvas.choose(&id, "test1", None, 1);

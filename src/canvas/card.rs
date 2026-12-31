@@ -677,7 +677,7 @@ pub fn read_cards(canvas: &Canvas, loads: &Loads, text_system: &Arc<gpui::TextSy
     let texts: HashMap<String, Arc<ParsedText>> = cards.iter().map(|card| (card.id.clone(), card.parsed.clone())).collect();
     for (card, document) in cards.iter_mut().zip(&documents) {
         card.find_anchor(document, document.parent_id.as_ref().and_then(|parent| texts.get(parent)).map(|text| &**text));
-        let scroll = canvas.view_state["cards"][&card.id].as_f64().unwrap_or(0.) as f32;
+        let scroll = canvas.state.view_state["cards"][&card.id].as_f64().unwrap_or(0.) as f32;
         card.live_mut().scroll_by(scroll);
     }
     cards

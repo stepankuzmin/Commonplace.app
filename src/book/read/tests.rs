@@ -1,5 +1,5 @@
 use super::*;
-use crate::book::{Ask, New, Update, json_canvas};
+use crate::book::{Ask, New, Update, state};
 
 fn card(id: &str, parent: Option<&str>, text: &str, position: (f64, f64)) -> New {
     New { id: id.into(), parent_id: parent.map(str::to_string), title: Some(id.to_uppercase()), markdown: text.into(), position, size: Some((100., 50.)), ..Default::default() }
@@ -140,7 +140,7 @@ fn a_cursor_is_for_one_state_and_one_question() {
 #[test]
 fn a_canvas_has_the_same_revision_after_it_was_saved() {
     let canvas = plan();
-    let again = json_canvas::read(json_canvas::write(&canvas, &canvas.updated_at)).unwrap();
+    let again = state::read(state::write(&canvas, &canvas.updated_at)).unwrap();
     assert_ne!(again.documents["freight"].position, canvas.documents["freight"].position, "the file gives a docked note a place, for other apps");
     assert_eq!(again.revision(), canvas.revision());
 }
@@ -149,7 +149,7 @@ fn a_canvas_has_the_same_revision_after_it_was_saved() {
 fn references_are_the_connections_that_name_no_parent() {
     let documents = ["a", "b", "c"].map(|id| json!({ "id": id, "type": "text", "text": id, "x": 0, "y": 0, "width": 10, "height": 10 }));
     let edges = [("1", "a", "b"), ("2", "b", "c"), ("3", "c", "a"), ("4", "a", "b")].map(|(id, from, to)| json!({ "id": id, "fromNode": from, "toNode": to, "label": "see" }));
-    let canvas = json_canvas::read(json!({ "nodes": documents.to_vec(), "edges": edges.to_vec() })).unwrap();
+    let canvas = state::read(json!({ "nodes": documents.to_vec(), "edges": edges.to_vec() })).unwrap();
     let map = read(&canvas, &json!({})).unwrap();
     assert_eq!(map["links"], json!([["3", "c", "a", "see"], ["4", "a", "b", "see"]]));
     assert_eq!(read(&canvas, &json!({ "ids": ["c"] })).unwrap()["links"], json!([["3", "c", "a", "see"]]));
@@ -214,7 +214,7 @@ fn long_words_about_a_card_go_on_like_its_text() {
 fn many_links_go_on_after_their_rows() {
     let documents = ["a", "b", "c"].map(|id| json!({ "id": id, "type": "text", "text": id, "x": 0, "y": 0, "width": 10, "height": 10 }));
     let edges: Vec<Value> = (0..900).map(|number| json!({ "id": format!("e{number}"), "fromNode": "a", "toNode": "b", "label": "see also" })).collect();
-    let canvas = json_canvas::read(json!({ "nodes": documents.to_vec(), "edges": edges })).unwrap();
+    let canvas = state::read(json!({ "nodes": documents.to_vec(), "edges": edges })).unwrap();
     let expected: Vec<&Value> = canvas.references().map(|edge| &edge["id"]).collect();
     for args in [json!({}), json!({ "ids": ["a", "c"], "limit": 1 })] {
         let answers = answers(&canvas, args.clone());

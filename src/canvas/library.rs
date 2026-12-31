@@ -121,15 +121,12 @@ pub fn note_opened(store: &Store, id: &str) {
 pub fn open_saved(store: &Store, id: &str) -> Result<Canvas> {
     let _turn = store.turn_soon();
     let file = store.file_of(id).filter(|file| file.exists());
-    let mut canvas = match (store.load(id)?, file) {
-        (Some(canvas), _) => canvas,
+    match (store.load(id)?, file) {
+        (Some(canvas), _) => Ok(canvas),
         // Another canvas took its place. The person chose the file, whatever is in it.
-        (None, Some(file)) => store.open_file(&file)?,
+        (None, Some(file)) => store.open_file(&file),
         (None, None) => bail!("That canvas no longer exists."),
-    };
-    // The app may have ended in the middle of an answer.
-    canvas.give_up_unfinished();
-    Ok(canvas)
+    }
 }
 
 impl CanvasView {
@@ -190,7 +187,7 @@ impl CanvasView {
     fn has_same_words(&self, seen: &Canvas) -> bool {
         let mut seen = seen.clone();
         self.canvas.as_ref().is_some_and(|canvas| {
-            seen.view_state = canvas.view_state.clone();
+            seen.state.view_state = canvas.state.view_state.clone();
             *canvas == seen
         })
     }

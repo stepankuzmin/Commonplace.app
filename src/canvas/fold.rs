@@ -39,7 +39,7 @@ impl CanvasView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::book::{Canvas, New, json_canvas};
+    use crate::book::{Canvas, New, state};
     use serde_json::json;
 
     fn tree() -> Canvas {
@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(canvas.document("c").unwrap().position, (x + 48., y + 96.));
         assert_eq!(canvas.document("b").unwrap().position, (x + 24., y + 144.));
         translate(&mut canvas, "a", (12., -5.));
-        let mut canvas = json_canvas::read(json_canvas::write(&canvas, &canvas.updated_at)).unwrap();
+        let mut canvas = state::read(state::write(&canvas, &canvas.updated_at)).unwrap();
         set_collapsed(&mut canvas, "a", Scope::Card, false);
         assert_eq!(canvas.document("a").unwrap().position, (512., 195.));
         assert!(!canvas.document("a").unwrap().collapsed);

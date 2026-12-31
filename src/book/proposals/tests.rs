@@ -1,5 +1,5 @@
 use super::*;
-use crate::book::{New, Update, change::change, json_canvas, tools};
+use crate::book::{New, Update, change::change, state, tools};
 
 /// A plan of a person with two bids, a note below one of them, and a connection from another app.
 fn plan() -> Canvas {
@@ -14,7 +14,7 @@ fn plan() -> Canvas {
 }
 
 fn reopen(canvas: &Canvas) -> Canvas {
-    json_canvas::read(json_canvas::write(canvas, &canvas.updated_at)).unwrap()
+    state::read(state::write(canvas, &canvas.updated_at)).unwrap()
 }
 
 fn call(canvas: &Canvas, operation: &str, actions: Value) -> Value {
@@ -61,15 +61,15 @@ fn a_change_that_waited_under_the_old_names_of_the_tools_still_waits() {
     for (operation, action) in [("o2", json!({ "op": "rewrite", "id": "east" })), ("o3", json!({ "op": "pdf", "id": "east", "do": "transcribe" }))] {
         canvas.propose_for_app(&json!({ "canvas": canvas.id, "operation_id": operation, "action": action }), "Codex").unwrap();
     }
-    let new = json_canvas::write(&canvas, &canvas.updated_at).to_string();
+    let new = state::write(&canvas, &canvas.updated_at).to_string();
     let names = [("\"canvas\":\"", "\"book\":\""), ("rename_canvas", "rename_book"), ("\"op\":\"collapse\"", "\"op\":\"fold\""), ("\"rewrite\"", "\"regenerate\""), ("\"transcribe\"", "\"convert\"")];
     let old = names.iter().fold(new.clone(), |file, (now, before)| {
         assert!(file.contains(now), "{now}");
         file.replace(now, before)
     });
 
-    let mut canvas = json_canvas::read(serde_json::from_str(&old).unwrap()).unwrap();
-    assert_eq!(json_canvas::write(&canvas, &canvas.updated_at).to_string(), new);
+    let mut canvas = state::read(serde_json::from_str(&old).unwrap()).unwrap();
+    assert_eq!(state::write(&canvas, &canvas.updated_at).to_string(), new);
     assert_eq!(change(&mut canvas, &args, "Codex", "now").unwrap()["status"], "needs_confirmation");
     canvas.approve("o1", "now").unwrap();
     assert!(canvas.title == "Bids" && canvas.documents["east"].collapsed);
@@ -160,7 +160,7 @@ fn a_card_stays_below_its_new_parent_after_reopening() {
     canvas.approve("o1", "now").unwrap();
     let free = json!({ "nodes": [json!({ "id": "a", "type": "text", "text": "a", "x": 0, "y": 0, "width": 9, "height": 9 }), json!({ "id": "b", "type": "text", "text": "b", "x": 0, "y": 0, "width": 9, "height": 9 }), json!({ "id": "c", "type": "text", "text": "c", "x": 0, "y": 0, "width": 9, "height": 9 })],
         "edges": [json!({ "id": "1", "fromNode": "a", "toNode": "c" }), json!({ "id": "2", "fromNode": "a", "toNode": "b" }), json!({ "id": "3", "fromNode": "b", "toNode": "c" })] });
-    let mut other = json_canvas::read(free).unwrap();
+    let mut other = state::read(free).unwrap();
     run(&mut other, "o1", json!([{ "op": "reparent", "id": "c", "parent": "b" }]));
     other.approve("o1", "now").unwrap();
     for (canvas, id, parent, links) in [(&canvas, "freight", "west", 1), (&reopen(&canvas), "freight", "west", 1), (&other, "c", "b", 1), (&reopen(&other), "c", "b", 1)] {
@@ -176,7 +176,7 @@ fn only_a_few_changes_wait() {
         assert_eq!(run(&mut canvas, &format!("o{step}"), json!([{ "op": "rename_canvas", "title": "x" }]))["status"], "needs_confirmation");
     }
     assert_eq!(run(&mut canvas, "more", json!([{ "op": "rename_canvas", "title": "x" }]))["error"], "busy");
-    canvas.forget_agents();
+    let canvas = state::Saved::from_file(state::write(&canvas, &canvas.updated_at)).open().unwrap();
     assert!(canvas.proposals().is_empty(), "a file from elsewhere suggests nothing");
 }
 

@@ -12,7 +12,7 @@ use super::{
 use crate::{
     book::{Canvas, Document, Run, anchor::web_address, assets, ids, tools},
     ai::prompts::TRANSCRIBE,
-    pdf::{Area, convert, page::Page},
+    pdf::{Area, Source, page::Page},
     store::Store,
 };
 use indexmap::IndexMap;
@@ -126,22 +126,9 @@ fn is_thread(id: &str) -> bool {
     !id.is_empty() && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn is_transcribing(document: &Document) -> bool {
-    let pdf = document.extension("pdf");
-    pdf["version"] == 2 && pdf["converting"] == true
-}
-
-/// Notes in a canvas whether a PDF waits for an agent that writes its text.
-fn set_wanted(canvas: &mut Canvas, document: &str, is_wanted: bool) {
-    let Some(mut pdf) = canvas.document(document).map(|document| document.extension("pdf").clone()).filter(Value::is_object) else { return };
-    pdf["convert_request"] = is_wanted.into();
-    canvas.set_extension(document, "pdf", pdf);
-}
-
 /// Gives a PDF its own text back and forgets that an agent should write another one.
 pub fn show_pages(canvas: &mut Canvas, document: &str, changes: &mut Vec<Change>) {
-    convert::finish(canvas, document, false);
-    set_wanted(canvas, document, false);
+    canvas.end_transcription(document, false);
     changes.push(Change::Card { canvas: canvas.id.clone(), document: document.to_string() });
     changes.push(Change::Save(canvas.id.clone()));
 }
@@ -189,9 +176,9 @@ impl Session {
             session.queue.push_back(event);
         }
         let unfinished: Vec<(String, bool)> =
-            canvas.documents.values().filter(|document| is_transcribing(document)).map(|document| (document.id.clone(), document.extension("pdf")["convert_request"] == true)).collect();
+            canvas.documents.values().filter(|document| document.is_transcribing()).map(|document| (document.id.clone(), document.extension("pdf")["convert_request"] == true)).collect();
         for (id, is_wanted) in unfinished {
-            convert::finish(canvas, &id, false);
+            canvas.end_transcription(&id, false);
             let event = if is_wanted { session.want_text(canvas, &id, true) } else { None };
             session.queue.extend(event);
         }
@@ -262,8 +249,8 @@ impl Session {
     }
 
     fn want_text(&mut self, canvas: &mut Canvas, document: &str, is_saved: bool) -> Option<Value> {
-        let source = convert::begin(canvas, document)?;
-        set_wanted(canvas, document, true);
+        let source = Source::of(canvas.document(document)?)?;
+        canvas.begin_transcription(document, true);
         let id = self.new_request(document);
         self.requests.get_mut(&id).expect("it is new").is_text = true;
         let pages: Vec<Value> = source.pages.iter().map(Page::write).collect();
@@ -474,8 +461,7 @@ impl Session {
         if request.is_text {
             // The other side has cut out the figures and sends the whole text.
             canvas.progress(&document, args["whole"].as_str().unwrap_or(&draft.text), None);
-            convert::finish(canvas, &document, true);
-            set_wanted(canvas, &document, false);
+            canvas.end_transcription(&document, true);
         } else {
             canvas.answer(&document, Some(args["title"].as_str().unwrap_or(&title)), Some(&draft.text), base_url.as_deref());
             canvas.wrote(&document, by);

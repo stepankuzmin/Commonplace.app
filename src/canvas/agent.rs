@@ -265,7 +265,7 @@ impl CanvasView {
         self.sync_cards(documents, cx);
         // A text may have changed under a passage, and a new note may be about one.
         self.go_on(cx);
-        let Some(entry) = self.canvas.as_ref().and_then(|canvas| canvas.log.find(operation)) else { return };
+        let Some(entry) = self.canvas.as_ref().and_then(|canvas| canvas.state.log.find(operation)) else { return };
         let words = format!("{} {}.", entry.by, entry.words);
         // The message of a removal must stay, because the branch is gone for good when it goes away.
         if self.removal.is_some() {
@@ -298,7 +298,7 @@ impl CanvasView {
         if document.history.count() != self.cards[index].versions {
             return self.sync_cards(&[id.to_string()], cx);
         }
-        let is_transcribing = document.extension("pdf")["converting"] == true;
+        let is_transcribing = document.is_transcribing();
         if self.cards[index].is_transcribing && !is_transcribing {
             self.show_pages_again(id);
         }
@@ -383,7 +383,7 @@ impl CanvasView {
         let system = self.system(cx);
         self.pdfs.agent = host.session(&canvas.id).map(|_| away.is_some());
         for card in &mut self.cards {
-            if !card.is_transcribing && canvas.document(&card.id).is_some_and(|document| document.extension("pdf")["converting"] == true) {
+            if !card.is_transcribing && canvas.document(&card.id).is_some_and(|document| document.is_transcribing()) {
                 card.change(Card::show_transcribing);
             }
         }

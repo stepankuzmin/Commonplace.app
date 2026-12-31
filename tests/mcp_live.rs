@@ -562,7 +562,7 @@ fn an_agent_writes_the_text_of_a_pdf() {
     app.person(json!({ "type": "look" }));
     let canvas = store.load(state["canvas_id"].as_str().unwrap()).unwrap().unwrap();
     let pdf = canvas.document(root).unwrap().extension("pdf");
-    assert_eq!((&pdf["converting"], &pdf["converted"], &pdf["convert_request"]), (&json!(false), &json!(true), &json!(false)));
+    assert_eq!((&pdf["converting"], &pdf["converted"], &pdf["convert_request"]), (&Value::Null, &json!(true), &Value::Null));
     assert!(agent.is_waiting(last) && store.asset(&canvas.id, "fig-p001-1.png").unwrap().is_file());
     // It can look at the figure and at any page.
     let mut look = |name: &str, page: u64| {

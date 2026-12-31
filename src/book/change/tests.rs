@@ -1,5 +1,5 @@
 use super::*;
-use crate::book::{Ask, json_canvas, read};
+use crate::book::{Ask, state, read};
 
 /// A plan of a person with two bids, and a note on one of them.
 fn plan() -> Canvas {
@@ -24,7 +24,7 @@ fn run(canvas: &mut Canvas, operation: &str, actions: Value) -> Result<Value, Re
 }
 
 fn reopen(canvas: &Canvas) -> Canvas {
-    json_canvas::read(json_canvas::write(canvas, &canvas.updated_at)).unwrap()
+    state::read(state::write(canvas, &canvas.updated_at)).unwrap()
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn cards_and_their_connection_come_together() {
     let link = again.references().next().unwrap();
     assert_eq!((&link["fromNode"], &link["toNode"], &link["label"]), (&json!(id), &json!("west"), &json!("compares")));
     assert_eq!(again.documents["west"].parent_id, canvas.documents["west"].parent_id);
-    assert_eq!(canvas.log.find("o1").unwrap().words, "added a card, added a note, added a connection");
+    assert_eq!(canvas.state.log.find("o1").unwrap().words, "added a card, added a note, added a connection");
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn an_agent_rewrites_only_its_own_words() {
     let edit = json!({ "op": "edit", "id": id, "text": "x" });
     assert!(!waits(&canvas, "Claude Code", edit.clone()) && waits(&canvas, "Codex", edit.clone()));
     // A file from elsewhere cannot say who wrote what.
-    canvas.forget_agents();
+    let canvas = state::Saved::from_file(state::write(&canvas, &canvas.updated_at)).open().unwrap();
     assert!(waits(&canvas, "Claude Code", edit));
 }
 
@@ -230,15 +230,14 @@ fn only_the_last_changes_are_kept() {
     for step in 0..25 {
         run(&mut canvas, &format!("o{step}"), json!([{ "op": "move", "id": "west", "dx": 1, "dy": 0 }])).unwrap();
     }
-    assert!(canvas.log.find("o4").is_none() && canvas.log.find("o5").is_some());
-    let file = json_canvas::write(&canvas, &canvas.updated_at);
-    assert_eq!(json_canvas::read(file.clone()).unwrap().log, canvas.log);
+    assert!(canvas.state.log.find("o4").is_none() && canvas.state.log.find("o5").is_some());
+    let file = state::write(&canvas, &canvas.updated_at);
+    assert_eq!(state::read(file.clone()).unwrap().state.log, canvas.state.log);
     // A broken record goes, and the canvas stays.
     let mut broken = file;
-    let root = broken["nodes"].as_array_mut().unwrap().iter_mut().find(|document| document["id"] == canvas.root_id).unwrap();
-    root["commonplace"]["extensions"]["ask_archive"]["changes"][0]["before"] = json!([[0, 999]]);
-    let read_again = json_canvas::read(broken).unwrap();
-    assert!(read_again.log.find("o5").is_none() && read_again.log.find("o6").is_some());
+    broken["commonplace"]["state"]["changes"][0]["before"] = json!([[0, 999]]);
+    let read_again = state::read(broken).unwrap();
+    assert!(read_again.state.log.find("o5").is_none() && read_again.state.log.find("o6").is_some());
     assert!(read::read(&read_again, &json!({})).is_ok());
 }
 
@@ -247,7 +246,7 @@ fn board() -> Canvas {
     let document = |id: &str, kind: &str, field: &str, value: &str| json!({ "id": id, "type": kind, field: value, "x": 0, "y": 0, "width": 100, "height": 100 });
     let documents = vec![document("t", "text", "text", "Words"), document("g", "group", "label", "Bids"), document("l", "link", "url", "https://a.example/"), document("f", "file", "file", "a.png")];
     let edges = vec![json!({ "id": "p", "fromNode": "t", "toNode": "l" }), json!({ "id": "r", "fromNode": "l", "toNode": "t", "label": "back" })];
-    json_canvas::read(json!({ "nodes": documents, "edges": edges })).unwrap()
+    state::read(json!({ "nodes": documents, "edges": edges })).unwrap()
 }
 
 #[test]
@@ -256,16 +255,16 @@ fn every_field_of_json_canvas_can_be_changed_and_comes_back_with_undo() {
         ("r", "label", "see"), ("r", "fromSide", "left"), ("r", "toSide", "top"), ("r", "fromEnd", "arrow"), ("r", "toEnd", "none"), ("r", "fromNode", "f")];
     for (target, field, value) in fields {
         let mut canvas = board();
-        let before = json_canvas::write(&canvas, &Value::Null);
+        let before = state::write(&canvas, &Value::Null);
         assert_eq!(run(&mut canvas, "o1", json!([{ "op": "revise", "target": target, "field": field, "value": value }])).unwrap()["status"], "needs_confirmation", "{field}");
         canvas.approve("o1", "now").unwrap();
-        let file = json_canvas::write(&reopen(&canvas), &Value::Null);
+        let file = state::write(&reopen(&canvas), &Value::Null);
         let changed = |list: &str| file[list].as_array().unwrap().iter().find(|one| one["id"] == target).cloned();
         let changed = changed("nodes").or(changed("edges")).unwrap();
         assert_eq!(if field == "base_url" { &changed["commonplace"][field] } else { &changed[field] }, value, "{field}");
         let mut canvas = reopen(&canvas);
         canvas.undo_for_person("o1").unwrap();
-        let after = json_canvas::write(&canvas, &Value::Null);
+        let after = state::write(&canvas, &Value::Null);
         for list in ["nodes", "edges"] {
             let plain = |file: &Value| { let mut all = file[list].as_array().unwrap().clone(); all.iter_mut().for_each(|one| drop(one.as_object_mut().unwrap().shift_remove("commonplace"))); all.sort_by_key(|one| one["id"].to_string()); all };
             assert_eq!(plain(&after), plain(&before), "{field}");
@@ -276,9 +275,9 @@ fn every_field_of_json_canvas_can_be_changed_and_comes_back_with_undo() {
     for (target, color) in [("t", "3"), ("g", "#a0b1c2"), ("r", "5")] {
         assert_eq!(run(&mut canvas, target, json!([{ "op": "revise", "target": target, "field": "color", "value": color }])).unwrap()["status"], "saved");
     }
-    assert_eq!(json_canvas::write(&canvas, &Value::Null)["nodes"][0]["color"], "3");
+    assert_eq!(state::write(&canvas, &Value::Null)["nodes"][0]["color"], "3");
     canvas.undo_for_person("t").unwrap();
-    assert!(json_canvas::write(&canvas, &Value::Null)["nodes"][0].get("color").is_none());
+    assert!(state::write(&canvas, &Value::Null)["nodes"][0].get("color").is_none());
 }
 
 #[test]
@@ -500,7 +499,7 @@ fn delete(canvas: &mut Canvas, id: &str) -> Vec<String> {
 }
 
 fn file(canvas: &Canvas) -> String {
-    json_canvas::write(canvas, &canvas.updated_at).to_string()
+    state::write(canvas, &canvas.updated_at).to_string()
 }
 
 #[test]

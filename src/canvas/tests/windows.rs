@@ -239,7 +239,10 @@ fn the_question_on_closing_says_why_the_file_does_not_have_everything(cx: &mut T
     // More files than a canvas can have, so it cannot be saved.
     let id = store.canvas_at(&file).unwrap();
     (0..201).for_each(|at| store.replace_asset(&id, &format!("{at}.png"), b"picture").unwrap());
-    canvas_view.update(cx, |canvas_view, cx| canvas_view.save_soon(false, cx));
+    canvas_view.update(cx, |canvas_view, cx| {
+        canvas_view.canvas.as_mut().unwrap().state.attachments.extend((0..201).map(|at| format!("{at}.png")));
+        canvas_view.save_soon(false, cx);
+    });
     assert!(ask(cx).starts_with("The last changes are not in its file."));
     std::fs::write(&file, "Theirs").unwrap();
     assert!(ask(cx).starts_with("Another app changed, moved or deleted its file."));
@@ -663,6 +666,7 @@ fn command_s_finishes_a_save_that_failed_before(cx: &mut TestAppContext) {
     let store = store_of(&canvas_view, cx);
     let own = store.folder().join("own.canvas");
     let id = store.canvas_at(&own).unwrap();
+    canvas_view.update(cx, |view, _| view.canvas.as_mut().unwrap().title = "Unsaved".into());
     // A file is not a folder, so nothing can be saved in it.
     canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.save_canvas_to(own.join("x.canvas"), window, cx).detach());
     cx.run_until_parked();

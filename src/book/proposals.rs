@@ -1,4 +1,4 @@
-//! Changes that wait for the person. Only the app can apply one, and no tool can. They are saved in the canvas, so they are still
+//! Changes that wait for the person. Only the app can apply one, and no tool can. They are saved in the state, so they are still
 //! there after the app has quit.
 
 use super::{
@@ -61,7 +61,7 @@ fn quiz_words(state: &Value) -> String {
 
 impl Canvas {
     pub fn proposals(&self) -> &IndexMap<String, Proposal> {
-        &self.proposals
+        &self.state.proposals
     }
 
     /// The states of the cards that a change is about.
@@ -73,18 +73,18 @@ impl Canvas {
 
     /// Keeps a change until the person decides.
     pub(super) fn propose(&mut self, operation: &str, args: &Value, by: &str) -> Result<Value, Refusal> {
-        if self.proposals.len() >= MOST {
+        if self.state.proposals.len() >= MOST {
             return Err(Refusal::new("busy", format!("{MOST} changes already wait for the person in this canvas.")));
         }
         let waiting: Vec<String> = self.documents.values().filter(|document| document.is_pending).map(|document| document.id.clone()).collect();
         let base = self.states_for(args, &waiting);
-        self.proposals.insert(operation.to_string(), Proposal { args: args.clone(), by: by.to_string(), base, waiting, edited: None });
+        self.state.proposals.insert(operation.to_string(), Proposal { args: args.clone(), by: by.to_string(), base, waiting, edited: None });
         Ok(told(operation))
     }
 
     /// What an agent gets for a call that already waits.
     pub(super) fn waits(&self, operation: &str, args: &Value) -> Result<Option<Value>, Refusal> {
-        match self.proposals.get(operation) {
+        match self.state.proposals.get(operation) {
             Some(proposal) if digest(&proposal.args) == digest(args) => Ok(Some(told(operation))),
             Some(_) => Err(Refusal::new("invalid_action", format!("Another change already has the operation_id {operation}. Use a new one."))),
             None => Ok(None),
@@ -113,8 +113,8 @@ impl Canvas {
 
     /// Takes the waiting thing for the app that the person has agreed to. The app does it then.
     pub fn take_for_app(&mut self, operation: &str, now: &str) -> Option<Value> {
-        let proposal = self.proposals.get(operation).filter(|proposal| proposal.args["action"].is_object())?.clone();
-        self.proposals.shift_remove(operation);
+        let proposal = self.state.proposals.get(operation).filter(|proposal| proposal.args["action"].is_object())?.clone();
+        self.state.proposals.shift_remove(operation);
         self.note_decided(operation, &proposal.args, &proposal.by, now, json!({ "status": "agreed", "operation_id": operation, "message": "The person agreed, and the app does it." }));
         Some(proposal.args["action"].clone())
     }
@@ -146,7 +146,7 @@ impl Canvas {
 
     /// What a waiting change would do now, or why it cannot happen any more.
     pub fn preview(&self, operation: &str) -> Result<Vec<Step>, Refusal> {
-        let proposal = self.proposals.get(operation).ok_or_else(|| Refusal::new("missing_source", "This change does not wait any more."))?;
+        let proposal = self.state.proposals.get(operation).ok_or_else(|| Refusal::new("missing_source", "This change does not wait any more."))?;
         if proposal.args["action"].is_object() {
             return Ok(vec![self.describe_for_app(&proposal.args["action"])]);
         }
@@ -246,37 +246,37 @@ impl Canvas {
 
     /// The words of a finding that waits. None for every other change.
     pub fn proposed_finding(&self, operation: &str) -> Option<String> {
-        let wanted = self.proposals.get(operation)?.wanted();
+        let wanted = self.state.proposals.get(operation)?.wanted();
         wanted["actions"].as_array()?.iter().find(|action| action["op"] == "compact").and_then(|action| text(action, "text")).map(str::to_string)
     }
 
     /// Takes the person's own words for a finding that waits. Without any words, the ones before stay.
     pub fn edit_proposed_finding(&mut self, operation: &str, words: &str) {
-        if let Some(proposal) = self.proposals.get_mut(operation).filter(|_| !words.trim().is_empty()) {
+        if let Some(proposal) = self.state.proposals.get_mut(operation).filter(|_| !words.trim().is_empty()) {
             proposal.edited = Some(words.trim().to_string());
         }
     }
 
     /// The first cards of the branches that a waiting change brings back into a card above them.
     pub fn compacted(&self, operation: &str) -> Vec<String> {
-        let actions = self.proposals.get(operation).and_then(|proposal| proposal.args["actions"].as_array());
+        let actions = self.state.proposals.get(operation).and_then(|proposal| proposal.args["actions"].as_array());
         let compact = actions.into_iter().flatten().filter(|action| action["op"] == "compact");
         let sources = compact.flat_map(|action| action["sources"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |id| (clean_id(id), clean_id(text(action, "target").unwrap_or_default()))));
         sources.filter(|(id, target)| self.document(id).is_some_and(|document| document.parent_id.as_ref() == Some(target))).map(|(id, _)| id).collect()
     }
 
     fn approve_with(&mut self, operation: &str, now: &str, more: impl FnOnce(&mut Canvas)) -> Result<Vec<String>, Refusal> {
-        let proposal = self.proposals.get(operation).cloned().ok_or_else(|| Refusal::new("missing_source", "This change does not wait any more."))?;
+        let proposal = self.state.proposals.get(operation).cloned().ok_or_else(|| Refusal::new("missing_source", "This change does not wait any more."))?;
         let states = self.states_for(&proposal.args, &proposal.waiting);
         if states != proposal.base {
-            self.proposals[operation].base = states;
+            self.state.proposals[operation].base = states;
             return Err(Refusal::new("conflict", "The canvas has changed since. Look at the change again."));
         }
         if let Some(id) = in_the_way(self, &proposal.args) {
             return Err(Refusal::new("busy", format!("Wait for the answer of {}, or finish what you do with it.", self.document(id).map(named).unwrap_or_default())));
         }
         let mut work = prepare(self, &proposal.wanted(), &proposal.by, now, proposal.waiting.clone())?;
-        work.canvas.proposals.shift_remove(operation);
+        work.canvas.state.proposals.shift_remove(operation);
         more(&mut work.canvas);
         let result = finish(self, work, &proposal.args, now, true);
         Ok(result["changed"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
@@ -284,7 +284,7 @@ impl Canvas {
 
     /// Drops a change that the person does not want. The agent hears it if it asks again.
     pub fn discard(&mut self, operation: &str, now: &str) {
-        if let Some(proposal) = self.proposals.shift_remove(operation) {
+        if let Some(proposal) = self.state.proposals.shift_remove(operation) {
             self.note_decided(operation, &proposal.args, &proposal.by, now, json!({ "status": "discarded", "operation_id": operation, "message": "The person did not want this change." }));
         }
     }
@@ -293,14 +293,14 @@ impl Canvas {
     /// Words that the person wrote for a finding are only the person's to throw away.
     pub(super) fn drop_proposals_about(&mut self, gone: &HashSet<String>, now: &str) {
         let is_about = |proposal: &Proposal| proposal.edited.is_none() && names_any(&proposal.args, gone);
-        for operation in self.proposals.iter().filter(|(_, proposal)| is_about(proposal)).map(|(operation, _)| operation.clone()).collect::<Vec<_>>() {
+        for operation in self.state.proposals.iter().filter(|(_, proposal)| is_about(proposal)).map(|(operation, _)| operation.clone()).collect::<Vec<_>>() {
             self.discard(&operation, now);
         }
     }
+}
 
-    pub(super) fn write_proposals(&self) -> Map<String, Value> {
-        self.proposals.iter().map(|(operation, proposal)| (operation.clone(), json!({ "args": proposal.args, "by": proposal.by, "base": proposal.base, "waiting": proposal.waiting, "edited": proposal.edited }))).collect()
-    }
+pub(super) fn write(proposals: &IndexMap<String, Proposal>) -> Map<String, Value> {
+    proposals.iter().map(|(operation, proposal)| (operation.clone(), json!({ "args": proposal.args, "by": proposal.by, "base": proposal.base, "waiting": proposal.waiting, "edited": proposal.edited }))).collect()
 }
 
 /// What an agent sent, in the names that the tools have now. Files from before still have the old ones.

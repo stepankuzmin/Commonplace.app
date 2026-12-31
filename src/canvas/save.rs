@@ -87,7 +87,10 @@ impl CanvasView {
         if !self.keep_all_text(window, cx) {
             return;
         }
-        self.save();
+        // An older file can still contain private state even when nothing was edited.
+        self.saving = None;
+        self.is_canvas_changed = true;
+        self.write_changes();
         let Some(canvas) = &self.canvas else { return };
         let Some(file) = self.store.file_of(&canvas.id) else { return self.save_canvas_as(window, cx) };
         let saver = self.saver.clone();

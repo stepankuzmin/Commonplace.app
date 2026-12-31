@@ -1,10 +1,10 @@
 //! Files to share: `.canvas` files and snapshots, which are pages that open in any browser.
 
-use super::{Canvas, assets, blocks, json_canvas, ids};
+use super::{Canvas, assets, blocks, ids, state::Saved};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MB: usize = 1024 * 1024;
 const PAYLOAD_OPEN: &str = r#"<script type="application/json" id="commonplace-canvas">"#;
@@ -45,10 +45,11 @@ fn check_asset(name: &str, size: usize, total: &mut usize, action: &str) -> Resu
 
 /// Writes only canvases that fit the limits for opening a file again.
 pub fn export(canvas: &Canvas, files: &Files) -> Result<String> {
-    let file = json_canvas::write(canvas, &canvas.updated_at);
-    check_counts(&file, files.values().filter(|bytes| !bytes.is_empty()).count(), "Save")?;
+    let file = Saved::of(canvas, &canvas.updated_at).file;
+    let files = shown_in(&file, files, canvas.state.attachments.iter());
+    check_counts(&file, files.len(), "Save")?;
     let mut total = 0;
-    for (name, bytes) in files {
+    for (name, bytes) in &files {
         assets::check_name(name, "asset name")?;
         check_asset(name, bytes.len(), &mut total, "Save")?;
     }
@@ -57,18 +58,53 @@ pub fn export(canvas: &Canvas, files: &Files) -> Result<String> {
     Ok(text)
 }
 
-fn with_assets(mut canvas: Value, files: &Files) -> Value {
-    let files: Map<String, Value> = files.iter().filter(|(_, bytes)| !bytes.is_empty()).map(|(name, bytes)| (name.clone(), BASE64.encode(bytes).into())).collect();
-    canvas["commonplace"]["assets"] = files.into();
-    canvas
+/// Collect exact references once, including pictures in earlier versions.
+pub(crate) fn references(value: &Value) -> BTreeSet<String> {
+    fn collect(value: &Value, names: &mut BTreeSet<String>) {
+        match value {
+            Value::Array(values) => values.iter().for_each(|value| collect(value, names)),
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    match key.as_str() {
+                        "attachment_assets" => names.extend(assets::attachments(value)),
+                        "asset" | "crop_asset" | "file" | "background" => names.extend(value.as_str().map(str::to_string)),
+                        _ => collect(value, names),
+                    }
+                }
+            }
+            Value::String(text) => names.extend(assets::images_in(text)),
+            _ => {}
+        }
+    }
+    let mut names = BTreeSet::new();
+    collect(value, &mut names);
+    names
+}
+
+fn shown_in<'a, 'b>(file: &Value, files: &'a Files, attached: impl Iterator<Item = &'b String>) -> BTreeMap<&'a String, &'a Vec<u8>> {
+    let mut names = references(file);
+    names.extend(attached.cloned());
+    files.iter().filter(|(name, bytes)| !bytes.is_empty() && names.contains(*name)).collect()
+}
+
+fn with_assets(mut file: Value, files: BTreeMap<&String, &Vec<u8>>) -> Value {
+    let files: Map<String, Value> = files.into_iter().map(|(name, bytes)| (name.clone(), BASE64.encode(bytes).into())).collect();
+    file["commonplace"]["assets"] = files.into();
+    file
+}
+
+/// Opens a `.canvas` file or a snapshot page without anything that this app may know about it.
+pub fn import(text: &str) -> Result<(Canvas, Files)> {
+    let (saved, files) = read(text)?;
+    Ok((saved.open()?, files))
 }
 
 /// Reads a `.canvas` file or a snapshot page.
-pub fn import(text: &str) -> Result<(Canvas, Files)> {
+pub fn read(text: &str) -> Result<(Saved, Files)> {
     if text.len() > 160 * MB {
         bail!("Import failed: file exceeds 160 MB.");
     }
-    if text.trim_start().starts_with('<') { read(payload(text)?, "snapshot payload") } else { read(text, ".canvas") }
+    if text.trim_start().starts_with('<') { parse(payload(text)?, "snapshot payload") } else { parse(text, ".canvas") }
 }
 
 fn payload(page: &str) -> Result<&str> {
@@ -84,7 +120,7 @@ fn payload(page: &str) -> Result<&str> {
     rest.split_once(PAYLOAD_CLOSE).map(|(payload, _)| payload).context("Snapshot import failed: the portable payload element is malformed.")
 }
 
-fn read(text: &str, what: &str) -> Result<(Canvas, Files)> {
+fn parse(text: &str, what: &str) -> Result<(Saved, Files)> {
     check_payload(text.len(), "Import")?;
     let Ok(mut file) = serde_json::from_str::<Value>(text) else { bail!("Import failed: {what} must be valid JSON.") };
     if !file.is_object() {
@@ -111,7 +147,12 @@ fn read(text: &str, what: &str) -> Result<(Canvas, Files)> {
             document["text"] = blocks::with_ids(markdown).into();
         }
     }
-    Ok((json_canvas::read(file)?, files))
+    let mut saved = Saved::from_file(file);
+    if !saved.is_old() && !files.is_empty() {
+        let used = references(&saved.file);
+        saved.state["attachments"] = Value::Array(files.keys().filter(|name| !used.contains(*name)).cloned().map(Value::String).collect());
+    }
+    Ok((saved, files))
 }
 
 /// Removes attachments that are not images, instead of refusing the whole file.
@@ -127,31 +168,28 @@ fn clean_attachments(document: &mut Value) {
 
 /// A page that shows the canvas in any browser, with a viewer inside.
 pub fn snapshot(canvas: &Canvas, files: &Files) -> String {
-    let needed: std::collections::BTreeSet<String> = canvas.documents.values().flat_map(|document| assets::references(document)).collect();
-    let files: Files = files.iter().filter(|(name, _)| needed.contains(*name)).map(|(name, bytes)| (name.clone(), bytes.clone())).collect();
-    let mut saved = json_canvas::write(canvas, &canvas.updated_at);
+    let mut saved = Saved::of(canvas, &canvas.updated_at).file;
     for document in saved["nodes"].as_array_mut().into_iter().flatten() {
-        // Only what shapes the page is shared. What the person read or answered is not.
+        // Only what shapes the page is shared, and only the version that is shown.
         if let Some(extensions) = document["commonplace"]["extensions"].as_object_mut() {
             *extensions = ["pdf", "note", "canvas"].iter().filter_map(|name| Some((name.to_string(), extensions.get(*name)?.clone()))).collect();
-            // The own text of a PDF waits here only while another one is written. The page and the app read it only then.
-            if let Some(pdf) = extensions.get_mut("pdf").and_then(Value::as_object_mut).filter(|pdf| pdf.get("converting") != Some(&true.into())) {
-                pdf.shift_remove("original_markdown");
-            }
         }
         // Nobody sees the instruction of a quick question or a reaction on the page, and it can be private.
         if let Some(origin) = document["commonplace"]["origin"].as_object_mut() {
             origin.shift_remove("instruction");
         }
     }
-    let uses_mermaid = canvas.documents.values().any(|document| blocks::contains(&document.markdown, "mermaid"));
-    let uses_pdf = canvas.documents.values().any(|document| document.extension("pdf")["version"] == 2 && !is_true(&document.extension("pdf")["converted"]));
+    let title = escape_html(saved["commonplace"]["title"].as_str().unwrap_or_default());
+    let nodes = saved["nodes"].as_array().expect("a saved canvas has nodes");
+    let uses_mermaid = nodes.iter().any(|node| blocks::contains(node["text"].as_str().unwrap_or_default(), "mermaid"));
+    let uses_pdf = nodes.iter().map(|node| &node["commonplace"]["extensions"]["pdf"]).any(|pdf| pdf["version"] == 2 && !is_true(&pdf["converted"]));
     let part = |is_used: bool, text: &str| if is_used { text.to_string() } else { String::new() };
-    let json = serde_json::to_string(&with_assets(saved, &files)).expect("JSON values can always be written");
+    let files = shown_in(&saved, files, std::iter::empty());
+    let json = serde_json::to_string(&with_assets(saved, files)).expect("JSON values can always be written");
     // The page is JavaScript and HTML at once, so these letters are written as codes.
     let json = json.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
     let values = [
-        ("title", escape_html(&canvas.title)),
+        ("title", title),
         ("mermaid", part(uses_mermaid, include_str!("../../assets/snapshot/mermaid.html"))),
         ("pdf", part(uses_pdf, include_str!("../../assets/snapshot/pdf.html"))),
         ("payload", format!("{PAYLOAD_OPEN}{json}{PAYLOAD_CLOSE}")),
@@ -191,11 +229,12 @@ fn a_title_becomes_a_name_that_the_disk_takes() {
     assert_eq!(file_name(&"🐇".repeat(90), "canvas"), format!("{}.canvas", "🐇".repeat(50)));
 }
 
-/// Gives an imported copy its own id when that id is already taken.
-pub fn avoid_id(canvas: &mut Canvas, is_taken: impl Fn(&str) -> bool) {
-    while is_taken(&canvas.id) {
-        canvas.id = ids::whimsical();
+/// The id for a canvas that arrives, or another one when that id is already taken.
+pub fn free_id(mut id: String, is_taken: impl Fn(&str) -> bool) -> String {
+    while is_taken(&id) {
+        id = ids::whimsical();
     }
+    id
 }
 
 #[test]

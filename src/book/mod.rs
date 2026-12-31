@@ -15,6 +15,7 @@ pub mod portable;
 pub mod proposals;
 pub mod read;
 pub mod search;
+pub mod state;
 pub mod tools;
 pub mod versions;
 
@@ -53,7 +54,6 @@ pub struct Document {
     pub font_scale: f64,
     pub collapsed: bool,
     pub is_pending: bool,
-    pub read: bool,
     pub created_at: Option<String>,
     /// Everything else, by name: `pdf`, `canvas`, `note`, `learn`, `attention` and names this app does not know.
     pub extensions: Map<String, Value>,
@@ -148,7 +148,6 @@ pub struct Update {
     pub size: Option<(f64, f64)>,
     pub collapsed: Option<bool>,
     pub font_scale: Option<f64>,
-    pub read: Option<bool>,
 }
 
 /// Tells parts of one answer from parts of an earlier attempt.
@@ -182,32 +181,19 @@ pub struct Canvas {
     pub(crate) file_id: Option<String>,
     /// The working copy this canvas was read from. Never written into the file.
     pub(crate) copy_stamp: Option<String>,
-    /// Where the person was: the camera, the open document and how far each text is scrolled.
-    pub view_state: Value,
     /// Documents are shared with copies of the canvas, so that saving a copy costs little.
     pub documents: IndexMap<String, Arc<Document>>,
     json_canvas: Arc<json_canvas::JsonCanvas>,
-    /// The questions that are asked again, and how far each is.
-    asking: IndexMap<String, versions::Asking>,
-    /// Changed words of questions that have no answer to them yet.
-    drafts: IndexMap<String, String>,
-    /// The words in fields that were not sent yet, by the key of each field.
-    unsent: IndexMap<String, String>,
-    /// The passages that have to be found again after the text around them has changed, by the cards that are about them.
-    unsettled: IndexMap<String, versions::Unsettled>,
+    /// What only this app knows. The `.canvas` file has none of it.
+    pub state: state::State,
     /// The latest attempt for each answer that is arriving, and the attempts it replaced.
     runs: HashMap<String, (Run, Vec<String>)>,
     pub live: Live,
-    /// The last changes that agents made, to undo them and to know them again.
-    pub log: log::Log,
-    /// The changes of agents that wait for the person, by the names that the agents gave them.
-    proposals: IndexMap<String, proposals::Proposal>,
 }
 
 impl PartialEq for Canvas {
     fn eq(&self, other: &Canvas) -> bool {
-        let is_same_text = self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.documents == other.documents;
-        is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsent == other.unsent && self.unsettled == other.unsettled && self.log == other.log && self.proposals == other.proposals
+        self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.documents == other.documents && self.state == other.state
     }
 }
 
@@ -242,7 +228,6 @@ impl Canvas {
             font_scale: 1.,
             collapsed: false,
             is_pending: false,
-            read: true,
             created_at: Some(now.clone()),
             extensions: Map::new(),
             history: Default::default(),
@@ -256,17 +241,11 @@ impl Canvas {
             updated_at: now.into(),
             file_id: None,
             copy_stamp: None,
-            view_state: Value::Null,
             documents: IndexMap::from([(root.id.clone(), Arc::new(root))]),
             json_canvas: Default::default(),
-            asking: IndexMap::new(),
-            drafts: IndexMap::new(),
-            unsent: IndexMap::new(),
-            unsettled: IndexMap::new(),
+            state: Default::default(),
             runs: HashMap::new(),
             live: Live::default(),
-            log: Default::default(),
-            proposals: IndexMap::new(),
         }
     }
 
@@ -370,7 +349,6 @@ impl Canvas {
             font_scale: 1.,
             collapsed: false,
             is_pending: true,
-            read: false,
             created_at: Some(now.to_string()),
             extensions: Map::new(),
             history: Default::default(),
@@ -451,7 +429,6 @@ impl Canvas {
             font_scale: 1.,
             collapsed: false,
             is_pending: false,
-            read: new.is_note,
             created_at: Some(now.to_string()),
             extensions,
             history: Default::default(),
@@ -494,11 +471,11 @@ impl Canvas {
     /// Completes an answer.
     pub fn answer(&mut self, id: &str, title: Option<&str>, markdown: Option<&str>, base_url: Option<&str>) {
         self.runs.remove(id);
-        self.asking.shift_remove(id);
+        self.state.asking.shift_remove(id);
         if let Some(draft) = self.draft(id)
             && self.document(id).is_some_and(|document| document.is_pending && document.whole_question() == draft)
         {
-            self.drafts.shift_remove(id);
+            self.state.drafts.shift_remove(id);
         }
         let Some(document) = self.document_mut(id) else { return };
         let was_pending = document.is_pending;
@@ -508,7 +485,7 @@ impl Canvas {
         if let Some(base_url) = base_url {
             (document.base_url, document.base_url_source) = (Some(base_url.to_string()), Some("explicit".to_string()));
         }
-        (document.is_pending, document.read) = (false, false);
+        document.is_pending = false;
         // Nobody has seen the new text yet.
         document.extensions.shift_remove("attention");
         json_canvas::normalize_base(document);
@@ -550,7 +527,6 @@ impl Canvas {
         document.size = update.size.or(document.size);
         document.collapsed = update.collapsed.unwrap_or(document.collapsed);
         document.font_scale = update.font_scale.unwrap_or(document.font_scale);
-        document.read = update.read.unwrap_or(document.read);
     }
 
     /// Whether a person can change the text: an answer, or a document that is no PDF, link, file or group. A note has its own field.
@@ -644,7 +620,7 @@ impl Canvas {
     }
 
     pub fn set_view_state(&mut self, state: &Value) {
-        self.view_state = json_canvas::view_state(state);
+        self.state.view_state = json_canvas::view_state(state);
     }
 
     /// Files that only the removed documents and their versions needed.

@@ -84,7 +84,8 @@ impl CanvasView {
             }
         }
         let Some(canvas) = &mut self.canvas else { return };
-        let Some(source) = convert::begin(canvas, &id) else { return };
+        let Some(source) = canvas.document(&id).and_then(Source::of) else { return };
+        canvas.begin_transcription(&id, false);
         let (pages, canvas_id) = (source.pages.len(), canvas.id.clone());
         let (sender, mut steps) = futures::channel::mpsc::unbounded();
         let store = self.store.clone();
@@ -120,7 +121,7 @@ impl CanvasView {
     /// Shows the finished text, or the pages again.
     fn end_transcription(&mut self, id: &str, end: Result<(), Failure>, cx: &mut Context<Self>) {
         let (Some(_), Some(canvas)) = (self.pdfs.transcribing.remove(id), &mut self.canvas) else { return };
-        convert::finish(canvas, id, end.is_ok());
+        canvas.end_transcription(id, end.is_ok());
         self.show_pages_again(id);
         self.lay_out_soon(id, cx);
         self.save_soon(false, cx);
@@ -157,19 +158,10 @@ impl CanvasView {
         for (id, transcribing) in std::mem::take(&mut self.pdfs.transcribing) {
             transcribing.stop.stop();
             if let Some(canvas) = &mut self.canvas {
-                convert::finish(canvas, &id, false);
+                canvas.end_transcription(&id, false);
                 self.is_canvas_changed = true;
             }
             self.show_pages_again(&id);
-        }
-    }
-
-    /// Gives PDFs their pages back when the app ended while a model was writing.
-    pub(in crate::canvas) fn undo_unfinished_texts(&mut self, cx: &mut Context<Self>) {
-        let unfinished = self.canvas.as_mut().map(convert::undo_unfinished).unwrap_or_default();
-        for id in unfinished {
-            self.show_pages_again(&id);
-            self.save_soon(false, cx);
         }
     }
 

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     composer::{self, Composer, Copied, HINT, Pictures, Place, Purpose, QUESTION},
-    book::{Ask, Canvas, Document, New, Update, assets, ids, json_canvas, versions::Field},
+    book::{Ask, Canvas, Document, New, Update, assets, ids, state::Saved, versions::Field},
     pictures::Picture,
     text::markdown::PLAIN_LINE,
     theme::Theme,
@@ -367,7 +367,11 @@ impl CanvasView {
         }
         // Everything that is saved with the canvas: other documents, versions, words that were not sent, and changes of agents that wait or can be undone.
         let mut words = vec![];
-        self.with_removed(|canvas| words.push(json_canvas::write(canvas, &canvas.updated_at).to_string()));
+        self.with_removed(|canvas| {
+            words.push(Saved::of(canvas, &canvas.updated_at).into_copy().to_string());
+            // An answer that is still arriving is not saved.
+            words.extend(canvas.documents.values().filter(|document| document.is_pending).map(|document| format!("{}{}", document.markdown, document.origin)));
+        });
         words.extend(self.writing_in().map(|field| field.read(cx).draft(cx)));
         words.extend(self.note.as_ref().and_then(|note| note.typed(cx)).map(|(_, words)| words));
         words.extend(self.conversions.values().map(|note| note.markdown.clone()));

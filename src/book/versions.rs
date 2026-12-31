@@ -18,7 +18,7 @@ pub struct Version {
     /// What stood below it, in the order of the canvas.
     pub branch: Vec<Arc<Document>>,
     /// Changed words of these questions that were not sent, by the id of each.
-    drafts: IndexMap<String, String>,
+    pub(super) drafts: IndexMap<String, String>,
 }
 
 /// The other versions of a document, from the oldest to the newest.
@@ -205,17 +205,34 @@ fn shifted(branch: &[Arc<Document>], by: (f64, f64)) -> Vec<Arc<Document>> {
     branch
 }
 
-/// Every document in the versions of these documents. Versions share the documents they have in common, and each comes once.
-pub(super) fn hidden_in<'a>(documents: impl IntoIterator<Item = &'a Arc<Document>>) -> Vec<&'a Arc<Document>> {
+/// Every version of these documents, and of the documents in the versions.
+pub(super) fn versions_in<'a>(documents: impl IntoIterator<Item = &'a Arc<Document>>) -> Vec<&'a Arc<Version>> {
     let (mut found, mut seen) = (vec![], HashSet::new());
     let mut next: Vec<&Arc<Version>> = documents.into_iter().flat_map(|document| &document.history.others).collect();
     while let Some(version) = next.pop() {
-        for document in version.branch.iter().chain([&version.document]) {
-            if seen.insert(Arc::as_ptr(document)) {
-                next.extend(&document.history.others);
-                found.push(document);
-            }
+        if seen.insert(Arc::as_ptr(version)) {
+            next.extend(version.branch.iter().chain([&version.document]).flat_map(|document| &document.history.others));
+            found.push(version);
         }
+    }
+    found
+}
+
+/// Every document in the versions of these documents. Versions share the documents they have in common, and each comes once.
+pub(super) fn hidden_in<'a>(documents: impl IntoIterator<Item = &'a Arc<Document>>) -> Vec<&'a Arc<Document>> {
+    let mut seen = HashSet::new();
+    versions_in(documents).into_iter().flat_map(|version| version.branch.iter().chain([&version.document])).filter(|document| seen.insert(Arc::as_ptr(document))).collect()
+}
+
+/// The questions without an answer among these documents, and everything below them.
+pub(super) fn unfinished_in<'a>(documents: impl IntoIterator<Item = &'a Arc<Document>>) -> HashSet<String> {
+    let documents: Vec<&Arc<Document>> = documents.into_iter().collect();
+    let mut found: HashSet<String> = documents.iter().filter(|document| document.is_pending).map(|document| document.id.clone()).collect();
+    let mut count = 0;
+    while count < found.len() {
+        count = found.len();
+        let below: Vec<String> = documents.iter().filter(|document| document.parent_id.as_ref().is_some_and(|parent| found.contains(parent))).map(|document| document.id.clone()).collect();
+        found.extend(below);
     }
     found
 }
@@ -274,28 +291,28 @@ impl Canvas {
 
     /// Every file that a version needs, or a change of an agent that can still be undone.
     pub(super) fn hidden_assets(&self) -> BTreeSet<String> {
-        hidden_in(self.documents.values().chain(self.log.documents())).into_iter().chain(self.log.documents()).flat_map(|document| assets::references(document)).collect()
+        hidden_in(self.documents.values().chain(self.state.log.documents())).into_iter().chain(self.state.log.documents()).flat_map(|document| assets::references(document)).collect()
     }
 
     pub fn asking(&self, id: &str) -> Option<Asking> {
-        self.asking.get(id).copied()
+        self.state.asking.get(id).copied()
     }
 
     /// The words of a question that was not answered yet.
     pub fn draft(&self, id: &str) -> Option<&str> {
-        self.drafts.get(id).map(String::as_str)
+        self.state.drafts.get(id).map(String::as_str)
     }
 
     pub fn set_draft(&mut self, id: &str, draft: Option<&str>) {
         match draft {
-            Some(draft) => drop(self.drafts.insert(id.to_string(), draft.to_string())),
-            None => drop(self.drafts.shift_remove(id)),
+            Some(draft) => drop(self.state.drafts.insert(id.to_string(), draft.to_string())),
+            None => drop(self.state.drafts.shift_remove(id)),
         }
     }
 
     /// The words in a field that were not sent yet.
     pub fn unsent(&self, field: Field) -> &str {
-        self.unsent.get(&field.key()).map_or("", String::as_str)
+        self.state.unsent.get(&field.key()).map_or("", String::as_str)
     }
 
     /// Keeps the words in a field until they are sent. Returns whether they are other ones.
@@ -304,8 +321,8 @@ impl Canvas {
             return false;
         }
         match words {
-            "" => drop(self.unsent.shift_remove(&field.key())),
-            words => drop(self.unsent.insert(field.key(), words.to_string())),
+            "" => drop(self.state.unsent.shift_remove(&field.key())),
+            words => drop(self.state.unsent.insert(field.key(), words.to_string())),
         }
         true
     }
@@ -322,36 +339,36 @@ impl Canvas {
     /// Forgets everything about cards that are gone.
     pub fn forget_gone(&mut self, ids: &[String]) {
         self.forget_asking(ids);
-        self.unsettled.retain(|id, _| !ids.contains(id));
+        self.state.unsettled.retain(|id, _| !ids.contains(id));
     }
 
     /// Forgets what was to happen with these questions.
     pub fn forget_asking<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {
         for id in ids {
-            self.asking.shift_remove(id);
+            self.state.asking.shift_remove(id);
         }
     }
 
     /// Asks a question again as soon as the answers above it are there. With `branch`, the questions below it follow.
     pub fn ask_again(&mut self, id: &str, branch: bool) {
         self.look_by_words(id);
-        self.asking.insert(id.to_string(), Asking { state: State::Queued, branch });
+        self.state.asking.insert(id.to_string(), Asking { state: State::Queued, branch });
         for below in self.below(id) {
-            self.asking.shift_remove(&below);
+            self.state.asking.shift_remove(&below);
             if branch && self.documents[&below].is_ask() {
-                self.asking.insert(below, Asking { state: State::Queued, branch: true });
+                self.state.asking.insert(below, Asking { state: State::Queued, branch: true });
             }
         }
     }
 
     /// Whether a card is about a passage and nobody knows now where that is. A question like that must not go out.
     pub fn lacks_passage(&self, id: &str) -> bool {
-        self.unsettled.contains_key(id) || self.document(id).is_some_and(Document::lacks_passage)
+        self.state.unsettled.contains_key(id) || self.document(id).is_some_and(Document::lacks_passage)
     }
 
     /// The passages that have to be found again, by the cards that are about them.
     pub fn unsettled(&self) -> impl Iterator<Item = (&str, &Unsettled)> {
-        self.unsettled.iter().map(|(id, unsettled)| (id.as_str(), unsettled))
+        self.state.unsettled.iter().map(|(id, unsettled)| (id.as_str(), unsettled))
     }
 
     /// Takes away every passage of a text that has just changed, in the same step as the change. A place that was not found yet stays the one to look for.
@@ -362,7 +379,7 @@ impl Canvas {
         let cards: Vec<String> = self.children(id).filter(is_about_text).map(|document| document.id.clone()).collect();
         for card in cards {
             match self.document_mut(&card).and_then(|document| document.origin.get_mut("anchor")).map(Value::take).filter(|anchor| !anchor.is_null()) {
-                Some(anchor) => drop(self.unsettled.entry(card).or_insert(Unsettled { anchor, version: Some(version) })),
+                Some(anchor) => drop(self.state.unsettled.entry(card).or_insert(Unsettled { anchor, version: Some(version) })),
                 // It was gone from the text before, and may be in this one.
                 None => self.look_by_words(&card),
             }
@@ -391,19 +408,19 @@ impl Canvas {
     /// Looks for a passage by its words when nobody knows its place.
     pub(super) fn look_by_words(&mut self, id: &str) {
         if self.document(id).is_some_and(Document::lacks_passage) {
-            self.unsettled.entry(id.to_string()).or_insert(Unsettled { anchor: Value::Null, version: None });
+            self.state.unsettled.entry(id.to_string()).or_insert(Unsettled { anchor: Value::Null, version: None });
         }
     }
 
     /// Writes where a passage is now, or that it is gone. Something may have changed since the search began, and then the search says nothing.
     pub fn settle(&mut self, id: &str, searched: &Unsettled, anchor: Option<&Value>) {
-        if self.unsettled.get(id) != Some(searched) {
+        if self.state.unsettled.get(id) != Some(searched) {
             return;
         }
         self.set_passage(id, anchor, None);
         // A change by hand can bring a lost passage back, and its question goes on.
         if !self.lacks_passage(id)
-            && let Some(asking) = self.asking.get_mut(id).filter(|asking| asking.state == State::Lost)
+            && let Some(asking) = self.state.asking.get_mut(id).filter(|asking| asking.state == State::Lost)
         {
             asking.state = State::Queued;
         }
@@ -418,7 +435,7 @@ impl Canvas {
 
     /// Gives a question or a note the passage that it is about now, or none.
     pub fn set_passage(&mut self, id: &str, anchor: Option<&Value>, selected_text: Option<&str>) {
-        self.unsettled.shift_remove(id);
+        self.state.unsettled.shift_remove(id);
         let Some(origin) = self.document_mut(id).and_then(|document| document.origin.as_object_mut()) else { return };
         origin.insert("anchor".into(), anchor.and_then(anchor::normalize).unwrap_or_default());
         if let Some(text) = selected_text {
@@ -428,12 +445,12 @@ impl Canvas {
 
     /// Makes a new version of every question that waits for nothing any more, and returns these questions.
     pub fn begin_ready(&mut self, now: &str) -> Vec<String> {
-        let is_open = |id: &str| self.documents.contains_key(id) && !self.unsettled.contains_key(id) && !self.above(id).iter().any(|above| above.is_ask() && (above.is_pending || self.asking(&above.id).is_some_and(|asking| asking.state != State::Failed)));
-        let ready: Vec<(String, bool)> = self.asking.iter().filter(|(id, asking)| asking.state == State::Queued && is_open(id)).map(|(id, asking)| (id.clone(), asking.branch)).collect();
+        let is_open = |id: &str| self.documents.contains_key(id) && !self.state.unsettled.contains_key(id) && !self.above(id).iter().any(|above| above.is_ask() && (above.is_pending || self.asking(&above.id).is_some_and(|asking| asking.state != State::Failed)));
+        let ready: Vec<(String, bool)> = self.state.asking.iter().filter(|(id, asking)| asking.state == State::Queued && is_open(id)).map(|(id, asking)| (id.clone(), asking.branch)).collect();
         let mut begun = vec![];
         for (id, branch) in ready {
             if self.lacks_passage(&id) {
-                self.asking.insert(id, Asking { state: State::Lost, branch });
+                self.state.asking.insert(id, Asking { state: State::Lost, branch });
             } else {
                 self.begin_version(&id, branch, now);
                 begun.push(id);
@@ -444,7 +461,7 @@ impl Canvas {
 
     /// Takes the drafts of these questions away, to keep them with a version.
     fn take_drafts(&mut self, ids: &[String]) -> IndexMap<String, String> {
-        ids.iter().filter_map(|id| self.drafts.shift_remove_entry(id)).collect()
+        ids.iter().filter_map(|id| self.state.drafts.shift_remove_entry(id)).collect()
     }
 
     /// Puts the document as it is now among its versions. The copy in the canvas becomes the newest one, with or without the cards below it.
@@ -467,12 +484,12 @@ impl Canvas {
         let question = self.draft(id).map(str::to_string);
         if self.documents[id].is_pending {
             // Nothing is lost when a question without an answer is asked again.
-            self.asking.shift_remove(id);
+            self.state.asking.shift_remove(id);
         } else {
             // Its own draft goes with the request until the answer arrives.
             let drafts = if branch { IndexMap::new() } else { self.take_drafts(&self.below(id)) };
             self.keep_version(id, branch, drafts);
-            self.asking.insert(id.to_string(), Asking { state: State::Running, branch });
+            self.state.asking.insert(id.to_string(), Asking { state: State::Running, branch });
         }
         let parent = self.documents[id].parent_id.clone();
         let base_url = parent.and_then(|parent| self.document(&parent)?.base_url.clone()).and_then(|address| anchor::web_address(&address));
@@ -480,7 +497,7 @@ impl Canvas {
         if let Some(question) = question {
             document.set_question(&question);
         }
-        (document.is_pending, document.read) = (true, false);
+        document.is_pending = true;
         document.markdown.clear();
         document.base_url_source = base_url.is_some().then(|| "inherited".to_string());
         document.base_url = base_url;
@@ -511,14 +528,14 @@ impl Canvas {
         *document = before;
         for below in self.below(id) {
             if self.asking(&below).is_some_and(Asking::is_waiting) {
-                self.asking.shift_remove(&below);
+                self.state.asking.shift_remove(&below);
             }
         }
         if !branch {
             self.add_branch(shifted(&version.branch, by));
-            self.drafts.extend(version.drafts.clone());
+            self.state.drafts.extend(version.drafts.clone());
         }
-        self.asking.insert(id.to_string(), Asking { state: State::Failed, branch });
+        self.state.asking.insert(id.to_string(), Asking { state: State::Failed, branch });
     }
 
     fn add_branch(&mut self, branch: Vec<Arc<Document>>) {
@@ -530,23 +547,16 @@ impl Canvas {
     /// Brings back every version that nobody finishes any more, because the app has ended or the file comes from elsewhere. Returns whether anything has changed.
     /// Questions below a lost passage still wait for the person. No other question waits, so that nothing is asked at the next start.
     pub fn give_up_unfinished(&mut self) -> bool {
-        let in_state = |canvas: &Canvas, state| canvas.asking.iter().filter(|(_, asking)| asking.state == state).map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let in_state = |canvas: &Canvas, state| canvas.state.asking.iter().filter(|(_, asking)| asking.state == state).map(|(id, _)| id.clone()).collect::<Vec<_>>();
         let unfinished = in_state(self, State::Running);
         unfinished.iter().for_each(|id| self.give_up_version(id));
         // The search for this passage goes on when the canvas opens, and must not ask the question.
-        let searched: Vec<String> = in_state(self, State::Lost).into_iter().filter(|id| self.unsettled.contains_key(id)).collect();
+        let searched: Vec<String> = in_state(self, State::Lost).into_iter().filter(|id| self.state.unsettled.contains_key(id)).collect();
         self.forget_asking(&searched);
         let is_below_lost = |id: &String| self.above(id).iter().any(|above| self.asking(&above.id).is_some_and(|asking| asking.state == State::Lost));
         let idle: Vec<String> = in_state(self, State::Queued).into_iter().filter(|id| !is_below_lost(id)).collect();
         self.forget_asking(&idle);
         !unfinished.is_empty() || !searched.is_empty() || !idle.is_empty()
-    }
-
-    /// Takes back everything that was to be asked again in a file from elsewhere, because this person did not ask for it.
-    /// The questions keep their answers and their drafts.
-    pub fn cancel_imported_requests(&mut self) {
-        self.give_up_unfinished();
-        self.asking.retain(|_, asking| !asking.is_waiting());
     }
 
     /// Puts another version in the canvas, with what stood below it. The one that was there is kept in the same way.
@@ -565,7 +575,7 @@ impl Canvas {
         self.forget_asking(below.iter().chain([&id.to_string()]));
         let drafts = self.take_drafts(&[&[id.to_string()], below.as_slice()].concat());
         self.keep_version(id, false, drafts);
-        self.drafts.extend(chosen.drafts.clone());
+        self.state.drafts.extend(chosen.drafts.clone());
         let document = self.document_mut(id).expect("it was just there");
         let mut history = std::mem::take(&mut document.history);
         history.others.remove(version);
@@ -579,7 +589,7 @@ impl Canvas {
         *document = shown;
         self.add_branch(shifted(&chosen.branch, by));
         if is_about_other_words {
-            self.unsettled.shift_remove(id);
+            self.state.unsettled.shift_remove(id);
         }
         // A card that was put away before its passage was found again has only the words.
         let children: Vec<String> = self.children(id).map(|child| child.id.clone()).collect();
@@ -598,7 +608,7 @@ impl Canvas {
         }
         let drafts = self.take_drafts(&[id.to_string()]);
         self.keep_version(id, true, drafts);
-        self.asking.shift_remove(id);
+        self.state.asking.shift_remove(id);
         let document = self.document_mut(id).expect("it was just there");
         document.markdown = blocks::with_ids(markdown.trim());
         document.created_at = Some(now.to_string());
@@ -614,7 +624,7 @@ impl Canvas {
 pub(super) const VERSIONS: &str = "ask_versions";
 pub(super) const ARCHIVE: &str = "ask_archive";
 
-fn words(words: &IndexMap<String, String>) -> Map<String, Value> {
+pub(super) fn write_words(words: &IndexMap<String, String>) -> Map<String, Value> {
     words.iter().map(|(key, words)| (key.clone(), words.clone().into())).collect()
 }
 
@@ -622,24 +632,38 @@ pub(super) fn read_words(value: &Value) -> IndexMap<String, String> {
     value.as_object().into_iter().flatten().filter_map(|(key, words)| Some((key.clone(), words.as_str()?.to_owned()))).collect()
 }
 
-/// The documents of all versions, each written once. A version names them by their place.
+/// Documents that are not in the canvas, each written once. A version names them by their place.
 #[derive(Default)]
 pub(super) struct Archive {
     places: HashMap<*const Document, usize>,
     documents: Vec<Value>,
+    /// Whether it also takes what is unfinished, which the file must not have.
+    has_state: bool,
 }
 
 impl Archive {
-    /// The versions of a document as the file has them.
+    pub fn with_state() -> Archive {
+        Archive { has_state: true, ..Default::default() }
+    }
+
+    /// The versions of a document as they are saved.
     pub fn write(&mut self, canvas: &Canvas, history: &History) -> Option<Value> {
         if history.others.is_empty() {
             return None;
         }
-        let others: Vec<Value> = history.others.iter().map(|version| json!({ "node": self.place(canvas, &version.document), "branch": version.branch.iter().map(|document| self.place(canvas, document)).collect::<Vec<_>>(), "drafts": words(&version.drafts) })).collect();
+        let others: Vec<Value> = history.others.iter().map(|version| {
+            let left_out = if self.has_state { HashSet::new() } else { unfinished_in(&version.branch) };
+            let branch: Vec<usize> = version.branch.iter().filter(|document| !left_out.contains(&document.id)).map(|document| self.place(canvas, document)).collect();
+            let mut raw = json!({ "node": self.place(canvas, &version.document), "branch": branch });
+            if self.has_state {
+                raw["drafts"] = write_words(&version.drafts).into();
+            }
+            raw
+        }).collect();
         Some(json!({ "at": history.at, "from": history.from, "others": others }))
     }
 
-    fn place(&mut self, canvas: &Canvas, document: &Arc<Document>) -> usize {
+    pub fn place(&mut self, canvas: &Canvas, document: &Arc<Document>) -> usize {
         if let Some(place) = self.places.get(&Arc::as_ptr(document)) {
             return *place;
         }
@@ -651,22 +675,8 @@ impl Archive {
         self.documents.len() - 1
     }
 
-    /// Everything about versions that belongs to no single document.
-    pub fn finish(mut self, canvas: &Canvas) -> Option<Value> {
-        let changes = canvas.log.write(|document| self.place(canvas, document));
-        if self.documents.is_empty() && canvas.log.is_empty() && canvas.proposals.is_empty() && canvas.asking.is_empty() && canvas.drafts.is_empty() && canvas.unsent.is_empty() && canvas.unsettled.is_empty() {
-            return None;
-        }
-        let name = |state| match state {
-            State::Queued => "queued",
-            State::Running => "running",
-            State::Lost => "lost",
-            State::Failed => "failed",
-        };
-        let asking: Map<String, Value> = canvas.asking.iter().map(|(id, asking)| (id.clone(), json!({ "state": name(asking.state), "branch": asking.branch }))).collect();
-        let (drafts, unsent) = (words(&canvas.drafts), words(&canvas.unsent));
-        let unsettled: Map<String, Value> = canvas.unsettled.iter().map(|(id, unsettled)| (id.clone(), json!({ "anchor": unsettled.anchor, "version": unsettled.version }))).collect();
-        Some(json!({ "nodes": self.documents, "edges": json_canvas::hidden_edges(canvas), "asking": asking, "drafts": drafts, "unsent": unsent, "unsettled": unsettled, "changes": changes, "proposals": canvas.write_proposals() }))
+    pub fn nodes(self) -> Vec<Value> {
+        self.documents
     }
 }
 
@@ -686,6 +696,20 @@ pub(super) fn read_history(value: &Value, documents: &[Arc<Document>]) -> Result
 
 pub(super) fn read_unsettled(value: &Value) -> Unsettled {
     Unsettled { anchor: anchor::normalize(&value["anchor"]).unwrap_or_default(), version: value["version"].as_u64().map(|version| version as usize) }
+}
+
+pub(super) fn write_unsettled(unsettled: &IndexMap<String, Unsettled>) -> Map<String, Value> {
+    unsettled.iter().map(|(id, unsettled)| (id.clone(), json!({ "anchor": unsettled.anchor, "version": unsettled.version }))).collect()
+}
+
+pub(super) fn write_asking(asking: &IndexMap<String, Asking>) -> Map<String, Value> {
+    let name = |state| match state {
+        State::Queued => "queued",
+        State::Running => "running",
+        State::Lost => "lost",
+        State::Failed => "failed",
+    };
+    asking.iter().map(|(id, asking)| (id.clone(), json!({ "state": name(asking.state), "branch": asking.branch }))).collect()
 }
 
 pub(super) fn read_asking(value: &Value) -> Option<Asking> {

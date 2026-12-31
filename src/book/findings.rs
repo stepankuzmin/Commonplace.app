@@ -80,7 +80,7 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::book::{New, Update, change::change, json_canvas, tools};
+    use crate::book::{New, Update, change::change, state, tools};
 
     /// A plan with two bids, and a note about freight below one of them.
     fn plan() -> Canvas {
@@ -113,7 +113,7 @@ mod tests {
         assert_eq!((steps[2].title.as_str(), steps[2].after.as_str()), ("Not included", "“ton”"));
         let before = canvas.documents[&root].clone();
         canvas.approve("o1", "now").unwrap();
-        let canvas = json_canvas::read(json_canvas::write(&canvas, &canvas.updated_at)).unwrap();
+        let canvas = state::read(state::write(&canvas, &canvas.updated_at)).unwrap();
         let finding = finding_on(&canvas, &root);
         assert_eq!(canvas.documents[&root].markdown, before.markdown, "the card itself stays as it was");
         assert!(canvas.documents[&finding].is_docked() && !canvas.is_outdated(&finding));
@@ -132,7 +132,7 @@ mod tests {
         change(&mut canvas, &sent, "Codex", "now").unwrap();
         canvas.edit_proposed_finding("o1", " East is cheaper before freight. ");
         canvas.edit_proposed_finding("o1", " ");
-        let mut canvas = json_canvas::read(json_canvas::write(&canvas, &canvas.updated_at)).unwrap();
+        let mut canvas = state::read(state::write(&canvas, &canvas.updated_at)).unwrap();
         assert_eq!((canvas.proposed_finding("o1").as_deref(), canvas.preview("o1").unwrap()[0].after.as_str()), (Some("East is cheaper before freight."), "East is cheaper before freight."));
         assert_eq!(change(&mut canvas, &sent, "Codex", "now").unwrap()["status"], "needs_confirmation", "the agent's call is still the same one");
         canvas.approve("o1", "now").unwrap();

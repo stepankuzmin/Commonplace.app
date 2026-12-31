@@ -87,7 +87,7 @@ fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow:
             }
             let canvas = &pending.canvas;
             // A view alone is only worth something beside its document.
-            let result = if pending.only_view && store.exists(id) { store.save_view(id, &canvas.view_state) } else { store.save(canvas, &ids::now().into()) };
+            let result = if pending.only_view && store.exists(id) { store.save_view(id, &canvas.state.view_state) } else { store.save(canvas, &ids::now().into()) };
             if let Err(error) = result {
                 // The next save writes all of it again.
                 pending.only_view = false;

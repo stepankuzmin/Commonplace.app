@@ -3,14 +3,12 @@
 use super::{Source, draw::PdfFile, page::Page};
 use crate::{
     ai::{self, Failure, Kind, Part, Provider, Stop, openai::{self, Model}, prompts},
-    book::Canvas,
     settings::{self, Choice},
     store::Store,
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use regex::Regex;
-use serde_json::Value;
 use std::{
     sync::{
         LazyLock,
@@ -157,37 +155,6 @@ pub fn picture(pdf_file: &PdfFile, page: &Page) -> Result<Vec<u8>> {
 fn share(text: &str) -> Option<[f64; 4]> {
     let numbers: Vec<f64> = text.split(',').map(|part| if part.is_empty() { Some(0.) } else { part.parse().ok().filter(|n: &f64| n.is_finite()) }).collect::<Option<_>>()?;
     numbers.try_into().ok()
-}
-
-/// Notes in the document that the model starts to write its text. The text of the PDF waits there in case it fails.
-pub fn begin(canvas: &mut Canvas, id: &str) -> Option<Source> {
-    let document = canvas.document(id)?;
-    let (source, original) = (Source::of(document)?, document.markdown.clone());
-    let mut pdf = document.extension("pdf").clone();
-    (pdf["converting"], pdf["converted"], pdf["original_markdown"]) = (true.into(), false.into(), original.into());
-    canvas.set_extension(id, "pdf", pdf);
-    Some(source)
-}
-
-/// The text is complete, or the PDF gets its own text back.
-pub fn finish(canvas: &mut Canvas, id: &str, is_complete: bool) {
-    let Some(document) = canvas.document(id) else { return };
-    let (mut pdf, text) = (document.extension("pdf").clone(), document.markdown.clone());
-    (pdf["converting"], pdf["converted"]) = (false.into(), is_complete.into());
-    if is_complete {
-        canvas.answer(id, None, Some(&text), None);
-    } else if let Some(original) = pdf["original_markdown"].as_str() {
-        canvas.progress(id, original, None);
-    }
-    canvas.set_extension(id, "pdf", pdf);
-}
-
-/// Gives PDFs their own text back when the app ended while a model was writing. An agent goes on with its work by itself.
-pub fn undo_unfinished(canvas: &mut Canvas) -> Vec<String> {
-    let is_unfinished = |pdf: &Value| pdf["version"] == 2 && pdf["converting"] == true && pdf["convert_request"] != true;
-    let unfinished: Vec<String> = canvas.documents.values().filter(|document| is_unfinished(document.extension("pdf"))).map(|document| document.id.clone()).collect();
-    unfinished.iter().for_each(|id| finish(canvas, id, false));
-    unfinished
 }
 
 /// Whether the chosen model can read pictures of pages, or what to do about it. It may ask a local server, so it belongs on another thread.

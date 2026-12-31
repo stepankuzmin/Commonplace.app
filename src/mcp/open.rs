@@ -197,8 +197,8 @@ fn new_canvas(store: &Store, args: &Value) -> Result<Canvas> {
     let path = args["file_path"].as_str().unwrap_or_default();
     let files = check_files(args)?;
     if content.is_none() && is_pdf(path) {
-        let canvas = new_pdf(store, path, title)?;
-        add_files_to_new(store, &canvas, &files)?;
+        let mut canvas = new_pdf(store, path, title)?;
+        add_files_to_new(store, &mut canvas, &files)?;
         return Ok(canvas);
     }
     let markdown = content.map_or_else(|| read_text(path), |text| Ok(text.to_string()))?;
@@ -206,13 +206,17 @@ fn new_canvas(store: &Store, args: &Value) -> Result<Canvas> {
     canvas.id = new_id(store);
     // The document comes first, because its text takes room in the file too.
     store.save(&canvas, &canvas.updated_at)?;
-    add_files_to_new(store, &canvas, &files)?;
+    add_files_to_new(store, &mut canvas, &files)?;
     Ok(canvas)
 }
 
 /// Without its files the agent starts again, so nothing of the canvas stays.
-fn add_files_to_new(store: &Store, canvas: &Canvas, files: &[(String, PathBuf)]) -> Result<()> {
-    add_files(store, &canvas.id, files).inspect_err(|_| drop(store.delete(&canvas.id)))
+fn add_files_to_new(store: &Store, canvas: &mut Canvas, files: &[(String, PathBuf)]) -> Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    canvas.state.attachments.extend(files.iter().map(|(name, _)| name.clone()));
+    add_files(store, &canvas.id, files).and_then(|()| store.save(canvas, &canvas.updated_at)).inspect_err(|_| drop(store.delete(&canvas.id)))
 }
 
 /// Starts the app and connects to it.
@@ -246,7 +250,9 @@ fn start_app(call: &Call, canvas: &str) -> Result<Arc<App>> {
 
 /// Applies changes only after the canvas and its pictures have been read.
 pub(super) fn apply_changes(store: &Store, canvas: &mut Canvas, changes: &Value) -> Result<()> {
-    add_files(store, &canvas.id, &check_files(changes)?)?;
+    let files = check_files(changes)?;
+    add_files(store, &canvas.id, &files)?;
+    canvas.state.attachments.extend(files.into_iter().map(|(name, _)| name));
     if let Some(title) = changes["title"].as_str().filter(|title| !title.is_empty()) {
         canvas.title = title.into();
     }

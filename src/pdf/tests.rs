@@ -160,7 +160,8 @@ fn write_text(store: &Store, canvas: &mut Canvas, reply: impl Fn(&[u64]) -> Opti
         sender.send((pages, tail.to_string())).unwrap();
     });
     let root = canvas.root_id.clone();
-    let mut source = convert::begin(canvas, &root).unwrap();
+    let mut source = Source::of(canvas.document(&root).unwrap()).unwrap();
+    canvas.begin_transcription(&root, false);
     source.pages.truncate(6);
     let (sender, steps) = mpsc::channel();
     convert::start(store.clone(), canvas.id.clone(), source, move || Ok(server(&address)), move |step| drop(sender.send(step)));
@@ -190,9 +191,9 @@ fn a_model_writes_the_text_of_a_pdf_with_its_figures() {
     let pdf = canvas.document(&root).unwrap().extension("pdf").clone();
     assert!(pdf["converting"] == true && Source::shown(canvas.document(&root).unwrap()).is_none());
     canvas.progress(&root, &whole, None);
-    convert::finish(&mut canvas, &root, true);
+    canvas.end_transcription(&root, true);
     let document = canvas.document(&root).unwrap();
-    assert_eq!((document.markdown.as_str(), &document.extension("pdf")["converted"], &document.extension("pdf")["converting"]), (whole.as_str(), &json!(true), &json!(false)));
+    assert_eq!((document.markdown.as_str(), &document.extension("pdf")["converted"], &document.extension("pdf")["converting"]), (whole.as_str(), &json!(true), &Value::Null));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
@@ -204,7 +205,8 @@ fn a_pdf_gets_its_own_text_back_when_the_model_fails() {
     assert!(matches!(&steps[..], [convert::Step::Text { .. }, convert::Step::End(Err(failure))] if failure.message == "Provider returned HTTP 413"), "{steps:?}");
     canvas.progress(&root, "Some", None);
     // The app may also end at this moment.
-    assert_eq!(convert::undo_unfinished(&mut canvas), std::slice::from_ref(&root));
+    assert!(canvas.document(&root).unwrap().is_transcribing());
+    let canvas = crate::book::state::Saved::of(&canvas, &canvas.updated_at).open().unwrap();
     let after = canvas.document(&root).unwrap();
     assert_eq!((after.markdown.as_str(), Source::shown(after)), (before.markdown.as_str(), Source::shown(&before)));
     std::fs::remove_dir_all(store.folder()).unwrap();

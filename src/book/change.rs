@@ -623,7 +623,7 @@ pub(super) fn in_the_way<'a>(canvas: &'a Canvas, args: &Value) -> Option<&'a str
     let only_arranges = |action: &&&Value| matches!(text(action, "op"), Some("add" | "react" | "link" | "move" | "resize" | "collapse" | "tidy" | "pin" | "scale" | "attention" | "undock"));
     let rewriting: Vec<&Value> = changing.iter().filter(|action| !only_arranges(action)).copied().collect();
     // An undo names no card. The change that it takes back does.
-    let undone: Vec<&String> = changing.iter().filter(|action| action["op"] == "undo").flat_map(|action| canvas.log.cards_of(&clean_id(text(action, "operation").unwrap_or_default()))).collect();
+    let undone: Vec<&String> = changing.iter().filter(|action| action["op"] == "undo").flat_map(|action| canvas.state.log.cards_of(&clean_id(text(action, "operation").unwrap_or_default()))).collect();
     let busy = canvas.live.busy.iter().find(|id| undone.contains(id) || touch(canvas, &changing, id));
     busy.or_else(|| canvas.live.answering.iter().find(|id| touch(canvas, &rewriting, id))).map(String::as_str)
 }
@@ -638,7 +638,7 @@ pub(super) fn prepare<'a>(canvas: &Canvas, args: &Value, by: &'a str, now: &'a s
             return Err(invalid("undo must be the only action."));
         }
         let wanted = clean_id(text(undo, "operation").unwrap_or_default());
-        if let Some(entry) = canvas.log.find(&wanted) {
+        if let Some(entry) = canvas.state.log.find(&wanted) {
             if entry.by != by {
                 return Err(Refusal::new("forbidden", "Only the person can undo what another agent did."));
             }

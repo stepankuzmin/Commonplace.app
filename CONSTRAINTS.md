@@ -16,6 +16,7 @@ These rules are the same for every coding agent. Hooks start the first two comma
 
 ## Basics
 
+- A Canvas File contains only finished content and the assets it needs. Commonplace keeps unfinished work, drafts, reading and quiz progress, proposals, and undo history in the app. The tests in `src/book/state/tests.rs` check both parts separately and together.
 - Never lose what a person has written. It is still there after they quit, close the window or open another canvas, and after a failure or a damaged file. Only the person throws it away, for example with Escape or Delete.
 - Use [GLOSSARY.md](GLOSSARY.md) for domain names. The edit check verifies Canvas, Canvas View, and Document in Rust and rejects the old canvas names in the tool definitions and CLI.
 - All tests pass.

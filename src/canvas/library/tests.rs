@@ -153,6 +153,23 @@ fn a_document_that_is_shown_for_a_while_or_closed_opens_again_at_the_next_start(
 }
 
 #[gpui::test]
+fn saving_an_old_file_without_edits_moves_the_partial_answer_into_the_app(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    give_file(&view, cx);
+    let store = store_of(&view, cx);
+    let path = store.folder().join("partial.canvas");
+    std::fs::write(&path, include_bytes!("../../../tests/fixtures/corpus/06-browser-pending-partial.canvas")).unwrap();
+    view.update_in(cx, |view, window, cx| view.open_path(path.clone(), window, cx));
+    cx.run_until_parked();
+    view.update_in(cx, |view, window, cx| view.save_canvas(window, cx));
+    cx.run_until_parked();
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(!file.contains("A partial answer") && !file.contains("view_state"));
+    assert!(store.open_file(&path).unwrap().documents["ask"].markdown.starts_with("A partial answer"));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[gpui::test]
 fn opening_a_file_never_sends_its_first_question(cx: &mut TestAppContext) {
     let (canvas_view, cx) = open(cx);
     give_file(&canvas_view, cx);
@@ -160,7 +177,7 @@ fn opening_a_file_never_sends_its_first_question(cx: &mut TestAppContext) {
     let path = store.folder().join("question.canvas");
     std::fs::create_dir_all(store.folder()).unwrap();
     let canvas = ingest::ask("Why?").unwrap();
-    std::fs::write(&path, crate::book::portable::export(&canvas, &Default::default()).unwrap()).unwrap();
+    crate::store::Saver::new(store.clone(), |_| {}).save_to(canvas.clone(), path.clone()).recv().unwrap().unwrap();
     canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.open_path(path, window, cx));
     cx.run_until_parked();
     canvas_view.read_with(cx, |canvas_view, _| {

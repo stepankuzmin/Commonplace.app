@@ -4,8 +4,6 @@ use super::{
     Canvas, Document,
     anchor::{self, number},
     assets, ids,
-    log::Log,
-    proposals,
     versions::{self, ARCHIVE, Archive, VERSIONS},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -91,7 +89,9 @@ fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     value[key].as_str().with_context(|| format!("Canvas {key} must be a string"))
 }
 
-pub fn read(file: Value) -> Result<Canvas> {
+/// Reads the content of a canvas. `more` are documents of the state, which come before those that the file keeps in versions.
+/// Returns also all of these documents.
+pub(super) fn read_with(file: Value, more: Vec<Value>) -> Result<(Canvas, Vec<Arc<Document>>)> {
     let Value::Object(mut fields) = file else { bail!("Expected a JSON Canvas object") };
     ensure!(!fields.contains_key("schema_version") && !fields.contains_key("format_version"), "Expected JSON Canvas");
     let mut meta = fields.shift_remove("commonplace").unwrap_or_default();
@@ -106,7 +106,7 @@ pub fn read(file: Value) -> Result<Canvas> {
         extras.insert(id, raw);
     }
     let mut edges = array(&mut fields, "edges")?;
-    let (mut archive, log) = read_versions(&mut documents, &mut extras, &meta["root"])?;
+    let (mut archived_edges, hidden) = read_versions(&mut documents, &mut extras, &meta["root"], more)?;
     let mut seen = HashSet::new();
     for edge in &edges {
         ensure!(seen.insert(string(edge, "id")?), "Duplicate edge");
@@ -139,26 +139,19 @@ pub fn read(file: Value) -> Result<Canvas> {
     let title = meta["title"].as_str().map(str::to_owned).unwrap_or_else(|| documents.get(&root_id).map(|document| document.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Untitled").to_owned());
     let file_id = meta["id"].as_str().map(str::to_owned);
     let id = file_id.clone().unwrap_or_else(ids::whimsical);
-    edges.append(&mut array(&mut archive, "edges")?);
-    let entries = |name: &str| archive.get(name).and_then(Value::as_object).into_iter().flatten();
-    // An answer that was running gives way to the version before it, so without one there is nothing to go back to.
-    let can_go_back = |id: &str| documents.get(id).is_some_and(|document: &Arc<Document>| !document.history.others.is_empty());
-    let asking = entries("asking").filter_map(|(id, asking)| Some((id.clone(), versions::read_asking(asking)?))).filter(|(id, asking)| asking.state != versions::State::Running || can_go_back(id)).collect();
-    let words = |name: &str| archive.get(name).map(versions::read_words).unwrap_or_default();
-    let (drafts, unsent) = (words("drafts"), words("unsent"));
-    let unsettled = entries("unsettled").map(|(id, unsettled)| (id.clone(), versions::read_unsettled(unsettled))).collect();
-    let proposals = archive.get("proposals").map(proposals::read).unwrap_or_default();
+    edges.append(&mut archived_edges);
     let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });
-    Ok(Canvas { id, title, root_id, file_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), documents, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new(), live: Default::default(), log, proposals })
+    let canvas = Canvas { id, title, root_id, file_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), documents, json_canvas, state: Default::default(), runs: HashMap::new(), live: Default::default() };
+    Ok((canvas, hidden))
 }
 
-/// Takes the versions out of the documents that keep them. Returns the rest of what the starting document keeps about versions, and what agents changed.
-fn read_versions(documents: &mut IndexMap<String, Arc<Document>>, extras: &mut HashMap<String, Value>, root: &Value) -> Result<(Map<String, Value>, Log)> {
+/// Takes the versions out of the documents that keep them. Returns the rest of what the file keeps about versions, and the documents in them.
+fn read_versions(documents: &mut IndexMap<String, Arc<Document>>, extras: &mut HashMap<String, Value>, root: &Value, more: Vec<Value>) -> Result<(Vec<Value>, Vec<Arc<Document>>)> {
     let archive = documents.values_mut().find_map(|document| Arc::make_mut(document).extensions.shift_remove(ARCHIVE));
     let mut archive = if let Some(Value::Object(archive)) = archive { archive } else { Map::new() };
     let mut read: Vec<Arc<Document>> = vec![];
     // A document comes after the ones in its own versions.
-    for mut raw in array(&mut archive, "nodes")? {
+    for mut raw in more.into_iter().chain(array(&mut archive, "nodes")?) {
         let id = string(&raw, "id")?.to_owned();
         let mut document = read_node(&mut raw, id.clone(), *root == id)?;
         document.parent_id = raw["parent"].as_str().map(str::to_owned);
@@ -170,8 +163,7 @@ fn read_versions(documents: &mut IndexMap<String, Arc<Document>>, extras: &mut H
     for document in documents.values_mut() {
         take_history(Arc::make_mut(document), &read)?;
     }
-    let log = Log::read(&archive.shift_remove("changes").unwrap_or_default(), &read);
-    Ok((archive, log))
+    Ok((array(&mut archive, "edges")?, read))
 }
 
 fn take_history(document: &mut Document, archive: &[Arc<Document>]) -> Result<()> {
@@ -182,7 +174,7 @@ fn take_history(document: &mut Document, archive: &[Arc<Document>]) -> Result<()
 }
 
 /// The connections of cards that are in a version and not on the canvas.
-pub(super) fn hidden_edges(canvas: &Canvas) -> Vec<&Value> {
+fn hidden_edges(canvas: &Canvas) -> Vec<&Value> {
     let hidden: HashSet<&str> = versions::hidden_in(canvas.documents.values()).into_iter().map(|document| document.id.as_str()).collect();
     let ends = |edge: &'_ Value| [&edge["fromNode"], &edge["toNode"]].map(|end| end.as_str().unwrap_or_default().to_owned());
     let is_hidden = |edge: &&Value| {
@@ -246,7 +238,6 @@ fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Document> {
         font_scale,
         collapsed: meta["collapsed"] == true,
         is_pending,
-        read: meta["read"] != false,
         created_at: optional("created_at"),
         extensions: Map::new(),
         history: Default::default(),
@@ -309,10 +300,11 @@ fn check_origin(origin: &Value, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn write(canvas: &Canvas, updated_at: &Value) -> Value {
+/// Writes everything that the canvas has now. Only `Saved` calls it, after it has taken out what is no content.
+pub(super) fn write(canvas: &Canvas, updated_at: &Value) -> Value {
     let mut file = Value::Object(canvas.json_canvas.fields.clone());
     file["commonplace"] = json!({"id":canvas.id,"title":canvas.title,"root":canvas.root_id,
-        "created_at":canvas.created_at,"updated_at":updated_at,"view_state":canvas.view_state});
+        "created_at":canvas.created_at,"updated_at":updated_at});
     let mut edges = Vec::new();
     let mut ids = HashSet::new();
     let mut links = HashSet::new();
@@ -351,8 +343,10 @@ pub fn write(canvas: &Canvas, updated_at: &Value) -> Value {
         let versions = archive.write(canvas, &document.history);
         documents.push(write_node(canvas, document, place, versions));
     }
-    if let Some((archive, root)) = archive.finish(canvas).zip(canvas.documents.get_index_of(&canvas.root_id)) {
-        documents[root]["commonplace"]["extensions"][ARCHIVE] = archive;
+    let hidden = archive.nodes();
+    if !hidden.is_empty() {
+        let root = canvas.documents.get_index_of(&canvas.root_id).unwrap_or_default();
+        documents[root]["commonplace"]["extensions"][ARCHIVE] = json!({ "nodes": hidden, "edges": hidden_edges(canvas) });
     }
     file["nodes"] = documents.into();
     file["edges"] = edges.into();
@@ -384,17 +378,20 @@ pub(super) fn write_node(canvas: &Canvas, document: &Document, (x, y): (f64, f64
 
 fn metadata(document: &Document) -> Value {
     let (base_url, base_url_source) = base(document);
-    json!({
+    let mut meta = json!({
         "title": document.title, "autoSize": document.size.is_none(),
         "base_url": base_url, "base_url_source": base_url_source,
         "origin": document.origin,
         "font_scale": number(document.font_scale),
         "collapsed": document.collapsed,
-        "status": if document.is_pending { "pending" } else { "answered" },
-        "read": document.read,
         "created_at": document.created_at,
         "extensions": extensions(&document.extensions),
-    })
+    });
+    // Only a question in the state can wait.
+    if document.is_pending {
+        meta["status"] = "pending".into();
+    }
+    meta
 }
 
 /// An address counts only together with where it came from.

@@ -1,5 +1,5 @@
 use super::*;
-use crate::book::{Ask, New, portable};
+use crate::book::{Ask, New, portable, state};
 
 fn ask(canvas: &mut Canvas, id: &str, parent: Option<&str>) {
     canvas.ask(Ask { document_id: id.into(), parent_id: parent.map(str::to_string), question: format!("What is {id}?"), is_followup: true, position: (100., 50.), ..Default::default() }, "1").unwrap();
@@ -153,7 +153,7 @@ fn a_passage_is_unsettled_from_the_moment_its_text_changes_until_it_is_found() {
     canvas.answer("free", None, Some("New."), None);
     assert_eq!(canvas.begin_ready("3"), ["d"], "b may be about words that are gone");
     // It stays like that in the file.
-    let mut canvas = json_canvas::read(json_canvas::write(&canvas, &canvas.updated_at)).unwrap();
+    let mut canvas = state::read(state::write(&canvas, &canvas.updated_at)).unwrap();
     assert!(canvas.begin_ready("3").is_empty() && canvas.lacks_passage("b") && canvas.document("b").unwrap().origin["anchor"].is_null());
     let first = canvas.unsettled().map(|(id, unsettled)| (id.to_string(), unsettled.clone())).collect::<Vec<_>>();
     assert_eq!(first, [("b".to_string(), Unsettled { anchor: place(5), version: Some(0) })]);
@@ -189,7 +189,7 @@ fn a_change_by_hand_keeps_the_cards_and_gives_the_old_version_its_own() {
 
 #[test]
 fn the_starting_document_takes_questions_on_the_canvas_along_and_leaves_notes_there() {
-    let mut canvas = json_canvas::read(json!({})).unwrap();
+    let mut canvas = state::read(json!({})).unwrap();
     ask(&mut canvas, "root", None);
     canvas.title = "root".into();
     ask(&mut canvas, "a", Some("root"));
@@ -234,10 +234,10 @@ fn versions_come_back_from_the_file_and_documents_they_share_are_written_once() 
     again(&mut canvas, "b", "Alone now.");
     canvas.set_draft("d", Some("Else?"));
     canvas.ask_again("d", true);
-    let saved = json_canvas::write(&canvas, &canvas.updated_at);
-    let read = json_canvas::read(saved.clone()).unwrap();
+    let saved = state::write(&canvas, &canvas.updated_at);
+    let read = state::read(saved.clone()).unwrap();
     assert!(read == canvas && read.asking("d") == canvas.asking("d") && read.draft("d") == Some("Else?"));
-    assert_eq!(json_canvas::write(&read, &read.updated_at), saved);
+    assert_eq!(state::write(&read, &read.updated_at), saved);
     let archived = saved["nodes"][0]["commonplace"]["extensions"][ARCHIVE]["nodes"].as_array().unwrap();
     assert_eq!(archived.iter().filter(|document| document["id"] == "c").count(), 1, "it never changed");
 
@@ -257,13 +257,13 @@ fn connections_of_another_app_wait_with_their_cards() {
     let mut ask = card("a");
     ask["commonplace"] = json!({ "origin": { "question": "Why?" } });
     let edge = |id: &str, from: &str, to: &str| json!({ "id": id, "fromNode": from, "toNode": to, "label": "see" });
-    let mut canvas = json_canvas::read(json!({ "nodes": [card("r"), ask, card("x")], "edges": [edge("1", "r", "a"), edge("2", "a", "x")] })).unwrap();
+    let mut canvas = state::read(json!({ "nodes": [card("r"), ask, card("x")], "edges": [edge("1", "r", "a"), edge("2", "a", "x")] })).unwrap();
     again(&mut canvas, "a", "New.");
-    let saved = json_canvas::write(&canvas, &Value::Null);
+    let saved = state::write(&canvas, &Value::Null);
     assert_eq!((saved["nodes"].as_array().unwrap().len(), saved["edges"].as_array().unwrap().len()), (2, 1));
-    let mut canvas = json_canvas::read(saved).unwrap();
+    let mut canvas = state::read(saved).unwrap();
     canvas.show_version("a", 0).unwrap();
-    let saved = json_canvas::write(&canvas, &Value::Null);
+    let saved = state::write(&canvas, &Value::Null);
     assert_eq!((&saved["nodes"][2]["color"], &saved["edges"][1]), (&json!("3"), &edge("2", "a", "x")));
 }
 
@@ -274,8 +274,8 @@ fn an_app_that_ended_in_the_middle_brings_the_old_answer_back() {
     canvas.ask_again("a", true);
     canvas.begin_ready("2");
     canvas.progress("a", "Half of", None);
-    let mut read = json_canvas::read(json_canvas::write(&canvas, &canvas.updated_at)).unwrap();
-    assert!(read.give_up_unfinished());
+    let mut read = state::read(state::write(&canvas, &canvas.updated_at)).unwrap();
+    assert!(!read.give_up_unfinished(), "opening already restored the previous answer");
     assert_eq!((text(&read, "a"), state(&read, "a"), state(&read, "b")), ("a is one.", Some(State::Failed), None));
 }
 
@@ -308,13 +308,13 @@ fn a_version_comes_back_where_the_card_is_now() {
 fn a_broken_archive_is_refused() {
     let mut canvas = example();
     again(&mut canvas, "a", "two");
-    let mut saved = json_canvas::write(&canvas, &Value::Null);
+    let mut saved = state::write(&canvas, &Value::Null);
     saved["nodes"][1]["commonplace"]["extensions"][VERSIONS]["others"][0]["node"] = 99.into();
-    assert_eq!(json_canvas::read(saved).unwrap_err().to_string(), "Persisted versions are invalid");
+    assert_eq!(state::read(saved).unwrap_err().to_string(), "Persisted versions are invalid");
 }
 
 #[test]
-fn a_running_answer_without_the_version_before_it_is_only_unanswered() {
+fn a_running_answer_exports_the_previous_answer() {
     let mut canvas = example();
     canvas.ask_again("a", false);
     canvas.begin_ready("2");
@@ -324,7 +324,8 @@ fn a_running_answer_without_the_version_before_it_is_only_unanswered() {
     }
     let mut canvas = portable::import(&file.to_string()).unwrap().0;
     assert!(!canvas.give_up_unfinished());
-    assert_eq!((state(&canvas, "a"), canvas.document("a").unwrap().is_pending), (None, true));
+    assert_eq!((state(&canvas, "a"), canvas.document("a").unwrap().is_pending), (None, false));
+    assert_eq!(text(&canvas, "a"), "a is one.");
 }
 
 #[test]
@@ -340,7 +341,7 @@ fn each_version_keeps_its_own_draft_after_reopening() {
 
     assert!(canvas.edit_answer("a", "By hand.", "3"));
     assert_eq!(canvas.draft("a"), None);
-    let mut canvas = json_canvas::read(json_canvas::write(&canvas, &canvas.updated_at)).unwrap();
+    let mut canvas = state::read(state::write(&canvas, &canvas.updated_at)).unwrap();
     canvas.show_version("a", 0).unwrap();
     assert_eq!(canvas.draft("a"), Some("First?"));
     again(&mut canvas, "a", "Four.");
@@ -371,7 +372,7 @@ fn a_version_keeps_the_drafts_of_the_cards_below_it() {
     canvas.show_version("a", 0).unwrap();
     assert_eq!(canvas.draft("b"), None, "it was written below the newer version");
     canvas.set_draft("c", Some("Old c?"));
-    let mut canvas = json_canvas::read(json_canvas::write(&canvas, &canvas.updated_at)).unwrap();
+    let mut canvas = state::read(state::write(&canvas, &canvas.updated_at)).unwrap();
     // The cards below go away with the version before, and come back when there is no new answer.
     canvas.ask_again("a", false);
     assert_eq!((canvas.begin_ready("3"), canvas.draft("c")), (vec!["a".to_string()], None));

@@ -86,7 +86,7 @@ mod tests {
         }
         assert!(window.lock().unwrap().1[0].documents.len() == 2 && store.load(&canvases[1].id).unwrap().unwrap().documents.len() == 2);
         assert!(window.lock().unwrap().0.take_changes().iter().any(|change| matches!(change, Change::Cards { .. })));
-        assert_eq!(store.load(&canvases[1].id).unwrap().unwrap().log.find("o1").unwrap().by, "The model");
+        assert_eq!(store.load(&canvases[1].id).unwrap().unwrap().state.log.find("o1").unwrap().by, "The model");
         let with_file = json!({ "canvas": canvases[0].id, "revision": "x", "operation_id": "o2", "assets": [{ "name": "a.png", "file_path": "/etc/passwd" }], "actions": [{ "op": "add", "text": "New" }] });
         assert_eq!(run("change", with_file)["error"], "forbidden");
         assert_eq!(run("app", json!({ "canvas": canvases[0].id, "operation_id": "o3", "action": { "op": "reload" } }))["status"], "needs_confirmation");

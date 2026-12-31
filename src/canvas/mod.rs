@@ -393,15 +393,15 @@ impl CanvasView {
             card.opened_with = canvas.documents.get(&card.id).cloned();
         }
         self.link_cards();
-        let view = &canvas.view_state["view"];
+        let view = &canvas.state.view_state["view"];
         let part = |name: &str| view[name].as_f64().map(|part| part as f32);
         let camera = (|| Some(Camera { x: part("x")?, y: part("y")?, scale: part("scale")? }))();
         self.has_moved_view = camera.is_some();
         self.frames_all = camera.is_none();
         self.camera = camera.unwrap_or(self.camera);
-        let known = canvas.view_state["node_id"].as_str().filter(|id| canvas.document(id).is_some());
+        let known = canvas.state.view_state["node_id"].as_str().filter(|id| canvas.document(id).is_some());
         self.current = known.unwrap_or(&canvas.root_id).to_string();
-        let (state, opened) = (canvas.view_state.clone(), canvas.id.clone());
+        let (state, opened) = (canvas.state.view_state.clone(), canvas.id.clone());
         self.canvas = Some(canvas);
         self.follow_loads(cx);
         self.show_latest(changed, cx);
@@ -409,7 +409,6 @@ impl CanvasView {
             self.show_toast_with("Your last changes could not be read. Showing the saved file.", "Show in Finder", move |_, _, cx| cx.reveal_path(&copy), cx);
         }
         self.look_for_recent(cx);
-        self.undo_unfinished_texts(cx);
         self.restore_reader(&state, window, cx);
         // The canvas may have been left while its passages were looked for, or while its agent was between two questions.
         if self.has_agent(cx) || self.canvas.as_ref().is_some_and(|canvas| canvas.unsettled().next().is_some()) {
@@ -462,6 +461,10 @@ impl CanvasView {
         if self.saving.take().is_none() {
             return;
         }
+        self.write_changes();
+    }
+
+    fn write_changes(&mut self) {
         let state = self.view_state();
         let Some(canvas) = &mut self.canvas else { return };
         canvas.set_view_state(&state);

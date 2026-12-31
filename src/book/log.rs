@@ -102,7 +102,7 @@ impl Log {
         self.0.iter().flat_map(|entry| entry.before.iter().map(|(_, document)| document))
     }
 
-    /// Writes the changes. `place` puts a document among the hidden ones of the file and says where.
+    /// Writes the changes. `place` puts a document among those of the state and says where.
     pub(super) fn write(&self, mut place: impl FnMut(&Arc<Document>) -> usize) -> Vec<Value> {
         let write = |entry: &Entry| {
             let before: Vec<Value> = entry.before.iter().map(|(at, document)| json!([at, place(document)])).collect();
@@ -165,7 +165,7 @@ impl Canvas {
 
     /// What an agent got for this call before, if it is repeated.
     pub(super) fn repeated(&self, operation: &str, args: &Value) -> Result<Option<Value>, Refusal> {
-        let Some(entry) = self.log.find(operation) else { return Ok(None) };
+        let Some(entry) = self.state.log.find(operation) else { return Ok(None) };
         if entry.request != digest(args) {
             return Err(Refusal::new("invalid_action", format!("Another change already has the operation_id {operation}. Use a new one.")));
         }
@@ -214,11 +214,11 @@ impl Canvas {
     }
 
     fn write_down(&mut self, entry: Entry) {
-        self.log.0.push(entry);
-        if self.log.0.len() > MOST {
-            let oldest = self.log.0.remove(0);
+        self.state.log.0.push(entry);
+        if self.state.log.0.len() > MOST {
+            let oldest = self.state.log.0.remove(0);
             // Nothing brings these cards back any more.
-            let gone: Vec<String> = oldest.before.iter().map(|(_, document)| document.id.clone()).filter(|id| !self.knows(id) && !self.log.documents().any(|document| document.id == *id)).collect();
+            let gone: Vec<String> = oldest.before.iter().map(|(_, document)| document.id.clone()).filter(|id| !self.knows(id) && !self.state.log.documents().any(|document| document.id == *id)).collect();
             self.forget_words(&gone);
         }
     }
@@ -247,7 +247,7 @@ impl Canvas {
 
     /// Puts everything back that one change of an agent has changed. Refuses if somebody has gone on from there.
     pub(super) fn put_back_change(&mut self, operation: &str) -> Result<(), Refusal> {
-        let entry = self.log.find(operation).cloned().ok_or_else(|| Refusal::new("missing_source", format!("There is no change {operation} that can be undone.")))?;
+        let entry = self.state.log.find(operation).cloned().ok_or_else(|| Refusal::new("missing_source", format!("There is no change {operation} that can be undone.")))?;
         let conflict = |what: String| Err(Refusal::new("conflict", format!("{what} has changed since. Undo would lose that.")));
         if !entry.can_undo {
             return Err(Refusal::new("conflict", "A card of this change was deleted since, so it cannot be undone."));
@@ -316,7 +316,7 @@ impl Canvas {
 
     /// Takes back a change of an agent, because the person wants that. Returns the ids of the cards that are different now.
     pub fn undo_for_person(&mut self, operation: &str) -> Result<Vec<String>, Refusal> {
-        let ids: Vec<String> = self.log.cards_of(operation).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let ids: Vec<String> = self.state.log.cards_of(operation).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         if let Some(id) = ids.iter().find(|id| self.live.busy.contains(*id)) {
             return Err(Refusal::new("busy", format!("Finish what you do with card {id} before you undo this.")));
         }
@@ -332,16 +332,16 @@ impl Canvas {
         let documents = removed.iter().map(|(_, document)| document);
         let mut gone: HashSet<String> = documents.clone().chain(hidden_in(documents)).map(|document| document.id.clone()).filter(|id| !self.knows(id)).collect();
         let mut forgotten = vec![];
-        while let Some(at) = self.log.0.iter().position(|entry| entry.can_undo && entry.needs(&gone)) {
-            let entry = &mut self.log.0[at];
+        while let Some(at) = self.state.log.0.iter().position(|entry| entry.can_undo && entry.needs(&gone)) {
+            let entry = &mut self.state.log.0[at];
             let removed: Vec<String> = entry.removed().cloned().collect();
             forgotten.append(&mut entry.before);
             *entry = Entry { can_undo: false, title: None, title_after: None, after: vec![], links_before: vec![], links_after: vec![], fields: vec![], drafts: vec![], ..entry.clone() };
             // Nothing else brings back what an agent had removed below a deleted card.
-            gone.extend(removed.into_iter().filter(|id| !self.knows(id) && !self.log.0.iter().any(|entry| entry.removed().any(|removed| removed == id))));
+            gone.extend(removed.into_iter().filter(|id| !self.knows(id) && !self.state.log.0.iter().any(|entry| entry.removed().any(|removed| removed == id))));
         }
         let is_gone = |link: &Value| ends(link).any(|id| gone.contains(id));
-        for entry in &mut self.log.0 {
+        for entry in &mut self.state.log.0 {
             let is_named = entry.fields.iter().any(|(id, ..)| gone.contains(id)) || entry.links_after.iter().any(is_gone);
             // Undo still gives the other cards their colors back, and takes away the connections that the agent made between them.
             entry.fields.retain(|(id, ..)| !gone.contains(id));
@@ -354,14 +354,5 @@ impl Canvas {
         self.drop_proposals_about(&gone, now);
         forgotten.retain(|(_, document)| gone.contains(&document.id));
         forgotten
-    }
-
-    /// Forgets everything that only this app can say about agents, because the file comes from elsewhere.
-    pub fn forget_agents(&mut self) {
-        self.log = Log::default();
-        self.proposals.clear();
-        for document in self.documents.values_mut().filter(|document| document.extensions.contains_key(super::change::WROTE)) {
-            Arc::make_mut(document).extensions.shift_remove(super::change::WROTE);
-        }
     }
 }
