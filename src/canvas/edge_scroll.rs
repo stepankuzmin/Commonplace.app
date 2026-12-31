@@ -27,7 +27,7 @@ impl Canvas {
     pub(super) fn step_edge_scroll(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let is_dragged = match self.drag {
             Drag::Cards { has_moved, .. } => has_moved,
-            Drag::Corner { card, .. } => self.cards[card].pin.is_none(),
+            Drag::Corner { card, has_moved, .. } => has_moved && self.cards[card].pin.is_none(),
             _ => false,
         };
         let at = window.mouse_position();

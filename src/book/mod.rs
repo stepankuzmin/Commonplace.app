@@ -26,6 +26,10 @@ use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 pub const ROOT_SIZE: (f32, f32) = (480., 580.);
 pub const CHILD_SIZE: (f32, f32) = (420., 460.);
+/// The smallest a card can be. Its title and its buttons still have room.
+pub const SMALLEST: (f32, f32) = (200., 80.);
+/// Its name in what a node says about its card.
+const FIXED_HEIGHT: &str = "fixed_height";
 
 /// The quick questions the app comes with, and what they ask for.
 pub const LENSES: [(&str, &str, &str); 3] = [("explain", "Explain", "Explain this further."), ("eli5", "ELI5", "Explain like I'm five."), ("deeper", "Go deeper", "Go one level deeper.")];
@@ -85,6 +89,11 @@ impl Node {
 
     pub fn extension(&self, name: &str) -> &Value {
         self.extensions.get(name).unwrap_or(&Value::Null)
+    }
+
+    /// Whether the card has exactly the height of `size`. Without it, a short text makes a shorter card.
+    pub fn has_fixed_height(&self) -> bool {
+        self.extension("canvas")[FIXED_HEIGHT] == true
     }
 
     /// Whether the person still has to look at this answer.
@@ -541,6 +550,15 @@ impl Book {
         node.collapsed = update.collapsed.unwrap_or(node.collapsed);
         node.font_scale = update.font_scale.unwrap_or(node.font_scale);
         node.read = update.read.unwrap_or(node.read);
+    }
+
+    /// Gives a card a size that no longer depends on what is in it.
+    pub fn resize(&mut self, id: &str, size: (f64, f64)) {
+        let Some(node) = self.node_mut(id) else { return };
+        node.size = Some(size);
+        let mut view = node.extension("canvas").as_object().cloned().unwrap_or_default();
+        view.insert(FIXED_HEIGHT.into(), true.into());
+        node.extensions.insert("canvas".into(), view.into());
     }
 
     pub fn set_origin(&mut self, id: &str, origin: Value) {

@@ -280,6 +280,18 @@ fn an_app_that_ended_in_the_middle_brings_the_old_answer_back() {
 }
 
 #[test]
+fn every_version_has_the_height_that_was_chosen_for_the_card() {
+    let mut book = example();
+    again(&mut book, "a", "two");
+    book.resize("a", (500., 900.));
+    again(&mut book, "a", "three");
+    assert!(book.nodes["a"].has_fixed_height(), "a new answer");
+    book.show_version("a", 0).unwrap();
+    assert_eq!((book.nodes["a"].size, book.nodes["a"].has_fixed_height()), (Some((500., 900.)), true), "an old one");
+    assert!(!book.nodes["d"].has_fixed_height());
+}
+
+#[test]
 fn a_version_comes_back_where_the_card_is_now() {
     let mut book = example();
     let stack = json!({ "collapse_stack": { "version": 1, "positions": { "b": { "x": 5, "y": 6 } } }, "pin": { "x": 1 } });

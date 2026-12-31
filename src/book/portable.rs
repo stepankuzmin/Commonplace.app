@@ -189,3 +189,9 @@ pub fn avoid_id(book: &mut Book, is_taken: impl Fn(&str) -> bool) {
         book.id = ids::whimsical();
     }
 }
+
+/// The page is made of finished JavaScript, so only this connects its rule with the name in the file.
+#[test]
+fn the_page_knows_a_height_that_was_chosen() {
+    assert!(include_str!("../../assets/snapshot/page.html").contains(&format!("e.view.{}||", super::FIXED_HEIGHT)));
+}

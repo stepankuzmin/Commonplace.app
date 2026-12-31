@@ -134,8 +134,10 @@ pub struct Card {
     pub x: f32,
     pub y: f32,
     pub w: f32,
-    /// The tallest the card may be. A short document makes a shorter card.
+    /// The tallest the card may be. A short document makes a shorter card, if its height is not fixed.
     pub max_h: f32,
+    /// Whether the person chose the height, so that the text does not change it.
+    pub is_fixed: bool,
     pub text_scale: f64,
     pub is_root: bool,
     pub title_mark: Option<(&'static str, String)>,
@@ -267,6 +269,7 @@ impl Card {
             y: node.position.1 as f32,
             w,
             max_h,
+            is_fixed: node.has_fixed_height(),
             text_scale,
             is_root: false,
             title_mark: None,
@@ -432,9 +435,9 @@ impl Card {
         (x, y + self.layout.height + self.tail.above(self.is_empty()))
     }
 
-    /// Gives the card another size and lays out everything in it again.
-    pub fn resize(&mut self, node: &Node, w: f32, max_h: f32, system: &WindowTextSystem) {
-        self.max_h = max_h;
+    /// Gives the card the size that the person wants and lays out everything in it again.
+    pub fn resize(&mut self, node: &Node, (w, h): (f32, f32), system: &WindowTextSystem) {
+        (self.max_h, self.is_fixed) = (h, true);
         if self.w != w {
             self.w = w;
             self.set_title(&node.title, system);
@@ -472,8 +475,10 @@ impl Card {
 
     /// How tall it is when it is not folded.
     pub fn open_height(&self) -> f32 {
-        if self.is_root || self.is_window || self.is_pdf || (self.is_note && self.parent.is_none()) {
-            return self.max_h;
+        if self.is_fixed || self.is_root || self.is_window || self.is_pdf || (self.is_note && self.parent.is_none()) {
+            // A question that is changed is in sight with its buttons, however low the card is.
+            let writing = self.writing.map_or(0., |question| HEAD + 1. + question + 2. * INSET.2 + FOOT);
+            return self.max_h.max(writing);
         }
         self.full_height().min(self.max_h)
     }

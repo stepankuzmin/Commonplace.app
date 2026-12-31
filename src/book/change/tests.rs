@@ -120,6 +120,7 @@ fn a_branch_moves_folds_and_gets_in_order() {
     let mut book = plan();
     run(&mut book, "o1", json!([{ "op": "move", "id": "east", "dx": 10, "dy": 1000, "scope": "branch" }, { "op": "resize", "id": "west", "width": 300, "height": 160 }])).unwrap();
     assert_eq!((book.nodes["east"].position, book.nodes["freight"].position, book.nodes["west"].size), ((610., 1000.), (1110., 1000.), Some((300., 160.))));
+    assert!(book.nodes["west"].has_fixed_height() && !book.nodes["east"].has_fixed_height());
     run(&mut book, "o2", json!([{ "op": "fold", "id": "east", "closed": true, "scope": "branch" }])).unwrap();
     assert!(book.nodes["east"].collapsed && book.nodes["freight"].collapsed && book.nodes["freight"].position != (1110., 1000.));
     run(&mut book, "o3", json!([{ "op": "move", "id": "east", "dx": 100, "dy": 0, "scope": "branch" }, { "op": "fold", "id": "east", "closed": false, "scope": "branch" }])).unwrap();

@@ -354,6 +354,23 @@ fn arrays_are_optional_and_broken_graphs_are_refused() {
 }
 
 #[test]
+fn a_size_that_was_chosen_is_in_the_file_and_no_other_card_has_one() {
+    let mut book = Book::new("Root", "Text", None);
+    let root = book.root_id.clone();
+    for id in ["chosen", "usual"] {
+        book.create(New { id: id.into(), parent_id: Some(root.clone()), markdown: "Text".into(), size: Some((420., 460.)), ..Default::default() }, "now").unwrap();
+    }
+    book.set_extension("chosen", "canvas", json!({ "collapse_stack": 1 }));
+    let before = book.revision();
+    book.resize("chosen", (420., 460.));
+    assert_ne!(book.revision(), before, "agents learn of it");
+    let read = json_canvas::read(json_canvas::write(&book, &Value::Null)).unwrap();
+    let node = &read.nodes["chosen"];
+    assert_eq!((node.size, node.has_fixed_height(), &node.extension("canvas")["collapse_stack"]), (Some((420., 460.)), true, &json!(1)));
+    assert!(read.nodes.values().all(|node| node.id == "chosen" || !node.has_fixed_height()));
+}
+
+#[test]
 fn another_editor_can_resize_an_automatically_sized_card() {
     let book = Book::new("Root", "Text", None);
     let mut file = json_canvas::write(&book, &Value::Null);

@@ -9,7 +9,7 @@ use super::{
     tail::TailPainter,
 };
 use crate::{
-    book::{Node, Update},
+    book::{Node, SMALLEST, Update},
     theme::Theme,
 };
 use gpui::{
@@ -20,7 +20,6 @@ use serde_json::json;
 
 /// This much of a window can always be seen and grabbed.
 const GRIP: f32 = 44.;
-const SMALLEST: (f32, f32) = (240., 160.);
 
 /// The window of a pinned card. It has its own place, size and text size, and the card on the canvas keeps its own.
 pub struct Pin {

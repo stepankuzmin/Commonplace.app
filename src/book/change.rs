@@ -119,7 +119,7 @@ impl Work<'_> {
                 let id = self.id(action, "id")?;
                 let size = (number(action, "width"), number(action, "height"));
                 self.book.live.heights.remove(&id);
-                self.book.update(&id, Update { size: Some(size), ..Default::default() });
+                self.book.resize(&id, size);
                 Ok(())
             }
             "fold" => {
