@@ -203,12 +203,13 @@ pub fn words_for_pictures(node: &Node) -> Option<&'static str> {
     (!attached(node).is_empty()).then_some("Pasted image")
 }
 
-fn question_layout(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
+/// The question above an answer whose letters are `em` large. It is laid out in the same width.
+pub(super) fn question_layout(node: &Node, width: f32, em: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
     let question = match asked(node).filter(|_| !node.is_note()) {
         Some(question) => format!("“{question}”"),
         None => words_for_pictures(node)?.to_string(),
     };
-    Some(Arc::new(plain(in_style(question, Style { italic: true, ink: Ink::Dim, ..BODY }), QUESTION, width - BAR, system)))
+    Some(Arc::new(plain(in_style(question, Style { italic: true, ink: Ink::Dim, ..BODY }), QUESTION * em / EM, width - BAR, system)))
 }
 
 pub fn title_layout(title: &str, width: f32, system: &WindowTextSystem) -> Arc<TextLayout> {
@@ -256,7 +257,7 @@ impl Card {
             id: node.id.clone(),
             parent: node.parent_id.clone(),
             title: Arc::default(),
-            question: question_layout(node, text_width(w), system),
+            question: question_layout(node, text_width(w), em_for(EM, text_scale), system),
             writing: None,
             attached: attached(node),
             tail: if node.is_pending { unanswered("This question has no answer yet.", w, system) } else { Tail::None },
@@ -438,16 +439,25 @@ impl Card {
         if self.w != w {
             self.w = w;
             self.set_title(&node.title, system);
-            self.question = question_layout(node, text_width(w), system);
+            self.fit_question(node, system);
             let layout = lay_out(self.document.clone(), self.room(), system);
             self.set_text(self.document.clone(), Arc::new(layout));
         }
         self.scroll_by(0.);
     }
 
-    /// Lays out the question again, in another font.
+    /// Lays out the question again, in another font or another width.
     pub fn fit_question(&mut self, node: &Node, system: &WindowTextSystem) {
-        self.question = question_layout(node, text_width(self.w), system);
+        self.set_question(question_layout(node, text_width(self.w), em_for(EM, self.text_scale), system));
+    }
+
+    /// Replaces the question. The text below it stays where it is on a card that is scrolled down.
+    pub fn set_question(&mut self, question: Option<Arc<TextLayout>>) {
+        let before = self.above();
+        self.question = question;
+        if self.scroll > before + INSET.2 {
+            self.scroll += self.above() - before;
+        }
     }
 
     /// Finds the highlighted text in the parent. Positions in a saved document count UTF-16 units, and here they count bytes.

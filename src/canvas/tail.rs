@@ -6,7 +6,7 @@ use super::{
     card::{BOX, BOX_TITLE, RETRY, Tail, retry_place},
     view::TextView,
 };
-use crate::theme::Theme;
+use crate::theme::{MEDIUM, Theme};
 use gpui::{App, BorderStyle, Bounds, FontWeight, Hsla, Pixels, Point, SharedString, TextAlign, TextRun, TransformationMatrix, Window, bounds, fill, font, point, px, quad, size};
 use std::time::Duration;
 
@@ -41,7 +41,7 @@ impl TailPainter {
 
     /// Paints words of the app and returns how wide they are.
     pub(super) fn words(&self, words: impl Into<SharedString>, at: (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) -> f32 {
-        self.words_in(FontWeight::MEDIUM, words.into(), at, size, line, color, window, cx)
+        self.words_in(MEDIUM, words.into(), at, size, line, color, window, cx)
     }
 
     fn bold(&self, words: &'static str, at: (f32, f32), size: f32, line: f32, color: Hsla, window: &mut Window, cx: &mut App) {
@@ -73,12 +73,12 @@ impl TailPainter {
                     let _ = window.paint_svg(place, "mark".into(), None, TransformationMatrix::unit(), theme.dim, cx);
                 }
                 if has_words {
-                    let (words, color) = match tail {
-                        Tail::Agent { words, is_away, .. } => (*words, if *is_away { theme.faint } else { theme.dim }),
-                        _ => (if is_empty { "Thinking" } else { "Writing" }, theme.dim),
+                    let words = match tail {
+                        Tail::Agent { words, .. } => *words,
+                        _ => if is_empty { "Thinking" } else { "Writing" },
                     };
-                    let width = left + self.words(words, (left, 0.), 12., 22., color, window, cx);
-                    self.words(waited(since.elapsed()), (width + 9., 0.), 11., 22., theme.faint, window, cx);
+                    let width = left + self.words(words, (left, 0.), 12., 22., theme.dim, window, cx);
+                    self.words(waited(since.elapsed()), (width + 9., 0.), 11., 22., theme.dim, window, cx);
                 }
                 if is_empty {
                     for (line, share) in [0.96, 0.88, 0.93, 0.61].into_iter().enumerate() {

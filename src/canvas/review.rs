@@ -5,7 +5,7 @@ use crate::{
     book::{ids, proposals::Step, tools::{Refusal, clean_id}},
     composer::{self, Composer, Pictures, Purpose},
     controls,
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, FontWeight, Subscription, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
 use serde_json::Value;
@@ -180,7 +180,7 @@ impl Canvas {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.heading).child(step.title.clone()))
+                .child(div().font_weight(MEDIUM).text_color(theme.heading).child(step.title.clone()))
                 .when(!step.before.is_empty(), |view| view.child(part(&step.before).bg(theme.code).text_color(theme.dim).line_through()))
                 // The words of a finding come first.
                 .children(field.clone().filter(|_| at == 0))
@@ -190,7 +190,7 @@ impl Canvas {
             Ok(steps) => steps.iter().enumerate().map(step).collect(),
             Err(refusal) => vec![div().child(format!("This change cannot happen any more. {}", refusal.message))],
         };
-        let close = button("close-review", "Decide later", &theme).child("×").on_click(cx.listener(|canvas, _, _, cx| canvas.toggle_review(cx)));
+        let close = button("close-review", "Decide later", &theme).child(controls::icon("close", 16., theme.dim)).on_click(cx.listener(|canvas, _, _, cx| canvas.toggle_review(cx)));
         let title = div().flex().items_center().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(format!("{} suggests a change", shown.by))).child(close);
         let discard = controls::quiet("discard-change", "Discard", &theme).on_click(cx.listener(|canvas, _, _, cx| canvas.discard_proposal(cx)));
         let apply = shown.steps.is_ok().then(|| controls::primary("apply-change", "Apply", true, &theme).h(px(28.)).on_click(cx.listener(|canvas, _, window, cx| canvas.apply_proposal(false, window, cx))));
@@ -199,6 +199,7 @@ impl Canvas {
         let edit = can_edit.then(|| controls::quiet("edit-finding", "Edit", &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.edit_finding(window, cx))));
         let panel = controls::popover(&theme)
             .id("review-panel")
+            .debug_selector(|| "review-panel".into())
             .role(gpui::Role::Group)
             .aria_label("Suggested change")
             .flex()
@@ -207,7 +208,7 @@ impl Canvas {
             .w(px(WIDTH))
             .max_h(self.area.size.height - px(100.))
             .p(px(14.))
-            .text_size(px(12.5))
+            .text_size(px(13.))
             .line_height(px(18.))
             .child(title)
             .child(div().id("review-steps").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(10.)).children(steps))

@@ -111,6 +111,37 @@ fn text(canvas: &Entity<Canvas>, id: &str, cx: &VisualTestContext) -> Option<Str
 }
 
 #[gpui::test]
+fn the_settings_close_while_a_suggested_change_is_open(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    // So narrow that both of them have the same place.
+    cx.simulate_resize(gpui::size(px(700.), px(640.)));
+    change(&mut agent, &canvas, "o1", json!([{ "op": "remove", "id": "c" }]), cx);
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    let (close, panel) = (cx.debug_bounds("close-settings").expect("the settings are open"), cx.debug_bounds("review-panel").expect("the change is there"));
+    assert!(panel.contains(&close.center()), "{panel:?} {close:?}");
+    cx.simulate_click(close.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!((cx.debug_bounds("close-settings"), cx.debug_bounds("review-panel")), (None, Some(panel)));
+}
+
+#[gpui::test]
+fn a_menu_can_be_used_while_a_suggested_change_is_open(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    change(&mut agent, &canvas, "o1", json!([{ "op": "remove", "id": "c" }]), cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.toggle_menu(library::Menu::Share, window, cx));
+    cx.run_until_parked();
+    let (menu, panel) = (cx.debug_bounds("menu").expect("it is open"), cx.debug_bounds("review-panel").expect("the change is there"));
+    let first = menu.origin + point(px(60.), px(20.));
+    assert!(panel.contains(&first), "they have the same place: {menu:?} {panel:?}");
+    cx.simulate_click(first, Modifiers::none());
+    cx.run_until_parked();
+    assert!(said(&canvas, "Copied", cx));
+}
+
+#[gpui::test]
 fn the_person_decides_about_a_suggested_change(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     let mut agent = Agent::open(&canvas, cx);

@@ -10,7 +10,7 @@ use crate::{
     composer,
     controls::{self, press},
     menu_bar::{CloseWindow, Hide, HideOthers, Minimize, NewWindow, Quit},
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{
     Action, AnyElement, App, Context, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement, Role, ScrollHandle, StatefulInteractiveElement, Styled,
@@ -305,6 +305,6 @@ fn signs(keys: &[String], theme: &Theme) -> Div {
     let count = keys.len();
     div().flex_none().flex().whitespace_nowrap().text_color(theme.dim).children(keys.iter().enumerate().flat_map(|(at, key)| {
         let word = before(at, count);
-        [(!word.is_empty()).then(|| div().text_color(theme.faint).child(word)), Some(div().font_weight(FontWeight::MEDIUM).child(key.clone()))].into_iter().flatten()
+        [(!word.is_empty()).then(|| div().text_color(theme.faint).child(word)), Some(div().font_weight(MEDIUM).child(key.clone()))].into_iter().flatten()
     }))
 }

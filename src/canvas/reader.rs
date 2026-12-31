@@ -27,7 +27,7 @@ use std::{
 };
 
 /// The size of a document's text in the reader.
-const EM: f32 = 17.;
+pub(super) const EM: f32 = 17.;
 /// The widest a text gets.
 const COLUMN: f32 = 800.;
 /// The space above the reader for the buttons of the window.
@@ -415,7 +415,7 @@ impl Canvas {
             layout,
             width,
             em,
-            strip: strip(node, width, system),
+            strip: strip(node, width, em, system),
             attached: card::attached(node),
             is_strip_open: false,
             scroll: self.reader.places.get(id).copied().unwrap_or(0.),
@@ -452,8 +452,8 @@ impl Canvas {
             }
             let layout = Arc::new(lay_out(document.clone(), Room { width: column, em, sizes: Some(&self.content.pictures.sizes), resized: Some(&pane.resized) }, &system));
             let node = self.book.as_ref().and_then(|book| book.node(&pane.id));
-            if pane.width != column {
-                pane.strip = node.and_then(|node| strip(node, column, &system));
+            if (pane.width, pane.em) != (column, em) {
+                pane.set_strip(node.and_then(|node| strip(node, column, em, &system)));
             }
             pane.set_layout(layout, column, em);
         }
@@ -463,7 +463,7 @@ impl Canvas {
     pub(super) fn refresh_pane(&mut self, id: &str, system: &WindowTextSystem) {
         let (Some(index), Some(node)) = (self.reader.index_of(id), self.book.as_ref().and_then(|book| book.node(id))) else { return };
         let pane = &mut self.reader.panes[index];
-        (pane.strip, pane.attached, pane.is_strip_open) = (strip(node, pane.width, system), card::attached(node), false);
+        (pane.strip, pane.attached, pane.is_strip_open) = (strip(node, pane.width, pane.em, system), card::attached(node), false);
         if node.is_pending {
             pane.scroll = 0.;
         }
@@ -791,10 +791,19 @@ pub(super) fn strip_place(pane: &Pane, view: &TextView) -> Option<(Bounds<Pixels
     let shown = pane.strip_shown(pane.strip.as_ref()?);
     let place = |x: f32, y: f32, w: f32, h: f32| bounds(view.origin + point(px(x * view.scale), px(y * view.scale)), size(px(w * view.scale), px(h * view.scale)));
     let top = STRIP_PAD - pane.strip_height();
-    Some((place(0., top, pane.width, shown), place(12., top + shown, 60., 18.)))
+    Some((place(0., top, pane.width, shown), place(14., top + shown, 60., 18.)))
 }
 
 impl Pane {
+    /// Replaces the question above the text. The text stays where it is in a pane that is scrolled down.
+    fn set_strip(&mut self, strip: Option<Arc<TextLayout>>) {
+        let before = self.text_top();
+        self.strip = strip;
+        if self.scroll > before - BAR {
+            self.scroll += self.text_top() - before;
+        }
+    }
+
     pub fn set_layout(&mut self, layout: Arc<TextLayout>, width: f32, em: f32) {
         let above = self.scroll - (self.text_top() - BAR);
         // While an answer grows, its lines stay where they are anyway.
@@ -807,13 +816,13 @@ impl Pane {
 }
 
 /// `From “passage” — question` or `Follow-up question`, in one paragraph. A passage with a quick question shows only its name.
-fn strip(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
+fn strip(node: &Node, width: f32, em: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
     let selected = node.origin["selected_text"].as_str().unwrap_or_default();
     let words = Style { face: Face::Ui, ink: Ink::Dim, ..BODY };
-    let label = Style { size: 0.8, ink: Ink::Faint, tracking: 0.08, ..words };
+    let label = Style { size: 0.8, tracking: 0.08, ..words };
     let badge = Style { size: 0.76, weight: Weight::Semibold, ink: Ink::Link, tracking: 0.07, ..words };
-    // The name of a quick question stands in a pill, with room at both ends.
-    let quick = questions::quick(node).map(|name| (format!("\u{2002}\u{2009}{}\u{2002}\u{2009}", name.to_uppercase()), badge));
+    // The name of a quick question stands in a pill, with room at both ends. These spaces never break.
+    let quick = questions::quick(node).map(|name| (format!("\u{2007}\u{202f}{}\u{2007}\u{202f}", name.to_uppercase()), badge));
     let typed = questions::typed(node).or_else(|| card::words_for_pictures(node).filter(|_| quick.is_none())).map(|question| (question.to_string(), words));
     let mut parts: Vec<(String, Style)> = vec![];
     if !selected.is_empty() {
@@ -821,7 +830,8 @@ fn strip(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextL
         if let Some(asked) = quick.or(typed) {
             parts.extend([(" — ".into(), words), asked]);
         }
-        parts.push(("  →".into(), label));
+        // Nor do these, so the arrow stays beside the last word.
+        parts.push(("\u{a0}\u{a0}→".into(), Style { ink: Ink::Faint, ..label }));
     } else if quick.is_some() || typed.is_some() {
         parts.push(("FOLLOW-UP  ".into(), label));
         let between = (quick.is_some() && typed.is_some()).then(|| (" ".to_string(), words));
@@ -837,10 +847,37 @@ fn strip(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextL
         document.runs.push((start..document.text.len(), style));
         pill = pill.or((style == badge).then_some(start..document.text.len()));
     }
-    let mut layout = plain(document, 12.5, width - 14., system);
-    if let Some((x, y, w, h)) = pill.and_then(|pill| layout.area(&pill)) {
-        const PILL: f32 = 17.;
-        layout.shapes.push(Shape { x, y: y + (h - PILL) / 2., w, h: PILL, paint: Paint::Pill, wide: None });
+    let letters = em / EM;
+    let size = 12.5 * letters;
+    let mut layout = plain(document, size, width - 14., system);
+    if let Some(pill) = pill
+        && let (Some((x, y, w, _)), Some(line)) = (layout.area(&pill), layout.line_of(pill.start))
+    {
+        let h = 17. * letters;
+        // The middle of the capitals in it.
+        let middle = layout.spans[line.spans.start].baseline - 0.35 * badge.size * size;
+        layout.shapes.push(Shape { x, y: y + middle - h / 2., w, h, paint: Paint::Pill, wide: None });
     }
     Some(Arc::new(layout))
+}
+
+#[gpui::test]
+fn the_lines_of_a_question_are_even_and_the_arrow_never_stands_alone(cx: &mut gpui::TestAppContext) {
+    let mut book = crate::book::Book::new("Root", "Rivers slow down in the delta.", None);
+    let root = book.root_id.clone();
+    let words = "delta, where they are slow and wide";
+    for (id, question, lens) in [("typed", "Why is it there, and what does it mean?", None), ("quick", "", Some("explain"))] {
+        let ask = crate::book::Ask { node_id: id.into(), parent_id: Some(root.clone()), question: question.into(), lens: lens.map(String::from), selected_text: words.into(), ..Default::default() };
+        book.ask(ask, "now").unwrap();
+    }
+    let system = WindowTextSystem::new(cx.update(|cx| cx.text_system().clone()));
+    for (id, end) in [("typed", "mean?"), ("quick", "EXPLAIN")] {
+        for width in 200..500 {
+            let strip = strip(book.node(id).unwrap(), width as f32, EM, &system).unwrap();
+            let last = &strip.document.text[strip.lines.last().unwrap().range.clone()];
+            assert!(last.contains(end), "{last:?} at {width}");
+            // The name of a quick question is small too, and can have a line of its own.
+            assert!(id == "quick" || strip.spans.iter().all(|span| span.baseline == strip.spans[0].baseline), "the small label does not lift its line");
+        }
+    }
 }

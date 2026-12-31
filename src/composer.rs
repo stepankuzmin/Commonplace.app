@@ -10,7 +10,7 @@ use crate::{
         markdown::PLAIN_LINE,
         source::{Look, Part, looks},
     },
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{
     Div, ExternalPaths, ObjectFit, StyledImage, img, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
@@ -85,7 +85,7 @@ impl Purpose {
     }
 }
 
-/// The size of the letters of a question on its card.
+/// The size of the letters of a question on its card, at the usual text size.
 pub const QUESTION: f32 = 12.;
 /// The height of a line of a note or an answer while it is changed, at the usual text size.
 pub const EDIT_LINE: f32 = 21.;
@@ -120,7 +120,7 @@ pub struct Composer {
     /// The least height, in the units of the canvas. A note that is written on its card covers the card and has its paper.
     pub least: f32,
     pub place: Place,
-    /// How much larger the text of a note is than usual.
+    /// How much larger the text of a note, an answer or a question is than usual.
     pub letters: f32,
     takes: Pictures,
     pub pictures: Vec<Picture>,
@@ -164,6 +164,26 @@ fn the_same_lines_stay_in_sight_when_the_letters_change_their_size(cx: &mut gpui
         let above = field.read_with(cx, |field, cx| -f32::from(field.text.read(cx).scroll_offset().y) / (EDIT_LINE * scale * letters));
         assert!((above - 10.).abs() < 0.1, "{above} lines are above the field at {scale} and {letters}");
     }
+}
+
+#[gpui::test]
+fn a_long_quick_question_leaves_room_for_its_key(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        let mut questions = Questions::default();
+        questions.edit(true, "explain", &"Compare with everything else about rivers ".repeat(9), "Compare.");
+        cx.set_global(questions);
+        gpui_base::init(cx);
+    });
+    let (field, cx) = cx.add_window_view(|window, cx| Composer::new(5, window, cx));
+    field.update(cx, |field, cx| {
+        field.selection = true;
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(px(360.), px(300.)));
+    cx.run_until_parked();
+    let key = cx.debug_bounds("key: 1").expect("it is there");
+    assert!(key.right() <= px(360.) && key.size.width >= px(16.), "{key:?}");
 }
 
 pub const HINT: &str = "Ask or note…";
@@ -422,11 +442,11 @@ impl Composer {
             .h(px(28. * scale))
             .rounded(px(8. * scale))
             .text_size(px(11. * scale))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(MEDIUM)
             .text_color(if is_main && is_on { theme.heading } else { theme.dim })
             .map(|button| if is_on { button.cursor_pointer().hover(move |style| style.bg(hover).text_color(bold)).active(move |style| style.bg(press)) } else { button.opacity(0.5) })
-            .child(label)
-            .child(key_hint(key, scale, theme))
+            .child(div().min_w_0().truncate().child(label))
+            .child(key_hint(key, scale, theme).debug_selector(|| format!("key: {key}")))
     }
 }
 
@@ -471,7 +491,7 @@ impl Render for Composer {
         let has_draft = self.has_content(cx) || self.is_busy();
         let is_focused = self.focus_handle(cx).contains_focused(window, cx);
         self.text.update(cx, |text, _| {
-            text.set_editor_style(InputEditorStyle { foreground: theme.text, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.accent, ..Default::default() })
+            text.set_editor_style(InputEditorStyle { foreground: theme.text, muted_foreground: theme.dim, selection: theme.highlight_strong, caret: theme.accent, ..Default::default() })
         });
         let (edge, line, radius) = match self.place {
             Place::Alone => (if is_focused { theme.focus } else { theme.border }, px(scale), px(12. * scale)),
@@ -520,7 +540,7 @@ impl Render for Composer {
         let text = if self.purpose.is_text() {
             text.px(px(16. * scale)).py(px(14. * scale)).text_size(px(13. * scale * self.letters)).line_height(px(EDIT_LINE * scale * self.letters))
         } else {
-            text.px(px(14. * scale)).py(px(11. * scale)).text_size(px(13. * scale)).line_height(px(19.5 * scale))
+            text.px(px(14. * scale)).py(px(11. * scale)).text_size(px(13. * scale * self.letters)).line_height(px(19.5 * scale * self.letters))
         };
         let field = div()
             .relative()
@@ -562,13 +582,11 @@ impl Render for Composer {
                 .top(top)
                 .w(width)
                 .block_mouse_except_scroll()
-                .flex()
                 .font(editor)
-                .text_size(px(QUESTION * scale))
-                .line_height(px(QUESTION * PLAIN_LINE * scale))
+                .text_size(px(QUESTION * scale * self.letters))
+                .line_height(px(QUESTION * PLAIN_LINE * scale * self.letters))
                 .text_color(theme.text)
-                .child("“")
-                .child(div().flex_1().min_w_0().child(Textarea::new(&self.text)))
+                .child(Textarea::new(&self.text))
                 .child(measure);
             return field.h_full().overflow_hidden().child(words).child(div().absolute().bottom_0().w_full().occlude().bg(theme.card).rounded_b(radius).child(buttons));
         }

@@ -64,8 +64,11 @@ pub struct Line {
     pub range: Range<usize>,
     pub x: f32,
     pub y: f32,
+    /// Without the spaces at its end.
     pub width: f32,
     pub height: f32,
+    /// How far a tall figure pushes the letters down.
+    pub raised: f32,
     pub glyphs: Range<usize>,
     pub spans: Range<usize>,
     /// The space this line belongs to, such as a table cell, or the whole width.
@@ -296,6 +299,9 @@ fn the_paper_of_an_image_stands_around_it() {
 /// The space before and after inline code, in the size of its letters.
 const CODE_SPACE: f32 = 0.38;
 
+/// How far the number of a list may stand out to the left of the text. A card has a little more space there.
+const HANG: f32 = 14.;
+
 struct Builder<'a> {
     layout: TextLayout,
     system: &'a WindowTextSystem,
@@ -342,7 +348,8 @@ impl Builder<'_> {
     fn block(&mut self, block: &Block, index: usize, y: f32) -> f32 {
         let left = block.left * self.em;
         let column = left..self.width.max(left + 20.);
-        match &block.kind {
+        let first = self.layout.lines.len();
+        let bottom = match &block.kind {
             Kind::Rule => {
                 let width = (column.end - column.start) * 0.55;
                 let x = column.start + (column.end - column.start - width) / 2.;
@@ -359,15 +366,12 @@ impl Builder<'_> {
                 self.shape_behind(column.start, y, column.end - column.start, bottom - y, Paint::Pending);
                 bottom
             }
-            Kind::Text | Kind::Cell { .. } => {
-                let first = self.layout.lines.len();
-                let bottom = self.paragraph(block, column, y, None);
-                if let Some(marker) = &block.marker {
-                    self.marker(marker, left, first, block);
-                }
-                bottom
-            }
+            Kind::Text | Kind::Cell { .. } => self.paragraph(block, column, y, None),
+        };
+        if let Some(marker) = &block.marker {
+            self.marker(marker, left, first, block);
         }
+        bottom
     }
 
     fn shape_behind(&mut self, x: f32, y: f32, w: f32, h: f32, paint: Paint) {
@@ -423,7 +427,7 @@ impl Builder<'_> {
         let glyphs = self.layout.glyphs.len();
         self.layout.glyphs.push(Glyph { index: block.range.start as u32, x: 0., id: GlyphId(0) });
         let spans = self.layout.spans.len()..self.layout.spans.len();
-        self.layout.lines.push(Line { range: block.range.clone(), x: left, y, width, height, glyphs: glyphs..glyphs + 1, spans, column, wide });
+        self.layout.lines.push(Line { range: block.range.clone(), x: left, y, width, height, raised: above - self.baseline(&BODY, block.line * self.em), glyphs: glyphs..glyphs + 1, spans, column, wide });
         y + height
     }
 
@@ -754,7 +758,8 @@ impl Builder<'_> {
         let document = self.layout.document.clone();
         let (first_glyph, first_span) = (self.layout.glyphs.len(), self.layout.spans.len());
         // Letters stand where the block's main font would put them, so that lines of mixed fonts stay evenly spaced.
-        let base = document.runs.get(style_at(&document, range.start)).map_or(BODY, |run| run.1);
+        let styles = document.runs[style_at(&document, range.start)..].iter().take_while(|run| run.0.start < range.end).map(|run| run.1);
+        let base = styles.reduce(|base, style| if style.size > base.size { style } else { base }).unwrap_or(BODY);
         let main = Style { size: if base.code || base.raise != 0. { base.size / 0.82 } else { base.size }, face: if base.code { Face::Doc } else { base.face }, ..base };
         let baseline = self.baseline(&main, height);
         let reach = |of: fn(&Piece) -> f32| shaped.figures.iter().filter(|stand| !stand.hangs).map(|stand| of(&stand.size)).fold(0., f32::max);
@@ -766,6 +771,7 @@ impl Builder<'_> {
         for stand in &shaped.figures {
             self.stand(stand, x + shaped.glyphs[stand.glyph].x, y, baseline, wide);
         }
+        let width = shaped.width_between(&document.text, 0, shaped.glyphs.len());
         let is_figure = |at: usize| shaped.figures.iter().any(|stand| stand.glyph == at);
         for (at, look) in shaped.looks.iter().enumerate() {
             if !shaped.figures.is_empty() && is_figure(at) {
@@ -792,14 +798,14 @@ impl Builder<'_> {
         // The shaded background of inline code and of changed lines.
         for (run, style) in document.runs[style_at(&document, range.start)..].iter().take_while(|run| run.0.start < range.end) {
             if style.code && run.end > range.start {
-                let (from, to) = (shaped.x(run.start.max(range.start)), if run.end >= range.end { shaped.width } else { shaped.x(run.end) });
+                let (from, to) = (shaped.x(run.start.max(range.start)), if run.end >= range.end { width } else { shaped.x(run.end) });
                 let size = style.size * self.em;
                 let h = size * 1.4;
-                // At the start of a line that was broken there is no space before it.
-                let from = if run.start >= range.start { (from - CODE_SPACE * size).max(0.) } else { from };
+                // At the start of a line, the space hangs out to the left of it. Code that was broken goes on without space.
+                let from = if run.start >= range.start { from - CODE_SPACE * size } else { from };
                 self.layout.shapes.push(Shape { x: x + from, y: y + baseline - size * 1.02, w: to - from, h, paint: Paint::InlineCode, wide });
             } else if let Some((light, dark)) = highlight::wash(style.ink) {
-                let (from, to) = (shaped.x(run.start.max(range.start)), if run.end >= range.end { shaped.width } else { shaped.x(run.end) });
+                let (from, to) = (shaped.x(run.start.max(range.start)), if run.end >= range.end { width } else { shaped.x(run.end) });
                 let size = style.size * self.em;
                 self.layout.shapes.push(Shape { x: x + from, y: y + baseline - size * 0.93, w: to - from, h: size * 1.16, paint: Paint::Wash(light, dark), wide });
             }
@@ -808,8 +814,9 @@ impl Builder<'_> {
             range,
             x,
             y,
-            width: shaped.width,
+            width,
             height,
+            raised,
             glyphs: first_glyph..first_glyph + shaped.glyphs.len(),
             spans: first_span..self.layout.spans.len(),
             column,
@@ -828,7 +835,7 @@ impl Builder<'_> {
 
     fn marker(&mut self, marker: &Marker, left: f32, first_line: usize, block: &Block) {
         let Some(line) = self.layout.lines.get(first_line).cloned() else { return };
-        let baseline = self.baseline(&BODY, block.line * self.em);
+        let baseline = line.raised + self.baseline(&BODY, block.line * self.em);
         let em = self.em;
         let kind = match marker {
             // As large as in Chrome: a dot, a ring in the second list and a square further in.
@@ -838,14 +845,17 @@ impl Builder<'_> {
                 let font = font_for(Face::Doc, Weight::Regular, false);
                 let run = TextRun { len: number.len(), font, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
                 let shaped = self.system.layout_line(number.as_str(), px(em), &[run], None);
+                // A number that does not fit comes closer to the words, and then gets smaller.
+                let width = f32::from(shaped.width);
+                let share = ((left + HANG - em * 0.2) / width).min(1.);
                 let (first_glyph, first_span) = (self.layout.glyphs.len(), self.layout.spans.len());
                 for run in &shaped.runs {
                     let start = self.layout.glyphs.len() as u32;
-                    self.layout.glyphs.extend(run.glyphs.iter().map(|glyph| Glyph { index: 0, x: glyph.position.x.into(), id: glyph.id }));
+                    self.layout.glyphs.extend(run.glyphs.iter().map(|glyph| Glyph { index: 0, x: f32::from(glyph.position.x) * share, id: glyph.id }));
                     let glyphs = (start, self.layout.glyphs.len() as u32);
-                    self.layout.spans.push(Span { glyphs, font: run.font_id, size: em, is_emoji: false, ink: Ink::Faint, is_link: false, is_struck: false, baseline });
+                    self.layout.spans.push(Span { glyphs, font: run.font_id, size: em * share, is_emoji: false, ink: Ink::Dim, is_link: false, is_struck: false, baseline });
                 }
-                let x = left - em * 0.45 - f32::from(shaped.width);
+                let x = (left - em * 0.45 - width).max(-HANG);
                 let kind = MarkKind::Number { spans: first_span..self.layout.spans.len(), glyphs: first_glyph..self.layout.glyphs.len() };
                 self.layout.marks.push(Mark { x, y: line.y, kind });
                 return;
@@ -1284,6 +1294,7 @@ impl TextLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::markdown::CODE_SIZE;
 
     #[test]
     fn a_font_that_cannot_be_used_gives_way_to_the_usual_one_and_is_not_listed() {
@@ -1301,7 +1312,7 @@ mod tests {
 
     /// Two paragraphs, "gone" and "one". Every letter is 10 wide and every line 20 high.
     fn two_lines() -> TextLayout {
-        let line = |range: Range<usize>, y: f32| Line { x: 0., y, width: range.len() as f32 * 10., height: 20., glyphs: range.clone(), spans: 0..0, column: 0. ..100., wide: None, range };
+        let line = |range: Range<usize>, y: f32| Line { x: 0., y, width: range.len() as f32 * 10., height: 20., raised: 0., glyphs: range.clone(), spans: 0..0, column: 0. ..100., wide: None, range };
         TextLayout {
             document: Arc::new(Document { text: "goneone".into(), ..Default::default() }),
             lines: vec![line(0..4, 0.), line(4..7, 20.)],
@@ -1331,5 +1342,76 @@ mod tests {
         assert_eq!(layout.index_at(90., 5., &[]), 4);
         assert_eq!(layout.letter_at(90., 5., &[]), 3);
         assert_eq!(layout.letter_at(2., 25., &[]), 4);
+    }
+
+    /// Lays a text out in the usual fonts, with the measures of its formulas.
+    fn laid_out(source: &str, width: f32, measure: Option<Piece>) -> TextLayout {
+        let system = WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new()))));
+        let document = crate::text::markdown::parse(source);
+        let sizes = Sizes::default();
+        for figure in &document.figures {
+            sizes.set(figure.key(0., 0.), measure.map(|piece| Measure { pieces: vec![piece], has_tag: false }));
+        }
+        lay_out(Arc::new(document), Room { width, em: 14., sizes: Some(&sizes), resized: None }, &system)
+    }
+
+    #[test]
+    fn a_wrapped_line_ends_with_its_last_letter() {
+        let words = "the example page about the way that rivers slow down in the delta";
+        for source in [format!("[{words}](https://example.com)"), format!("`{words}`"), format!("~~{words}~~")] {
+            let layout = laid_out(&source, 200., None);
+            assert!(layout.lines.len() > 2, "it wraps");
+            for line in &layout.lines[..layout.lines.len() - 1] {
+                let space = layout.glyphs[line.glyphs.clone()].last().unwrap();
+                assert!(layout.document.text[space.index as usize..].starts_with(' '));
+                assert_eq!(line.width, space.x, "{source}");
+                assert!(line.width <= 200.);
+            }
+            for shape in layout.shapes.iter().filter(|shape| shape.paint == Paint::InlineCode) {
+                assert!(shape.x + shape.w <= 200., "the background of code stays in the column");
+            }
+        }
+    }
+
+    #[test]
+    fn the_background_of_code_has_space_before_its_first_letter_on_every_line() {
+        // The code does not fit after the words, so it starts the second line.
+        let layout = laid_out("Some words before `flow_rate(speed)`", 200., None);
+        let line = &layout.lines[1];
+        let shape = layout.shapes.iter().find(|shape| shape.paint == Paint::InlineCode).unwrap();
+        let letter = line.x + layout.glyphs[line.glyphs.start].x;
+        assert_eq!(letter, 0., "the letters stand below those of the line above");
+        assert!((letter - shape.x - CODE_SPACE * CODE_SIZE * 14.).abs() < 0.01, "{}", shape.x);
+    }
+
+    #[test]
+    fn an_item_that_starts_with_code_or_a_formula_has_its_number() {
+        let layout = laid_out("1. ```\n   make check\n   ```\n2. Then push\n3. $$x$$", 400., Some(Piece { width: 1., above: 3., below: 1. }));
+        let numbers: Vec<&Mark> = layout.marks.iter().filter(|mark| matches!(mark.kind, MarkKind::Number { .. })).collect();
+        assert_eq!(numbers.len(), 3);
+    }
+
+    #[test]
+    fn a_wide_number_stays_on_the_card_and_beside_its_words() {
+        let system = WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new()))));
+        for (source, em) in [("9. Nine", 14.), ("12. Twelve", 14.), ("12. Twelve", 28.), ("120. Many", 28.), ("12000. Very many", 28.)] {
+            let layout = lay_out(Arc::new(crate::text::markdown::parse(source)), Room::plain(400., em), &system);
+            let MarkKind::Number { glyphs, spans } = &layout.marks[0].kind else { panic!("it is a number") };
+            let (x, size) = (layout.marks[0].x, layout.spans[spans.start].size);
+            // The last glyph is the dot, which is narrower than half a letter.
+            let end = x + layout.glyphs[glyphs.end - 1].x + 0.3 * size;
+            assert!(x >= -HANG && end < layout.lines[0].x, "{source} at {em}: {x} to {end}, words from {}", layout.lines[0].x);
+            assert_eq!(size == em, !source.starts_with("120"), "{source} at {em} has {size}");
+        }
+    }
+
+    #[test]
+    fn a_number_stands_on_the_line_of_the_words_beside_a_tall_formula() {
+        let layout = laid_out("1. $x$ is tall\n2. Plain", 400., Some(Piece { width: 1., above: 3., below: 1. }));
+        for (mark, line) in layout.marks.iter().zip(&layout.lines) {
+            let MarkKind::Number { spans, .. } = &mark.kind else { panic!("it is a number") };
+            let letters = layout.spans[line.spans.clone()].last().unwrap().baseline;
+            assert!((mark.y + layout.spans[spans.start].baseline - line.y - letters).abs() < 0.01);
+        }
     }
 }

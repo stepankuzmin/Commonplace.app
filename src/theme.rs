@@ -1,7 +1,7 @@
-//! The colors of the app.
+//! The colors of the app, and the weight of its labels.
 
 use crate::text::markdown::Ink;
-use gpui::{Global, Hsla, Rgba, WindowAppearance, rgb, rgba};
+use gpui::{FontWeight, Global, Hsla, Rgba, WindowAppearance, rgb, rgba};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
@@ -52,6 +52,20 @@ pub struct Theme {
 
 impl Global for Theme {}
 
+/// Between regular and semibold. The font of macOS shows `FontWeight::MEDIUM`, which is 500, as regular.
+pub const MEDIUM: FontWeight = FontWeight(510.);
+
+#[test]
+fn medium_words_are_neither_regular_nor_semibold() {
+    let system = gpui::WindowTextSystem::new(std::sync::Arc::new(gpui::TextSystem::new(std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()))));
+    let width = |weight: FontWeight| {
+        let run = gpui::TextRun { len: 12, font: gpui::Font { weight, ..gpui::font(".SystemUIFont") }, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+        f32::from(system.shape_line("Reading size".into(), gpui::px(13.), &[run], None).width)
+    };
+    let [regular, medium, semibold] = [FontWeight::NORMAL, MEDIUM, FontWeight::SEMIBOLD].map(width);
+    assert!(regular < medium && medium < semibold, "{regular} {medium} {semibold}");
+}
+
 /// CSS `color-mix(in srgb, a share, b)`.
 fn mix(a: Rgba, share: f32, b: Rgba) -> Rgba {
     let blend = |a: f32, b: f32| a * share + b * (1. - share);
@@ -101,7 +115,7 @@ impl Theme {
     }
 
     pub fn light() -> Self {
-        Self::new(false, [0xf5f3ee, 0xe5e2da, 0x3b3833, 0x191713, 0x7c776d, 0xa9a498, 0xe4e1d8, 0xb9b4a8, 0xfdfcfa, 0xf7f5f0, 0xfaf9f5, 0xf1eee7, 0x3b5bcc, 0xcdc9be], 0.10, 0.22, rgba(0x1c191214))
+        Self::new(false, [0xf5f3ee, 0xe5e2da, 0x3b3833, 0x191713, 0x6e6960, 0xa9a498, 0xe4e1d8, 0xb9b4a8, 0xfdfcfa, 0xf7f5f0, 0xfaf9f5, 0xf1eee7, 0x3b5bcc, 0xcdc9be], 0.10, 0.22, rgba(0x1c191214))
     }
 
     fn new(is_dark: bool, colors: [u32; 14], highlight: f32, highlight_strong: f32, shadow: Rgba) -> Self {
@@ -141,10 +155,28 @@ impl Theme {
             tab_active: mix(text, 0.06, bar).into(),
             focus: mix(accent, 0.35, border).into(),
             skeleton: if is_dark { rgba(0xffffff0f) } else { rgba(0x3b372d14) }.into(),
-            warn: rgb(if is_dark { 0xd9a866 } else { 0xa3690e }).into(),
-            success: rgb(if is_dark { 0x5fbd8d } else { 0x268c60 }).into(),
+            warn: rgb(if is_dark { 0xd9a866 } else { 0x96600d }).into(),
+            success: rgb(if is_dark { 0x5fbd8d } else { 0x207852 }).into(),
             on_accent: rgb(if is_dark { 0x12141c } else { 0xffffff }).into(),
             scrim: Hsla::from(background).opacity(0.62),
+        }
+    }
+}
+
+#[test]
+fn small_words_can_be_read_in_both_themes() {
+    // How WCAG 2 measures contrast. It asks for 4.5 for words of this size.
+    let light = |color: Hsla| {
+        let Rgba { r, g, b, .. } = color.to_rgb();
+        let [r, g, b] = [r, g, b].map(|part| if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    for theme in [Theme::light(), Theme::dark()] {
+        let inks = [("text", theme.text), ("dim", theme.dim), ("accent", theme.accent), ("warn", theme.warn), ("success", theme.success)];
+        for ((ink, color), behind) in inks.into_iter().flat_map(|ink| [theme.background, theme.card, theme.bar, theme.code].map(|behind| (ink, behind))) {
+            let (a, b) = (light(color), light(behind));
+            let contrast = a.max(b) / a.min(b);
+            assert!(contrast >= 4.5, "{ink} on {behind:?} has only {contrast:.2}, dark: {}", theme.is_dark);
         }
     }
 }

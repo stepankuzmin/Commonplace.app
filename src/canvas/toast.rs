@@ -113,7 +113,7 @@ impl Canvas {
                     .rounded(px(6.))
                     .bg(theme.accent)
                     .text_color(theme.on_accent)
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(label)
                     .on_click(cx.listener(move |canvas, _, window, cx| {
                         canvas.drop_toast(true);

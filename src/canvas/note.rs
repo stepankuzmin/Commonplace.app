@@ -1,6 +1,6 @@
 //! A note that stays with its text: reading and changing it beside its dot, and giving it a place of its own.
 
-use super::{Canvas, Flight, camera::Camera, card::EM, paint::TextPainter};
+use super::{Canvas, Flight, camera::Camera, card::{EM, em_for}, paint::TextPainter};
 use crate::{
     composer::{self, Composer, Pictures, Purpose},
     controls::{self, popover, press},
@@ -9,10 +9,10 @@ use crate::{
         layout::{Room, TextLayout, lay_out},
         markdown,
     },
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{
-    Anchor, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, ScrollHandle,
+    Anchor, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, ScrollHandle,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, canvas, div, point, prelude::FluentBuilder, px,
 };
 use serde_json::json;
@@ -80,7 +80,7 @@ impl Canvas {
         self.note = Some(NotePanel {
             note: self.cards[note].id.clone(),
             is_at_dot,
-            layout: Arc::new(lay_out(self.cards[note].document.clone(), self.note_room(), window.text_system())),
+            layout: Arc::new(lay_out(self.cards[note].document.clone(), self.note_room(note), window.text_system())),
             scroll: ScrollHandle::new(),
             field: None,
             focus,
@@ -121,7 +121,10 @@ impl Canvas {
             return window.focus(&field.focus_handle(cx), cx);
         }
         let Some((text, can_ask)) = self.book.as_ref().and_then(|book| Some((book.node(&open.note)?.markdown.clone(), book.can_become_question(&open.note)))) else { return };
+        let Some(note) = self.index_of(&open.note) else { return };
+        let letters = em_for(EM, self.cards[note].text_scale) / EM;
         let field = cx.new(|cx| Composer::with_words(&text, 10, Purpose::Note { can_ask }, Pictures::Ignored, window, cx));
+        field.update(cx, |field, cx| field.set_size(1., letters, cx));
         let events = cx.subscribe_in(&field, window, |canvas, _, event, window, cx| canvas.note_event(event, window, cx));
         window.focus(&field.focus_handle(cx), cx);
         self.note.as_mut().expect("it is open").field = Some((field, events));
@@ -188,14 +191,14 @@ impl Canvas {
         cx.notify();
     }
 
-    fn note_room(&self) -> Room<'_> {
-        Room { width: TEXT_WIDTH, em: EM, sizes: Some(&self.content.pictures.sizes), resized: None }
+    fn note_room(&self, note: usize) -> Room<'_> {
+        Room { width: TEXT_WIDTH, em: em_for(EM, self.cards[note].text_scale), sizes: Some(&self.content.pictures.sizes), resized: None }
     }
 
     /// Lays out the open note again after its words or the sizes of its figures have changed.
     pub(super) fn fit_open_note(&mut self, cx: &mut Context<Self>) {
         let Some(card) = self.note.as_ref().and_then(|open| self.index_of(&open.note)) else { return };
-        let layout = Arc::new(lay_out(self.cards[card].document.clone(), self.note_room(), &self.system(cx)));
+        let layout = Arc::new(lay_out(self.cards[card].document.clone(), self.note_room(card), &self.system(cx)));
         self.note.as_mut().expect("it is open").layout = layout;
     }
 
@@ -355,7 +358,7 @@ impl Canvas {
             .border_color(theme.border)
             .bg(theme.text.opacity(0.025))
             .text_size(px(11.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(MEDIUM)
             .child(
                 button("delete-note", "Delete note")
                     .text_color(theme.dim)
@@ -376,4 +379,20 @@ impl Canvas {
         self.close_note(window, cx);
         self.remove_branch(note, window, cx);
     }
+}
+
+#[gpui::test]
+fn an_open_note_has_the_text_size_of_its_card(cx: &mut gpui::TestAppContext) {
+    let (canvas, cx) = super::tests::open(cx);
+    let em = em_for(EM, 1.5);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let note = canvas.index_of("docked").unwrap();
+        canvas.cards[note].text_scale = 1.5;
+        canvas.open_note(note, true, true, window, cx);
+    });
+    canvas.read_with(cx, |canvas, cx| {
+        let open = canvas.note.as_ref().unwrap();
+        assert_eq!(open.layout.spans[0].size, em);
+        assert_eq!(open.field.as_ref().unwrap().0.read(cx).letters, em / EM);
+    });
 }

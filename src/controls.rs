@@ -1,6 +1,6 @@
 //! Buttons, switches, fields and menus for the settings and every other dialog.
 
-use crate::theme::Theme;
+use crate::theme::{MEDIUM, Theme};
 use gpui::{
     AnyElement, AnyView, App, AppContext, BoxShadow, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Toggled, Window, actions, div, point, prelude::FluentBuilder, px, svg,
@@ -77,7 +77,7 @@ pub fn quiet(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &T
 /// A quiet button whose words are too short to say what it does.
 pub fn quiet_as(id: impl Into<ElementId>, label: impl Into<SharedString>, words: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let (hover, bold) = (theme.highlight, theme.heading);
-    press(id, label, theme).justify_center().flex_none().h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.dim).hover(move |style| style.bg(hover).text_color(bold)).child(words.into())
+    press(id, label, theme).justify_center().flex_none().h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(MEDIUM).text_color(theme.dim).hover(move |style| style.bg(hover).text_color(bold)).child(words.into())
 }
 
 /// The main button of a dialog.
@@ -92,15 +92,15 @@ pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>, is_enab
         .bg(color)
         .text_color(theme.on_accent)
         .text_size(px(13.))
-        .font_weight(FontWeight::BOLD)
+        .font_weight(FontWeight::SEMIBOLD)
         .map(|button| if is_enabled { button.hover(move |style| style.bg(color.opacity(0.9))) } else { button.opacity(0.45).cursor_default() })
         .child(label)
 }
 
-/// Words in the accent color that do something, inside other words.
+/// Words that do something, inside other words. The ones that open the browser are links and get the accent color.
 pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let (label, bold) = (label.into(), theme.heading);
-    press(id, label.clone(), theme).flex_none().rounded(px(4.)).text_color(theme.accent).font_weight(FontWeight::SEMIBOLD).hover(move |style| style.text_color(bold)).child(label)
+    press(id, label.clone(), theme).flex_none().rounded(px(4.)).text_color(theme.dim).font_weight(FontWeight::SEMIBOLD).hover(move |style| style.text_color(bold)).child(label)
 }
 
 pub fn icon(name: &'static str, size: f32, color: gpui::Hsla) -> impl IntoElement {
@@ -110,7 +110,7 @@ pub fn icon(name: &'static str, size: f32, color: gpui::Hsla) -> impl IntoElemen
 /// A key of the keyboard beside the words of a button. `scale` is the zoom of the canvas, or 1.
 pub fn key_hint(key: impl Into<SharedString>, scale: f32, theme: &Theme) -> Div {
     let size = px(16. * scale);
-    div().flex_none().min_w(size).h(size).px(px(4. * scale)).flex().items_center().justify_center().rounded(px(4. * scale)).bg(theme.text.opacity(0.08)).text_size(px(9. * scale)).text_color(theme.dim).child(key.into())
+    div().flex_none().min_w(size).h(size).px(px(4. * scale)).flex().items_center().justify_center().rounded(px(4. * scale)).bg(theme.text.opacity(0.08)).text_size(px(10. * scale)).font_weight(FontWeight::NORMAL).text_color(theme.dim).child(key.into())
 }
 
 pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, is_on: bool, theme: &Theme) -> Stateful<Div> {
@@ -131,7 +131,7 @@ pub fn segments(id: &'static str, choices: impl IntoIterator<Item = (SharedStrin
             .px(px(8.))
             .rounded(px(6.))
             .text_size(px(if fills { 11. } else { 12. }))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(MEDIUM)
             .text_color(if is_on { theme.heading } else { theme.dim })
             .when(is_on, |button| button.bg(theme.card_head).shadow_sm())
             .hover(move |style| style.text_color(bold))
@@ -141,7 +141,7 @@ pub fn segments(id: &'static str, choices: impl IntoIterator<Item = (SharedStrin
 }
 
 fn editor_style(theme: &Theme) -> InputEditorStyle {
-    InputEditorStyle { foreground: theme.text, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() }
+    InputEditorStyle { foreground: theme.text, muted_foreground: theme.dim, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() }
 }
 
 pub fn frame(theme: &Theme, has_focus: bool) -> Div {

@@ -269,7 +269,7 @@ impl Canvas {
     fn ways(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let way = |name: &'static str, title: &'static str, detail: &'static str| {
             let (edge, hover) = (theme.accent.opacity(0.5), theme.accent.opacity(0.07));
-            let words = div().flex_1().min_w_0().child(div().font_weight(FontWeight::BOLD).text_color(theme.heading).child(title)).child(div().text_size(px(12.)).text_color(theme.dim).child(detail));
+            let words = div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(title)).child(div().text_size(px(12.)).text_color(theme.dim).child(detail));
             press(name, title, theme)
                 .gap(px(10.))
                 .px(px(11.))
@@ -283,7 +283,7 @@ impl Canvas {
                 .child(words)
                 .child(div().text_color(theme.faint).text_size(px(14.)).child("→"))
         };
-        let head = div().flex().items_center().gap(px(8.)).child(controls::icon("mark", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child("Start a book"));
+        let head = div().flex().items_center().gap(px(8.)).child(controls::icon("mark", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Start a book"));
         div()
             .flex()
             .flex_col()
@@ -308,7 +308,7 @@ impl Canvas {
             .flex_col()
             .gap(px(14.))
             .child(div().flex().child(back))
-            .child(div().child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child(title)).child(div().mt(px(3.)).text_color(theme.dim).child(detail)))
+            .child(div().child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(title)).child(div().mt(px(3.)).text_color(theme.dim).child(detail)))
             .child(area)
             .child(div().flex().justify_end().child(go))
     }

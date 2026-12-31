@@ -40,7 +40,7 @@ impl Sheet {
                 .when(!step.is_enabled, |button| button.opacity(0.4).cursor_default())
                 .when(step.is_enabled, |button| button.on_click(cx.listener(move |sheet, _, _, cx| choose(sheet, step.value, cx))))
         });
-        let reset = reset.map(|value| quiet("reset", "Reset", theme).text_color(theme.accent).on_click(cx.listener(move |sheet, _, _, cx| choose(sheet, value, cx))));
+        let reset = reset.map(|value| quiet("reset", "Reset", theme).on_click(cx.listener(move |sheet, _, _, cx| choose(sheet, value, cx))));
         div().flex().items_center().gap(px(2.)).children(reset).child(less).child(div().min_w(px(46.)).flex().justify_center().text_size(px(12.)).child(value)).child(more)
     }
 

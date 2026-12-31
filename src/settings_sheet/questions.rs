@@ -5,7 +5,7 @@ use crate::{
     controls::{self, key_hint, press, quiet},
     book::LENSES,
     settings::questions::{Question, Questions, THUMBS},
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{AppContext, Context, Div, Entity, Focusable, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px};
 use gpui_base::input::{InputEvent, InputState, TextareaState};
@@ -108,18 +108,18 @@ impl Sheet {
         let is_reaction = kept.as_ref().is_some_and(Question::reaction);
         let default = Question::built_in(key).filter(|default| kept.is_some_and(|kept| (kept.label, kept.instruction) != (default.label.clone(), default.instruction.clone())));
         let line = |name: &'static str, field: Div| {
-            div().flex().items_start().gap(px(10.)).child(div().w(px(62.)).flex_none().pt(px(7.)).text_size(px(12.)).text_color(theme.faint).child(name)).child(field.flex_1().text_size(px(12.)))
+            div().flex().items_start().gap(px(10.)).child(div().w(px(62.)).flex_none().pt(px(7.)).text_size(px(12.)).text_color(theme.dim).child(name)).child(field.flex_1().text_size(px(12.)))
         };
         let warn = theme.warn;
         let remove = (!is_reaction).then(|| {
-            let button = press("remove-question", "Remove", theme).h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.faint);
+            let button = press("remove-question", "Remove", theme).h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(MEDIUM).text_color(theme.dim);
             button.hover(move |style| style.bg(warn.opacity(0.1)).text_color(warn)).child("Remove").on_click(cx.listener(move |sheet, _, window, cx| {
                 sheet.close_editor(window, cx);
                 sheet.change_questions(|questions| questions.remove(is_selection, key, true), cx);
             }))
         });
-        let reset = default.map(|_| quiet("reset-question", "Reset to default", theme).text_color(theme.faint).on_click(cx.listener(|sheet, _, window, cx| sheet.reset_question(window, cx))));
-        let done = quiet("done-question", "Done", theme).text_color(theme.accent).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(|sheet, _, window, cx| sheet.close_editor(window, cx)));
+        let reset = default.map(|_| quiet("reset-question", "Reset to default", theme).on_click(cx.listener(|sheet, _, window, cx| sheet.reset_question(window, cx))));
+        let done = quiet("done-question", "Done", theme).text_color(theme.heading).on_click(cx.listener(|sheet, _, window, cx| sheet.close_editor(window, cx)));
         div()
             .flex()
             .flex_col()
@@ -143,35 +143,39 @@ impl Sheet {
             let (hover, bold) = (theme.highlight, theme.heading);
             press((key, side), label.clone(), theme)
                 .aria_expanded(is_open(key))
+                .debug_selector(|| format!("pill: {key}"))
+                .max_w_full()
                 .gap(px(5.))
                 .px(px(9.))
                 .py(px(5.))
                 .rounded(px(8.))
                 .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(MEDIUM)
                 .text_color(if is_open(key) { theme.heading } else { theme.dim })
                 .when(is_open(key), |pill| pill.bg(theme.highlight_strong))
                 .hover(move |style| style.bg(hover).text_color(bold))
                 .tooltip(controls::tip(instruction))
                 .on_click(cx.listener(move |sheet, _, window, cx| sheet.open_editor(is_selection, key, window, cx)))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
                 .child(key_hint(hint, 1., theme))
         };
         let visible: Vec<Question> = questions.visible(is_selection).cloned().collect();
         let count = visible.len();
         let pills = visible.into_iter().enumerate().map(|(index, question)| pill(question.key, question.label, question.instruction, (index + 1).to_string(), cx)).collect::<Vec<_>>();
         let add = (count < 3).then(|| {
-            let hover = theme.highlight;
+            let (hover, bold) = (theme.highlight, theme.heading);
             press(("add-question", side), "Add question", theme)
+                .gap(px(5.))
                 .px(px(9.))
                 .py(px(5.))
                 .rounded(px(8.))
                 .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.accent)
-                .hover(move |style| style.bg(hover))
+                .font_weight(MEDIUM)
+                .text_color(theme.dim)
+                .hover(move |style| style.bg(hover).text_color(bold))
                 .tooltip(controls::tip("Add a quick question"))
                 .on_click(cx.listener(move |sheet, _, window, cx| sheet.add_question(is_selection, window, cx)))
+                .child(div().text_color(theme.faint).child("+"))
                 .child("Add question")
         });
         let thumbs = THUMBS.into_iter().filter(|_| is_selection).filter_map(|(key, glyph, _)| {
@@ -188,13 +192,14 @@ impl Sheet {
             .border_color(if editor.is_some() { theme.accent.opacity(0.35) } else { theme.border })
             .bg(if is_selection { theme.bar } else { theme.card })
             .overflow_hidden()
-            .child(div().px(px(14.)).py(px(11.)).text_color(theme.faint).child("Ask or note…"))
+            .child(div().px(px(14.)).py(px(11.)).text_color(theme.dim).child("Ask or note…"))
             .when(has_actions, |field| field.child(actions))
             .children(editor.map(|editor| self.editor_fields(editor, theme, window, cx)));
         let removed: Vec<_> = LENSES.into_iter().filter_map(|(key, ..)| questions.find(is_selection, key).filter(|question| question.removed).map(|question| (key, question.label.clone()))).collect();
         let restore = removed.into_iter().map(|(key, label)| {
             let (hover, bold) = (theme.highlight, theme.heading);
             press((key, side + 2), format!("Bring {label} back"), theme)
+                .max_w_full()
                 .gap(px(5.))
                 .px(px(9.))
                 .py(px(3.))
@@ -203,7 +208,7 @@ impl Sheet {
                 .border_dashed()
                 .border_color(theme.border)
                 .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(MEDIUM)
                 .text_color(theme.dim)
                 .hover(move |style| style.bg(hover).text_color(bold))
                 .on_click(cx.listener(move |sheet, _, window, cx| {
@@ -211,7 +216,7 @@ impl Sheet {
                     sheet.change_questions(|questions| questions.remove(is_selection, key, false), cx);
                 }))
                 .child(div().text_color(theme.faint).child("+"))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         });
         let restore = restore.collect::<Vec<_>>();
         div()
@@ -220,7 +225,7 @@ impl Sheet {
             .gap(px(8.))
             .child(div().text_color(theme.heading).font_weight(FontWeight::SEMIBOLD).child(if is_selection { "When you select something" } else { "When you follow up" }))
             .child(field)
-            .when(!restore.is_empty(), |surface| surface.child(div().flex().flex_wrap().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme.faint).child("Removed:").children(restore)))
+            .when(!restore.is_empty(), |surface| surface.child(div().flex().flex_wrap().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme.dim).child("Removed:").children(restore)))
     }
 
     pub(super) fn questions(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
