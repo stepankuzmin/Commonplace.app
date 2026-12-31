@@ -2,7 +2,7 @@
 
 use super::{
     Canvas,
-    commands::{ActualSize, Alone, CopyDocument, EditAnswer, EditQuestion, Help, LastMark, NextMark, Rewrite, RewriteBranch, Save, SaveAs, Settings, Source, StopAnswer, Tidy, ToggleTheme, ZoomIn, ZoomOut, ZoomToFit},
+    commands::{ActualSize, Alone, CopyDocument, EditAnswer, EditQuestion, Help, LastMark, NextMark, Rewrite, RewriteBranch, Save, SaveAs, Settings, Source, StopAnswer, Tidy, ToggleMinimap, ToggleTheme, ZoomIn, ZoomOut, ZoomToFit},
     keys::{Back, Branch, Delete, End, Fold, LastStop, LeaveCard, Left, LineDown, LineUp, NextStop, OpenMark, PageDown, PageUp, Read, Right, SelectDown, SelectLeft, SelectRight, SelectUp, Top},
     library, note, palette,
 };
@@ -48,6 +48,7 @@ const GROUPS: [Group; 8] = [
             ("Leave Card", &[&Back, &LeaveCard]),
             ("Tidy Up", &[&Tidy]),
             ("Zoom In or Out", &[&ZoomIn, &ZoomOut]),
+            ("Toggle Minimap", &[&ToggleMinimap]),
             ("Zoom to Fit", &[&ZoomToFit]),
             ("Actual Size", &[&ActualSize]),
         ],

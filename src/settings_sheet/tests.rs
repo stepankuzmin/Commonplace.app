@@ -210,3 +210,14 @@ fn the_arrows_go_through_the_fonts_and_escape_closes_only_the_list(cx: &mut Test
     cx.run_until_parked();
     assert!(active(cx).is_none() && !is_closed.get());
 }
+
+#[gpui::test]
+fn canvas_settings_switches_the_minimap_on_and_off(cx: &mut TestAppContext) {
+    let (sheet, _, cx) = open(Section::Canvas, cx);
+    for shown in [true, false] {
+        let switch = cx.debug_bounds("minimap-switch").unwrap();
+        cx.simulate_click(switch.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        sheet.read_with(cx, |sheet, _| assert_eq!(sheet.store.preferences().get("minimap").is_some_and(|value| value == "on"), shown));
+    }
+}

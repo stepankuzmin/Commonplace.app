@@ -38,6 +38,14 @@ impl Camera {
     pub fn framing(content: Rect, w: f32, h: f32) -> Camera {
         const PADDING: f32 = 100.;
         let scale = ((w - PADDING) / content.w).min((h - PADDING) / content.h).min(1.2).clamp(MIN_SCALE, MAX_SCALE);
+        Self::centered(content, w, h, scale)
+    }
+
+    pub(super) fn minimap(content: Rect, w: f32, h: f32) -> Camera {
+        Self::centered(content, w, h, (w / content.w).min(h / content.h))
+    }
+
+    fn centered(content: Rect, w: f32, h: f32, scale: f32) -> Camera {
         let (x, y) = content.center();
         Camera { x: w / 2. - x * scale, y: h / 2. - y * scale, scale }
     }
@@ -69,4 +77,13 @@ mod tests {
         let camera = Camera::framing(Rect { x: 100., y: 100., w: 50., h: 50. }, 1000., 800.);
         assert_eq!((camera.scale, camera.x + 125. * 1.2, camera.y + 125. * 1.2), (1.2, 500., 400.));
     }
+}
+
+#[test]
+fn minimap_fits_a_distant_card_and_the_visible_area_at_the_same_scale() {
+    let card = Rect { x: -3000., y: 0., w: 600., h: 400. };
+    let visible = Rect { x: 0., y: -200., w: 1000., h: 800. };
+    let map = Camera::minimap(card.union(&visible), 200., 100.);
+    assert_eq!(map.place_rect(card), bounds(point(px(0.), px(40.)), size(px(30.), px(20.))));
+    assert_eq!(map.place_rect(visible), bounds(point(px(150.), px(30.)), size(px(50.), px(40.))));
 }

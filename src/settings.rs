@@ -283,6 +283,14 @@ pub fn auto_tidy(store: &Store) -> (bool, u32) {
     (text("auto-tidy") == Some("on"), delay.map_or(TIDY_DELAY, |value| value.round().clamp(5., 900.) as u32))
 }
 
+pub fn shows_minimap(store: &Store) -> bool {
+    store.preferences().get("minimap").is_some_and(|value| value == "on")
+}
+
+pub fn toggle_minimap(store: &Store) -> anyhow::Result<()> {
+    store.set_preference("minimap", (!shows_minimap(store)).then_some("on"))
+}
+
 /// Whether an agent that uses Commonplace may draw pictures.
 pub fn draws_images(store: &Store) -> bool {
     store.preferences().get("ai-images").is_some_and(|value| value == "on")

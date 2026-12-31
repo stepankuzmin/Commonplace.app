@@ -10,7 +10,7 @@ use crate::{
 use gpui::{App, AppContext, Context, Div, Global, InteractiveElement, KeyBinding, Window, actions, point, prelude::FluentBuilder};
 use std::{path::PathBuf, rc::Rc};
 
-actions!(commands, [Settings, CopyDocument, CopyTrail, Save, SaveAs, ZoomIn, ZoomOut, ActualSize, ToggleTheme, ReadOrReturn, NewNote, ZoomToFit, Tidy, Alone, NextMark, LastMark, Source, StopAnswer, EditQuestion, EditAnswer, Rewrite, RewriteBranch, Help]);
+actions!(commands, [Settings, CopyDocument, CopyTrail, Save, SaveAs, ZoomIn, ZoomOut, ActualSize, ToggleTheme, ReadOrReturn, NewNote, ToggleMinimap, ZoomToFit, Tidy, Alone, NextMark, LastMark, Source, StopAnswer, EditQuestion, EditAnswer, Rewrite, RewriteBranch, Help]);
 
 pub(super) fn keys() -> Vec<KeyBinding> {
     vec![
@@ -25,6 +25,7 @@ pub(super) fn keys() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ActualSize, None),
+        KeyBinding::new("cmd-shift-m", ToggleMinimap, None),
         KeyBinding::new("cmd-*", ZoomToFit, None),
         KeyBinding::new("cmd-shift-t", Tidy, None),
         KeyBinding::new("cmd-d", Alone, None),
@@ -183,6 +184,7 @@ impl Canvas {
             .when(!self.reader.is_shown, |view| {
                 view.when(self.book.is_some(), |view| {
                     view.on_action(cx.listener(|canvas, _: &NewNote, window, cx| canvas.start_note_in_the_middle(window, cx)))
+                        .on_action(cx.listener(|canvas, _: &ToggleMinimap, window, cx| canvas.toggle_minimap(window, cx)))
                         .on_action(cx.listener(|canvas, _: &ZoomToFit, _, cx| canvas.show_all(true, cx)))
                         .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(true, cx)))
                 })

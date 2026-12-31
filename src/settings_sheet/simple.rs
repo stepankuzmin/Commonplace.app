@@ -7,7 +7,7 @@ use crate::{
     settings::{self, TIDY_DELAY, TIDY_DELAYS},
     theme::Theme,
 };
-use gpui::{Context, Div, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px};
+use gpui::{Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px};
 
 const THEMES: [(&str, &str); 3] = [("light", "Light"), ("dark", "Dark"), ("system", "System")];
 
@@ -75,6 +75,12 @@ impl Sheet {
     }
 
     pub(super) fn canvas(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let minimap = controls::switch("minimap", "Minimap", settings::shows_minimap(&self.store), theme)
+            .debug_selector(|| "minimap-switch".into())
+            .on_click(cx.listener(|sheet, _, _, cx| {
+                sheet.keep(settings::toggle_minimap(&sheet.store), cx);
+                cx.emit(Event::Minimap);
+            }));
         let (is_on, delay) = settings::auto_tidy(&self.store);
         let toggle = controls::switch("auto-tidy", "Auto-tidy", is_on, theme).on_click(cx.listener(move |sheet, _, _, cx| {
             sheet.set("auto-tidy", (!is_on).then_some("on"), cx);
@@ -93,6 +99,7 @@ impl Sheet {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .child(row("Minimap", "Shows all cards and the part of the canvas in view.", minimap, theme))
             .child(row("Auto-tidy", "Folds branches you've moved on from. Your current trail stays open.", toggle, theme))
             .child(row("Fold after", "", after, theme).when(!is_on, |row| row.opacity(0.45)))
     }
