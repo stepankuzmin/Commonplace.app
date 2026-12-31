@@ -287,7 +287,7 @@ impl CanvasView {
             self.selected_card = Some(source_id);
             self.dive_to(source, false, cx);
         }
-        self.show_toast("Select the passage that this question is about. Escape leaves it.", cx);
+        self.show_toast("Select the passage for this question. Press Escape to cancel.", cx);
     }
 
     /// Whether the person was about to select a passage, and does not any more.

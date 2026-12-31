@@ -240,9 +240,9 @@ fn the_question_on_closing_says_why_the_file_does_not_have_everything(cx: &mut T
     let id = store.canvas_at(&file).unwrap();
     (0..201).for_each(|at| store.replace_asset(&id, &format!("{at}.png"), b"picture").unwrap());
     canvas_view.update(cx, |canvas_view, cx| canvas_view.save_soon(false, cx));
-    assert!(ask(cx).starts_with("Its last changes could not be saved in its file."));
+    assert!(ask(cx).starts_with("The last changes are not in its file."));
     std::fs::write(&file, "Theirs").unwrap();
-    assert!(ask(cx).starts_with("Another app has changed, moved or deleted its file."));
+    assert!(ask(cx).starts_with("Another app changed, moved or deleted its file."));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
@@ -896,7 +896,7 @@ fn changes_that_cannot_be_read_any_more_are_told_once(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         assert_eq!(root_text(&canvas_view, cx), "Sea");
-        canvas_view.read_with(cx, |canvas_view, _| canvas_view.toasts.iter().any(|toast| toast.starts_with("Your last changes to this canvas could not be read.")))
+        canvas_view.read_with(cx, |canvas_view, _| canvas_view.toasts.iter().any(|toast| toast.starts_with("Your last changes could not be read.")))
     };
     assert_eq!([told(), told()], [true, false]);
 }

@@ -397,7 +397,7 @@ impl CanvasView {
         self.canvas = Some(canvas);
         self.show_latest(changed, cx);
         if let Some(copy) = self.store.take_damaged() {
-            self.show_toast_with("Your last changes to this canvas could not be read. This is what its file has.", "Show in Finder", move |_, _, cx| cx.reveal_path(&copy), cx);
+            self.show_toast_with("Your last changes could not be read. Showing the saved file.", "Show in Finder", move |_, _, cx| cx.reveal_path(&copy), cx);
         }
         self.look_for_recent(cx);
         self.undo_unfinished_texts(cx);

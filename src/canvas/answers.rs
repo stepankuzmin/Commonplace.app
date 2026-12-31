@@ -422,7 +422,7 @@ impl CanvasView {
                 self.save_soon(false, cx);
                 self.text_changed(id, cx);
                 if lost_images {
-                    self.show_toast("The model answered using only the text, because the pasted images were too large for it.", cx);
+                    self.show_toast("The pasted images were too large. The model used only the text.", cx);
                 }
             }
         }

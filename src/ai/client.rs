@@ -116,7 +116,7 @@ impl Session {
             status => {
                 let body: Value = response.all(LARGEST).ok().and_then(|body| serde_json::from_slice(&body).ok()).unwrap_or_default();
                 let detail = body["error"]["message"].as_str().or(body["error_description"].as_str());
-                let reason = detail.unwrap_or("Check that the address is the one of an MCP server.");
+                let reason = detail.unwrap_or("Check the server URL.");
                 Err(Problem::Failed(format!("The server returned HTTP {status}. {reason}")))
             }
         }
@@ -126,12 +126,12 @@ impl Session {
 /// Finds the answer to a request, alone or in a stream of events with other messages.
 fn reply(mut response: Response, id: u64) -> anyhow::Result<Value> {
     if response.content_type != "text/event-stream" {
-        return serde_json::from_slice(&response.all(LARGEST)?).map_err(|_| anyhow::anyhow!("The server sent no valid answer."));
+        return serde_json::from_slice(&response.all(LARGEST)?).map_err(|_| anyhow::anyhow!("The server sent an invalid response."));
     }
     let (mut waiting, mut event, mut size) = (vec![], String::new(), 0);
     while let Some(data) = response.next_chunk()? {
         size += data.len();
-        anyhow::ensure!(size <= LARGEST, "The answer of the server is too large.");
+        anyhow::ensure!(size <= LARGEST, "The server's response is too large.");
         waiting.extend(data);
         while let Some(end) = waiting.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = waiting.drain(..=end).collect();
@@ -147,7 +147,7 @@ fn reply(mut response: Response, id: u64) -> anyhow::Result<Value> {
             }
         }
     }
-    anyhow::bail!("The server ended the connection before it answered.")
+    anyhow::bail!("The server closed the connection.")
 }
 
 /// The words of a result. Models get no pictures from tools.
@@ -205,7 +205,7 @@ mod tests {
     fn a_page_that_is_no_mcp_server_says_so() {
         let (address, _) = service(false);
         let Some(Problem::Failed(words)) = Session::open(&address.replace("/mcp", "/other"), None).err() else { panic!("it opened") };
-        assert_eq!(words, "The server returned HTTP 404. Check that the address is the one of an MCP server.");
+        assert_eq!(words, "The server returned HTTP 404. Check the server URL.");
     }
 
     #[test]

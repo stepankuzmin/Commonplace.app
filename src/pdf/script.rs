@@ -121,7 +121,7 @@ impl Script {
         autoreleasepool(|_| {
             self.call(name, arguments)?;
             loop {
-                ensure!(start.elapsed() < self.patience, "It takes too long.");
+                ensure!(start.elapsed() < self.patience, "The PDF takes too long to read.");
                 let state = self.call_for_text("state")?;
                 if state == "done" {
                     break;

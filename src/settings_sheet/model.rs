@@ -95,8 +95,8 @@ pub(super) struct Pane {
 
 fn key_hint(choice: Choice) -> String {
     match choice {
-        Choice::Custom => "Optional. Stored only in your Keychain, sent only to your endpoint.".into(),
-        _ => format!("Stored only in your Keychain, sent directly to {}.", choice.name()),
+        Choice::Custom => "Optional. Stored in your Keychain.".into(),
+        _ => "Stored in your Keychain.".into(),
     }
 }
 
@@ -325,7 +325,7 @@ impl Sheet {
             self.model.key_status = match words {
                 Some(Ok(words)) => (words, Tone::Good),
                 Some(Err(error)) => (error.to_string(), Tone::Bad),
-                None => ("The key is in your Keychain.".into(), Tone::Good),
+                None => ("Saved in your Keychain.".into(), Tone::Good),
             };
         }
         let setting = |name: &str| settings::setting(&self.store, choice, name);
@@ -366,7 +366,7 @@ impl Sheet {
                         sheet.take_model(Use::Answers, &id, cx);
                         None
                     }
-                    Ok(false) => Some((format!("{id} cannot use tools, so it cannot work with your canvases. Choose another model."), Tone::Bad)),
+                    Ok(false) => Some((format!("{id} cannot use tools. Choose another model."), Tone::Bad)),
                     Err(failure) => Some((format!("{id} could not be tested. {}", failure.message), Tone::Bad)),
                 };
                 sheet.model.trial = trial;
@@ -425,7 +425,7 @@ impl Sheet {
         let store = self.store.clone();
         let work = cx.background_spawn(async move {
             let address = settings::setting(&store, choice, "address");
-            let words = if choice == Choice::OpenRouter { key::check(&address, &typed)? } else { "The key is in your Keychain.".to_string() };
+            let words = if choice == Choice::OpenRouter { key::check(&address, &typed)? } else { "Saved in your Keychain.".to_string() };
             settings::set_key(&store, choice, &address, Some(&typed))?;
             anyhow::Ok(words)
         });
@@ -620,7 +620,7 @@ impl Sheet {
             div().child(head).when(is_selected, |item| item.child(self.provider(theme, window, cx)))
         });
         let rows = rows.collect::<Vec<_>>();
-        div().id("providers").role(gpui::Role::RadioGroup).aria_label("Where answers come from").children(rows)
+        div().id("providers").role(gpui::Role::RadioGroup).aria_label("Provider").children(rows)
     }
 
     /// What the chosen provider needs, below its name.
@@ -690,13 +690,12 @@ impl Sheet {
         let seeing = models.iter().filter(|model| model.sees == Some(true)).count();
         let (is_enabled, status) = match (&self.model.look, choice) {
             (_, Choice::OpenRouter | Choice::Custom) => (true, None),
-            (Look::Found(_), Choice::Ollama) if models.is_empty() => (false, Some("PDF transcription is disabled because no local models are installed.".to_string())),
-            (Look::Found(_), Choice::Ollama) if seeing > 0 => (true, Some(format!("{seeing} installed vision {} found.", if seeing == 1 { "model" } else { "models" }))),
-            (Look::Found(_), Choice::Ollama) if models.iter().any(|model| model.sees.is_none()) => (false, Some("PDF transcription is disabled because Commonplace couldn't confirm that an installed local model supports vision.".to_string())),
-            (Look::Found(_), Choice::Ollama) => (false, Some("Install a local model that supports vision to enable PDF transcription.".to_string())),
-            (Look::Failed(_), Choice::Ollama) => (false, Some("PDF transcription is disabled because Commonplace couldn't verify a local vision model.".to_string())),
-            (_, Choice::Ollama) => (false, Some("Checking installed models for vision support…".to_string())),
-            _ if seeing == 0 => (false, Some(format!("{} doesn't offer a vision-capable model for PDF transcription.", choice.name()))),
+            (Look::Found(_), Choice::Ollama) if seeing > 0 => (true, None),
+            (Look::Found(_), Choice::Ollama) if models.iter().any(|model| model.sees.is_none()) => (false, Some("Couldn't confirm that an installed model supports vision.".to_string())),
+            (Look::Found(_), Choice::Ollama) => (false, Some("Install a vision model to transcribe PDFs.".to_string())),
+            (Look::Failed(_), Choice::Ollama) => (false, Some("Couldn't check for a vision model.".to_string())),
+            (_, Choice::Ollama) => (false, Some("Checking for vision models…".to_string())),
+            _ if seeing == 0 => (false, Some(format!("{} has no vision model for PDFs.", choice.name()))),
             _ => (true, None),
         };
         let id = settings::setting(&self.store, choice, "transcribe-model");
@@ -707,13 +706,7 @@ impl Sheet {
             true if name.is_empty() => "Choose a model".to_string(),
             true => name,
         };
-        let place = match choice {
-            Choice::OpenRouter => "Page images go to OpenRouter.".to_string(),
-            Choice::Ollama => "Page images stay on your local endpoint.".to_string(),
-            Choice::Custom => "Page images go to your custom endpoint.".to_string(),
-            _ => format!("Page images go through {} on this computer.", choice.name()),
-        };
-        let help = format!("Uses a vision model to turn PDF pages into searchable Markdown. {place}");
+        let help = "Converts PDF pages to text with a vision model.";
         let info = div().id("about-transcription").tooltip(controls::tip(help)).child(controls::icon("info", 13., theme.faint));
         let line = div().flex().items_center().justify_between().gap(px(10.)).child(div().flex().items_center().gap(px(5.)).child(Self::label("PDF transcription", theme)).child(info)).child(self.picker_button(Use::Pages, words, is_enabled, theme, cx));
         div().flex().flex_col().gap(px(6.)).child(line).children(status.map(|words| div().text_size(px(11.)).text_color(theme.dim).child(words)))
@@ -780,7 +773,7 @@ impl Sheet {
             .child("Connection settings")
             .child(if is_open { "▾" } else { "▸" });
         div().flex().flex_col().gap(px(8.)).child(div().flex().child(head)).when(is_open, |part| {
-            part.child(Self::label("Endpoint", theme)).child(controls::field(&self.model.address, theme, window, cx)).child(div().text_size(px(11.)).text_color(theme.dim).child("Use an OpenAI-compatible endpoint."))
+            part.child(Self::label("Endpoint", theme)).child(controls::field(&self.model.address, theme, window, cx)).child(div().text_size(px(11.)).text_color(theme.dim).child("OpenAI-compatible base URL."))
         })
     }
 
@@ -815,7 +808,7 @@ impl Sheet {
                 };
                 part.child(words)
                     .children(command.map(|command| self.command(command, theme, cx)))
-                    .child(if by_itself { hint("Commonplace notices by itself. You don't need to restart it.") } else { hint(&failure.message) })
+                    .child(if by_itself { hint("No restart needed.") } else { hint(&failure.message) })
                     .into_any_element()
             }
         }
@@ -841,7 +834,7 @@ impl Sheet {
             Look::Idle | Look::Looking => part.text_size(px(11.)).text_color(theme.dim).child("Looking for installed models…").into_any_element(),
             Look::Found(models) if models.is_empty() => part
                 .children(problem)
-                .child(format!("Ollama is connected, but has no models yet. {} is recommended for most Macs. It reads text and pictures and takes {}.", ollama::RECOMMENDED, ollama::RECOMMENDED_SIZE))
+                .child(format!("No models installed. {} is recommended for most Macs ({}).", ollama::RECOMMENDED, ollama::RECOMMENDED_SIZE))
                 .child(div().flex().gap(px(14.)).items_center().child(primary("download-model", "Download model", true, theme).on_click(cx.listener(|sheet, _, window, cx| sheet.download(window, cx)))).child(again("Recheck", cx)))
                 .into_any_element(),
             Look::Found(models) => part.children(problem).child(div().text_size(px(11.)).text_color(theme.dim).child(format!("{} installed.", plural(models.len())))).into_any_element(),

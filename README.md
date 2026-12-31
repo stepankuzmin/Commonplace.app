@@ -6,7 +6,7 @@ A Mac app for reading something hard with an AI beside you. Open a document, sel
 - **PDFs, Markdown, and web pages.** In a PDF, you can also draw a box around a figure or a formula and ask about it.
 - **More than text.** Answers can have formulas, highlighted code, tables, diagrams, and quizzes.
 - **Files you own.** A canvas is saved as a `.canvas` file in the open [JSON Canvas](https://jsoncanvas.org/spec/1.0/) format. You can also save an HTML snapshot that opens in any browser.
-- **Private.** No account and no telemetry. You choose the AI provider and which additional canvases and files it can read. When you enable web access, search terms can reach other sites.
+- **Private.** No account and no telemetry. You choose the AI provider and which additional canvases and files it can read. Web search and MCP servers send queries to other services.
 - **Native.** Written in Rust with [GPUI](https://www.gpui.rs). The app is 52 MB.
 
 ![A document about river deltas in the canvas view, with two answers beside the passages they explain and a follow-up below one of them](.github/screenshots/canvas.png)
@@ -36,15 +36,15 @@ The model reaches only the open canvas. The link button at the top right gives i
 
 ## Give the model an MCP server
 
-An MCP server gives the model tools of another service. For example, [Consensus](https://docs.consensus.app/consensus-mcp) searches research papers:
+The model can use tools from other services through MCP servers. For example, to search research papers with [Consensus](https://docs.consensus.app/consensus-mcp):
 
 1. Open **Settings** and choose **MCP servers**.
 2. Enter `https://mcp.consensus.app/mcp` and press Return.
 3. Approve Commonplace in your browser.
 
-From then on, the model can use every tool of that server in every answer, without asking you first. That includes tools that change or delete something in your account there. The sign-in is stored only in your Keychain. **Remove** deletes it from this Mac.
+The model does not ask before it uses a tool, including tools that change or delete things in your account. The sign-in is stored in your Keychain. **Remove** deletes it.
 
-The server must be on the web or on this Mac and speak Streamable HTTP. If it needs an account, it must let apps register themselves. Commonplace does not support servers that take only an API key.
+Commonplace supports MCP servers over Streamable HTTP, with browser sign-in or without an account. It does not support API keys.
 
 ## Connect Claude Code or Codex
 

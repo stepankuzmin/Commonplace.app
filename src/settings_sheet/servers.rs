@@ -109,7 +109,7 @@ impl Sheet {
                 let state = match result {
                     Ok(()) => sheet.ready(&address),
                     Err(Problem::SignIn(_)) => State::SignedOut,
-                    Err(Problem::SessionOver) => State::Failed("The server ended the connection.".into()),
+                    Err(Problem::SessionOver) => State::Failed("The server closed the connection.".into()),
                     Err(Problem::Failed(words)) => State::Failed(words),
                 };
                 if let Some(row) = sheet.servers.iter_mut().flat_map(|pane| &mut pane.rows).find(|row| row.address == address) {
@@ -243,25 +243,23 @@ impl Sheet {
             None => quiet_as("add-server", "Add the server", "Add", theme).on_click(cx.listener(|sheet, _, window, cx| sheet.add_typed_server(window, cx))),
         };
         let status = match &pane.adding {
-            Some(adding) if adding.is_in_browser => small("Sign in and approve Commonplace in your browser."),
-            Some(_) => small("Connecting…"),
-            None if !pane.problem.is_empty() => small(&pane.problem).text_color(theme.warn),
-            None => small("If the server needs an account, your browser opens so that you can sign in."),
+            Some(adding) if adding.is_in_browser => Some(small("Continue in your browser.")),
+            Some(_) => Some(small("Connecting…")),
+            None => (!pane.problem.is_empty()).then(|| small(&pane.problem).text_color(theme.warn)),
         };
         div()
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(small("The model can use the tools of these servers in every answer, without asking you first. Words from your canvases can reach them."))
             .children((!rows.is_empty()).then(|| div().flex().flex_col().children(rows)))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(div().font_weight(MEDIUM).text_color(theme.heading).child("Add a server"))
+                    .child(div().font_weight(MEDIUM).text_color(theme.heading).child("Server URL"))
                     .child(div().flex().items_center().gap(px(8.)).child(div().flex_1().min_w_0().child(controls::field(&pane.address, theme, window, cx))).child(button))
-                    .child(status),
+                    .children(status),
             )
     }
 }

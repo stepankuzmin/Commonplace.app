@@ -9,8 +9,8 @@ use std::sync::RwLock;
 const PRESETS: &str = "ask-presets-v1";
 const REACTIONS: &str = "reaction-prompts-v1";
 pub const THUMBS: [(&str, &str, &str); 2] = [
-    ("up", "👍", "This landed well — use a similar approach."),
-    ("down", "👎", "This didn't land — take a different approach."),
+    ("up", "👍", "This worked well. Use a similar approach."),
+    ("down", "👎", "This didn't work. Take a different approach."),
 ];
 
 #[derive(Clone)]

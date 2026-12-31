@@ -291,10 +291,10 @@ fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text:
                 let names = |list: &str, name: &str| event[list].as_array().into_iter().flatten().map(|one| one.as_str().or(one[name].as_str()).unwrap_or_default().to_string()).collect::<Vec<_>>();
                 let is_known = |name: &String| tools.is_some() && (name.starts_with(&format!("mcp__{SERVER}__")) || own.split(',').any(|known| known == name));
                 if !names("tools", "name").iter().all(is_known) || names("mcp_servers", "name").iter().any(|name| tools.is_none() || name != SERVER) {
-                    return Err(Failure::new(Kind::Provider, "Claude Code started with tools of its own, so the question was not sent on."));
+                    return Err(Failure::new(Kind::Provider, "Claude Code started with unexpected tools. The question was not sent."));
                 }
                 if tools.is_some() && names("mcp_servers", "status") != ["connected"] {
-                    return Err(Failure::new(Kind::Provider, "Claude Code could not reach the tools of Commonplace."));
+                    return Err(Failure::new(Kind::Provider, "Claude Code couldn't connect to the tools in Commonplace."));
                 }
             }
             // What it writes after it has used a tool is a paragraph of its own.

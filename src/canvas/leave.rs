@@ -54,11 +54,11 @@ impl CanvasView {
         let title = self.canvas.as_ref().map(|canvas| canvas.title.clone()).filter(|title| !title.is_empty()).unwrap_or("Untitled".into());
         let id = self.canvas.as_ref().map_or("", |canvas| &canvas.id);
         let detail = if self.store.is_changed_elsewhere(id) {
-            "Another app has changed, moved or deleted its file. You can save this version in another file, or delete it now. You can’t undo deleting it."
+            "Another app changed, moved or deleted its file. Save this version to another file, or delete it. You can’t undo deleting it."
         } else if self.store.file_of(id).is_some() {
-            "Its last changes could not be saved in its file. You can save this version in another file, or delete it now. You can’t undo deleting it."
+            "The last changes are not in its file. Save this version to another file, or delete it. You can’t undo deleting it."
         } else {
-            "You can save it in a file, or delete it now. You can’t undo deleting it."
+            "You can’t undo deleting it."
         };
         let buttons = [PromptButton::ok("Save…"), PromptButton::new("Delete"), PromptButton::cancel("Cancel")];
         let answer = window.prompt(PromptLevel::Warning, &format!("Do you want to keep “{title}”?"), Some(detail), &buttons, cx);
@@ -100,7 +100,7 @@ impl CanvasView {
             return;
         }
         let question = format!("Another app changed “{}”. Do you want to show the new version?", path.file_name().unwrap_or_default().to_string_lossy());
-        let detail = "It takes the place of the version in this window. You can’t undo that. To keep your version too, save it in another file first.";
+        let detail = "It replaces the version in this window, and you can’t undo that. To keep your version, save it first.";
         let buttons = [PromptButton::ok("Save Mine First…"), PromptButton::new("Show New Version"), PromptButton::cancel("Cancel")];
         let answer = window.prompt(PromptLevel::Warning, &question, Some(detail), &buttons, cx);
         cx.spawn_in(window, async move |canvas_view, cx| {

@@ -112,12 +112,12 @@ pub fn add(store: &Store, address: &str, stop: &Stop, browse: impl FnOnce(String
     let address = address.trim();
     let url = url::Url::parse(address).ok().filter(url::Url::has_host);
     let url = url.ok_or_else(|| anyhow::anyhow!("Enter a full URL, like https://mcp.example.com/mcp."))?;
-    anyhow::ensure!(is_safe(&url), "Enter an address that starts with https://. Only a server on this Mac may use http://.");
-    anyhow::ensure!(url.username().is_empty() && url.password().is_none() && url.query().is_none(), "Enter only the address, without a password or a key in it.");
+    anyhow::ensure!(is_safe(&url), "Use https://. Only servers on this Mac can use http://.");
+    anyhow::ensure!(url.username().is_empty() && url.password().is_none() && url.query().is_none(), "Remove the password or key from the URL.");
     let words = |problem: Problem| match problem {
         Problem::Failed(words) => anyhow::anyhow!(words),
-        Problem::SignIn(_) => anyhow::anyhow!("The server did not accept the sign-in. Try again."),
-        Problem::SessionOver => anyhow::anyhow!("The server ended the connection. Try again."),
+        Problem::SignIn(_) => anyhow::anyhow!("Sign-in failed. Try again."),
+        Problem::SessionOver => anyhow::anyhow!("The server closed the connection. Try again."),
     };
     let opened = match open(store, address) {
         Err(Problem::SignIn(challenge)) => {
@@ -128,7 +128,7 @@ pub fn add(store: &Store, address: &str, stop: &Stop, browse: impl FnOnce(String
     };
     let mut session = opened.map_err(words)?;
     let tools = session.tools().map_err(words)?;
-    anyhow::ensure!(!stop.is_stopped(), "The sign-in was cancelled.");
+    anyhow::ensure!(!stop.is_stopped(), "Sign-in canceled.");
     let name = if session.name.is_empty() { url.host_str().unwrap_or(address).to_string() } else { session.name };
     let added = Server { address: address.to_string(), name, tools };
     change(store, |servers| match servers.iter_mut().find(|server| server.address == address) {
@@ -195,8 +195,8 @@ impl Offer {
     pub fn run(&self, name: &str, args: &Value) -> Option<Value> {
         let tool = self.tools.get(name)?;
         Some(self.call(tool, args).unwrap_or_else(|problem| match problem {
-            Problem::SignIn(_) => json!({ "error": "signed_out", "message": format!("{} needs the person to sign in again: Settings, MCP servers.", tool.server) }),
-            Problem::SessionOver => json!({ "error": "tool_failed", "message": format!("{} ended the connection.", tool.server) }),
+            Problem::SignIn(_) => json!({ "error": "signed_out", "message": format!("The person has to sign in to {} again in Settings > MCP servers.", tool.server) }),
+            Problem::SessionOver => json!({ "error": "tool_failed", "message": format!("{} closed the connection.", tool.server) }),
             Problem::Failed(words) => json!({ "error": "tool_failed", "message": words }),
         }))
     }
@@ -296,7 +296,7 @@ pub(crate) mod tests {
         state.lock().unwrap().token = Some("another".into());
         state.lock().unwrap().is_revoked = true;
         let said = Offer::new(&place.0, &mut vec![]).run("paper_search_search", &json!({})).unwrap();
-        assert_eq!(said, json!({ "error": "signed_out", "message": "Paper Search needs the person to sign in again: Settings, MCP servers." }));
+        assert_eq!(said, json!({ "error": "signed_out", "message": "The person has to sign in to Paper Search again in Settings > MCP servers." }));
         assert_eq!(connect(&place.0, &address).err(), Some(Problem::SignIn(crate::ai::client::Challenge { metadata: Some(address.replace("/mcp", "/metadata")), scope: Some("search".into()) })));
         state.lock().unwrap().is_revoked = false;
         add(&place.0, &address, &Stop::default(), browse).unwrap();

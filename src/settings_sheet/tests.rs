@@ -124,7 +124,7 @@ fn a_typed_model_is_taken_only_after_it_used_a_tool(cx: &mut TestAppContext) {
         }
         (settings::setting(&store, Choice::Custom, "model"), sheet.read_with(cx, |sheet, _| sheet.model.trial_words().to_string()))
     };
-    assert_eq!(try_one("talker"), (String::new(), "talker cannot use tools, so it cannot work with your canvases. Choose another model.".into()));
+    assert_eq!(try_one("talker"), (String::new(), "talker cannot use tools. Choose another model.".into()));
     assert_eq!(try_one("actor"), ("actor".into(), String::new()));
     assert_eq!(settings::known_to_act(&store, Choice::Custom), ["actor"]);
     settings::set(&store, Choice::Custom, "address", "http://other").unwrap();

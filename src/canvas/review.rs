@@ -188,7 +188,7 @@ impl CanvasView {
         };
         let steps: Vec<_> = match &shown.steps {
             Ok(steps) => steps.iter().enumerate().map(step).collect(),
-            Err(refusal) => vec![div().child(format!("This change cannot happen any more. {}", refusal.message))],
+            Err(refusal) => vec![div().child(format!("This change no longer applies. {}", refusal.message))],
         };
         let close = button("close-review", "Decide later", &theme).child(controls::icon("close", 16., theme.dim)).on_click(cx.listener(|canvas_view, _, _, cx| canvas_view.toggle_review(cx)));
         let title = div().flex().items_center().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(format!("{} suggests a change", shown.by))).child(close);

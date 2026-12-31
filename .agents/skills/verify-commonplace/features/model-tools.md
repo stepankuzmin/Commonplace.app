@@ -16,7 +16,7 @@ While the model answers, it can add and arrange Cards, suggest changes that wait
 - Ask a question as in [ask.md](./ask.md) that wants something done.
 - Choose `1 change to review` at the top right to see a suggestion again after `Decide later`.
 - Choose the Dot on a Card to read a finding.
-- Choose `What the model may use` at the top right.
+- Choose `Model access` at the top right.
 
 ## Driving it with verify
 
@@ -30,7 +30,7 @@ Preconditions:
 - **Apply and collapse.** Run `u press "Apply and collapse the branch"`. The message is `The model brought back a finding.`, two Cards have `Expand card`, and `tour` has the button `Note on this card`.
 - **Sources.** Run `u press "Note on this card"`. The Note shows the text and `Made from` with `Stand-in answer`.
 - **After a restart.** Run `$V quit NAME` and `$V launch NAME`. The Note and the collapsed Cards are still there.
-- **Reach.** Run `u press "What the model may use"` and `u press "Use the web until you quit"`. The button at the top is `What the model may use · the web is on`. After a restart it is `What the model may use` again.
+- **Reach.** Run `u press "Model access"` and `u press "Use the web until you quit"`. The button at the top is `Model access · web on`. After a restart it is `Model access` again.
 
 ## Gotchas
 

@@ -301,7 +301,7 @@ fn the_socket_of_the_tools_closes_and_lets_them_go() {
 fn claude_code_gets_no_question_with_tools_that_nobody_gave_it() {
     let (tools, _calls) = looking(false);
     let failure = collect_with(agent(Agent::Claude, "with-bash"), question("USE_TOOL"), None, Some(tools)).2.unwrap_err();
-    assert!(failure.message.contains("tools of its own"));
+    assert!(failure.message.contains("unexpected tools"));
     // The web is one of them until the person turns it on.
     for (web, is_fine) in [(false, false), (true, true)] {
         let (tools, _calls) = looking(web);

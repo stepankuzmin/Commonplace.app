@@ -156,7 +156,7 @@ impl CanvasView {
         self.canvas.as_ref()?;
         let theme = *cx.global::<Theme>();
         let is_on = cx.default_global::<Reach>().web;
-        let words = if is_on { "What the model may use · the web is on" } else { "What the model may use" };
+        let words = if is_on { "Model access · web on" } else { "Model access" };
         let button = super::taskbar::button("reach", words, &theme).child(icon("link", 16., if is_on { theme.accent } else { theme.dim })).when(is_on, |button| button.px(px(6.)).text_color(theme.accent).child("Web on"));
         Some(button.on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.toggle_reach(window, cx))).into_any_element())
     }
@@ -186,14 +186,14 @@ impl CanvasView {
             .gap(px(10.))
             .px(px(10.))
             .py(px(6.))
-            .child(div().text_size(px(13.)).child("Use the web until you quit").child(div().text_size(px(11.)).text_color(theme.dim).child("Words from your canvases can reach other sites.")))
+            .child(div().text_size(px(13.)).child("Use the web until you quit"))
             .child(controls::switch("web", "Use the web until you quit", is_on, &theme).on_click(cx.listener(|canvas_view, _, _, cx| canvas_view.toggle_web(cx))));
         let rows: Vec<_> = rows.collect();
-        menu.aria_label("What the model may use")
+        menu.aria_label("Model access")
             .w(px(330.))
             .child(web)
             .child(controls::line(&theme).mx(px(8.)))
-            .child(small("Canvases it can read and change"))
+            .child(small("Canvases the model can edit"))
             .child(row(0, own.1).child(check(true)).justify_between().aria_toggled(gpui::Toggled::True).cursor_default())
             .children(rows)
             .child(menu_item("add-file", "Add a file…", Some("plus"), &theme).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.give_file(window, cx))))

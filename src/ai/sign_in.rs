@@ -65,14 +65,14 @@ pub fn is_safe(address: &Url) -> bool {
 }
 
 fn safe(address: &str) -> Result<Url> {
-    Url::parse(address).ok().filter(is_safe).with_context(|| format!("The server cannot be trusted with a sign-in. {address} is not a safe address."))
+    Url::parse(address).ok().filter(is_safe).with_context(|| format!("Couldn't sign in. {address} doesn't use HTTPS."))
 }
 
 /// Lets the person sign in. `browse` opens a page in the browser.
 pub fn sign_in(address: &str, challenge: &Challenge, stop: &Stop, browse: impl FnOnce(String)) -> Result<Grant> {
     let own = describe_server(address, challenge)?;
-    let resource = own["resource"].as_str().filter(|resource| covers(resource, address)).context("The sign-in of this server describes another server.")?;
-    let issuer = own["authorization_servers"][0].as_str().context("The server does not say where to sign in.")?;
+    let resource = own["resource"].as_str().filter(|resource| covers(resource, address)).context("Couldn't sign in. The server's sign-in details don't match its address.")?;
+    let issuer = own["authorization_servers"][0].as_str().context("This server doesn't support browser sign-in.")?;
     let supported = || Some(own["scopes_supported"].as_array()?.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "));
     let scope = challenge.scope.clone().or_else(supported);
     let rules = Rules::of(issuer)?;
@@ -94,7 +94,7 @@ pub fn sign_in(address: &str, challenge: &Challenge, stop: &Stop, browse: impl F
     let code = door.wait(&state, issuer, rules.names_itself, stop)?;
     let grant = Grant { access: String::new(), refresh: None, token_endpoint: rules.token_endpoint, client, resource: resource.to_string() };
     let fields = [("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", &redirect), ("code_verifier", &verifier)];
-    grant.ask(&fields)?.context("The sign-in was not accepted. Try again.")
+    grant.ask(&fields)?.context("Sign-in failed. Try again.")
 }
 
 impl Grant {
@@ -112,7 +112,7 @@ impl Grant {
         if matches!(status, 400 | 401) {
             return Ok(None);
         }
-        let access = answer["access_token"].as_str().with_context(|| format!("The sign-in gave no token (HTTP {status})."))?;
+        let access = answer["access_token"].as_str().with_context(|| format!("Sign-in failed (HTTP {status})."))?;
         // A server may let the old one count on.
         let refresh = answer["refresh_token"].as_str().map(str::to_string).or(self.refresh.clone());
         Ok(Some(Grant { access: access.to_string(), refresh, ..self.clone() }))
@@ -160,7 +160,7 @@ fn describe_server(address: &str, challenge: &Challenge) -> Result<Value> {
     let address = safe(address)?;
     let root = address.join("/").expect("an address has a root");
     let usual = [place(&address, "oauth-protected-resource"), place(&root, "oauth-protected-resource")];
-    first(challenge.metadata.clone().into_iter().chain(usual))?.context("The server does not say where to sign in.")
+    first(challenge.metadata.clone().into_iter().chain(usual))?.context("This server doesn't support browser sign-in.")
 }
 
 /// Whether a description of `resource` is about the server at `address`.
@@ -174,16 +174,16 @@ impl Rules {
     fn of(issuer: &str) -> Result<Rules> {
         let address = safe(issuer)?;
         let inside = format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'));
-        let rules = first([place(&address, "oauth-authorization-server"), place(&address, "openid-configuration"), inside])?.context("The server that signs people in does not describe itself.")?;
+        let rules = first([place(&address, "oauth-authorization-server"), place(&address, "openid-configuration"), inside])?.context("This server doesn't support browser sign-in.")?;
         // Otherwise one server could send the person to the sign-in of another.
-        ensure!(rules["issuer"].as_str().is_some_and(|name| name.trim_end_matches('/') == issuer.trim_end_matches('/')), "The sign-in of this server describes another server.");
+        ensure!(rules["issuer"].as_str().is_some_and(|name| name.trim_end_matches('/') == issuer.trim_end_matches('/')), "Couldn't sign in. The server's sign-in details don't match its address.");
         let has = |list: &str, name: &str| rules[list].as_array().is_some_and(|names| names.iter().any(|known| known == name));
-        ensure!(has("code_challenge_methods_supported", "S256"), "The sign-in of this server is not safe, because it does not support PKCE.");
-        let endpoint = |name: &str| safe(rules[name].as_str().with_context(|| format!("The server that signs people in has no {name}."))?);
+        ensure!(has("code_challenge_methods_supported", "S256"), "Couldn't sign in. The server doesn't support PKCE.");
+        let endpoint = |name: &str| safe(rules[name].as_str().with_context(|| format!("Couldn't sign in. The server has no {name}."))?);
         Ok(Rules {
             authorization_endpoint: endpoint("authorization_endpoint")?,
             token_endpoint: endpoint("token_endpoint")?.into(),
-            registration_endpoint: rules["registration_endpoint"].as_str().context("This server does not let apps register themselves, so Commonplace cannot sign in to it.")?.to_string(),
+            registration_endpoint: rules["registration_endpoint"].as_str().context("Couldn't sign in. The server doesn't let new apps register.")?.to_string(),
             proof: if has("token_endpoint_auth_methods_supported", "none") { "none" } else { "client_secret_post" },
             names_itself: rules["authorization_response_iss_parameter_supported"] == true,
         })
@@ -196,7 +196,7 @@ fn register(rules: &Rules, redirect: &str) -> Result<Client> {
         "token_endpoint_auth_method": rules.proof,
     });
     let (status, client) = fetch(&rules.registration_endpoint, Some(("application/json", app.to_string())))?;
-    let id = client["client_id"].as_str().with_context(|| format!("The server did not let Commonplace register itself (HTTP {status})."))?;
+    let id = client["client_id"].as_str().with_context(|| format!("The server refused to register Commonplace (HTTP {status})."))?;
     Ok(Client { id: id.to_string(), secret: client["client_secret"].as_str().map(str::to_string) })
 }
 
@@ -224,8 +224,8 @@ impl Door {
     fn wait(self, state: &str, issuer: &str, needs_issuer: bool, stop: &Stop) -> Result<String> {
         let deadline = Instant::now() + PATIENCE;
         loop {
-            ensure!(!stop.is_stopped(), "The sign-in was cancelled.");
-            ensure!(Instant::now() < deadline, "Nobody signed in within {} minutes. Try again.", PATIENCE.as_secs() / 60);
+            ensure!(!stop.is_stopped(), "Sign-in canceled.");
+            ensure!(Instant::now() < deadline, "Sign-in timed out. Try again.");
             let Ok((mut stream, _)) = self.listener.accept() else {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
@@ -238,10 +238,10 @@ impl Door {
                 continue;
             }
             let is_right_server = fields.get("iss").map_or(!needs_issuer, |name| name == issuer);
-            ensure!(is_right_server, "The sign-in was answered by another server.");
+            ensure!(is_right_server, "Sign-in failed. The response came from another server.");
             match fields.get("code") {
                 Some(code) => return Ok(code.clone()),
-                None => bail!("The sign-in was refused."),
+                None => bail!("Sign-in was denied."),
             }
         }
     }
@@ -305,9 +305,9 @@ mod tests {
     #[test]
     fn an_untrustworthy_sign_in_never_reaches_the_browser() {
         for (name, value, words) in [
-            ("issuer", json!("https://other.example"), "describes another server"),
-            ("authorization_endpoint", json!("file:///Applications/Calculator.app"), "is not a safe address"),
-            ("token_endpoint", json!("http://other.example/token"), "is not a safe address"),
+            ("issuer", json!("https://other.example"), "don't match its address"),
+            ("authorization_endpoint", json!("file:///Applications/Calculator.app"), "doesn't use HTTPS"),
+            ("token_endpoint", json!("http://other.example/token"), "doesn't use HTTPS"),
             ("code_challenge_methods_supported", json!(["plain"]), "PKCE"),
             ("registration_endpoint", Value::Null, "register"),
         ] {
@@ -344,12 +344,12 @@ mod tests {
             browser.join().unwrap();
             error
         };
-        assert_eq!(end("error=access_denied", false), "The sign-in was refused.");
-        assert_eq!(end("code=c&iss=https%3A%2F%2Fb.example", false), "The sign-in was answered by another server.");
-        assert_eq!(end("code=c", true), "The sign-in was answered by another server.");
+        assert_eq!(end("error=access_denied", false), "Sign-in was denied.");
+        assert_eq!(end("code=c&iss=https%3A%2F%2Fb.example", false), "Sign-in failed. The response came from another server.");
+        assert_eq!(end("code=c", true), "Sign-in failed. The response came from another server.");
         let stop = Stop::default();
         stop.stop();
-        assert_eq!(Door::open().unwrap().wait("s", "", false, &stop).unwrap_err().to_string(), "The sign-in was cancelled.");
+        assert_eq!(Door::open().unwrap().wait("s", "", false, &stop).unwrap_err().to_string(), "Sign-in canceled.");
     }
 
     #[test]

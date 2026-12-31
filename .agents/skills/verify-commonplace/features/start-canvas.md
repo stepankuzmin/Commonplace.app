@@ -24,7 +24,7 @@ Preconditions:
 
 - The baseline launch.
 
-- **Dialog.** Run `u press "New Canvas · ⌘N"`. A window `Start a canvas` offers `Ask a question`, `Open a document`, `Paste text or Markdown` and `Open a link`.
+- **Dialog.** Run `u press "New Canvas · ⌘N"`. A window `Start a canvas` offers `Ask a question`, `Open a PDF or Markdown file`, `Paste text or Markdown` and `Open a link`.
 - **Keyboard.** Close it with `u key escape` and run `u key cmd-n`. The same dialog appears.
 - **Click beside.** Run `u click 60 400`. The dialog is gone. Open it again with `u key cmd-n`.
 - **Ask.** Run `u press "Ask a question"`, `u type "What is a fjord?"` and `u key enter`. Then `u wait "stand-in answered"`. The only card is `What is a fjord?`.

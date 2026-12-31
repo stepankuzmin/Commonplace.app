@@ -254,7 +254,7 @@ fn a_question_is_asked_again_without_the_pictures_that_failed(cx: &mut TestAppCo
         canvas_view.receive("q", Part::Text("Fine.".into()), cx);
         canvas_view.receive("q", Part::End(Ok("test-model".into())), cx);
         assert_eq!(canvas_view.canvas.as_ref().unwrap().document("q").unwrap().markdown, "Fine.");
-        assert!(canvas_view.toasts.iter().any(|toast| toast.says("The model answered using only the text, because the pasted images were too large for it.")));
+        assert!(canvas_view.toasts.iter().any(|toast| toast.says("The pasted images were too large. The model used only the text.")));
     });
 }
 
@@ -373,7 +373,7 @@ fn the_menu_renames_and_a_reaction_stays_with_its_text(cx: &mut TestAppContext) 
         canvas_view.add_reaction(1, json!({ "offset_start": 0, "offset_end": 5 }), "Words".into(), "up", cx);
         let reaction = canvas_view.cards.len() - 1;
         assert!(canvas_view.is_reaction(reaction) && canvas_view.dots_of(1).iter().all(|dot| dot.child != reaction));
-        assert_eq!(canvas_view.canvas.as_ref().unwrap().documents.values().last().unwrap().origin["instruction"], "This landed well — use a similar approach.");
+        assert_eq!(canvas_view.canvas.as_ref().unwrap().documents.values().last().unwrap().origin["instruction"], "This worked well. Use a similar approach.");
         assert!(!canvas_view.canvas.as_ref().unwrap().can_become_question(&canvas_view.cards[reaction].id));
     });
 }

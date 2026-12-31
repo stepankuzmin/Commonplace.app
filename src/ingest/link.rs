@@ -97,18 +97,18 @@ fn download(mut url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr)
         let status = child.wait()?;
         ensure!(is_whole && status.code() != Some(63), "The file is larger than {} MB.", limit / 1024 / 1024);
         ensure!(status.success(), "{}", problem(status.code()));
-        let split = bytes.iter().rposition(|byte| *byte == b'\n').context("The site sent no answer.")?;
+        let split = bytes.iter().rposition(|byte| *byte == b'\n').context("The site didn't respond.")?;
         let info: serde_json::Value = serde_json::from_slice(&bytes[split + 1..])?;
         bytes.truncate(split);
         let status = info["http_code"].as_u64().unwrap_or_default();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            url = Url::parse(info["redirect_url"].as_str().context("The site sent the way to another page without its address.")?)?;
+            url = Url::parse(info["redirect_url"].as_str().context("The site sent an invalid redirect.")?)?;
             continue;
         }
         ensure!((200..300).contains(&status), "That page couldn't be fetched right now (HTTP {status}).");
         return Ok(Page { url, kind: info["content_type"].as_str().unwrap_or_default().to_ascii_lowercase(), bytes });
     }
-    bail!("That page leads from one address to the next without an end.")
+    bail!("That page redirects too many times.")
 }
 
 /// What the number means with which curl ended.

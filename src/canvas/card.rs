@@ -315,7 +315,7 @@ impl Card {
         self.tail = match asking.map(|asking| asking.state) {
             Some(State::Queued) => Tail::Agent { words: "Waiting for the answer above", since: Instant::now(), is_away: true },
             Some(State::Lost) => Tail::Lost(plain_reason("The passage is missing or appears more than once in the new answer.", self.w, system)),
-            Some(State::Failed) => unanswered("There was no new answer. This is the one from before.", self.w, system),
+            Some(State::Failed) => unanswered("No new answer. Showing the previous one.", self.w, system),
             _ if self.is_pending => unanswered("This question has no answer yet.", self.w, system),
             _ => Tail::None,
         };
