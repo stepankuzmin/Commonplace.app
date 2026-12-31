@@ -3,7 +3,7 @@
 
 use super::{
     Canvas, Document,
-    change::{Work, finish, in_the_way, prepare, text, touched},
+    change::{Work, finish, in_the_way, names_any, prepare, text, touched},
     fold,
     log::digest,
     read::state,
@@ -11,7 +11,7 @@ use super::{
 };
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::{BTreeMap, HashSet}, sync::Arc};
 
 /// The most changes that may wait in one canvas.
 const MOST: usize = 10;
@@ -286,6 +286,15 @@ impl Canvas {
     pub fn discard(&mut self, operation: &str, now: &str) {
         if let Some(proposal) = self.proposals.shift_remove(operation) {
             self.note_decided(operation, &proposal.args, &proposal.by, now, json!({ "status": "discarded", "operation_id": operation, "message": "The person did not want this change." }));
+        }
+    }
+
+    /// Drops the changes that name a card that is gone for good, because they cannot happen any more. The agent hears it if it asks again.
+    /// Words that the person wrote for a finding are only the person's to throw away.
+    pub(super) fn drop_proposals_about(&mut self, gone: &HashSet<String>, now: &str) {
+        let is_about = |proposal: &Proposal| proposal.edited.is_none() && names_any(&proposal.args, gone);
+        for operation in self.proposals.iter().filter(|(_, proposal)| is_about(proposal)).map(|(operation, _)| operation.clone()).collect::<Vec<_>>() {
+            self.discard(&operation, now);
         }
     }
 

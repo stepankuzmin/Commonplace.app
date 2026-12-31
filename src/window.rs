@@ -7,7 +7,7 @@ use crate::{
         library,
     },
     book::Canvas,
-    settings::questions::Questions,
+    settings::{access::Access, questions::Questions},
     store::{Saver, Store},
     text::layout::set_dark,
     theme::Theme,
@@ -367,7 +367,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Result<Readi
     if let Some(id) = &last && cx.global::<Desk>().skipped.as_ref() == Some(id) {
         return Some(Err(id.clone()));
     }
-    let saver = cx.global::<Desk>().saver.clone();
+    let (saver, loads) = (cx.global::<Desk>().saver.clone(), Access::of(cx).images);
     Some(Ok(cx.background_executor().spawn(async move {
         // Another window may just have let go of it, and that must not happen after the reading.
         saver.flush();
@@ -378,7 +378,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Result<Readi
         library::note_opening(&store, &canvas.id)?;
         // The cards show what the quick questions are called now.
         Questions::load(&store);
-        let cards = read_cards(&canvas, &text_system);
+        let cards = read_cards(&canvas, &loads, &text_system);
         Ok((canvas, cards))
     })))
 }
@@ -470,9 +470,9 @@ mod tests {
         let late = Canvas::new("Late", "Two", None);
         let id = late.id.clone();
         window.update(cx, |canvas_view, window, cx| {
-            let cards = read_cards(&late, cx.text_system());
+            let cards = read_cards(&late, &Default::default(), cx.text_system());
             show_later(Task::ready(Ok((late, cards))), true, window, cx);
-            canvas_view.show(first.clone(), read_cards(&first, cx.text_system()), window, cx);
+            canvas_view.show(first.clone(), read_cards(&first, &Default::default(), cx.text_system()), window, cx);
         }).unwrap();
         cx.run_until_parked();
         cx.update(|cx| {
@@ -503,7 +503,7 @@ mod tests {
             drop(turn);
         });
         window.update(cx, |_, window, cx| {
-            let cards = read_cards(&read, cx.text_system());
+            let cards = read_cards(&read, &Default::default(), cx.text_system());
             show_later(Task::ready(Ok((read, cards))), false, window, cx);
         }).unwrap();
         cx.run_until_parked();

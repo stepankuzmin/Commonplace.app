@@ -376,8 +376,13 @@ impl CanvasView {
                 });
             }
         };
-        if let Some(place) = self.load_button(card) {
-            add(("load", 0), "Load web images in this answer".to_string(), place, |canvas_view, card, _, _, cx| canvas_view.load_pictures(card, cx), (0, 0));
+        for (allow, label, place) in self.allow_buttons(card) {
+            let press = |canvas_view: &mut Self, card, (allow, _), _: &mut Window, cx: &mut Context<Self>| {
+                if let Some((allow, ..)) = canvas_view.allow_buttons(card).into_iter().find(|(own, ..)| *own as usize == allow) {
+                    canvas_view.allow(card, allow, cx);
+                }
+            };
+            add(("allow", allow as usize), label, place, press, (allow as usize, 0));
         }
         // Images, diagrams, code and quizzes, in the order of the text.
         for (index, placed) in view.layout.figures.iter().enumerate().filter(|(_, placed)| !placed.is_unknown) {

@@ -1,7 +1,7 @@
 //! Removes a branch, and brings it back until its message goes away.
 
 use super::{CanvasView, Drag, answers::Running, card::Card};
-use crate::{ai::Part, book::{Canvas, Document}};
+use crate::{ai::Part, book::{Canvas, Document, ids}};
 use gpui::{Context, Window};
 use std::{collections::{HashMap, HashSet}, sync::Arc, time::Duration};
 
@@ -196,10 +196,13 @@ impl CanvasView {
 
     /// The branch is gone for good, and so are the files that only it needed.
     pub(super) fn finish_removal(&mut self, cx: &mut Context<Self>) {
-        let (Some(removal), Some(canvas)) = (self.removal.take(), &self.canvas) else { return };
+        let (Some(mut removal), Some(canvas)) = (self.removal.take(), &mut self.canvas) else { return };
         removal.running.values().for_each(Running::stop);
-        self.delete_assets(&canvas.orphaned_assets(&removal.documents));
-        let ids: Vec<String> = removal.documents.into_iter().map(|(_, document)| document.id.clone()).collect();
+        let ids: Vec<String> = removal.documents.iter().map(|(_, document)| document.id.clone()).collect();
+        // Pictures that only an earlier state of a card had go too.
+        removal.documents.extend(canvas.forget_deleted(&removal.documents, &ids::now()));
+        let orphaned = canvas.orphaned_assets(&removal.documents);
+        self.delete_assets(&orphaned);
         if let Some(canvas) = &mut self.canvas {
             canvas.forget_gone(&ids);
             canvas.forget_words(&ids);

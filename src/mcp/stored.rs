@@ -12,10 +12,10 @@ pub fn id(args: &Value, name: &str) -> Option<String> {
     args[name].as_str().map(clean_id).filter(|id| !id.is_empty())
 }
 
-/// The canvases that match, the latest first. `open` are the ones that the app has open. With `only`, no other canvas is named.
-pub fn list(store: &Store, args: &Value, open: &[String], only: Option<&[String]>) -> Value {
+/// The canvases that match, the latest first. `open` are the ones that the app has open.
+pub fn list(store: &Store, args: &Value, open: &[String]) -> Value {
     let query = args["query"].as_str().unwrap_or_default().trim().to_lowercase();
-    let canvases: Vec<_> = store.list().into_iter().filter(|canvas| only.is_none_or(|only| only.contains(&canvas.id))).collect();
+    let canvases = store.list();
     let named: Vec<_> = canvases.iter().filter(|canvas| canvas.id == clean_id(&query)).collect();
     let found = if named.is_empty() { canvases.iter().filter(|canvas| canvas.title.to_lowercase().contains(&query)).collect() } else { named };
     let rows = found.into_iter().map(|canvas| json!({ "canvas": canvas.id, "title": canvas.title, "open": open.contains(&canvas.id), "cards": canvas.count, "updated_at": canvas.updated_at }));

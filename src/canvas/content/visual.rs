@@ -6,6 +6,7 @@ use crate::{
     text::{
         figure::{Figure, Kind, Origin},
         layout::{Placed, Room, TextLayout, lay_out},
+        markdown::plain_address,
     },
     theme::Theme,
 };
@@ -94,6 +95,13 @@ impl CanvasView {
     fn drawing_of(&self, view: &TextView, placed: usize, theme: &Theme) -> Option<Arc<Drawing>> {
         let (placed, figure) = self.figure(view, placed);
         self.content.pictures.drawing(figure, placed.key, theme)
+    }
+
+    /// The link at a point of a diagram or a page: where it is, and where it leads.
+    pub(super) fn link_in_figure(&self, view: &TextView, placed: usize, at: Point<Pixels>, theme: &Theme) -> Option<(Bounds<Pixels>, String)> {
+        let drawing = self.drawing_of(view, placed, theme)?;
+        let links = drawing.links.iter().map(|(area, address)| (self.part_of(view, &drawing, placed, area), address));
+        links.into_iter().find(|(area, _)| area.contains(&at)).map(|(area, address)| (area, plain_address(address)))
     }
 
     /// Whether only one block of the document has this id. Questions about the others could not say which one they mean.
@@ -190,15 +198,8 @@ impl CanvasView {
         let (placed, figure) = self.figure(&view, press.placed);
         let (index, key, id) = (placed.figure, placed.key, figure.id.clone());
         if !press.has_moved {
-            let theme = *cx.global::<Theme>();
-            let area = view.figure(placed);
-            let link = self.drawing_of(&view, press.placed, &theme).and_then(|drawing| {
-                let unit = f32::from(area.size.width) / drawing.areas[0][2];
-                let (x, y) = (f32::from(at.x - area.left()) / unit, f32::from(at.y - area.top()) / unit);
-                drawing.links.iter().find(|([left, top, w, h], _)| x >= *left && x < left + w && y >= *top && y < top + h).map(|(_, address)| address.clone())
-            });
-            return match link {
-                Some(address) => cx.open_url(&address),
+            return match self.link_in_figure(&view, press.placed, at, cx.global::<Theme>()) {
+                Some((_, address)) => cx.open_url(&address),
                 None => self.open_figure(press.card, index, key, window, cx),
             };
         }

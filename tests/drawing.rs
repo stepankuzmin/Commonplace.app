@@ -1,13 +1,17 @@
 //! Draws in the real web view, which works on the main thread only. So this test has no test harness.
 
 use anyhow::Result;
-use futures::{FutureExt, executor::block_on, future::poll_fn};
-use objc2::MainThreadMarker;
-use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop};
+use block2::RcBlock;
+use futures::{FutureExt, channel::oneshot, executor::block_on, future::poll_fn};
+use objc2::{MainThreadMarker, MainThreadOnly, runtime::AnyObject};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSError, NSRunLoop, NSString};
+use objc2_web_kit::{WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
+use commonplace::book::{Ask, Canvas, New, portable};
 use commonplace::text::remote;
 use commonplace::drawing::{Drawing, Job, draw, raster, web::{News, Web}};
 use serde_json::json;
-use std::{cell::RefCell, net::TcpListener, rc::Rc, sync::Arc, task::Poll};
+use std::{cell::{Cell, RefCell}, net::TcpListener, rc::Rc, sync::Arc, task::Poll};
 
 /// Runs the main thread until a drawing is done.
 fn wait<T>(work: impl Future<Output = T>) -> T {
@@ -41,7 +45,49 @@ fn main() -> Result<()> {
     hostile(&open)?;
     pictures(&open)?;
     large()?;
-    println!("test result: ok. 7 passed; 0 failed");
+    snapshot()?;
+    println!("test result: ok. 8 passed; 0 failed");
+    Ok(())
+}
+
+/// A page to share draws its cards without what was left out of it. It runs its own scripts, so it gets a view as a browser has it.
+fn snapshot() -> Result<()> {
+    let mut canvas = Canvas::new("A river", "The text of the river.", None);
+    let root = canvas.root_id.clone();
+    let ask = Ask { document_id: "ask".into(), parent_id: Some(root.clone()), quick_question: Some("eli5".into()), instruction: Some("I am dyslexic.".into()), is_followup: true, ..Default::default() };
+    canvas.ask(ask, "1")?;
+    canvas.answer("ask", None, Some("Water runs down."), None);
+    canvas.create(New { id: "up".into(), parent_id: Some(root.clone()), markdown: "👍".into(), instruction: Some("I am in a hurry.".into()), is_note: true, is_docked: true, ..Default::default() }, "2")?;
+    canvas.set_extension("up", "note", json!({ "docked": true, "reaction": true }));
+    canvas.set_extension(&root, "pdf", json!({ "version": 2, "converting": false, "converted": true, "original_markdown": "Old text" }));
+    let main = MainThreadMarker::new().unwrap();
+    let frame = CGRect { origin: CGPoint { x: 0., y: 0. }, size: CGSize { width: 1200., height: 900. } };
+    // SAFETY: Everything here belongs to the main thread.
+    let view = unsafe {
+        let settings = WKWebViewConfiguration::new(main);
+        settings.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(main));
+        let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(main), frame, &settings);
+        view.loadHTMLString_baseURL(&NSString::from_str(&portable::snapshot(&canvas, &Default::default())), None);
+        view
+    };
+    let shown = || {
+        let (sender, text) = oneshot::channel();
+        let sender = Cell::new(Some(sender));
+        let done = RcBlock::new(move |value: *mut AnyObject, _: *mut NSError| {
+            // SAFETY: The value is null or lives until the end of this call.
+            let text = unsafe { value.as_ref() }.and_then(|value| value.downcast_ref::<NSString>()).map(NSString::to_string);
+            let _ = sender.take().expect("it answers once").send(text.unwrap_or_default());
+        });
+        // SAFETY: The block takes what the web view gives it.
+        unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str("document.body.innerText"), Some(&done)) };
+        wait(text)
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut text = shown()?;
+    while !["The text of the river.", "Water runs down."].iter().all(|part| text.contains(part)) {
+        assert!(std::time::Instant::now() < end, "the page shows {text:?}");
+        text = shown()?;
+    }
     Ok(())
 }
 
@@ -133,7 +179,7 @@ fn waiting(web: &Web) -> Result<()> {
     let host = server.local_addr()?.to_string();
     let fill = |source: &str| source.replace("TO", &format!("https://{host}")).replace("HOST", &host);
     for source in PICTURES.map(fill) {
-        assert!(remote::in_page(&source), "{source}");
+        assert!(!remote::in_page(&source).is_empty(), "{source}");
         // A mistake in the app must not matter either, so this view gets the job for the other one too.
         for is_open in [false, true] {
             let drawing = wait(draw(web, &Job::Show { source: source.as_str().into(), width: 300., em: 14., is_dark: false, is_open }))?.remove(0).unwrap();
@@ -143,7 +189,7 @@ fn waiting(web: &Web) -> Result<()> {
         wait(large.call("lightbox", &json!({ "kind": "show", "source": source, "dark": false, "asks": true, "open": false })))?;
     }
     let source = fill(PICTURE_IN_DIAGRAM);
-    assert!(remote::in_diagram(&source));
+    assert!(!remote::in_diagram(&source).is_empty());
     let drawing = wait(draw(web, &Job::Mermaid { source: source.as_str().into(), is_dark: false, is_open: false }))?.remove(0);
     assert!(drawing.is_some_and(|drawing| drawing.letters.text.contains("cat")));
     wait(web.call("(async () => (await new Promise((done) => setTimeout(done, 500)), 'null'))", &json!({})))?;

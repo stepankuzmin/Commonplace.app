@@ -2,7 +2,7 @@
 pub mod link;
 use crate::{
     ai::title::first_heading,
-    book::{Canvas, portable, shorten},
+    book::{Canvas, TEXT_FILES, portable, shorten},
     store::Store,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -28,11 +28,10 @@ pub fn open(store: &Store, path: &Path, say: &dyn Fn(String)) -> Result<Canvas> 
             let words = title.replace(['-', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
             let name = crate::pdf::Name { title: "", fallback: &words, label: &label, id: None };
             crate::pdf::import_pdf(store, read(crate::pdf::MAX_BYTES as u64)?, name, None, |page, pages| say(format!("Preparing page {page} of {pages}…"))).map_err(|error| anyhow::anyhow!("PDF import failed. {error} Try a different PDF."))
-                .and_then(|canvas| by_person(store, canvas))
         }
-        "md" | "markdown" | "txt" | "json" => {
+        extension if TEXT_FILES.contains(&extension) => {
             let text = String::from_utf8_lossy(&read(TEXT)?).trim_start_matches('\u{feff}').to_string();
-            by_person(store, save(store, Canvas::new(&title, &text, None))?)
+            save(store, Canvas::new(&title, &text, None))
         }
         "canvas" => {
             check(WHOLE)?;
@@ -77,13 +76,6 @@ pub fn save(store: &Store, mut canvas: Canvas) -> Result<Canvas> {
     Ok(canvas)
 }
 
-/// Remembers that the person opened or pasted this text, so that its pictures load by themselves.
-pub fn by_person(store: &Store, mut canvas: Canvas) -> Result<Canvas> {
-    canvas.opened_by_person();
-    store.save_loads(&canvas)?;
-    Ok(canvas)
-}
-
 pub fn paste(markdown: &str) -> Result<Canvas> {
     ensure!(!markdown.trim().is_empty(), "Paste a document first.");
     let title = first_heading(markdown).unwrap_or_else(|| "Untitled".into());
@@ -105,12 +97,12 @@ mod tests {
     }
 
     #[test]
-    fn only_texts_that_the_person_opened_load_pictures_by_themselves() {
+    fn no_text_loads_pictures_by_itself() {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
         std::fs::create_dir(store.folder()).unwrap();
         let waits = |canvas: &Canvas| {
             let saved = store.load(&canvas.id).unwrap().unwrap();
-            crate::book::loads::waits_for_click(saved.document(&saved.root_id).unwrap())
+            crate::text::markdown::parse_document(saved.document(&saved.root_id).unwrap(), &Default::default()).blocked().count() == 1
         };
         let write = |name: &str, text: &str| {
             let file = store.folder().join(name);
@@ -118,12 +110,10 @@ mod tests {
             open(&store, &file, &|_| {}).unwrap()
         };
         let page = write("page.md", "![x](https://e.org/a.png)");
-        assert!(!waits(&page));
-        assert!(!waits(&by_person(&store, save(&store, paste("text").unwrap()).unwrap()).unwrap()));
-        // A file may hold what an AI wrote, whoever sent it.
+        assert!(waits(&page));
+        assert!(waits(&save(&store, paste("![x](https://e.org/a.png)").unwrap()).unwrap()));
         assert!(waits(&write("copy.canvas", &store.export(&page.id).unwrap())));
         assert!(waits(&write("copy.html", &portable::snapshot(&page, &Default::default()))));
-        // The answer to a first question is an answer.
         let mut asked = save(&store, ask("Why?").unwrap()).unwrap();
         let root = asked.root_id.clone();
         asked.answer(&root, None, Some("![x](https://e.org/a.png)"), None);

@@ -5,6 +5,11 @@ import zlib from "node:zlib";
 
 const args = process.argv.slice(2);
 let stdin = "";
+// The real one would draw with the account of the key, and not with the plan of the person.
+if (process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY) {
+  process.stderr.write("Logged in using an API key\n");
+  process.exit(3);
+}
 if (args[0] === "login" && args[1] === "status") loginStatus();
 else if (args[0] !== "exec") process.exit(2);
 else startExec();
@@ -64,10 +69,33 @@ function run() {
     process.exitCode = 1;
     return;
   }
+  const outputDir = path.join(home, "generated_images", threadId);
+  const session = path.join(home, "sessions", `rollout-${threadId}.jsonl`);
+  if (resumed && !fs.existsSync(session)) {
+    process.stderr.write(`no rollout found for thread id ${threadId}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  // An edit starts from an attached picture, or from the file of the last one.
+  const attached = args.indexOf("-i") < 0 ? path.join(outputDir, "item.png") : args[args.indexOf("-i") + 1];
+  if (resumed && !fs.existsSync(attached)) {
+    emit({ type: "item.completed", item: { type: "agent_message", text: "unable to read referenced image" } });
+    return;
+  }
+  fs.mkdirSync(path.dirname(session), { recursive: true });
+  fs.appendFileSync(session, "{}\n");
   if (mode !== "nopng") {
-    const outputDir = path.join(home, "generated_images", threadId);
     fs.mkdirSync(outputDir, { recursive: true });
     fs.writeFileSync(path.join(outputDir, "item.png"), tinyPng(2, 3));
+  }
+  if (mode === "hang_after_picture") {
+    setInterval(() => {}, 1000);
+    return;
+  }
+  if (mode === "quota_after_picture") {
+    emit({ type: "turn.failed", error: { message: "Image usage limit reached" } });
+    process.exitCode = 1;
+    return;
   }
   // login_text: the model's prose (and stderr chatter) about auth must not read as signed out.
   const message = mode === "login_text"

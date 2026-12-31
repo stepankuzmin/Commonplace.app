@@ -471,3 +471,107 @@ fn undo_never_takes_away_a_card_that_a_later_connection_leads_to() {
     assert_eq!(canvas.undo_for_person("o1").unwrap_err().code, "conflict");
     assert_eq!(reopen(&canvas).undo_for_person("o1").unwrap_err().code, "conflict");
 }
+
+/// Deletes a branch for good, as the person does.
+fn delete(canvas: &mut Canvas, id: &str) -> Vec<String> {
+    let removed = canvas.take(&canvas.branch(id)).unwrap();
+    let forgotten = canvas.forget_deleted(&removed, "now");
+    forgotten.into_iter().map(|(_, document)| document.id.clone()).collect()
+}
+
+fn file(canvas: &Canvas) -> String {
+    json_canvas::write(canvas, &canvas.updated_at).to_string()
+}
+
+#[test]
+fn a_deleted_card_is_in_no_change_any_more_and_a_repeated_call_is_still_known() {
+    let mut canvas = plan();
+    let calls = [("o1", json!([{ "op": "move", "id": "freight", "dx": 5, "dy": 0 }])), ("o2", json!([{ "op": "add", "text": "New" }, { "op": "move", "id": "freight", "dx": 5, "dy": 0 }, { "op": "move", "id": "west", "dx": 5, "dy": 0 }])), ("o3", json!([{ "op": "draft", "id": "freight", "field": "followup", "text": "Half a thought" }]))];
+    let calls = calls.map(|(operation, actions)| { let args = call(&canvas, operation, actions); (args.clone(), change(&mut canvas, &args, "Claude Code", "now").unwrap()) });
+    agreed(&mut canvas, "o4", json!([{ "op": "remove", "id": "freight" }]));
+    canvas.undo_for_person("o4").unwrap();
+    assert_eq!(delete(&mut canvas, "freight"), ["freight", "freight", "freight"]);
+    let places = |canvas: &Canvas| canvas.documents.values().map(|document| (document.id.clone(), document.position)).collect::<Vec<_>>();
+    let before = places(&canvas);
+    for mut canvas in [reopen(&canvas), canvas] {
+        let file = file(&canvas);
+        assert!(!file.contains("The freight bid") && !file.contains("Half a thought") && file.contains("The west bid"), "{file}");
+        // Undo does not bring it back, and takes nothing else away.
+        for operation in ["o1", "o2", "o3", "o4"] {
+            assert_eq!(canvas.undo_for_person(operation).unwrap_err().code, "conflict", "{operation}");
+        }
+        for (args, result) in &calls {
+            let again = change(&mut canvas, args, "Claude Code", "later").unwrap();
+            assert_eq!((&again["duplicate"], &again["changed"], again.get("added")), (&json!(true), &result["changed"], result.get("added")));
+        }
+        assert_eq!(places(&canvas), before);
+    }
+}
+
+#[test]
+fn a_change_that_only_colored_or_connected_the_deleted_card_can_be_undone_for_the_others() {
+    let mut canvas = board();
+    run(&mut canvas, "o1", json!([{ "op": "revise", "target": "l", "field": "color", "value": "3" }, { "op": "revise", "target": "g", "field": "color", "value": "4" }])).unwrap();
+    run(&mut canvas, "o2", json!([{ "op": "link", "source": "f", "target": "l", "label": "secret" }, { "op": "link", "source": "f", "target": "g", "label": "open" }])).unwrap();
+    run(&mut canvas, "o3", json!([{ "op": "revise", "target": "l", "field": "color", "value": "5" }])).unwrap();
+    delete(&mut canvas, "l");
+    for mut canvas in [reopen(&canvas), canvas] {
+        let saved = file(&canvas);
+        assert!(!saved.contains("a.example") && !saved.contains("secret") && saved.contains("open"), "{saved}");
+        assert_eq!(canvas.undo_for_person("o3").unwrap_err().code, "conflict", "there is nothing left of it");
+        canvas.undo_for_person("o2").unwrap();
+        canvas.undo_for_person("o1").unwrap();
+        assert!(canvas.references().next().is_none() && canvas.json_fields()["g"].get("color").is_none());
+        assert_eq!(canvas.documents.len(), 3);
+    }
+}
+
+#[test]
+fn what_an_agent_removed_stays_undoable_until_the_card_above_it_is_deleted() {
+    let mut canvas = plan();
+    run(&mut canvas, "o1", json!([{ "op": "move", "id": "freight", "dx": 5, "dy": 0 }, { "op": "move", "id": "west", "dx": 5, "dy": 0 }])).unwrap();
+    agreed(&mut canvas, "o2", json!([{ "op": "remove", "id": "freight" }]));
+    canvas.set_unsent(Field::Below("freight"), "Half a thought");
+    delete(&mut canvas, "west");
+    let mut undone = reopen(&canvas);
+    undone.undo_for_person("o2").unwrap();
+    assert!(undone.documents.contains_key("freight"));
+    assert_eq!(delete(&mut canvas, "east"), ["freight"]);
+    let file = file(&canvas);
+    assert!(!file.contains("The freight bid") && !file.contains("Half a thought"), "{file}");
+    assert_eq!(canvas.undo_for_person("o2").unwrap_err().code, "conflict");
+}
+
+#[test]
+fn a_card_that_an_older_version_still_has_is_not_gone() {
+    let mut canvas = answered();
+    canvas.create(New { id: "note".into(), parent_id: Some("why".into()), markdown: "Ask the driver.".into(), ..Default::default() }, "6").unwrap();
+    assert!(canvas.edit_answer("why", "Because of the driver.", "7"));
+    run(&mut canvas, "o1", json!([{ "op": "move", "id": "note", "dx": 5, "dy": 0 }])).unwrap();
+    assert!(delete(&mut canvas, "note").is_empty());
+    let mut back = reopen(&canvas);
+    back.show_version("why", 1).unwrap();
+    assert_eq!(back.documents["note"].markdown, "Ask the driver.");
+    // With the question, its versions go too.
+    assert_eq!(delete(&mut canvas, "why"), ["note"]);
+    assert!(!file(&canvas).contains("Ask the driver."));
+}
+
+#[test]
+fn a_suggestion_about_a_deleted_card_does_not_wait_any_more() {
+    let mut canvas = plan();
+    let edit = call(&canvas, "o1", json!([{ "op": "edit", "id": "freight", "text": "The freight bid is 19." }, { "op": "rename", "id": "west", "title": "x" }]));
+    assert_eq!(change(&mut canvas, &edit, "Codex", "now").unwrap()["status"], "needs_confirmation");
+    run(&mut canvas, "o2", json!([{ "op": "rename", "id": "west", "title": "West" }])).unwrap();
+    let ask = json!({ "canvas": canvas.id, "operation_id": "o3", "action": { "op": "ask", "parent": "freight", "question": "Why 18?" } });
+    canvas.propose_for_app(&ask, "Codex").unwrap();
+    let compact = call(&canvas, "o4", json!([{ "op": "compact", "target": "east", "sources": ["freight"], "text": "Freight is 18." }]));
+    change(&mut canvas, &compact, "Codex", "now").unwrap();
+    canvas.edit_proposed_finding("o4", "My words");
+    delete(&mut canvas, "freight");
+    assert_eq!(canvas.proposals().keys().collect::<Vec<_>>(), ["o2", "o4"], "nothing that the person wrote is thrown away");
+    assert!(!file(&canvas).contains("The freight bid") && !file(&canvas).contains("Why 18?"));
+    assert_eq!(change(&mut canvas, &edit, "Codex", "later").unwrap()["status"], "discarded");
+    canvas.approve("o2", "now").unwrap();
+    assert_eq!(canvas.documents["west"].title, "West");
+}

@@ -11,7 +11,7 @@ fn open_two(cx: &mut TestAppContext) -> (Entity<CanvasView>, &mut VisualTestCont
         let markdown = "A paragraph of the long text.\n\n".repeat(60);
         canvas.create(New { id: "long".into(), parent_id: Some(canvas.root_id.clone()), markdown, position: (600., 0.), ..Default::default() }, "now").unwrap();
         canvas.set_view_state(&json!({ "view": { "x": 20, "y": 100, "scale": 1 }, "mode": "canvas", "node_id": canvas.root_id }));
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     });
     cx.run_until_parked();

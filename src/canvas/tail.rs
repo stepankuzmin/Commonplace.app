@@ -58,7 +58,7 @@ impl TailPainter {
         let theme = &self.theme;
         match tail {
             Tail::None => {}
-            Tail::Writing(since) | Tail::Agent { since, .. } => {
+            Tail::Writing(since) | Tail::Waiting(since) | Tail::Agent { since, .. } => {
                 let left = if is_empty { 31. } else { 0. };
                 if is_empty {
                     let place = self.place(Rect { x: 1., y: 1., w: 20., h: 20. });
@@ -67,6 +67,7 @@ impl TailPainter {
                 if has_words {
                     let words = match tail {
                         Tail::Agent { words, .. } => *words,
+                        Tail::Waiting(_) => "Waiting for you",
                         _ => if is_empty { "Thinking" } else { "Writing" },
                     };
                     let width = left + self.words(words, (left, 0.), (MEDIUM, 12., 22.), theme.dim, window, cx);

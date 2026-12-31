@@ -11,7 +11,7 @@ use super::{
     shortcuts::{joined, keys_of},
     toast, versions,
 };
-use crate::{composer, controls, menu_bar, search, settings::questions::Questions, text::markdown::ParsedText, theme::{MEDIUM, Theme}};
+use crate::{composer, controls, menu_bar, search, settings::{access::{self, Access, Kind}, questions::Questions}, text::markdown::ParsedText, theme::{MEDIUM, Theme}};
 use gpui::{
     Action, AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MenuItem, MouseButton, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledText, Subscription, WeakFocusHandle, Window, actions, div, point, prelude::FluentBuilder, px, svg,
@@ -187,6 +187,7 @@ impl CanvasView {
         if let Some(card) = self.selected_card().filter(|_| !is_behind) {
             commands.extend(self.commands_of_card(card, cx));
         }
+        commands.extend(self.commands_about_the_web(cx));
         let mut menus: Vec<_> = menu_bar::menus(&self.shown(cx)).into_iter().collect();
         // The menu with the name of the app has what is needed least.
         menus.rotate_left(1);
@@ -201,6 +202,24 @@ impl CanvasView {
             }
         }
         commands
+    }
+
+    /// Allows what goes to the web, or lets the app ask again.
+    fn commands_about_the_web(&self, cx: &App) -> Vec<Command> {
+        let command = |name: &'static str, run: toast::Action| Command { name: name.into(), also: "toggle privacy internet", keys: String::new(), deletes: false, keeps_editor: true, run };
+        let access = Access::of(cx);
+        let kinds = [
+            (Kind::Search, "Allow Web Search Until I Quit", "Ask Before Web Search", "Web search is allowed until you quit.", "Commonplace asks before a web search."),
+            (Kind::Images, "Allow Web Images Until I Quit", "Ask Before Web Images", "Web images are allowed until you quit.", "Commonplace asks before it loads web images."),
+        ];
+        let toggles = kinds.into_iter().map(|(kind, allow, ask, allowed, asks)| {
+            let is_allowed = access.allows(kind);
+            command(if is_allowed { ask } else { allow }, Rc::new(move |canvas_view: &mut CanvasView, _: &mut Window, cx: &mut Context<CanvasView>| {
+                access::set(kind, !is_allowed, cx);
+                canvas_view.show_toast(if is_allowed { asks } else { allowed }, cx);
+            }))
+        });
+        toggles.collect()
     }
 
     /// What the card's menu and its buttons do, by the names they have there.

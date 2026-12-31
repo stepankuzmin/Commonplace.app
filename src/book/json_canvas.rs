@@ -249,7 +249,6 @@ fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Document> {
         read: meta["read"] != false,
         created_at: optional("created_at"),
         extensions: Map::new(),
-        loads: Default::default(),
         history: Default::default(),
         id,
     };

@@ -31,6 +31,9 @@ pub const SMALLEST: (f32, f32) = (200., 80.);
 /// Its name in what a document says about its card.
 const FIXED_HEIGHT: &str = "fixed_height";
 
+/// The endings of the files whose text can start a canvas.
+pub const TEXT_FILES: [&str; 4] = ["md", "markdown", "txt", "json"];
+
 /// The quick questions the app comes with, and what they ask for.
 pub const QUICK_QUESTIONS: [(&str, &str, &str); 3] = [("explain", "Explain", "Explain this further."), ("eli5", "ELI5", "Explain like I'm five."), ("deeper", "Go deeper", "Go one level deeper.")];
 
@@ -54,8 +57,6 @@ pub struct Document {
     pub created_at: Option<String>,
     /// Everything else, by name: `pdf`, `canvas`, `note`, `learn`, `attention` and names this app does not know.
     pub extensions: Map<String, Value>,
-    /// The pictures from the web that this text may load. No part of the canvas.
-    pub loads: loads::Loads,
     /// The other versions of a question and its answer.
     pub history: versions::History,
 }
@@ -244,7 +245,6 @@ impl Canvas {
             read: true,
             created_at: Some(now.clone()),
             extensions: Map::new(),
-            loads: Default::default(),
             history: Default::default(),
         };
         apply_frontmatter(&mut root);
@@ -373,7 +373,6 @@ impl Canvas {
             read: false,
             created_at: Some(now.to_string()),
             extensions: Map::new(),
-            loads: Default::default(),
             history: Default::default(),
         });
         Ok(())
@@ -455,7 +454,6 @@ impl Canvas {
             read: new.is_note,
             created_at: Some(now.to_string()),
             extensions,
-            loads: Default::default(),
             history: Default::default(),
         });
         Ok(())

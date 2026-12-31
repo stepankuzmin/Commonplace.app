@@ -41,7 +41,9 @@ fn follow_block(anchor: &Value, old: &str, new: &str) -> Option<Value> {
 /// Finds where passages of `before` are in `now`. Each passage is what a document says about its place: its `origin`.
 /// It reads both texts, and formulas have their words only on another thread than the main one.
 pub fn find_again(before: Option<&Document>, now: &Document, origins: &[&Value]) -> Vec<Option<Value>> {
-    let (old, new) = (before.map(parse_document), parse_document(now));
+    // Pictures change no places in a text.
+    let parse = |document: &Document| parse_document(document, &Default::default());
+    let (old, new) = (before.map(parse), parse(now));
     let write = |range: Range<usize>| json!({ "offset_start": new.place_in_file(range.start), "offset_end": new.place_in_file(range.end) });
     let place = |old: &ParsedText, anchor: &Value| {
         let offset = |name: &str| anchor[name].as_f64().map(|offset| offset as usize);
@@ -80,11 +82,11 @@ mod tests {
     /// What `passage` of the old text is in the new one.
     fn found(old: &str, passage: &str, new: &str, is_by_hand: bool) -> Option<String> {
         let (old, new) = (document(old, false), document(new, is_by_hand));
-        let parsed = parse_document(&old);
+        let parsed = parse_document(&old, &Default::default());
         let start = parsed.text.rfind(passage).unwrap();
         let origin = json!({ "selected_text": passage, "anchor": { "offset_start": parsed.place_in_file(start), "offset_end": parsed.place_in_file(start + passage.len()) } });
         let anchor = find_again(Some(&old), &new, &[&origin]).remove(0)?;
-        let parsed = parse_document(&new);
+        let parsed = parse_document(&new, &Default::default());
         let range = parsed.passage_from_file(anchor["offset_start"].as_u64()? as usize..anchor["offset_end"].as_u64()? as usize);
         Some(format!("{}|{}", &parsed.text[..range.start], &parsed.text[range]))
     }

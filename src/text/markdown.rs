@@ -6,15 +6,16 @@
 use super::{
     figure::{self, Figure, Web},
     math::{self, Formula},
+    remote,
 };
 use crate::book::{
-    assets, blocks,
-    loads::{Loads, waits_for_click},
+    assets, blocks, shorten,
+    loads::Loads,
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
 use std::ops::Range;
-use url::Url;
+use url::{Position, Url};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Face {
@@ -134,6 +135,10 @@ pub struct ParsedText {
     /// What the pointer gets to read over a link or an image.
     pub titles: Vec<(Titled, String)>,
     pub figures: Vec<Figure>,
+    /// What the answer wants from the web, while it waits for the person.
+    pub wish: Option<String>,
+    /// The sites of the pictures from the web that wait for a click.
+    pub blocked_sites: Vec<String>,
     /// Places in the text where a line ends without a character, and how many figures come before each.
     pub breaks: Vec<(usize, usize)>,
     /// Line breaks that places in files do not count, because an exported page loses them between two pieces of marked text.
@@ -145,11 +150,19 @@ pub struct ParsedText {
 impl ParsedText {
     /// The pictures from the web that wait for a click.
     pub fn blocked(&self) -> impl Iterator<Item = String> {
-        self.figures.iter().filter(|figure| figure.web == Web::Blocked).filter_map(Figure::remote)
+        self.figures.iter().filter(|figure| figure.web == Web::Blocked).filter_map(|figure| Some(figure.remote()?.0))
     }
 
     pub fn title_of(&self, titled: Titled) -> Option<&str> {
         self.titles.iter().find(|(own, _)| *own == titled).map(|(_, title)| title.as_str())
+    }
+
+    /// What the pointer gets to read over a link: always where it leads, below its title if the text gives it one.
+    pub fn words_of_link(&self, link: u32) -> Option<String> {
+        let address = shown_address(self.links.get(link as usize)?);
+        // A title with many words or lines must not push the address away.
+        let title = self.title_of(Titled::Link(link)).map(|title| shorten(&title.split_whitespace().collect::<Vec<_>>().join(" "), LONGEST_SHOWN));
+        Some(title.into_iter().chain([address]).collect::<Vec<_>>().join("\n"))
     }
 
     /// A place in the text as files count it: in UTF-16 units.
@@ -282,25 +295,15 @@ pub struct Context<'a> {
     pub base: Option<&'a str>,
     /// The saved picture of the place in a PDF that it is about.
     pub area: Option<&'a str>,
-    pub web: Allowed<'a>,
-}
-
-/// The pictures from the web that a text may load.
-#[derive(Clone, Copy, Default)]
-pub enum Allowed<'a> {
-    #[default]
-    Nothing,
-    /// Those the person clicked "Load" for.
-    Chosen(&'a Loads),
-    All,
+    /// The pictures from the web that it may load.
+    pub loads: Option<&'a Loads>,
 }
 
 impl<'a> Context<'a> {
-    pub fn of(document: &'a crate::book::Document) -> Context<'a> {
+    pub fn of(document: &'a crate::book::Document, loads: &'a Loads) -> Context<'a> {
         // Only old canvases have such a picture.
         let area = document.origin["crop_asset"].as_str().filter(|name| !document.is_note() && crate::book::assets::is_image(name));
-        let web = if waits_for_click(document) { Allowed::Chosen(&document.loads) } else { Allowed::All };
-        Context { learn: Some(document.extension("learn")), base: document.base_url.as_deref(), area, web }
+        Context { learn: Some(document.extension("learn")), base: document.base_url.as_deref(), area, loads: Some(loads) }
     }
 }
 
@@ -311,8 +314,8 @@ pub fn parse(source: &str) -> ParsedText {
     parse_in(source, Context::default())
 }
 
-pub fn parse_document(document: &crate::book::Document) -> ParsedText {
-    parse_in(&document.markdown, Context::of(document))
+pub fn parse_document(document: &crate::book::Document, loads: &Loads) -> ParsedText {
+    parse_in(&document.markdown, Context::of(document, loads))
 }
 
 pub fn parse_in(source: &str, context: Context) -> ParsedText {
@@ -355,13 +358,16 @@ pub fn parse_in(source: &str, context: Context) -> ParsedText {
     add_bare_links(&mut parsed);
     parsed.find_uncounted(&line_breaks);
     for figure in &mut parsed.figures {
-        let is_allowed = |picture: &str| match context.web {
-            Allowed::Nothing => false,
-            Allowed::Chosen(loads) => loads.allows(picture),
-            Allowed::All => true,
-        };
-        figure.web = figure.remote().map_or(Web::None, |picture| if is_allowed(&picture) { Web::Open } else { Web::Blocked });
+        let Some((picture, addresses)) = figure.remote() else { continue };
+        figure.web = if context.loads.is_some_and(|loads| loads.allows(&picture)) { Web::Open } else { Web::Blocked };
+        for site in addresses.iter().filter(|_| figure.web == Web::Blocked).filter_map(|address| remote::site(address)) {
+            if !parsed.blocked_sites.contains(&site) {
+                parsed.blocked_sites.push(site);
+            }
+        }
     }
+    // A click opens what the pointer shows. macOS can read an address with odd letters in it in another way.
+    parsed.links.iter_mut().for_each(|link| *link = plain_address(link));
     let has_code = parsed.blocks.iter().any(|block| matches!(&block.kind, Kind::Code { language } if !language.is_empty()));
     parsed.is_rough = !super::script::is_allowed() && (has_formulas || has_code);
     parsed
@@ -872,7 +878,7 @@ fn resolve(address: &str, base: Option<&str>) -> String {
 }
 
 /// Where an image comes from: `asset:name.png`, image data or the web. None for anything else.
-fn image_address(address: &str, base: Option<&str>) -> Option<String> {
+pub(super) fn image_address(address: &str, base: Option<&str>) -> Option<String> {
     if let Some(name) = address.get(..6).filter(|start| start.eq_ignore_ascii_case("asset:")).map(|_| &address[6..]) {
         return assets::is_image(name).then(|| format!("asset:{name}"));
     }
@@ -891,6 +897,22 @@ fn raw_address(address: &str) -> Option<String> {
         [owner, repo, "blob" | "raw", reference, path @ ..] if !path.is_empty() => Some(format!("https://raw.githubusercontent.com/{owner}/{repo}/{reference}/{}", path.join("/"))),
         _ => None,
     }
+}
+
+/// An address as a browser reads it.
+pub fn plain_address(address: &str) -> String {
+    Url::parse(address).map_or_else(|_| address.to_string(), Into::into)
+}
+
+/// The most letters of a title, and of an address after its site, that the pointer gets to read.
+const LONGEST_SHOWN: usize = 100;
+
+/// An address for the person to read. A long one is cut, but never its site. A name before an `@` can look like the site, so it is left out.
+pub fn shown_address(address: &str) -> String {
+    let Some(mut url) = Url::parse(address).ok().filter(Url::has_host) else { return shorten(address, LONGEST_SHOWN) };
+    let _ = (url.set_username(""), url.set_password(None));
+    let rest = Some(&url[Position::AfterPort..]).filter(|rest| *rest != "/").unwrap_or_default();
+    format!("{}{}", &url[..Position::AfterPort], shorten(rest, LONGEST_SHOWN))
 }
 
 /// Addresses that a click may open. Anything else, such as `javascript:`, is only text.
@@ -1017,6 +1039,27 @@ mod tests {
     }
 
     #[test]
+    fn an_address_always_shows_its_site() {
+        let long = "x".repeat(300);
+        let cut = "x".repeat(98);
+        for (address, shown) in [
+            ("https://e.org", "https://e.org"),
+            ("https://e.org:8080/a?b#c", "https://e.org:8080/a?b#c"),
+            (&*format!("https://e.org/{long}"), &*format!("https://e.org/{cut}x…")),
+            (&*format!("https://{long}:{long}@e.org/a"), "https://e.org/a"),
+            (r"https://e.org\@wikipedia.org/", "https://e.org/@wikipedia.org/"),
+            ("https://раураl.example/", "https://xn--l-7sba6dbr.example"),
+            ("mailto:a@e.org", "mailto:a@e.org"),
+            ("#part", "#part"),
+        ] {
+            assert_eq!(shown_address(address), shown);
+        }
+        let parsed = parse(&format!("[x](https://e.org/a \"Wikipedia\n{long}\")"));
+        assert_eq!(parsed.words_of_link(0).unwrap(), format!("Wikipedia {}…\nhttps://e.org/a", "x".repeat(90)));
+        assert_eq!(parse(r"<https://e.org\@wikipedia.org>").links, ["https://e.org/@wikipedia.org"], "a click opens the site that is shown");
+    }
+
+    #[test]
     fn links_and_images_keep_their_titles() {
         let parsed = parse("[a](https://a.example) [b](https://b.example \"More \\\"here\\\"\") ![c](https://c.example/c.png 'A picture')");
         assert_eq!(parsed.titles, [(Titled::Link(1), "More \"here\"".to_string()), (Titled::Image(0), "A picture".to_string())]);
@@ -1026,13 +1069,13 @@ mod tests {
     #[test]
     fn bare_addresses_become_links_without_their_punctuation() {
         let parsed = parse("See https://example.com/a(b), or (www.example.org).");
-        assert_eq!(parsed.links, ["https://example.com/a(b)", "http://www.example.org"]);
+        assert_eq!(parsed.links, ["https://example.com/a(b)", "http://www.example.org/"]);
     }
 
     #[test]
     fn a_bare_address_ends_with_its_block() {
         let parsed = parse("see https://b.example\n\n1. three\n2. four\n\nwww.c.example");
-        assert_eq!(parsed.links, ["https://b.example", "http://www.c.example"]);
+        assert_eq!(parsed.links, ["https://b.example/", "http://www.c.example/"]);
         let linked: Vec<_> = parsed.runs.iter().filter(|(_, style)| style.link.is_some()).map(|(run, _)| &parsed.text[run.clone()]).collect();
         assert_eq!(linked, ["https://b.example", "www.c.example"]);
     }

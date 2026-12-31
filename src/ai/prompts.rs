@@ -9,6 +9,13 @@ const EXPLAIN: &str = include_str!("../../assets/prompts/explain.txt");
 pub const TRANSCRIBE: &str = include_str!("../../assets/prompts/transcribe.txt");
 
 const TOOLS: &str = include_str!("../../assets/prompts/tools.txt");
+/// Where a question about a document is.
+const BELOW: &str = r#"- The question is document {card}, below document {parent}, in the canvas {canvas} at revision {revision}. Pass these ids as they are.
+- The person asks from card {parent}. "This branch" is card {parent} with everything below it, and {above}. Document {card} is only the place for your answer and no part of the branch.
+- The parent document and its ancestors are in the question already. Use read and search only for something that is not there, such as another branch, an older version or a file."#;
+/// Where a question in empty space is.
+const ALONE: &str = "- The question is document {card} in the canvas {canvas} at revision {revision}. Pass these ids as they are.
+- It is in empty space and about no document. Use read and search only if the question needs something from the canvas.";
 
 /// About 12,000 tokens.
 const BUDGET: usize = 48_000;
@@ -17,7 +24,8 @@ const BUDGET: usize = 48_000;
 #[derive(Clone, Debug, Default)]
 pub struct Question {
     pub root_title: String,
-    pub parent_id: String,
+    /// The document that the question is about. A question in empty space has none.
+    pub parent_id: Option<String>,
     pub parent_title: String,
     pub parent_markdown: String,
     /// Id, title and text, from the start of the tree.
@@ -57,7 +65,7 @@ fn note(document: &Document) -> Note {
     Note {
         on_document: document.parent_id.clone(),
         on_text: text("selected_text"),
-        text: if document.is_reaction() { text("instruction").unwrap_or_default().trim().to_string() } else { document.markdown.clone() },
+        text: if document.is_reaction() { text("instruction").unwrap_or_else(|| document.markdown.clone()).trim().to_string() } else { document.markdown.clone() },
         is_by_agent: document.origin["author"] == "agent",
     }
 }
@@ -66,21 +74,20 @@ impl Question {
     /// Collects the context of a card that waits for its answer.
     pub fn new(canvas: &Canvas, document: &Document) -> Question {
         let text = |name: &str| document.origin[name].as_str().unwrap_or_default().to_string();
-        let parent_id = document.parent_id.as_deref().unwrap_or(&canvas.root_id);
-        let trail = canvas.trail(parent_id);
+        let trail = document.parent_id.as_deref().map(|parent| canvas.trail(parent)).unwrap_or_default();
         let parent = trail.last().copied();
         let is_in_trail = |id: &str| trail.iter().any(|document| document.id == id);
-        // Notes on the way to the question, and notes on the canvas itself, which come first.
-        let mut notes: Vec<&Document> = canvas.documents.values().map(|document| &**document).filter(|document| document.is_note() && !is_in_trail(&document.id) && document.parent_id.as_deref().is_none_or(is_in_trail)).collect();
-        notes.sort_by_key(|document| (document.parent_id.is_some(), document.created_at.clone().unwrap_or_default()));
+        // Only notes on the way to the question. Others may be private and have nothing to do with it.
+        let mut notes: Vec<&Document> = canvas.documents.values().map(|document| &**document).filter(|document| document.is_note() && !is_in_trail(&document.id) && document.parent_id.as_deref().is_some_and(is_in_trail)).collect();
+        notes.sort_by_key(|document| document.created_at.clone().unwrap_or_default());
         let question = text("question");
         let fallback = match document.origin["lens"].as_str() {
             Some(quick_question) => quick_question.to_string(),
             None => shorten(if question.is_empty() { &document.title } else { &question }, 72),
         };
         Question {
-            root_title: canvas.document(&canvas.root_id).map_or(&canvas.title, |root| &root.title).clone(),
-            parent_id: parent_id.to_string(),
+            root_title: trail.first().map(|root| root.title.clone()).unwrap_or_default(),
+            parent_id: document.parent_id.clone(),
             parent_title: parent.map_or("Untitled", |parent| &parent.title).to_string(),
             parent_markdown: parent.map_or("", |parent| &parent.markdown).to_string(),
             ancestors: trail.iter().rev().skip(1).rev().map(|document| (document.id.clone(), document.title.clone(), document.markdown.clone())).collect(),
@@ -113,12 +120,24 @@ impl Question {
         };
         // The ancestors end with the card above the one that the question is about.
         let above = self.ancestors.last().map_or("there is no card above it".to_string(), |(id, ..)| format!("\"the card above\" is card {id}"));
-        let tools = self.place.as_ref().map(|[canvas, revision, card]| TOOLS.replace("{canvas}", canvas).replace("{revision}", revision).replace("{card}", card).replace("{parent}", &self.parent_id).replace("{above}", &above));
+        let place = match &self.parent_id {
+            Some(parent) => BELOW.replace("{parent}", parent).replace("{above}", &above),
+            None => ALONE.to_string(),
+        };
+        let tools = self.place.as_ref().map(|[canvas, revision, card]| TOOLS.replace("{place}", &place).replace("{canvas}", canvas).replace("{revision}", revision).replace("{card}", card));
         json!([{ "role": "system", "content": format!("{ANSWER}{}", tools.unwrap_or_default()) }, { "role": "user", "content": content }])
     }
 
     /// Fits everything into the budget. The parent document is the last thing to be cut.
     fn pack(&self) -> String {
+        const PARENT: &str = "Parent document markdown:\n";
+        const ANCESTORS: &str = "\n\nAncestor chain (root to parent, title + excerpt):\n";
+        const INSTRUCTION: &str = "\nAnswer the human's question. Start with TITLE: on the first line, then markdown.";
+        if self.parent_id.is_none() {
+            let instruction = clean(self.instruction.as_deref().unwrap_or_default());
+            let preset = if instruction.is_empty() { String::new() } else { format!("Preset instruction:\n{instruction}\n\n") };
+            return format!("{preset}Human question:\n{}\n{INSTRUCTION}", cut(&clean(&self.question), BUDGET));
+        }
         let or = |text: String, other: &str| if text.is_empty() { other.to_string() } else { text };
         let selected = clean(&self.selected_text);
         let quick_question = self.quick_question.as_deref().map(clean).filter(|quick_question| !quick_question.is_empty()).map(|quick_question| format!("{quick_question} ({})", label(&quick_question)));
@@ -144,9 +163,6 @@ impl Question {
             String::new(),
         ]
         .join("\n");
-        const PARENT: &str = "Parent document markdown:\n";
-        const ANCESTORS: &str = "\n\nAncestor chain (root to parent, title + excerpt):\n";
-        const INSTRUCTION: &str = "\nAnswer the human's question. Start with TITLE: on the first line, then markdown.";
         let notes = self.note_lines();
         let ancestors = self.ancestor_lines();
         let section = |lines: &str| if lines.is_empty() { String::new() } else { format!("\nNotes:\n{lines}\n\n") };
@@ -179,7 +195,7 @@ impl Question {
             let on_text = shorten(&one_line(note.on_text.as_deref().unwrap_or_default()), 200);
             let on_title = note.on_document.as_ref().map(|id| {
                 let ancestor = self.ancestors.iter().find(|(ancestor, ..)| ancestor == id);
-                clean(if *id == self.parent_id { &self.parent_title } else { ancestor.map_or("", |(_, title, _)| title) })
+                clean(if Some(id) == self.parent_id.as_ref() { &self.parent_title } else { ancestor.map_or("", |(_, title, _)| title) })
             });
             let prefix = match on_title.filter(|title| !title.is_empty()) {
                 _ if !on_text.is_empty() => format!("Anchored to \"{on_text}\": "),
@@ -262,7 +278,7 @@ mod tests {
     fn the_model_is_told_how_an_answer_begins() {
         let messages = Question::default().messages();
         assert!(messages[0]["content"].as_str().unwrap().contains("TITLE: <short document title>"));
-        let question = Question { parent_id: "p".into(), place: Some(["b", "r", "c"].map(str::to_string)), ..Default::default() };
+        let question = Question { parent_id: Some("p".into()), place: Some(["b", "r", "c"].map(str::to_string)), ..Default::default() };
         let told = question.messages()[0]["content"].as_str().unwrap().to_string();
         assert!(told.contains("document c, below document p, in the canvas b at revision r"));
         assert!(told.contains("there is no card above") && !told.contains("{above}"));
@@ -280,7 +296,7 @@ mod tests {
             let context = &case["context"];
             let question = Question {
                 root_title: text(&context["root_title"]),
-                parent_id: text(&context["parent_id"]),
+                parent_id: Some(text(&context["parent_id"])),
                 parent_title: text(&context["parent_title"]),
                 parent_markdown: text(&context["parent_markdown"]),
                 ancestors: context["ancestors"].as_array().unwrap().iter().map(|a| (text(&a["id"]), text(&a["title"]), text(&a["markdown"]))).collect(),
@@ -323,6 +339,39 @@ mod tests {
         let question = Question::new(&canvas, canvas.document("b").unwrap());
         assert_eq!((question.parent_title.as_str(), question.parent_markdown.as_str(), question.fallback_title.as_str()), ("A", "a text", "b"));
         assert_eq!(question.ancestors.iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), ["Root"]);
-        assert_eq!(question.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["free", "on a"]);
+        assert_eq!(question.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["on a"], "a note that stands alone is not about this question");
+        // A reaction that comes from a snapshot has only its sign.
+        for (instruction, text) in [(Some("Shorter."), "Shorter."), (None, "👍")] {
+            let mut canvas = canvas.clone();
+            canvas.create(New { id: "up".into(), parent_id: Some("a".into()), markdown: "👍".into(), instruction: instruction.map(str::to_string), is_note: true, is_docked: true, ..Default::default() }, "5").unwrap();
+            canvas.set_extension("up", "note", json!({ "docked": true, "reaction": true }));
+            assert_eq!(Question::new(&canvas, canvas.document("b").unwrap()).notes.last().unwrap().text, text);
+        }
+    }
+
+    #[test]
+    fn a_question_in_empty_space_sends_nothing_of_the_canvas() {
+        use crate::book::{Ask, New};
+        let mut canvas = Canvas::new("Contract", "The salary is SECRET.", None);
+        canvas.create(New { id: "note".into(), markdown: "SECRET reminder".into(), is_note: true, ..Default::default() }, "1").unwrap();
+        canvas.ask(Ask { document_id: "q".into(), question: "What is a fjord?".into(), ..Default::default() }, "2").unwrap();
+        let mut question = Question::new(&canvas, canvas.document("q").unwrap());
+        question.place = Some(["b", "r", "q"].map(str::to_string));
+        let messages = question.messages();
+        let (told, asked) = (messages[0]["content"].as_str().unwrap(), messages[1]["content"].as_str().unwrap());
+        assert!(asked.contains("Human question:\nWhat is a fjord?") && asked.contains("TITLE:"), "{asked}");
+        assert!(!messages.to_string().contains("SECRET") && !messages.to_string().contains("Contract"), "{messages}");
+        assert!(told.contains("document q in the canvas b at revision r") && told.contains("about no document"), "{told}");
+        assert!(["{place}", "{card}", "{canvas}", "{parent}"].iter().all(|name| !told.contains(name)), "{told}");
+    }
+
+    #[test]
+    fn a_question_in_another_branch_does_not_name_the_first_document() {
+        use crate::book::{Ask, New};
+        let mut canvas = Canvas::new("Contract", "root text", None);
+        canvas.create(New { id: "plan".into(), title: Some("Plan".into()), markdown: "plan text".into(), ..Default::default() }, "1").unwrap();
+        canvas.ask(Ask { document_id: "q".into(), parent_id: Some("plan".into()), question: "Why?".into(), is_followup: true, ..Default::default() }, "2").unwrap();
+        let asked = Question::new(&canvas, canvas.document("q").unwrap()).messages().to_string();
+        assert!(asked.contains("Root title: Plan") && !asked.contains("Contract"), "{asked}");
     }
 }

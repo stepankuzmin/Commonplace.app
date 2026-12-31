@@ -113,6 +113,12 @@ impl Agent {
     }
 }
 
+/// Runs a tool as a script does.
+fn script(store: &Store, words: &[&str]) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_commonplace")).arg("tool").args(words).env("COMMONPLACE_APP_DIR", store.folder()).stdin(Stdio::null()).output().unwrap();
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+}
+
 /// The code of a call that did nothing.
 fn code(result: &Value) -> Value {
     serde_json::from_str::<Value>(result.as_str().expect("the call failed")).unwrap()["error"].take()
@@ -128,6 +134,13 @@ impl Drop for Agent {
 fn store() -> Store {
     // The path of a socket must be short.
     Store::at(std::env::temp_dir().join(format!("commonplace-{}", ids::short())))
+}
+
+/// A small real picture. Another shade makes another file.
+fn png(shade: u8) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(vec![]);
+    image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(1, 1, image::Luma([shade]))).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
 }
 
 /// Waits until the screen shows something.
@@ -284,12 +297,19 @@ fn two_agents_work_at_once_and_one_canvas_has_one_agent() {
     let a = wait_until(&app, |state| !state.is_null());
     let on_second = second.listen_to(json!({ "title": "B", "content": "b" }));
     let b = wait_until(&app, |state| state["canvas_id"] != a["canvas_id"]);
-    // The starting document is off the screen, but its agent can still add to it, and so can others.
+    // The starting document is off the screen, but its agent can still add to it. Nobody else reaches it.
     let add = |operation: &str, read: &Value| json!({ "canvas": a["canvas_id"], "revision": read["revision"], "operation_id": operation, "actions": [{ "op": "add", "title": "Leaf", "text": "Green." }] });
     let start = first.call("read", json!({ "canvas": a["canvas_id"] }));
     let own = first.call("change", add("one", &start));
     assert_eq!((&own["status"], own.get("duplicate")), (&json!("saved"), None));
-    // The other agent read the canvas before, and its new card is in nobody's way.
+    for (tool, args) in [("read", json!({ "canvas": a["canvas_id"] })), ("search", json!({ "canvas": a["canvas_id"], "query": "leaf" })), ("change", add("two", &start))] {
+        assert_eq!(code(&second.call(tool, args)), "session_closed", "{tool}");
+    }
+    // The second agent takes the starting document over, and the first one learns it.
+    let taken = second.listen_to(json!({ "canvas": a["canvas_id"] }));
+    assert_eq!(first.end(on_first)["reason"], "superseded");
+    assert_eq!(code(&first.call("read", json!({ "canvas": a["canvas_id"] }))), "session_closed");
+    // It knows the canvas as it was before, and its new card is in nobody's way.
     let foreign = second.call("change", add("two", &start));
     assert_eq!((&foreign["status"], foreign.get("duplicate")), (&json!("saved"), None));
     assert_eq!(second.call("change", add("two", &start))["duplicate"], true);
@@ -298,9 +318,6 @@ fn two_agents_work_at_once_and_one_canvas_has_one_agent() {
     let read = second.call("read", json!({ "canvas": a["canvas_id"], "ids": foreign["added"] }));
     assert_eq!(read["rows"][0]["text"], "Green.");
     assert_eq!(second.call("read", json!({ "canvas": a["canvas_id"] }))["total"], 3);
-    // The second agent takes the starting document over, and the first one learns it.
-    let taken = second.listen_to(json!({ "canvas": a["canvas_id"] }));
-    assert_eq!(first.end(on_first)["reason"], "superseded");
     wait_until(&app, |state| state["canvas_id"] == a["canvas_id"] && state["ended"].is_null());
     assert!(second.is_waiting(taken) && second.is_waiting(on_second));
     // Listening again does not change the screen, unless the person asked to see the canvas.
@@ -324,7 +341,7 @@ fn a_waiting_call_reports_progress_and_files_are_copied() {
     let app = App::start(&store);
     let mut agent = Agent::start(&store);
     let picture = store.folder().join("p.png");
-    std::fs::write(&picture, "png").unwrap();
+    std::fs::write(&picture, png(0)).unwrap();
     let args = json!({ "title": "A", "content": "![x](asset:one.png)", "assets": [{ "name": "one.png", "file_path": picture }] });
     let opened = agent.call("open_canvas", args);
     agent.send(json!({ "jsonrpc": "2.0", "id": "o", "method": "tools/call", "params": { "name": "next_question", "arguments": { "canvas": opened["canvas"] }, "_meta": { "progressToken": "p" } } }));
@@ -344,6 +361,11 @@ fn a_waiting_call_reports_progress_and_files_are_copied() {
     let part = json!({ "canvas": canvas, "request": event["request"], "sequence": 0, "text": "x", "final": false, "base_url": "https://example.com/a", "assets": [{ "name": "two.png", "file_path": picture }] });
     agent.call("answer", part);
     assert_eq!(store.files(canvas).unwrap().keys().collect::<Vec<_>>(), ["one.png", "two.png"]);
+    // Another file of the Mac does not get in under the name of a picture.
+    std::fs::write(&picture, "hunter2").unwrap();
+    let part = json!({ "canvas": canvas, "request": event["request"], "sequence": 1, "text": "y", "final": false, "assets": [{ "name": "three.svg", "file_path": picture }] });
+    assert_eq!(agent.call("answer", part), "Error: The file for three.svg is no SVG, so it was not added");
+    assert_eq!(store.files(canvas).unwrap().len(), 2);
     // The person removes the card. The rest of the answer is dropped, and the call waits for the next question.
     app.person(json!({ "type": "delete_node", "node_id": "one" }));
     assert_eq!(agent.answer(&event, "T", "y")["status"], "removed");
@@ -378,6 +400,81 @@ fn an_agent_draws_when_the_person_allows_it() {
     drop(agent);
     drop(app);
     std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+/// An agent with a question that waits for a picture. `mode` says how the stand-in for Codex behaves. An API key is in the environment.
+fn drawing_agent(store: &Store, app: &App, mode: &str) -> (Agent, Value) {
+    store.set_preference("ai-images", Some("on")).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_commonplace"));
+    command.arg("mcp").env("FAKE_CODEX_IMAGE_MODE", mode).env("OPENAI_API_KEY", "sk-other").env("CODEX_API_KEY", "sk-other");
+    let mut agent = Agent::start_with(store, command);
+    let waiting = agent.listen_to(json!({ "title": "A", "content": "a" }));
+    let state = wait_until(app, |state| !state.is_null());
+    app.person(ask("one", &state["root_id"], "Draw"));
+    let event = agent.end(waiting);
+    (agent, event)
+}
+
+/// The files that Codex keeps in one of its folders.
+fn kept_by_codex(store: &Store, folder: &str) -> Vec<std::path::PathBuf> {
+    let files = |folder: &std::path::Path| std::fs::read_dir(folder).into_iter().flatten().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    files(&store.folder().join("codex-image-home").join(folder)).into_iter().flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect()
+}
+
+#[test]
+fn a_picture_is_drawn_with_the_plan_of_the_person_and_stays_only_in_the_canvas() {
+    let store = store();
+    let app = App::start(&store);
+    let (mut agent, event) = drawing_agent(&store, &app, "ok");
+    let mut draw = |more: Value| {
+        let mut args = json!({ "canvas": event["canvas"], "request": event["request"], "prompt": "A tree." });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let drawn = agent.call("generate_image", args);
+        assert_eq!(drawn["status"], "ok", "{drawn}");
+        assert!(kept_by_codex(&store, "generated_images").is_empty());
+        drawn["asset"].as_str().unwrap().to_string()
+    };
+    let first = draw(json!({}));
+    let picture = store.asset(event["canvas"].as_str().unwrap(), &first).unwrap();
+    assert!(picture.is_file());
+    // An edit goes on in the same conversation, with the picture from the canvas.
+    let second = draw(json!({ "edit_of": first }));
+    let log: Value = serde_json::from_slice(&std::fs::read(store.folder().join("codex-image-home/fake-codex-image-log.json")).unwrap()).unwrap();
+    let argv: Vec<&str> = log["argv"].as_array().unwrap().iter().map(|word| word.as_str().unwrap()).collect();
+    assert_eq!((argv[1], argv.iter().position(|word| *word == "-i").map(|at| argv[at + 1])), ("resume", picture.to_str()));
+    assert!(log["stdin"].as_str().unwrap().contains("attached"));
+    // The edit can be edited too.
+    draw(json!({ "edit_of": second }));
+    assert_eq!(kept_by_codex(&store, "sessions").len(), 1);
+    drop(agent);
+    drop(app);
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[test]
+fn a_picture_that_did_not_get_into_the_canvas_does_not_stay_with_codex() {
+    for end in ["fails", "is cancelled", "loses its agent"] {
+        let store = store();
+        let app = App::start(&store);
+        let (mut agent, event) = drawing_agent(&store, &app, if end == "fails" { "quota_after_picture" } else { "hang_after_picture" });
+        let call = agent.begin("generate_image", json!({ "canvas": event["canvas"], "request": event["request"], "prompt": "A tree." }));
+        let is_clean = || kept_by_codex(&store, "generated_images").is_empty();
+        let wait = |is_so: &dyn Fn() -> bool| assert!((0..500).any(|_| is_so() || { std::thread::sleep(Duration::from_millis(10)); false }), "{end}");
+        if end == "fails" {
+            assert_eq!(code(&agent.end(call)), "image_quota");
+        } else {
+            wait(&|| !is_clean());
+        }
+        if end == "is cancelled" {
+            agent.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": call } }));
+            wait(&is_clean);
+        }
+        drop(agent);
+        assert!(is_clean(), "{end}");
+        assert!(store.files(event["canvas"].as_str().unwrap()).unwrap().is_empty());
+        drop(app);
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
 }
 
 #[test]
@@ -502,7 +599,7 @@ fn the_canvas_knows_how_full_the_memory_of_codex_is() {
 }
 
 #[test]
-fn an_agent_reads_and_adds_to_the_canvas_it_saw_in_the_list_after_a_file_changed() {
+fn a_script_reads_and_adds_to_the_canvas_that_an_agent_saw_in_the_list_after_a_file_changed() {
     use commonplace::mcp::{Host, serve};
     use futures::StreamExt;
 
@@ -523,10 +620,13 @@ fn an_agent_reads_and_adds_to_the_canvas_it_saw_in_the_list_after_a_file_changed
             let mut host = Host::new(store.clone());
             std::thread::spawn(move || {
                 let mut shown = open.then_some(canvas);
+                // The agent leaves, and so does each of the two scripts.
+                let mut left = 0;
                 while let Some(event) = futures::executor::block_on(events.next()) {
                     let gone = matches!(event.message, commonplace::mcp::Message::Gone);
                     host.receive(event, shown.as_mut_slice());
-                    if gone {
+                    left += usize::from(gone);
+                    if left == 3 {
                         break;
                     }
                 }
@@ -536,10 +636,10 @@ fn an_agent_reads_and_adds_to_the_canvas_it_saw_in_the_list_after_a_file_changed
         let mut agent = Agent::start(&store);
         let listed = agent.call("library", json!({}))["rows"][0].clone();
         assert_eq!((&listed["canvas"], &listed["open"]), (&json!(id), &json!(open)));
-        let read = agent.call("read", json!({"canvas":id}));
+        let read = script(&store, &["read", "--canvas", &id]);
         assert_eq!(read["title"], if open { "Empty root" } else { "Deep lineage" });
         assert_eq!(listed["title"], read["title"]);
-        let sent = agent.call("change", json!({"canvas":id, "revision":read["revision"], "operation_id":"add", "actions":[{"op":"add", "text":"River"}]}));
+        let sent = script(&store, &["change", "--canvas", &id, &json!({"revision":read["revision"], "operation_id":"add", "actions":[{"op":"add", "text":"River"}]}).to_string()]);
         drop(agent);
         let canvas = app.and_then(|app| app.join().unwrap()).unwrap_or_else(|| store.load(&id).unwrap().unwrap());
         assert_eq!(canvas.title, read["title"]);
@@ -570,7 +670,7 @@ fn an_agent_finds_a_parked_canvas_by_its_own_title_after_the_file_changes() {
 }
 
 #[test]
-fn an_agent_looks_who_has_a_canvas_only_when_it_is_its_turn() {
+fn a_script_looks_who_has_a_canvas_only_when_it_is_its_turn() {
     use commonplace::mcp::{Host, serve};
     use futures::StreamExt;
 
@@ -600,23 +700,19 @@ fn an_agent_looks_who_has_a_canvas_only_when_it_is_its_turn() {
         }
         shown.unwrap()
     });
-    let mut agent = Agent::start(&store);
-    let mut reader = Agent::start(&store);
-    [&mut agent, &mut reader].into_iter().for_each(|agent| drop(agent.call("library", json!({}))));
-    let read = agent.call("read", json!({"canvas":id}));
+    let read = script(&store, &["read", "--canvas", &id]);
     assert!(asked.try_iter().any(|name| name == "read"));
-    // Another agent is still saving when this one wants to add a card. The person opens the canvas in the meantime.
+    // Another script is still saving when this one wants to add a card. The person opens the canvas in the meantime.
     let turn = store.wait_for_turn().unwrap();
-    agent.begin("change", json!({"canvas":id, "revision":read["revision"], "operation_id":"add", "actions":[{"op":"add", "text":"Wet"}]}));
-    reader.begin("read", json!({"canvas":id}));
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    // Reading a closed canvas writes its working copy, so that waits too.
-    assert!(asked.try_iter().all(|name| name == "open_ids"));
-    open.send(canvas).unwrap();
-    drop(turn);
-    agent.call("read", json!({"canvas":id}));
-    drop(agent);
-    drop(reader);
+    let change = json!({"revision":read["revision"], "operation_id":"add", "actions":[{"op":"add", "text":"Wet"}]}).to_string();
+    std::thread::scope(|scope| {
+        let adding = scope.spawn(|| script(&store, &["change", "--canvas", &id, &change]));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(asked.try_iter().next().is_none());
+        open.send(canvas).unwrap();
+        drop(turn);
+        assert_eq!(adding.join().unwrap()["status"], "saved");
+    });
     assert!(app.join().unwrap().documents.values().any(|document| document.markdown == "Wet"));
     assert!(!std::fs::read_to_string(&path).unwrap().contains("Wet"), "the window saves it");
     std::fs::remove_dir_all(store.folder()).unwrap();
@@ -628,7 +724,7 @@ fn an_agent_brings_an_image_with_a_change_and_suggests_what_the_app_does() {
     let app = App::start(&store);
     let mut agent = Agent::start(&store);
     let picture = store.folder().join("p.png");
-    std::fs::write(&picture, "png").unwrap();
+    std::fs::write(&picture, png(0)).unwrap();
     let opened = agent.call("open_canvas", json!({ "title": "A", "content": "a" }));
     let canvas = opened["canvas"].as_str().unwrap();
     let change = |operation: &str, parent: &str| json!({ "canvas": canvas, "revision": opened["revision"], "operation_id": operation, "assets": [{ "name": "map.png", "file_path": picture }],
@@ -638,11 +734,11 @@ fn an_agent_brings_an_image_with_a_change_and_suggests_what_the_app_does() {
     assert!(store.files(canvas).unwrap().is_empty());
     let root = opened["root"].as_str().unwrap();
     assert_eq!(agent.call("change", change("o2", root))["status"], "saved");
-    assert_eq!(store.files(canvas).unwrap()["map.png"], b"png");
+    assert_eq!(store.files(canvas).unwrap()["map.png"], png(0));
     assert_eq!(agent.call("change", change("o2", root))["duplicate"], true);
-    std::fs::write(&picture, "other").unwrap();
+    std::fs::write(&picture, png(1)).unwrap();
     assert_eq!(code(&agent.call("change", change("o3", root))), "invalid_action");
-    assert_eq!(store.files(canvas).unwrap()["map.png"], b"png", "nothing replaces a file of the canvas");
+    assert_eq!(store.files(canvas).unwrap()["map.png"], png(0), "nothing replaces a file of the canvas");
     let ask = json!({ "canvas": canvas, "operation_id": "o4", "action": { "op": "ask", "parent": root, "question": "Why?" } });
     assert_eq!(agent.call("app", ask.clone())["status"], "needs_confirmation");
     assert_eq!(app.person(json!({ "type": "look" }))["nodes"].as_object().unwrap().len(), 2, "nobody asked yet");

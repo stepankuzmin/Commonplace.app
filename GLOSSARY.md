@@ -25,7 +25,7 @@ The app's own copy of a **Canvas** that is open or has no **Canvas File** yet.
 _Avoid_: Cache, draft, backup
 
 **Snapshot**:
-A copy of a **Canvas** as one HTML file, which a browser shows and the app can open as a new **Canvas**.
+A copy of a **Canvas** as one HTML file, which a browser shows without loading anything else and the app can open as a new **Canvas**.
 _Avoid_: Web page, export
 
 ## Canvas View
@@ -187,7 +187,7 @@ The text that a **Model** or an **Agent** writes from the pages of a PDF, and th
 _Avoid_: Text version, conversion
 
 **Web Image**:
-A picture that a **Document** shows from the internet. It loads only after the person allows it, except in a **Note** that the person wrote and in text that they pasted or opened from anything but a **Canvas File** or a **Snapshot**.
+A picture that a **Document** shows from the internet. It loads only after the person allows it, whoever wrote the **Document**.
 _Avoid_: Remote image
 
 ## Who answers
@@ -199,6 +199,10 @@ _Avoid_: Agent, backend, model
 **Model**:
 The AI model of a **Provider** that writes an **Answer** or a **Transcription**. The person can pick a different one for each.
 _Avoid_: Provider, AI
+
+**Web Search**:
+What the **Model** does when it looks something up on the internet for an **Answer**, reading web pages included. It starts only after the person allows it.
+_Avoid_: Web access, browsing
 
 **MCP Server**:
 A service outside the app whose tools the **Model** may use while it writes an **Answer**. The person adds it in the settings by its address and, if it needs an account, signs in to it in the browser.

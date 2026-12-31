@@ -1,6 +1,6 @@
 //! Saving the open canvas, and choosing the file it belongs to.
 
-use super::CanvasView;
+use super::{CanvasView, shared};
 use crate::{book::portable, composer};
 use anyhow::Context as _;
 use futures::channel::oneshot;
@@ -147,25 +147,32 @@ impl CanvasView {
         canvas.set_view_state(&state);
         let is_page = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm"));
         let work = if is_page {
-            let store = self.store.clone();
+            let (store, loads) = (self.store.clone(), self.loads.clone());
             cx.background_spawn(async move {
-                crate::store::write(&path, portable::snapshot(&canvas, &store.files(&canvas.id)?).as_bytes())?;
-                anyhow::Ok(path)
+                let mut files = store.files(&canvas.id)?;
+                let left_out = shared::bring_pictures(&mut canvas, &mut files, &loads, shared::fetch);
+                crate::store::write(&path, portable::snapshot(&canvas, &files).as_bytes())?;
+                anyhow::Ok((path, left_out))
             })
         } else {
             let wait = self.saver.save_to(canvas, path.clone());
             cx.background_spawn(async move {
                 wait.recv().context("The thread that saves has ended.")??;
-                anyhow::Ok(path)
+                anyhow::Ok((path, 0))
             })
         };
         cx.spawn(async move |canvas_view, cx| {
             let result = work.await;
             let is_saved = result.is_ok();
             let _ = canvas_view.update(cx, |canvas_view, cx| match result {
-                Ok(path) => {
+                Ok((path, left_out)) => {
                     canvas_view.look_for_recent(cx);
-                    canvas_view.show_toast_with(format!("Saved {}.", name_of(&path)), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx);
+                    let missing = match left_out {
+                        0 => String::new(),
+                        1 => " 1 web image is not in it.".into(),
+                        count => format!(" {count} web images are not in it."),
+                    };
+                    canvas_view.show_toast_with(format!("Saved {}.{missing}", name_of(&path)), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx);
                 }
                 Err(error) => canvas_view.show_toast(format!("Couldn't save the file. {error:#}"), cx),
             });
@@ -203,7 +210,7 @@ fn a_save_panel_cannot_save_the_canvas_that_replaced_its_own(cx: &mut gpui::Test
         canvas_view.save_when_chosen(chosen, window, cx).detach();
         assert!(canvas_view.needs_answer_to_leave(cx));
         let other = crate::book::Canvas::new("Other", "Text", None);
-        let cards = super::card::read_cards(&other, cx.text_system());
+        let cards = super::card::read_cards(&other, &Default::default(), cx.text_system());
         canvas_view.show(other, cards, window, cx);
     });
     reply.send(Some(path.clone())).unwrap();

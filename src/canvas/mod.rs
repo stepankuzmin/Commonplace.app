@@ -40,6 +40,7 @@ pub mod save;
 mod tail;
 mod setup;
 mod share;
+mod shared;
 mod shortcuts;
 mod taskbar;
 mod tidy;
@@ -51,8 +52,9 @@ mod writing;
 
 use crate::{
     composer::Composer,
-    book::{Canvas, SMALLEST, Update},
+    book::{Canvas, SMALLEST, Update, loads::Loads},
     motion::Fade,
+    settings::access::Access,
     store::{Saver, Store},
     text::markdown::{ParsedText, whole},
     theme::Theme,
@@ -219,6 +221,9 @@ pub struct CanvasView {
     /// Texts that another thread is laying out, by the id of their card.
     layouts: HashMap<String, Task<()>>,
     content: content::Content,
+    /// The pictures from the web that documents may show now.
+    loads: Loads,
+    _access: gpui::Subscription,
     pdfs: pdf::Pdfs,
     attached: attached::Attached,
     popup: Option<asking::Popup>,
@@ -266,7 +271,10 @@ pub struct CanvasView {
 
 impl CanvasView {
     pub fn new(store: Store, saver: Saver, cx: &mut Context<Self>) -> Self {
+        let loads = cx.default_global::<Access>().images.clone();
         Self {
+            loads,
+            _access: cx.observe_global::<Access>(Self::follow_access),
             canvas: None,
             library: Default::default(),
             menu: None,

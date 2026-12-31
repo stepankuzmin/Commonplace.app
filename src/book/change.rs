@@ -10,7 +10,7 @@ use super::{
     versions::Field,
 };
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 /// The name under which a card keeps which agent wrote its words.
 pub(super) const WROTE: &str = "wrote";
@@ -552,6 +552,11 @@ impl Canvas {
 fn named(action: &Value) -> impl Iterator<Item = String> {
     let sources = action["sources"].as_array().into_iter().flatten().filter_map(Value::as_str);
     ["id", "parent", "source", "target"].into_iter().filter_map(|name| text(action, name)).chain(sources).map(clean_id)
+}
+
+/// Whether a call names one of these cards. What only the app can do comes as one action.
+pub(super) fn names_any(args: &Value, cards: &HashSet<String>) -> bool {
+    actions_of(args).iter().chain(args.get("action")).flat_map(named).any(|id| cards.contains(&id))
 }
 
 /// Says to the person what an agent did.

@@ -1,3 +1,4 @@
+pub mod embed;
 pub mod figure;
 pub mod highlight;
 pub mod layout;

@@ -13,10 +13,10 @@ use crate::{
     theme::{MEDIUM, Theme},
 };
 use gpui::{
-    Div, ExternalPaths, ObjectFit, StyledImage, img, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
+    Div, ExternalPaths, ObjectFit, StyledImage, img, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Global, HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, Styled, Subscription, Window, actions, canvas, div, prelude::FluentBuilder, px,
 };
-use gpui_base::input::{InputAccessibility, InputEditorStyle, InputEvent, Paste, TextDecoration, Textarea, TextareaState};
+use gpui_base::input::{Copy, Cut, InputAccessibility, InputEditorStyle, InputEvent, Paste, TextDecoration, Textarea, TextareaState};
 use std::{ops::Range, sync::Arc};
 
 actions!(composer, [Bold, Italic, PlaceNote, Close, First, Second, Third, ThumbsUp, ThumbsDown]);
@@ -55,6 +55,12 @@ pub enum Event {
     /// Something the person should know.
     Say(&'static str),
 }
+
+/// The words that were copied or cut out last in this app. A picture in them can still be pasted.
+#[derive(Default)]
+pub struct Copied(pub String);
+
+impl Global for Copied {}
 
 /// What a field does with pasted pictures.
 #[derive(Clone, Copy, PartialEq)]
@@ -316,6 +322,13 @@ impl Composer {
         }
     }
 
+    fn remember_copied(&self, cx: &mut Context<Self>) {
+        let words = self.text.read(cx).selected_value().to_string();
+        if !words.is_empty() {
+            cx.set_global(Copied(words));
+        }
+    }
+
     /// Puts two or four stars around the selected text.
     fn mark(&mut self, sign: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.text.update(cx, |field, cx| {
@@ -558,6 +571,8 @@ impl Render for Composer {
             .on_action(cx.listener(|composer, _: &PlaceNote, _, cx| composer.note(true, cx)))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(Event::Close)))
             .capture_action(cx.listener(Self::paste))
+            .capture_action(cx.listener(|composer, _: &Copy, _, cx| composer.remember_copied(cx)))
+            .capture_action(cx.listener(|composer, _: &Cut, _, cx| composer.remember_copied(cx)))
             .when(self.takes != Pictures::Ignored, |field| {
                 field.on_drop(cx.listener(|composer, paths: &ExternalPaths, _, cx| {
                     cx.stop_propagation();

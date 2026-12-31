@@ -134,6 +134,14 @@ pub fn snapshot(canvas: &Canvas, files: &Files) -> String {
         // Only what shapes the page is shared. What the person read or answered is not.
         if let Some(extensions) = document["commonplace"]["extensions"].as_object_mut() {
             *extensions = ["pdf", "note", "canvas"].iter().filter_map(|name| Some((name.to_string(), extensions.get(*name)?.clone()))).collect();
+            // The own text of a PDF waits here only while another one is written. The page and the app read it only then.
+            if let Some(pdf) = extensions.get_mut("pdf").and_then(Value::as_object_mut).filter(|pdf| pdf.get("converting") != Some(&true.into())) {
+                pdf.shift_remove("original_markdown");
+            }
+        }
+        // Nobody sees the instruction of a quick question or a reaction on the page, and it can be private.
+        if let Some(origin) = document["commonplace"]["origin"].as_object_mut() {
+            origin.shift_remove("instruction");
         }
     }
     let uses_mermaid = canvas.documents.values().any(|document| blocks::contains(&document.markdown, "mermaid"));
@@ -188,6 +196,14 @@ pub fn avoid_id(canvas: &mut Canvas, is_taken: impl Fn(&str) -> bool) {
     while is_taken(&canvas.id) {
         canvas.id = ids::whimsical();
     }
+}
+
+#[test]
+fn a_browser_loads_nothing_from_the_web_for_a_snapshot() {
+    let page = snapshot(&Canvas::new("Title", "![x](https://e.org/x.png)", None), &Files::new());
+    let rules = page.split_once("Content-Security-Policy\" content=\"").unwrap().1.split_once('"').unwrap().0;
+    assert!(rules.starts_with("default-src 'none'; ") && !rules.contains("http") && !rules.contains('*'), "{rules}");
+    assert!(page.find("Content-Security-Policy").unwrap() < page.find("<script").unwrap().min(page.find("<style").unwrap()), "the rules hold from the start");
 }
 
 /// The page is made of finished JavaScript, so only this connects its rule with the name in the file.

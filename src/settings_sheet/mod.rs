@@ -3,6 +3,7 @@
 mod fonts;
 mod model;
 mod picker;
+mod privacy;
 mod questions;
 mod servers;
 mod simple;
@@ -48,15 +49,17 @@ pub enum Section {
     Images,
     Model,
     Servers,
+    Privacy,
 }
 
-const SECTIONS: [(Section, &str); 6] = [
+const SECTIONS: [(Section, &str); 7] = [
     (Section::Appearance, "Appearance"),
     (Section::Canvas, "Canvas"),
     (Section::Questions, "Quick questions"),
     (Section::Images, "Images"),
     (Section::Model, "Model"),
     (Section::Servers, "MCP servers"),
+    (Section::Privacy, "Privacy"),
 ];
 
 pub struct Sheet {
@@ -229,6 +232,7 @@ impl Render for Sheet {
             Section::Images => self.images(&theme, cx).into_any_element(),
             Section::Model => self.model(&theme, window, cx).into_any_element(),
             Section::Servers => self.servers(&theme, window, cx).into_any_element(),
+            Section::Privacy => self.privacy(&theme, cx).into_any_element(),
         };
         let (hover, bold) = (theme.highlight, theme.heading);
         let close = press("close-settings", "Close settings", &theme).debug_selector(|| "close-settings".into()).justify_center().size(px(28.)).rounded(px(6.)).hover(move |style| style.bg(hover).text_color(bold)).child(controls::icon("close", 16., theme.dim)).on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close)));

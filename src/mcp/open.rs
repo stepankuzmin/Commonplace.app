@@ -7,7 +7,7 @@ use super::{
     stored::id,
 };
 use crate::{
-    book::{Canvas, assets, ids, tools::Refusal},
+    book::{Canvas, TEXT_FILES, assets, ids, tools::Refusal},
     pdf::{Source, convert, draw::PdfFile, page::Page},
     store::Store,
 };
@@ -59,7 +59,7 @@ fn check_files(args: &Value) -> Result<Vec<(String, PathBuf)>> {
         .collect()
 }
 
-/// Copies files into a canvas. A file with the same name is replaced.
+/// Copies files into a canvas. A file with the same name is replaced. Every file of an agent comes in here.
 fn add_files(store: &Store, canvas: &str, files: &[(String, PathBuf)]) -> Result<()> {
     let mut ready = Vec::new();
     for (name, path) in files {
@@ -67,6 +67,7 @@ fn add_files(store: &Store, canvas: &str, files: &[(String, PathBuf)]) -> Result
         // Another program may write it at this moment.
         ensure!(!bytes.is_empty(), "Asset {name} is empty");
         ensure!(bytes.len() <= assets::size_limit(name), "Asset {name} is too large");
+        assets::check_content(name, &bytes)?;
         let before = match std::fs::read(store.asset(canvas, name)?) {
             Err(error) if error.kind() == ErrorKind::NotFound => None,
             result => Some(result?),
@@ -150,15 +151,25 @@ fn check_open(args: &Value) -> Result<()> {
     Ok(())
 }
 
-fn read_text(path: &str) -> Result<String> {
+/// Finds a file for an agent, if the person can open one of this kind in the app too. A web page may have told the agent to open any file
+/// of this Mac. A link can have any name, so the name of the file itself counts.
+fn find_file(path: &str) -> Result<PathBuf> {
     let failed = |error: std::io::Error| match error.kind() {
         ErrorKind::NotFound => anyhow!("ENOENT: no such file or directory, open '{path}'"),
         ErrorKind::PermissionDenied => anyhow!("EACCES: permission denied, open '{path}'"),
-        ErrorKind::IsADirectory => anyhow!("EISDIR: illegal operation on a directory, read"),
         _ => error.into(),
     };
+    let file = Path::new(path).canonicalize().map_err(failed)?;
+    ensure!(file.is_file(), "path must be a file: {path}");
+    let ending = file.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    let is_known = ending == "canvas" || TEXT_FILES.contains(&ending.as_str());
+    ensure!(is_known, "path must be a PDF or a file that ends in .{} or .canvas: {path}. Send other text with content", TEXT_FILES.join(", ."));
+    Ok(file)
+}
+
+fn read_text(path: &str) -> Result<String> {
     let mut bytes = vec![];
-    File::open(path).map_err(failed)?.take(TEXT + 1).read_to_end(&mut bytes).map_err(failed)?;
+    File::open(find_file(path)?)?.take(TEXT + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= TEXT, "file_path exceeds {} MB: {path}", TEXT / MB as u64);
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -254,7 +265,7 @@ fn prepare_open(store: &Store, args: &Value, open: Option<Vec<String>>) -> Resul
         ensure!(store.is_saved(&canvas)?, "Canvas {canvas} not found.");
         canvas
     } else if !has_content && is_json_canvas(path) {
-        let path = Path::new(path);
+        let path = &find_file(path)?;
         ensure!(path.metadata()?.len() <= 160 * MB as u64, "Import failed: file exceeds 160 MB.");
         title = args["title"].as_str().filter(|title| !title.is_empty());
         match store.canvas_at(path) {
@@ -398,6 +409,13 @@ pub fn answer(call: Call, sent: &Value, by: &str) {
 mod tests {
     use super::*;
 
+    /// A small real picture. Another shade makes another file.
+    fn png(shade: u8) -> Vec<u8> {
+        let mut bytes = vec![];
+        image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(1, 1, image::Luma([shade]))).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    }
+
     fn prepared_canvas(store: &Store, args: &Value, is_running: bool) -> Result<Canvas> {
         let request = prepare_open(store, args, is_running.then(Vec::new))?;
         store.load(request["canvas"].as_str().unwrap())?.context("Missing canvas")
@@ -441,7 +459,7 @@ mod tests {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
         store.put_asset("canvas", "old.png", b"old").unwrap();
         let image = store.folder().join("picture.png");
-        std::fs::write(&image, b"new").unwrap();
+        std::fs::write(&image, png(0)).unwrap();
         let files = [("old.png".into(), image.clone()), ("new.png".into(), image.clone()), ("last.png".into(), store.folder().join("missing"))];
         assert!(add_files(&store, "canvas", &files).is_err());
         assert_eq!(std::fs::read(store.asset("canvas", "old.png").unwrap()).unwrap(), b"old");
@@ -455,7 +473,7 @@ mod tests {
         store.put_asset("canvas", "old.png", b"old").unwrap();
         store.put_asset("canvas", "locked.png", b"locked").unwrap();
         let image = store.folder().join("picture.png");
-        std::fs::write(&image, b"new").unwrap();
+        std::fs::write(&image, png(0)).unwrap();
         let files = ["old.png", "new.png", "locked.png"].map(|name| (name.into(), image.clone()));
         let locked = store.asset("canvas", "locked.png").unwrap();
         let flag = |name| Command::new("/usr/bin/chflags").arg(name).arg(&locked).status().unwrap().success();
@@ -475,13 +493,13 @@ mod tests {
         let image = store.folder().join("river.png");
         std::fs::create_dir_all(store.folder()).unwrap();
         std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
-        std::fs::write(&image, b"picture").unwrap();
+        std::fs::write(&image, png(0)).unwrap();
         let args = json!({"file_path":path, "assets":[{"name":"river.png","file_path":image}]});
         let canvas = prepared_canvas(&store, &args, false).unwrap();
         store.tidy();
         assert!(!store.asset(&canvas.id, "river.png").unwrap().exists());
         let again = store.load(&canvas.id).unwrap().unwrap();
-        assert_eq!(std::fs::read(store.asset(&again.id, "river.png").unwrap()).unwrap(), b"picture");
+        assert_eq!(std::fs::read(store.asset(&again.id, "river.png").unwrap()).unwrap(), png(0));
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 
@@ -530,7 +548,7 @@ mod tests {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
         let image = store.folder().join("water.png");
         std::fs::create_dir_all(store.folder()).unwrap();
-        std::fs::write(&image, b"new").unwrap();
+        std::fs::write(&image, png(0)).unwrap();
         (0..199).for_each(|at| store.put_asset("canvas", &format!("{at}.png"), b"old").unwrap());
         let add = |names: &[&str]| add_files(&store, "canvas", &names.iter().map(|name| (name.to_string(), image.clone())).collect::<Vec<_>>());
         assert!(add(&["a.png", "b.png"]).unwrap_err().to_string().contains("200"));
@@ -539,7 +557,8 @@ mod tests {
         assert!(add(&["a.png", "1.png"]).is_ok() && add(&["2.png"]).is_ok() && add(&["b.png"]).is_err());
         // Base64 takes a third more room, so this PDF leaves none for the picture.
         std::fs::File::create(store.asset("large", "sea.pdf").inspect(|path| std::fs::create_dir_all(path.parent().unwrap()).unwrap()).unwrap()).unwrap().set_len(100 * MB as u64).unwrap();
-        std::fs::File::create(&image).unwrap().set_len(15 * MB as u64).unwrap();
+        std::fs::write(&image, png(0)).unwrap();
+        std::fs::File::options().write(true).open(&image).unwrap().set_len(15 * MB as u64).unwrap();
         assert!(add_files(&store, "large", &[("water.png".into(), image.clone())]).unwrap_err().to_string().contains("150 MB"));
         assert!(!store.asset("large", "water.png").unwrap().exists());
         std::fs::remove_dir_all(store.folder()).unwrap();
@@ -569,7 +588,8 @@ mod tests {
         std::fs::create_dir_all(store.folder()).unwrap();
         let (text, image) = (store.folder().join("sea.md"), store.folder().join("sea.png"));
         std::fs::write(&text, "a".repeat(10 * MB)).unwrap();
-        std::fs::File::create(&image).unwrap().set_len(18 * MB as u64).unwrap();
+        std::fs::write(&image, png(0)).unwrap();
+        std::fs::File::options().write(true).open(&image).unwrap().set_len(18 * MB as u64).unwrap();
         let assets: Vec<Value> = (0..6).map(|at| json!({"name":format!("{at}.png"), "file_path":image})).collect();
         assert!(new_canvas(&store, &json!({"title":"Sea", "file_path":text, "assets":assets})).unwrap_err().to_string().contains("150 MB"));
         assert!(store.drafts().is_empty(), "nothing is left of it");
@@ -620,13 +640,13 @@ mod tests {
         let image = store.folder().join("water.png");
         std::fs::create_dir_all(store.folder()).unwrap();
         std::fs::copy("tests/fixtures/corpus/01-empty-root.canvas", &path).unwrap();
-        std::fs::write(&image, b"old").unwrap();
+        std::fs::write(&image, png(0)).unwrap();
         let canvas = prepared_canvas(&store, &json!({"file_path":path,"assets":[{"name":"old.png","file_path":image}]}), false).unwrap();
         let args = json!({"canvas_id":canvas.id,"assets":[{"name":"old.png","file_path":image},{"name":"new.png","file_path":image}]});
         for running in [true, false] {
             store.tidy();
-            let bytes = if running { b"one" } else { b"two" };
-            std::fs::write(&image, bytes).unwrap();
+            let bytes = png(if running { 1 } else { 2 });
+            std::fs::write(&image, &bytes).unwrap();
             let request = prepare_open(&store, &args, running.then(Vec::new)).unwrap();
             if running {
                 use crate::mcp::{Change, Event, Host, Message, connection};
@@ -647,6 +667,62 @@ mod tests {
                 assert_eq!(std::fs::read(store.asset(&canvas.id, name).unwrap()).unwrap(), bytes);
             }
         }
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn an_agent_gets_no_other_file_of_the_mac_by_calling_it_a_picture() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        std::fs::create_dir_all(store.folder()).unwrap();
+        let file = store.folder().join("id_ed25519");
+        let images = |format| { let mut bytes = std::io::Cursor::new(vec![]); image::DynamicImage::new_rgb8(1, 1).write_to(&mut bytes, format).unwrap(); bytes.into_inner() };
+        let [jpeg, gif, webp] = [image::ImageFormat::Jpeg, image::ImageFormat::Gif, image::ImageFormat::WebP].map(images);
+        let svg = br#"<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x"><svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#.to_vec();
+        let real = [("a.png", png(0)), ("b.jpg", jpeg.clone()), ("c.jpeg", jpeg), ("d.gif", gif), ("e.webp", webp), ("f.svg", svg), ("g.pdf", b"%PDF-1.7".to_vec())];
+        store.put_asset("canvas", "there.png", b"there").unwrap();
+        // A JPEG that is called .png is still a picture.
+        let family = |name: &str| if name.ends_with(".svg") || name.ends_with(".pdf") { name.split('.').nth(1).unwrap().to_string() } else { "picture".into() };
+        let secrets: [&[u8]; 4] = [b"hunter2", b"<config><key>hunter2</key></config>", b"<hunter2", b"\xffhunter2"];
+        for (name, bytes) in &real {
+            for wrong in secrets.into_iter().chain(real.iter().filter(|(other, _)| family(other) != family(name)).map(|(_, bytes)| bytes.as_slice())) {
+                std::fs::write(&file, wrong).unwrap();
+                // Every way of an agent to bring a file: with a new canvas, with a saved one, with a change and with an answer.
+                let args = json!({ "canvas": "canvas", "title": "A", "content": "a", "assets": [{ "name": name, "file_path": file }] });
+                let errors = [new_canvas(&store, &args).map(drop), add_files(&store, "canvas", &check_files(&args).unwrap()), NewFiles { canvas: "canvas".into(), files: check_files(&args).unwrap() }.add(&store)].map(|result| format!("{:?}", result.expect_err(name)));
+                assert!(errors.iter().all(|error| error.contains(name) && !error.contains("hunter2")), "{errors:?}");
+                assert_eq!(store.files("canvas").unwrap().keys().collect::<Vec<_>>(), ["there.png"]);
+            }
+            std::fs::write(&file, bytes).unwrap();
+            add_files(&store, "good", &[(name.to_string(), file.clone())]).unwrap();
+            assert_eq!(&std::fs::read(store.asset("good", name).unwrap()).unwrap(), bytes);
+        }
+        assert!(store.drafts().is_empty(), "no canvas is left behind");
+        std::fs::remove_dir_all(store.folder()).unwrap();
+    }
+
+    #[test]
+    fn an_agent_opens_only_the_kinds_of_file_that_the_person_can_open() {
+        let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+        std::fs::create_dir_all(store.folder()).unwrap();
+        let open = |name: &str| prepared_canvas(&store, &json!({ "title": "A", "file_path": store.folder().join(name) }), true);
+        for name in ["a.md", "b.markdown", "c.TXT", "d.json"] {
+            std::fs::write(store.folder().join(name), "Words").unwrap();
+            let canvas = open(name).unwrap();
+            assert_eq!(canvas.document(&canvas.root_id).unwrap().markdown, "Words");
+        }
+        // A link gives a file another name.
+        for (name, link) in [("id_ed25519", "e.md"), ("shell.env", "f.txt"), ("page.html", "g.json"), ("secret", "h.canvas")] {
+            std::fs::write(store.folder().join(name), r#"{ "key": "hunter2" }"#).unwrap();
+            std::os::unix::fs::symlink(store.folder().join(name), store.folder().join(link)).unwrap();
+            for name in [name, link] {
+                let error = format!("{:?}", open(name).expect_err(name));
+                assert!(error.contains(".md") && !error.contains("hunter2"), "{error}");
+            }
+        }
+        assert!(open("gone.md").unwrap_err().to_string().starts_with("ENOENT"));
+        // A PDF says itself what it is.
+        std::fs::copy("tests/fixtures/pdfs/mixed.pdf", store.folder().join("paper")).unwrap();
+        assert!(open("paper").unwrap().documents.values().all(|document| !document.extension("pdf").is_null()));
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 }

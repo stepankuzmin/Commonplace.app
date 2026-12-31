@@ -22,7 +22,7 @@ fn read<'a>(name: &str, cx: &'a mut TestAppContext) -> (Entity<CanvasView>, Stor
     let (canvas_view, cx) = cx.add_window_view(|_, cx| CanvasView::new(own, saver, cx));
     canvas_view.update_in(cx, |canvas_view, window, cx| {
         window.activate_window();
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
         canvas_view.open_in_reader(&canvas_view.current.clone(), window, cx);
         canvas_view.reader.flight = None;

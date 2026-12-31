@@ -26,7 +26,7 @@ pub fn notes<'a>(canvas: &'a Canvas, on: Option<&str>) -> Vec<&'a Document> {
 }
 
 fn note_text(document: &Document) -> String {
-    if document.is_reaction() { document.origin["instruction"].as_str().unwrap_or_default().trim().chars().take(4000).collect() } else { document.markdown.clone() }
+    if document.is_reaction() { document.origin["instruction"].as_str().unwrap_or(&document.markdown).trim().chars().take(4000).collect() } else { document.markdown.clone() }
 }
 
 fn is_new(document: &Document, sent: &SentNotes) -> bool {

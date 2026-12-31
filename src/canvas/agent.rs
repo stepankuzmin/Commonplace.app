@@ -335,10 +335,10 @@ impl CanvasView {
             return self.go_on(cx);
         }
         let Some(canvas) = cx.global::<Agents>().0.parked(&id).cloned() else { return };
-        let (store, text_system) = (self.store.clone(), cx.text_system().clone());
+        let (store, loads, text_system) = (self.store.clone(), self.loads.clone(), cx.text_system().clone());
         let reading = cx.background_spawn(async move {
             let _ = crate::canvas::library::note_opening(&store, &canvas.id);
-            let cards = read_cards(&canvas, &text_system);
+            let cards = read_cards(&canvas, &loads, &text_system);
             (canvas, cards)
         });
         cx.spawn_in(window, async move |canvas_view, cx| {

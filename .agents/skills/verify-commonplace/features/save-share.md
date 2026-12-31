@@ -30,7 +30,7 @@ Preconditions:
 - **Document.** Run `u copied key cmd-shift-c`. It prints the current document. So does `u press "Card menu"` and `u copied press "Copy as Markdown"`.
 - **Selection.** Run `u click-words water 3`, `u key escape` and `u copied key cmd-c`. It prints the paragraph.
 - **Ask.** After the baseline launch, run `u key cmd-w`. `u tree` has `Do you want to keep “tour”?`. `u press Cancel` keeps the window.
-- **Snapshot.** Run `u key cmd-shift-s` and `u wait "Save As:"`. `u tree` has `File Format:` with `JSON Canvas`. Run `u fill "Save As:" verify-NAME.html && u press Save` and `u wait "Saved verify"`. Then run `mv ~/Downloads/verify-NAME.html build/verify/NAME/evidence/`. The snapshot contains `River tour`.
+- **Snapshot.** Run `u key cmd-shift-s` and `u wait "Save As:"`. `u tree` has `File Format:` with `JSON Canvas`. Run `u fill "Save As:" verify-NAME.html && u press Save` and `u wait "Saved verify"`. Then run `mv ~/Downloads/verify-NAME.html build/verify/NAME/evidence/`. The snapshot contains `River tour`. Launch with a document that has a web image and save it before and after `Allow`. Before, the message ends with `1 web image is not in it.` After, the snapshot has the image as a file named `web-` and 16 letters.
 - **JSON Canvas.** Do the same with `verify-NAME.canvas`, and open the panel with `u press Share` and `u press "Save as…"`. Check that the file has two text nodes and one edge from the document to the answer. Run `$V stop NAME`, then `$V launch NAME "$PWD/build/verify/NAME/evidence/verify-NAME.canvas"`. Wait for `River tour` and `stand-in answered`. The `.html` file opens in the same way.
 
 ## Gotchas

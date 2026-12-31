@@ -15,7 +15,7 @@ fn open_drawn() -> (HeadlessAppContext, WindowHandle<CanvasView>) {
         let markdown = "# Heading\n\nPlain, **bold** and *slanted* words, `code` and a [link](https://example.com).\n\nСлова на русском языке.\n\n1. One\n2. Two\n\n> A quote";
         let mut canvas = Canvas::new("Title of the card", markdown, None);
         canvas.set_view_state(&json!({ "view": { "x": 40, "y": 40, "scale": 1 }, "mode": "canvas", "node_id": canvas.root_id }));
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     }).unwrap();
     cx.run_until_parked();

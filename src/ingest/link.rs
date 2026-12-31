@@ -78,7 +78,7 @@ fn download(mut url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr)
         let mut child = Command::new("/usr/bin/curl")
             .env_clear()
             .args(["--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30"])
-            .args(["--user-agent", concat!("Mozilla/5.0 (Macintosh) Commonplace/", env!("CARGO_PKG_VERSION"))])
+            .args(["--user-agent", "Mozilla/5.0 (compatible; Commonplace)"])
             .args(["--header", "Accept: text/html,application/pdf;q=0.9,text/plain;q=0.5,*/*;q=0.1"])
             .args(["--connect-to", &format!("::{endpoint}"), "--max-time", &remaining.to_string(), "--max-filesize", &limit.to_string()])
             .args(["--write-out", "\n%{json}", "--url", url.as_str()])
@@ -126,7 +126,7 @@ pub(crate) fn fetch_image(url: &Url) -> Result<Vec<u8>> {
 }
 
 pub fn open(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Canvas> {
-    fetch(store, input, say).and_then(|canvas| super::by_person(store, canvas)).map_err(|error| if input.trim().is_empty() { error } else { anyhow!("{error:#} {ELSE}") })
+    fetch(store, input, say).map_err(|error| if input.trim().is_empty() { error } else { anyhow!("{error:#} {ELSE}") })
 }
 
 /// Reads a page as Markdown without keeping it: its title and its text.
@@ -333,6 +333,7 @@ mod tests {
         assert!(download(start, 100, IMAGES, but_loopback).err().unwrap().to_string().contains("Only https"));
         let requests = serving.join().unwrap();
         assert!(requests.iter().all(|request| !request.contains("cookie:") && !request.contains("authorization:")));
+        assert!(requests.iter().all(|request| request.contains("\r\nuser-agent: mozilla/5.0 (compatible; commonplace)\r\n")), "{requests:?}");
     }
 
     #[test]

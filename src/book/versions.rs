@@ -482,7 +482,6 @@ impl Canvas {
         }
         (document.is_pending, document.read) = (true, false);
         document.markdown.clear();
-        document.loads = Default::default();
         document.base_url_source = base_url.is_some().then(|| "inherited".to_string());
         document.base_url = base_url;
         document.created_at = Some(now.to_string());

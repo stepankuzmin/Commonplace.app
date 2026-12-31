@@ -1,6 +1,6 @@
 // A stand-in for an AI provider on this Mac. Usage: node provider.mjs ADDRESS_FILE LOG_FILE
 // The question decides what happens: SLOW writes for a minute, FAIL is refused with HTTP 500, PICTURE answers with a picture from the web,
-// ADD puts a card and a connection on the canvas with a tool, COMPACT suggests to bring a branch back into the card above it, and SERVER uses the
+// ADD puts a card and a connection on the canvas with a tool, WEB reads example.com, COMPACT suggests to bring a branch back into the card above it, and SERVER uses the
 // last tool of the MCP servers with arguments for DeepWiki.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -30,6 +30,7 @@ function nextCall(question, messages, tools) {
     const actions = [{ op: "add", title: "From the model", text: "The model put this card here.", alias: "new" }, { op: "link", source: "new", target: sourceId, label: "about" }];
     return { name: "change", arguments: { canvas, revision, operation_id: `add-${document}`, actions } };
   }
+  if (question.includes("WEB") && results.length === 0) return { name: "web_page", arguments: { url: "https://example.com" } };
   if (question.includes("SERVER") && results.length === 0) return { name: tools.at(-1).function.name, arguments: { repoName: "facebook/react" } };
   if (!question.includes("COMPACT") || results.length > 1) return null;
   if (results.length === 0) return { name: "read", arguments: { canvas, view: "ancestors", ids: [sourceId] } };

@@ -120,7 +120,9 @@ pub fn send(request: Request, started: impl FnOnce(Cancel)) -> Result<Response> 
     let Some(url) = NSURL::URLWithString(&NSString::from_str(request.address)) else { bail!("{} is not an address.", request.address) };
     let native = NSMutableURLRequest::requestWithURL(&url);
     native.setTimeoutInterval(request.patience.as_secs_f64());
-    for (name, value) in &request.headers {
+    // Without these, macOS adds the build of the app, its own version and the languages of the person.
+    let plain = [("User-Agent", "Commonplace".to_string()), ("Accept-Language", "*".to_string())];
+    for (name, value) in plain.iter().chain(&request.headers) {
         native.setValue_forHTTPHeaderField(Some(&NSString::from_str(value)), &NSString::from_str(name));
     }
     if let Some(body) = &request.body {

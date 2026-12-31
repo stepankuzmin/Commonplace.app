@@ -62,7 +62,7 @@ fn find<'a>(id: &str, shown: &'a mut [Canvas], parked: &'a mut HashMap<String, C
     shown.iter_mut().find(|canvas| canvas.id == id).or_else(|| parked.get_mut(id))
 }
 
-fn no_session() -> Value {
+pub(super) fn no_session() -> Value {
     problem("session_closed", "You did not open this canvas, or somebody closed it. Call open_canvas first.")
 }
 
@@ -289,7 +289,6 @@ impl Host {
     /// Runs a call of the model that answers in the app itself. It has no connection, because it is no other program.
     pub fn for_model(&mut self, name: &str, args: &Value, shown: &mut [Canvas]) -> Value {
         match name {
-            "open_ids" => json!(shown.iter().map(|canvas| &canvas.id).chain(self.parked.keys()).collect::<Vec<_>>()),
             "change" => self.change(None, args, shown),
             "app" => self.suggest(args, shown),
             name => self.look(None, name, args, shown),

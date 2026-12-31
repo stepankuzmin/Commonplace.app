@@ -7,10 +7,12 @@ pub(super) mod visual;
 
 use super::{CanvasView, paint::TextPainter, view::TextView};
 use crate::{
+    settings::access::{self, Access},
     text::{
         figure,
-        layout::{Paint, Shape},
-        markdown::{Kind, Titled},
+        layout::{Allow, Paint, Shape},
+        markdown::{Kind, Titled, shown_address},
+        remote::names,
     },
     theme::{Theme, between},
 };
@@ -26,7 +28,7 @@ pub(super) struct Content {
     /// The block under the pointer, whose buttons show.
     pointed: Option<(usize, Block)>,
     copied: Option<(String, usize, Instant)>,
-    /// The link or the image under the pointer that has a title: its card, its place and the title.
+    /// The link under the pointer, or the image that has a title: its card, its place and what it says.
     titled: Option<(usize, Bounds<Pixels>, SharedString)>,
     /// A quiz that starts again and waits for the keyboard, by its card and its block.
     restarted: Option<(String, usize)>,
@@ -101,36 +103,37 @@ impl CanvasView {
             let block = figure.map(Block::Figure).or_else(|| view.layout.wides.iter().position(is_on).map(Block::Code))?;
             Some((card, block))
         });
-        let titled = card.and_then(|card| self.titled_at(card, at));
+        let titled = card.and_then(|card| self.titled_at(card, at, cx.global::<Theme>()));
         if std::mem::replace(&mut self.content.pointed, pointed) != pointed || self.content.titled != titled {
             self.content.titled = titled;
             cx.notify();
         }
     }
 
-    fn titled_at(&self, card: usize, at: Point<Pixels>) -> Option<(usize, Bounds<Pixels>, SharedString)> {
+    fn titled_at(&self, card: usize, at: Point<Pixels>, theme: &Theme) -> Option<(usize, Bounds<Pixels>, SharedString)> {
         let view = self.text_view(card);
         let parsed = &view.layout.parsed;
         if !view.clip.contains(&at) {
             return None;
         }
-        if let Some((_, place, words)) = self.figure_at(card, at).and_then(|index| self.chip(card, index)).filter(|(_, place, _)| place.contains(&at)) {
+        let figure = self.figure_at(card, at);
+        if let Some((_, place, words)) = figure.and_then(|index| self.chip(card, index)).filter(|(_, place, _)| place.contains(&at)) {
             return Some((card, place, words.into()));
         }
-        if parsed.titles.is_empty() {
-            return None;
-        }
-        let (titled, place) = match self.figure_at(card, at) {
-            Some(index) => (Titled::Image(view.layout.figures[index].figure), view.figure(&view.layout.figures[index])),
+        let (words, place) = match figure {
+            Some(index) => match self.link_in_figure(&view, index, at, theme) {
+                Some((place, address)) => (shown_address(&address), place),
+                None => (parsed.title_of(Titled::Image(view.layout.figures[index].figure))?.to_string(), view.figure(&view.layout.figures[index])),
+            },
             None => {
                 let (x, y) = view.to_text(at);
                 let link = view.layout.link_index_at(x, y, view.shifts)?;
                 let mut runs = parsed.runs.iter().filter(|(_, style)| style.link == Some(link)).map(|(range, _)| range);
                 let first = runs.next()?;
-                (Titled::Link(link), view.passage(&(first.start..runs.next_back().unwrap_or(first).end))?)
+                (parsed.words_of_link(link)?, view.passage(&(first.start..runs.next_back().unwrap_or(first).end))?)
             }
         };
-        Some((card, place.intersect(&view.clip), parsed.title_of(titled)?.to_string().into()))
+        Some((card, place.intersect(&view.clip), words.into()))
     }
 
     /// Gives the keyboard to the first option of a quiz that was just started again, as soon as it is there.
@@ -154,9 +157,10 @@ impl CanvasView {
         };
         let Some(card) = active else { return vec![] };
         let mut controls = self.quiz_controls(card, &theme, cx);
-        controls.extend(self.load_control(card, &theme, cx));
+        controls.extend(self.allow_buttons(card).into_iter().map(|(allow, _, area)| self.allow_control(card, allow, area, &theme, cx)));
         if let Some((_, place, title)) = self.content.titled.clone().filter(|(titled, ..)| *titled == card) {
-            controls.push(div().id("title").absolute().left(place.left()).top(place.top()).w(place.size.width).h(place.size.height).tooltip(crate::controls::tip(title)).into_any_element());
+            // Each has its own name, so that its words do not stay over a link right beside it.
+            controls.push(div().id(title.clone()).absolute().left(place.left()).top(place.top()).w(place.size.width).h(place.size.height).tooltip(crate::controls::tip(title)).into_any_element());
         }
         let view = self.text_view(card);
         let id = &self.cards[card].id;
@@ -233,27 +237,55 @@ impl CanvasView {
         (view.clip.contains(&area.origin) && view.clip.contains(&area.bottom_right())).then(|| button.on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.open_figure(card, placed.figure, key, window, cx))).into_any_element())
     }
 
-    /// Where the button is that loads the pictures from the web, if some wait.
-    pub(super) fn load_button(&self, card: usize) -> Option<Bounds<Pixels>> {
+    /// Where a button above the text is that asks for the web.
+    pub(super) fn allow_button(&self, card: usize, allow: Allow) -> Option<Bounds<Pixels>> {
         let view = self.text_view(card);
-        let shape = view.layout.shapes.iter().find(|shape| shape.paint == Paint::Load)?;
+        let (_, shape) = view.layout.allows().find(|(own, _)| *own == allow)?;
         Some(view.place(shape.x, shape.y, shape.w, shape.h).intersect(&view.clip)).filter(|area| area.size.height > px(0.))
     }
 
-    fn load_control(&self, card: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (area, scale, theme) = (self.load_button(card)?, self.text_view(card).scale, *theme);
-        let button = div().id("load-pictures").absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height).block_mouse_except_scroll().cursor_pointer().rounded(px(6. * scale));
-        Some(button.hover(move |style| style.bg(theme.highlight)).on_click(cx.listener(move |canvas_view, _, _, cx| canvas_view.load_pictures(card, cx))).into_any_element())
+    /// The buttons above the text that can be seen, with what they say to somebody who does not see the bar.
+    pub(super) fn allow_buttons(&self, card: usize) -> Vec<(Allow, String, Bounds<Pixels>)> {
+        let layout = self.text_view(card).layout;
+        let about = layout.parsed.wish.clone().unwrap_or_else(|| format!("Web images from {}", names(&layout.parsed.blocked_sites)));
+        layout.allows().filter_map(|(allow, _)| Some((allow, format!("{}: {about}", allow.words()), self.allow_button(card, allow)?))).collect()
     }
 
-    /// Loads the pictures from the web that a text shows now. Any other picture in it waits for another click.
+    fn allow_control(&self, card: usize, allow: Allow, area: Bounds<Pixels>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let (scale, theme) = (self.text_view(card).scale, *theme);
+        let button = div().id(("allow", allow as usize)).absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height).block_mouse_except_scroll().cursor_pointer().rounded(px(6. * scale));
+        button.hover(move |style| style.bg(theme.highlight)).on_click(cx.listener(move |canvas_view, _, _, cx| canvas_view.allow(card, allow, cx))).into_any_element()
+    }
+
+    /// Does what a button above the text says.
+    pub(super) fn allow(&mut self, card: usize, allow: Allow, cx: &mut Context<Self>) {
+        match allow {
+            // Any other picture in this text waits for another click.
+            Allow::Images => self.load_pictures(card, cx),
+            Allow::Search => self.decide_web(&self.cards[card].id.clone(), true, cx),
+            Allow::NoSearch => self.decide_web(&self.cards[card].id.clone(), false, cx),
+            Allow::AllImages => access::set(access::Kind::Images, true, cx),
+            Allow::AllSearch => access::set(access::Kind::Search, true, cx),
+        }
+    }
+
+    /// Loads the pictures from the web that a text shows now.
     pub(super) fn load_pictures(&mut self, card: usize, cx: &mut Context<Self>) {
-        let id = self.cards[card].id.clone();
         let pictures: Vec<String> = self.cards[card].parsed.blocked().collect();
-        let Some(canvas) = self.canvas.as_mut().filter(|_| !pictures.is_empty()) else { return };
-        canvas.allow_pictures(&id, pictures);
-        self.saver.save_loads(canvas.clone());
-        self.lay_out_soon(&id, cx);
+        cx.global_mut::<Access>().images.load(pictures);
+    }
+
+    /// Follows what the person has allowed or taken back in any window: shows or hides pictures, and lets answers go on that wait for the web.
+    pub(super) fn follow_access(&mut self, cx: &mut Context<Self>) {
+        let access = cx.global::<Access>();
+        if self.loads != access.images {
+            self.loads = access.images.clone();
+            let ids: Vec<String> = self.cards.iter().filter(|card| card.parsed.figures.iter().any(|figure| figure.web != figure::Web::None)).map(|card| card.id.clone()).collect();
+            ids.iter().for_each(|id| self.lay_out_soon(id, cx));
+        }
+        if cx.global::<Access>().allows(access::Kind::Search) {
+            self.go_on_with_web(cx);
+        }
         cx.notify();
     }
 

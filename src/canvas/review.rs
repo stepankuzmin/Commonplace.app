@@ -5,6 +5,7 @@ use crate::{
     book::{ids, proposals::Step, tools::{Refusal, clean_id}},
     composer::{self, Composer, Pictures, Purpose},
     controls,
+    text::remote::names,
     theme::{MEDIUM, Theme},
 };
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, FontWeight, Subscription, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
@@ -154,6 +155,13 @@ impl CanvasView {
         }
     }
 
+    /// The sites that a suggested change would load pictures from. The text can change while it waits, so this is about the text as it is shown now.
+    pub(super) fn sites_to_load(&self, operation: &str) -> Option<String> {
+        let action = &self.canvas.as_ref()?.proposals().get(operation)?.args["action"];
+        let card = action["id"].as_str().filter(|_| action["op"] == "allow_pictures").and_then(|id| self.index_of(&clean_id(id)))?;
+        Some(&self.cards[card].parsed.blocked_sites).filter(|sites| !sites.is_empty()).map(|sites| names(sites))
+    }
+
     pub(super) fn discard_proposal(&mut self, cx: &mut Context<Self>) {
         let (Some(shown), Some(canvas)) = (self.review.shown.take(), &mut self.canvas) else { return };
         canvas.discard(&shown.operation, &ids::now());
@@ -186,6 +194,7 @@ impl CanvasView {
                 .children(field.clone().filter(|_| at == 0))
                 .when(!step.after.is_empty() && !(at == 0 && field.is_some()), |view| view.child(part(&step.after).bg(theme.highlight).text_color(theme.text)))
         };
+        let sites = self.sites_to_load(&shown.operation).map(|sites| div().rounded(px(6.)).px(px(8.)).py(px(6.)).bg(theme.highlight).child(format!("From {sites}")));
         let steps: Vec<_> = match &shown.steps {
             Ok(steps) => steps.iter().enumerate().map(step).collect(),
             Err(refusal) => vec![div().child(format!("This change no longer applies. {}", refusal.message))],
@@ -211,7 +220,7 @@ impl CanvasView {
             .text_size(px(13.))
             .line_height(px(18.))
             .child(title)
-            .child(div().id("review-steps").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(10.)).children(steps))
+            .child(div().id("review-steps").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(10.)).children(steps).children(sites))
             .child(div().flex_none().flex().justify_end().gap(px(8.)).child(discard).children(edit).children(collapse).children(apply));
         Some(div().absolute().top(px(64.)).right(px(14.)).child(panel).into_any_element())
     }

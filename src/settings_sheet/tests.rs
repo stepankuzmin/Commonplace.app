@@ -300,3 +300,27 @@ fn a_sign_in_that_the_person_cancels_leaves_the_address_and_no_server(cx: &mut T
     wait_for(cx, |_| std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     assert!(servers::list(&place.0).is_empty());
 }
+
+#[gpui::test]
+fn the_privacy_page_allows_the_web_until_the_person_quits_or_asks_again(cx: &mut TestAppContext) {
+    use crate::settings::access::{self, Access, Kind};
+    let (sheet, _, cx) = open(Section::Privacy, cx);
+    let allows = |cx: &mut VisualTestContext| cx.update(|_, cx| [Kind::Search, Kind::Images].map(|kind| Access::of(cx).allows(kind)));
+    assert_eq!(allows(cx), [false, false], "the app asks first");
+    // The keyboard goes from the close button through the sections to the choices.
+    cx.update(|window, cx| {
+        let focus = sheet.focus_handle(cx);
+        (0..SECTIONS.len() + 3).for_each(|_| controls::step_focus(&focus, false, window, cx));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert_eq!(allows(cx), [true, false]);
+    // The page follows what the person allows elsewhere.
+    cx.update(|_, cx| {
+        access::set(Kind::Search, false, cx);
+        access::set(Kind::Images, true, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(allows(cx), [false, true]);
+}

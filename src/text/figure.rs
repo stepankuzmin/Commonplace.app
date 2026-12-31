@@ -76,14 +76,15 @@ impl Figure {
         Key { source: hasher.finish(), width, em, is_open: self.web == Web::Open }
     }
 
-    /// What it shows from the web, by the name under which the person allows it: the address of an image, or the digest of a block.
-    pub fn remote(&self) -> Option<String> {
-        match &self.kind {
-            Kind::Image { address, .. } => remote::is_web(address).then(|| address.clone()),
-            Kind::Show => remote::in_page(&self.source).then(|| digest(&self.source)),
-            Kind::Mermaid => remote::in_diagram(&self.source).then(|| digest(&self.source)),
-            Kind::Math { .. } => None,
-        }
+    /// What it shows from the web: the name under which the person allows it, and the addresses. The name is the address of an image, or the digest of a block.
+    pub fn remote(&self) -> Option<(String, Vec<String>)> {
+        let (name, addresses) = match &self.kind {
+            Kind::Image { address, .. } => return remote::is_web(address).then(|| (address.clone(), vec![address.clone()])),
+            Kind::Show => (&self.source, remote::in_page(&self.source)),
+            Kind::Mermaid => (&self.source, remote::in_diagram(&self.source)),
+            Kind::Math { .. } => return None,
+        };
+        (!addresses.is_empty()).then(|| (digest(name), addresses))
     }
 
     /// Whether it takes a line of its own, in a box.

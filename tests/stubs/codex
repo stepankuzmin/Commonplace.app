@@ -16,6 +16,7 @@ let turnCounter = 0;
 let active = 0;
 let maxActive = 0;
 const turns = new Map();
+const threads = new Map();
 
 function emit(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -38,6 +39,22 @@ function useTool(threadId, turnId) {
   emit({ id: 900, method: "item/tool/call", params: { threadId, turnId, callId: "c", namespace: null, tool: dynamicTools[0].name, arguments: { ids: ["east"] } } });
   finishTool = (result) => {
     say(threadId, turnId, `It is ${result.contentItems[0].text}.`);
+    emit({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } });
+  };
+}
+
+// Only a thread that starts with the web can search it. The app has to interrupt the one that asked.
+function useWeb(threadId, turnId, transcript) {
+  if (threads.get(threadId) === "live") {
+    say(threadId, turnId, transcript.includes("<assistant>Let me look.</assistant>") ? "Moles dig." : "What was said is gone.");
+    emit({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } });
+    return;
+  }
+  say(threadId, turnId, "Let me look.");
+  emit({ id: 900, method: "item/tool/call", params: { threadId, turnId, callId: "c", namespace: null, tool: "use_web", arguments: { query: "moles" } } });
+  finishTool = (result) => {
+    if (result.success) return;
+    say(threadId, turnId, "No web.");
     emit({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } });
   };
 }
@@ -149,6 +166,7 @@ process.stdin.on("data", (chunk) => {
     } else if (method === "thread/start") {
       const threadId = `thread-${++threadCounter}`;
       dynamicTools = params.dynamicTools ?? [];
+      threads.set(threadId, params.config?.web_search);
       emit({ id, result: { thread: { id: threadId, ephemeral: true } } });
     } else if (method === "turn/start") {
       const turnId = `turn-${++turnCounter}`;
@@ -163,6 +181,10 @@ process.stdin.on("data", (chunk) => {
           turn: { id: turnId, status: "inProgress" },
         },
       });
+      if (params.input?.some((part) => part.text?.includes("USE_WEB"))) {
+        useWeb(params.threadId, turnId, params.input[0].text);
+        continue;
+      }
       if (params.input?.some((part) => part.text?.includes("USE_TOOL"))) {
         useTool(params.threadId, turnId);
         continue;

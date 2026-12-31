@@ -5,6 +5,7 @@ use super::{
     figure::{self, Figure, Key, Measure, Origin, Piece, Size, Sizes, Web},
     highlight,
     markdown::{BODY, Block, ParsedText, Face, Ink, Kind, Marker, Style, Weight},
+    remote::names,
 };
 use crate::book::blocks::Check;
 use gpui::{Font, FontId, FontStyle, FontWeight, GlyphId, Hsla, SharedString, TextRun, TextSystem, WindowTextSystem, font, px};
@@ -103,9 +104,9 @@ pub enum Paint {
     Explanation,
     /// The button that starts a quiz again, by the index of its block.
     Again(usize),
-    /// The bar that says that pictures from the web wait for a click, and its button.
+    /// The bar that asks for the web, and its buttons.
     Banner,
-    Load,
+    Allow(Allow),
     InlineCode,
     /// Behind the name of a quick question.
     Pill,
@@ -114,6 +115,36 @@ pub enum Paint {
     QuoteBar,
     Rule,
     HeadRule,
+}
+
+/// What a button does that stands above a text and asks for the web.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Allow {
+    /// Loads the pictures of this text.
+    Images,
+    AllImages,
+    /// Lets the model use the web for this answer.
+    Search,
+    AllSearch,
+    NoSearch,
+}
+
+impl Allow {
+    const IMAGES: [Allow; 2] = [Allow::AllImages, Allow::Images];
+    const SEARCH: [Allow; 3] = [Allow::NoSearch, Allow::AllSearch, Allow::Search];
+
+    pub fn words(self) -> &'static str {
+        match self {
+            Allow::Images | Allow::Search => "Allow",
+            Allow::AllImages | Allow::AllSearch => "Allow until I quit",
+            Allow::NoSearch => "Don't allow",
+        }
+    }
+
+    /// Whether it is the smallest step that lets the document go on. It has a frame, and the others are only words.
+    pub fn is_main(self) -> bool {
+        matches!(self, Allow::Images | Allow::Search)
+    }
 }
 
 /// A filled shape behind the text.
@@ -489,26 +520,41 @@ impl Builder<'_> {
         (x + words.lines[0].width, self.inset(words, x, y))
     }
 
-    /// The bar above a text whose pictures from the web wait for a click. Returns where the text starts.
+    /// The bar above a text that asks for the web: for its answer, or for the pictures in it. Returns where the text starts.
     fn banner(&mut self) -> f32 {
-        if self.layout.parsed.figures.iter().all(|figure| figure.web != Web::Blocked) {
-            return 0.;
-        }
+        let parsed = self.layout.parsed.clone();
+        let (words, buttons) = match &parsed.wish {
+            Some(wish) => (wish.clone(), &Allow::SEARCH[..]),
+            None if parsed.figures.iter().any(|figure| figure.web == Web::Blocked) => (format!("Web images from {}", names(&parsed.blocked_sites)), &Allow::IMAGES[..]),
+            None => return 0.,
+        };
         let em = self.em;
-        let (pad_x, pad_y) = (0.8 * em, 0.5 * em);
+        let (pad_x, pad_y, gap) = (0.8 * em, 0.5 * em, 0.3 * em);
         let style = Style { face: Face::Ui, size: 0.86, ..BODY };
-        let load = self.words("Load", Style { weight: Weight::Semibold, ink: Ink::Heading, ..style }, 1.3, 1e4);
-        let (button_w, button_h) = (load.lines[0].width + 1.4 * em, load.height + 0.5 * em);
-        let button_x = self.width - pad_x - button_w;
-        let words = self.words("This answer contains web images.", style, 1.3, (button_x - pad_x - 0.8 * em).max(em));
-        let inner = words.height.max(button_h);
-        let height = inner + 2. * pad_y;
-        self.shape_behind(0., 0., self.width, height, Paint::Banner);
-        self.inset(words.clone(), pad_x, pad_y + (inner - words.height) / 2.);
-        let button_y = pad_y + (inner - button_h) / 2.;
-        self.shape_behind(button_x, button_y, button_w, button_h, Paint::Load);
-        self.inset(load, button_x + 0.7 * em, button_y + 0.25 * em);
-        height + 0.9 * em
+        let label = |allow: &Allow| self.words(allow.words(), Style { weight: Weight::Semibold, ink: if allow.is_main() { Ink::Heading } else { Ink::Dim }, ..style }, 1.3, 1e4);
+        let buttons: Vec<_> = buttons.iter().map(|allow| (*allow, label(allow))).map(|(allow, label)| (allow, label.lines[0].width + 1.4 * em, label)).collect();
+        let room = (self.width - 2. * pad_x).max(em);
+        let words = self.words(&words, style, 1.3, room);
+        let height = buttons[0].2.height + 0.5 * em;
+        let row_width = |row: &[(Allow, f32, Arc<TextLayout>)]| row.iter().map(|(_, width, _)| width + gap).sum::<f32>() - gap;
+        // The buttons stand beside the words, or below them on a narrow card, and there each in a line of its own if they do not fit.
+        let is_beside = words.lines.len() == 1 && words.lines[0].width + 0.8 * em + row_width(&buttons) <= room;
+        let rows: Vec<_> = if row_width(&buttons) <= room { vec![&buttons[..]] } else { buttons.chunks(1).collect() };
+        let below = rows.len() as f32 * (height + gap) - gap;
+        let inner = if is_beside { words.height.max(height) } else { words.height + 0.4 * em + below };
+        self.shape_behind(0., 0., self.width, inner + 2. * pad_y, Paint::Banner);
+        self.inset(words.clone(), pad_x, if is_beside { pad_y + (inner - words.height) / 2. } else { pad_y });
+        let mut y = if is_beside { pad_y + (inner - height) / 2. } else { pad_y + inner - below };
+        for row in rows {
+            let mut x = self.width - pad_x - row_width(row);
+            for (allow, width, label) in row {
+                self.shape_behind(x, y, *width, height, Paint::Allow(*allow));
+                self.inset(label.clone(), x + 0.7 * em, y + 0.25 * em);
+                x += width + gap;
+            }
+            y += height + gap;
+        }
+        inner + 2. * pad_y + 0.9 * em
     }
 
     /// The size of an image in a line. One that waits for a click has none, and shows its words like one that cannot be shown.
@@ -1178,9 +1224,14 @@ fn line_ends(text: &str, range: Range<usize>, shaped: &Shaped, width: f32) -> Ve
 
 /// Reading positions.
 impl TextLayout {
-    /// Whether a point is on the button that loads pictures from the web.
-    pub fn is_load(&self, x: f32, y: f32) -> bool {
-        self.shapes.iter().any(|shape| shape.paint == Paint::Load && x >= shape.x && x < shape.x + shape.w && y >= shape.y && y < shape.y + shape.h)
+    /// The buttons above the text that ask for the web, with their places.
+    pub fn allows(&self) -> impl Iterator<Item = (Allow, &Shape)> {
+        self.shapes.iter().filter_map(|shape| if let Paint::Allow(allow) = shape.paint { Some((allow, shape)) } else { None })
+    }
+
+    /// The one of these buttons at a point.
+    pub fn allow_at(&self, x: f32, y: f32) -> Option<Allow> {
+        self.allows().find(|(_, shape)| x >= shape.x && x < shape.x + shape.w && y >= shape.y && y < shape.y + shape.h).map(|(allow, _)| allow)
     }
 
     /// The line that holds a character.
@@ -1353,6 +1404,37 @@ mod tests {
             sizes.set(figure.key(0., 0.), measure.map(|piece| Measure { pieces: vec![piece], has_tag: false }));
         }
         lay_out(Arc::new(parsed), Room { width, em: 14., sizes: Some(&sizes), resized: None }, &system)
+    }
+
+    #[test]
+    fn the_bar_above_a_text_names_the_sites_of_its_images() {
+        let words = |source: &str| laid_out(source, 400., None).insets[0].layout.parsed.text.clone();
+        assert_eq!(words("![](https://a.example/1.png?q=x) ![](https://a.example/2.png)"), "Web images from a.example");
+        assert_eq!(words("![](https://a.example/1.png)\n\n```show\n<img src=//b.example/2.png>\n```"), "Web images from a.example and b.example");
+        let many: String = ["a", "b", "c", "d", "e", "f"].iter().map(|site| format!("![](https://{site}.example/1.png) ")).collect();
+        assert_eq!(words(&many), "Web images from a.example, b.example, c.example and 3 more");
+        // A long name could hide the site at its end.
+        assert_eq!(words(&format!("![](https://wikipedia.org.{}evil.example/1.png)", "x.".repeat(90))), format!("Web images from …{}evil.example", "x.".repeat(13)));
+    }
+
+    #[test]
+    fn the_buttons_of_the_bar_fit_on_a_card_of_any_width() {
+        let system = WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new()))));
+        let mut rows = vec![];
+        for width in [700., 400., 170.] {
+            let parsed = ParsedText { wish: Some("Use the web to search for “moles”".into()), ..crate::text::markdown::parse("") };
+            let layout = lay_out(Arc::new(parsed), Room::plain(width, 14.), &system);
+            let bar = layout.shapes.iter().find(|shape| shape.paint == Paint::Banner).unwrap();
+            let buttons: Vec<_> = layout.allows().collect();
+            assert_eq!(buttons.iter().map(|(allow, _)| *allow).collect::<Vec<_>>(), [Allow::NoSearch, Allow::AllSearch, Allow::Search]);
+            assert!(buttons.iter().all(|(_, shape)| shape.x >= 0. && shape.x + shape.w <= width && shape.y >= bar.y && shape.y + shape.h <= bar.y + bar.h), "at {width}");
+            assert!(layout.height > bar.h, "the text starts below the bar");
+            let words = &layout.insets[0];
+            rows.push((buttons[0].1.y > words.y + words.layout.height, buttons[0].1.y != buttons[2].1.y));
+            let place = |shape: &Shape| (shape.x + shape.w / 2., shape.y + shape.h / 2.);
+            assert!(buttons.iter().all(|(allow, shape)| layout.allow_at(place(shape).0, place(shape).1) == Some(*allow)));
+        }
+        assert_eq!(rows, [(false, false), (true, false), (true, true)], "beside the words, below them, and below each other");
     }
 
     #[test]

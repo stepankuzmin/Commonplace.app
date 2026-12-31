@@ -17,11 +17,11 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::Arc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -63,6 +63,7 @@ fn ready(store: &Store) -> Result<(PathBuf, PathBuf), Failure> {
     agents::prepare_home(&home).map_err(|_| signed_out())?;
     let mut command = Command::new(&codex);
     command.args(["login", "status"]).env("CODEX_HOME", &home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    agents::forget_keys(&mut command);
     let mut child = command.spawn().map_err(|_| signed_out())?;
     let status = wait(&mut child, LOGIN, || None).map_err(|_| signed_out())?;
     if status.success() { Ok((codex, home)) } else { Err(signed_out()) }
@@ -106,7 +107,7 @@ fn wait(child: &mut Child, limit: Duration, stopped: impl Fn() -> Option<Failure
     Err(failure)
 }
 
-fn request(args: &Value) -> String {
+fn request(args: &Value, is_edit: bool) -> String {
     let shape = match args["aspect"].as_str() {
         Some("landscape") => "Make it a landscape (wide) image. ",
         Some("square") => "Make it a square image. ",
@@ -115,14 +116,29 @@ fn request(args: &Value) -> String {
     };
     let prompt = args["prompt"].as_str().unwrap_or_default();
     let prompt = if prompt.is_empty() { String::new() } else { format!("{prompt} ") };
-    format!("Use your built-in image generation tool to generate exactly one image. {prompt}{shape}Do not run shell commands or copy files. When the image exists, reply with the single word DONE.")
+    let start = if is_edit { "Start from the attached image, because the file that you saved before is gone. " } else { "" };
+    format!("Use your built-in image generation tool to generate exactly one image. {start}{prompt}{shape}Do not run shell commands or copy files. When the image exists, reply with the single word DONE.")
 }
 
-/// The PNG files of a conversation, with their size and time.
-fn pictures(folder: &Path) -> HashMap<PathBuf, (u64, SystemTime)> {
+/// The files of a conversation, with their size and time.
+fn files(folder: &Path) -> HashMap<PathBuf, (u64, SystemTime)> {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
-    let pictures = files.filter(|path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png")));
-    pictures.filter_map(|path| path.metadata().ok().filter(|file| file.is_file()).and_then(|file| Some((path, (file.len(), file.modified().ok()?))))).collect()
+    files.filter_map(|path| path.metadata().ok().filter(|file| file.is_file()).and_then(|file| Some((path, (file.len(), file.modified().ok()?))))).collect()
+}
+
+/// The files that Codex saved in one run, from the oldest to the newest. They go away with this value, because the canvas has its own copy
+/// of a finished picture. The conversation stays, so that an edit can go on with it.
+struct Made {
+    folder: PathBuf,
+    files: Vec<PathBuf>,
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        self.files.iter().for_each(|file| drop(std::fs::remove_file(file)));
+        // It stays while something else is in it.
+        let _ = std::fs::remove_dir(&self.folder);
+    }
 }
 
 /// When Codex can draw again, from words such as "resets at 5 pm".
@@ -163,6 +179,7 @@ fn failure_in(event: &Value) -> Option<Failure> {
 
 struct Picture {
     path: PathBuf,
+    _made: Made,
     thread: Option<String>,
     revised: Option<String>,
     time: Duration,
@@ -178,10 +195,23 @@ fn read_all(input: impl Read + Send + 'static) -> std::thread::JoinHandle<String
     })
 }
 
+/// Sends each line that a program prints, also before it has ended.
+fn read_lines(input: impl Read + Send + 'static) -> mpsc::Receiver<String> {
+    let (sender, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut input = input;
+        let mut known = BufReader::new(input.by_ref().take(OUTPUT)).split(b'\n').map_while(Result::ok);
+        let _ = known.try_for_each(|line| sender.send(String::from_utf8_lossy(&line).into_owned()));
+        // Codex must be able to print the rest.
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
+    });
+    lines
+}
+
 /// Lets Codex draw one picture. `thread` continues the conversation of an earlier picture.
 fn run(codex: &Path, home: &Path, args: &Value, thread: Option<&str>, reference: Option<&str>, stopped: impl Fn() -> Option<Failure>) -> Result<Picture, Failure> {
     let folder = |thread: &str| home.join("generated_images").join(thread);
-    let before = thread.map(|thread| pictures(&folder(thread))).unwrap_or_default();
+    let before = thread.map(|thread| files(&folder(thread))).unwrap_or_default();
     let scratch = home.join(format!("image-run-{}", ids::short()));
     std::fs::create_dir(&scratch)?;
     let mut command = Command::new(codex);
@@ -197,22 +227,32 @@ fn run(codex: &Path, home: &Path, args: &Value, thread: Option<&str>, reference:
         command.args(["-i", reference]);
     }
     command.arg("-").current_dir(&scratch).env("CODEX_HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    agents::forget_keys(&mut command);
     let start = Instant::now();
     let limit = std::env::var("COMMONPLACE_IMAGE_DEADLINE_MS").ok().and_then(|text| text.parse().ok()).filter(|time| *time > 0).map_or(DEADLINE, Duration::from_millis);
     let drawing = || -> Result<Picture, Failure> {
         let mut child = command.spawn().map_err(|_| Failure::new("codex_missing", MISSING))?;
-        let _ = child.stdin.take().expect("the input is piped").write_all(request(args).as_bytes());
-        let (output, errors) = (read_all(child.stdout.take().expect("the output is piped")), read_all(child.stderr.take().expect("the errors are piped")));
-        let status = wait(&mut child, limit, stopped)?;
-        let (output, errors) = (output.join().unwrap_or_default(), errors.join().unwrap_or_default());
-        let mut thread = thread.map(str::to_string);
+        let _ = child.stdin.take().expect("the input is piped").write_all(request(args, thread.is_some() && reference.is_some()).as_bytes());
+        let (output, errors) = (read_lines(child.stdout.take().expect("the output is piped")), read_all(child.stderr.take().expect("the errors are piped")));
+        let status = wait(&mut child, limit, stopped);
+        // After a stop, something that Codex started may keep the output open.
+        let lines: Vec<String> = if status.is_ok() { output.iter().collect() } else { output.try_iter().collect() };
+        let events: Vec<Value> = lines.iter().filter_map(|line| serde_json::from_str(line).ok()).collect();
+        let started = events.iter().rev().find(|event| event["type"] == "thread.started").and_then(|event| event["thread_id"].as_str());
+        let thread = started.or(thread).map(str::to_string);
+        // The id of a conversation becomes part of a path.
+        let safe = thread.as_deref().filter(|thread| !thread.is_empty() && thread.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        let made = safe.map(|thread| {
+            let mut new: Vec<_> = files(&folder(thread)).into_iter().filter(|(path, state)| before.get(path) != Some(state)).collect();
+            new.sort_by_key(|(_, (_, time))| *time);
+            Made { folder: folder(thread), files: new.into_iter().map(|(path, _)| path).collect() }
+        });
+        let status = status?;
+        let errors = errors.join().unwrap_or_default();
         let (mut last, mut revised) = (None, None);
-        for event in output.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
-            if let Some(failure) = failure_in(&event) {
+        for event in &events {
+            if let Some(failure) = failure_in(event) {
                 return Err(failure);
-            }
-            if event["type"] == "thread.started" {
-                thread = event["thread_id"].as_str().map(str::to_string).or(thread);
             }
             if event["type"] == "item.completed" && event["item"]["type"] == "agent_message"
                 && let Some(text) = event["item"]["text"].as_str()
@@ -223,17 +263,14 @@ fn run(codex: &Path, home: &Path, args: &Value, thread: Option<&str>, reference:
                 }
             }
         }
-        // The id of a conversation becomes part of a path.
-        let safe = thread.as_deref().filter(|thread| thread.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
-        let mut found: Vec<_> = safe.map(|thread| pictures(&folder(thread))).unwrap_or_default().into_iter().filter(|(path, state)| before.get(path) != Some(state)).collect();
-        found.sort_by_key(|(_, (_, time))| *time);
-        let Some((path, _)) = found.pop() else {
+        let is_png = |path: &&PathBuf| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
+        let Some((path, made)) = made.and_then(|made| Some((made.files.iter().rfind(is_png)?.clone(), made))) else {
             let errors = errors.trim();
             let detail = last.filter(|text| !text.is_empty()).or((!errors.is_empty()).then(|| errors.to_string()));
             let detail = detail.unwrap_or_else(|| format!("Codex exited with status {}", status.code().map_or("unknown".to_string(), |code| code.to_string())));
             return Err(Failure::new("generation_failed", format!("Codex did not produce an image: {detail}")));
         };
-        Ok(Picture { path, thread, revised, time: start.elapsed() })
+        Ok(Picture { path, _made: made, thread, revised, time: start.elapsed() })
     };
     let result = drawing();
     let _ = std::fs::remove_dir_all(&scratch);

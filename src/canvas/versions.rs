@@ -228,7 +228,9 @@ impl CanvasView {
     /// Stops an answer, or keeps a question from being asked again.
     pub(super) fn stop(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(running) = self.running.get(id) {
-            return running.stop();
+            running.stop();
+            // Its thread may wait for the person.
+            return self.decide_web(id, false, cx);
         }
         if self.has_answer_before(id) {
             self.tell_agent_removed(&[id.to_string()], cx);
@@ -412,7 +414,10 @@ impl CanvasView {
     pub(super) fn keep_answer(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
         self.drop_toast(true);
         self.finish_removal(cx);
-        if self.canvas.as_mut().is_some_and(|canvas| canvas.edit_text(id, text, &ids::now())) {
+        let Some(canvas) = &mut self.canvas else { return };
+        let before = canvas.documents.get(id).cloned();
+        if canvas.edit_text(id, text, &ids::now()) {
+            self.delete_unused(&before.expect("it was changed"), cx);
             self.tell_agent_changed(&[id.to_string()], cx);
             self.sync_cards(&[id.to_string()], cx);
             self.text_changed(id, cx);
@@ -482,7 +487,7 @@ impl CanvasView {
     fn remake(&mut self, id: &str, cx: &mut Context<Self>) {
         let system = self.system(cx);
         let (Some(index), Some((canvas, document))) = (self.index_of(id), self.canvas.as_ref().and_then(|canvas| Some((canvas, canvas.document(id)?)))) else { return };
-        let mut card = super::card::Card::new(canvas, document, &system);
+        let mut card = super::card::Card::new(canvas, document, &self.loads, &system);
         card.share_sizes(&self.content.pictures.sizes);
         let before = &self.cards[index];
         (card.has_letters, card.settled) = (before.has_letters, before.settled);
@@ -496,7 +501,7 @@ impl CanvasView {
         if let (Some(pin), Some(before)) = (&mut card.pin, &before.pin) {
             pin.card.scroll_by(before.card.scroll);
         }
-        let needs_layout = card.parsed.is_rough || !card.parsed.figures.is_empty();
+        let needs_layout = self.running.get(id).is_some_and(|running| running.waits.is_some()) || card.parsed.is_rough || !card.parsed.figures.is_empty();
         self.cards[index] = card;
         self.order.retain(|other| *other != index || !self.cards[index].is_docked);
         if is_new_place && !self.cards[index].is_docked {

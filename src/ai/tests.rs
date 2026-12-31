@@ -89,6 +89,19 @@ fn a_server_streams_an_answer_with_a_title() {
 }
 
 #[test]
+fn a_request_says_nothing_about_the_mac_or_the_person() {
+    let (seen, requests) = mpsc::channel();
+    let address = serve(move |head, _, stream| {
+        seen.send(head.to_string()).unwrap();
+        stream.write_all((STREAM.to_string() + &event("OK")).as_bytes()).unwrap();
+    });
+    collect(server(&address), question("?"), None).2.unwrap();
+    let head = requests.recv().unwrap();
+    let header = |name: &str| head.lines().find_map(|line| line.split_once(": ").filter(|(known, _)| known.eq_ignore_ascii_case(name))).map(|(_, value)| value);
+    assert_eq!((header("User-Agent"), header("Accept-Language")), (Some("Commonplace"), Some("*")), "{head}");
+}
+
+#[test]
 fn a_refusal_and_a_dead_server_are_different_failures() {
     let refusing = serve(|_, _, stream| stream.write_all(b"HTTP/1.1 401 No\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"Wrong key\"}}").unwrap());
     let (_, _, result) = collect(server(&refusing), question("?"), None);
@@ -135,6 +148,16 @@ fn both_tools_answer() {
         // An answer without a title ends with a line break.
         assert_eq!(collect(agent(tool, "m"), question("hello"), Some("Fallback")), (Some("Fallback".into()), "OK\n".into(), Ok(model.into())), "{tool:?}");
     }
+}
+
+#[test]
+fn both_tools_send_no_statistics_about_the_person() {
+    assert_eq!(collect(agent(Agent::Claude, "m"), question("WHAT_IS_OFF"), None).1.trim(), "DISABLE_TELEMETRY DISABLE_ERROR_REPORTING");
+    let Provider::Agent { home, .. } = agent(Agent::Codex, "") else { unreachable!() };
+    agents::prepare_home(&home).unwrap();
+    let settings = std::fs::read_to_string(home.join("config.toml")).unwrap();
+    std::fs::remove_dir_all(&home).unwrap();
+    assert!(settings.contains("\n[analytics]\nenabled = false\n") && settings.contains("\n[history]\npersistence = \"none\"\n"), "{settings}");
 }
 
 #[test]
@@ -205,7 +228,7 @@ fn a_server_lists_its_models() {
 }
 
 /// Tools that remember what they were asked, and find 18 wherever they look.
-fn looking(web: bool) -> (tools::Tools, mpsc::Receiver<(String, Value)>) {
+fn looking(web: Option<tools::Web>) -> (tools::Tools, mpsc::Receiver<(String, Value)>) {
     let (sender, calls) = mpsc::channel();
     let sender = std::sync::Mutex::new(sender);
     let run = move |name: &str, args: &Value| {
@@ -230,7 +253,7 @@ fn a_server_uses_tools_until_it_has_an_answer() {
         seen.send(body).unwrap();
         stream.write_all((STREAM.to_string() + &answer).as_bytes()).unwrap();
     });
-    let (tools, calls) = looking(false);
+    let (tools, calls) = looking(None);
     let (_, text, result) = collect_with(server(&address), question("How much?"), None, Some(tools));
     assert_eq!((text.as_str(), result), ("Let me look.\n\nIt is 18.", Ok("m".into())));
     assert_eq!(calls.try_iter().collect::<Vec<_>>(), [("read".into(), json!({ "ids": ["east"] }))], "arguments that are no JSON reach nobody");
@@ -248,7 +271,7 @@ fn a_model_that_only_uses_tools_has_to_answer_in_the_end() {
         let call = format!("data: {}\n\n", json!({ "choices": [{ "message": { "tool_calls": [{ "id": "c", "function": { "name": "read", "arguments": {} } }] } }] }));
         stream.write_all((STREAM.to_string() + &if body["tool_choice"] == "none" { event("Enough.") } else { call }).as_bytes()).unwrap();
     });
-    let (tools, calls) = looking(false);
+    let (tools, calls) = looking(None);
     assert_eq!(collect_with(server(&address), question("?"), None, Some(tools)).1, "Enough.");
     assert_eq!(calls.try_iter().count(), tools::MOST_ROUNDS);
 }
@@ -257,18 +280,33 @@ fn a_model_that_only_uses_tools_has_to_answer_in_the_end() {
 fn a_model_without_tools_says_so() {
     let body = r#"{"error":{"message":"No endpoints found that support tool use."}}"#;
     let address = serve(move |_, _, stream| stream.write_all(format!("HTTP/1.1 404 No\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap());
-    let failure = collect_with(server(&address), question("?"), None, Some(looking(false).0)).2.unwrap_err();
+    let failure = collect_with(server(&address), question("?"), None, Some(looking(None).0)).2.unwrap_err();
     assert!(failure.kind == Kind::Model && failure.message.starts_with("This model cannot use tools"));
 }
 
 #[test]
 fn claude_code_and_codex_use_the_tools_of_the_app() {
     for tool in [Agent::Claude, Agent::Codex] {
-        let (tools, calls) = looking(false);
+        let (tools, calls) = looking(None);
         let (_, text, result) = collect_with(agent(tool, "m"), question("USE_TOOL"), None, Some(tools));
         assert!(result.is_ok(), "{tool:?}: {result:?}");
         assert_eq!(text, "Let me look.\n\nIt is {\"text\":\"18\"}.", "{tool:?}");
         assert_eq!(calls.try_iter().collect::<Vec<_>>(), [("read".into(), json!({ "ids": ["east"] }))], "{tool:?}");
+    }
+}
+
+#[test]
+fn claude_code_and_codex_ask_the_person_before_they_search() {
+    for tool in [Agent::Claude, Agent::Codex] {
+        for (is_allowed, answer) in [(true, "Let me look.\n\nMoles dig."), (false, "Let me look.\n\nNo web.")] {
+            let (sender, wishes) = mpsc::channel();
+            let sender = std::sync::Mutex::new(sender);
+            let web = tools::Web::new(Default::default(), move |wish| sender.lock().unwrap().send(wish).is_ok() && is_allowed);
+            let (_, text, result) = collect_with(agent(tool, "m"), question("USE_WEB"), None, Some(looking(Some(web)).0));
+            assert!(result.is_ok(), "{tool:?}: {result:?}");
+            assert_eq!(text, answer, "{tool:?}");
+            assert_eq!(wishes.try_iter().collect::<Vec<_>>(), [tools::Wish::Search("moles".into())], "{tool:?}");
+        }
     }
 }
 
@@ -283,7 +321,7 @@ fn the_socket_of_the_tools_closes_and_lets_them_go() {
         BufReader::new(stream).read_line(&mut reply).unwrap();
         assert!(reply.contains("result"), "{reply}");
     };
-    let (tools, calls) = looking(false);
+    let (tools, calls) = looking(None);
     let served = tools.serve(&folder).unwrap();
     drop(tools);
     // A program that starts its server again comes a second time.
@@ -299,11 +337,11 @@ fn the_socket_of_the_tools_closes_and_lets_them_go() {
 
 #[test]
 fn claude_code_gets_no_question_with_tools_that_nobody_gave_it() {
-    let (tools, _calls) = looking(false);
+    let (tools, _calls) = looking(None);
     let failure = collect_with(agent(Agent::Claude, "with-bash"), question("USE_TOOL"), None, Some(tools)).2.unwrap_err();
     assert!(failure.message.contains("unexpected tools"));
-    // The web is one of them until the person turns it on.
-    for (web, is_fine) in [(false, false), (true, true)] {
+    // Its own tools for the web are fine when the app can ask the person about them.
+    for (web, is_fine) in [(None, false), (Some(tools::Web::new(Default::default(), |_| false)), true)] {
         let (tools, _calls) = looking(web);
         assert_eq!(collect_with(agent(Agent::Claude, "with-web"), question("USE_TOOL"), None, Some(tools)).2.is_ok(), is_fine);
     }

@@ -6,7 +6,7 @@ use super::{
     camera::Rect,
     paint,
     card::{self, Card, CHILD_SIZE, EM, Tail, em_for, text_width},
-    fold,
+    fold, reach,
     place::{Block, make_room, place_child},
     Drag,
 };
@@ -16,7 +16,7 @@ use crate::{
     pdf::Area,
     pictures,
     settings::{self, questions::Questions},
-    text::{layout::{Room, lay_out}, markdown},
+    text::{layout::{Room, lay_out}, markdown::{self, ParsedText}},
 };
 use futures::StreamExt;
 use gpui::{AppContext, Context, Task, Window, WindowTextSystem};
@@ -34,6 +34,7 @@ pub(super) struct Running {
     has_images: bool,
     /// Whether it is the second try, after the model did not take the pictures.
     lost_images: bool,
+    pub(super) waits: Option<reach::Waiting>,
     _parts: Task<()>,
     /// Runs what the model does with its tools.
     _calls: Option<Task<()>>,
@@ -241,7 +242,7 @@ impl CanvasView {
         let system = self.system(cx);
         let canvas = self.canvas.as_ref()?;
         let document = canvas.document(id)?;
-        let mut card = Card::new(canvas, document, &system);
+        let mut card = Card::new(canvas, document, &self.loads, &system);
         card.share_sizes(&self.content.pictures.sizes);
         let is_rough = card.parsed.is_rough;
         let parent = document.parent_id.as_deref().and_then(|parent| self.index_of(parent));
@@ -323,9 +324,7 @@ impl CanvasView {
         let (sender, mut parts) = futures::channel::mpsc::unbounded();
         let store = self.store.clone();
         let provider = settings::chosen(&store);
-        // The starting document of a canvas has nothing around it to work with.
-        let tools = fallback.as_ref().and_then(|_| self.tools_for_answer(provider.by(), provider.reads_web(), cx));
-        let (tools, calls) = tools.unzip();
+        let (tools, calls) = self.tools_for_answer(id, provider, cx).unzip();
         // Tests of the canvas view never ask anyone. They hand in the parts of the answer themselves.
         let stop = if cfg!(test) { Stop::default() } else { ai::ask(move || settings::provider(&store, provider), messages, temperature, fallback, tools, move |part| drop(sender.unbounded_send(part))) };
         let own_id = id.to_string();
@@ -336,7 +335,7 @@ impl CanvasView {
                 }
             }
         });
-        self.running.insert(id.to_string(), Running { stop, provider, run: Run { id: ids::uuid(), step: 0 }, title: None, text: String::new(), has_images, lost_images, _parts: receiving, _calls: calls });
+        self.running.insert(id.to_string(), Running { stop, provider, run: Run { id: ids::uuid(), step: 0 }, title: None, text: String::new(), has_images, lost_images, waits: None, _parts: receiving, _calls: calls });
         cx.notify();
     }
 
@@ -461,9 +460,10 @@ impl CanvasView {
         let pane = self.reader.index_of(id).map(|pane| (self.reader.panes[pane].width, self.reader.panes[pane].em, self.reader.panes[pane].resized.clone()));
         let (sizes, text_system) = (self.content.pictures.sizes.clone(), cx.text_system().clone());
         let id = id.to_string();
-        let own_id = id.clone();
+        let wish = |canvas_view: &Self, id: &str| canvas_view.running.get(id).and_then(|running| Some(running.waits.as_ref()?.wish.clone()));
+        let (own_id, loads, own_wish) = (id.clone(), self.loads.clone(), wish(self, &id));
         let work = cx.background_spawn(async move {
-            let parsed = Arc::new(markdown::parse_document(&document));
+            let parsed = Arc::new(ParsedText { wish: own_wish, ..markdown::parse_document(&document, &loads) });
             let system = WindowTextSystem::new(text_system);
             let lay_out = |(width, em, resized): (f32, f32, HashMap<usize, f32>)| Arc::new(lay_out(parsed.clone(), Room { width, em, sizes: Some(&sizes), resized: Some(&resized) }, &system));
             let question = |(width, em, _): &(f32, f32, HashMap<usize, f32>)| card::question_layout(&document, *width, *em, &system);
@@ -471,10 +471,10 @@ impl CanvasView {
             let layout = lay_out(own);
             let pane = pane.map(|room| (room.0, room.1, lay_out(room)));
             let window = window.map(lay_out);
-            (document, parsed, (own_question, layout), pane, (window_question, window))
+            (document, loads, parsed, (own_question, layout), pane, (window_question, window))
         });
         let task = cx.spawn(async move |canvas_view, cx| {
-            let (document, parsed, (question, layout), pane, (window_question, window)) = work.await;
+            let (document, loads, parsed, (question, layout), pane, (window_question, window)) = work.await;
             let _ = canvas_view.update(cx, |canvas_view, cx| {
                 canvas_view.layouts.remove(&own_id);
                 let Some(index) = canvas_view.index_of(&own_id) else { return };
@@ -491,7 +491,7 @@ impl CanvasView {
                 if canvas_view.note.as_ref().is_some_and(|open| open.is_about(&own_id)) {
                     canvas_view.fit_open_note(cx);
                 }
-                let is_current = canvas_view.canvas.as_ref().and_then(|canvas| canvas.document(&own_id)).is_none_or(|now| now.markdown == document.markdown && now.loads == document.loads && now.extension("learn") == document.extension("learn"));
+                let is_current = canvas_view.canvas.as_ref().and_then(|canvas| canvas.document(&own_id)).is_none_or(|now| now.markdown == document.markdown && canvas_view.loads == loads && wish(canvas_view, &own_id) == canvas_view.cards[index].parsed.wish && now.extension("learn") == document.extension("learn"));
                 // Sizes of figures may have arrived in the meantime too.
                 let is_waiting = canvas_view.waits_for_sizes(&canvas_view.cards[index].live().layout) || canvas_view.reader.panes.iter().any(|pane| pane.id == own_id && canvas_view.waits_for_sizes(&pane.layout));
                 // The person may have chosen another size too.

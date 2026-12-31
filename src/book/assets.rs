@@ -1,7 +1,9 @@
 //! Images and PDFs that belong to a canvas. Text refers to them as `asset:name.png`.
 
 use super::Document;
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
+use image::ImageFormat;
+use resvg::usvg::roxmltree::{self, ParsingOptions};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -42,6 +44,37 @@ pub fn content_type(name: &str) -> &'static str {
 /// The most bytes a file may have. A source PDF may be larger than a picture.
 pub fn size_limit(name: &str) -> usize {
     if extension(name) == Some("pdf") { 100 * MB } else { 20 * MB }
+}
+
+/// Whether a file is what its name says. An agent can read what it adds to a canvas, so another file must not get in under the name of a
+/// picture. The error says nothing about what is in the file.
+pub fn check_content(name: &str, bytes: &[u8]) -> Result<()> {
+    let (kind, is_right) = match content_type(name) {
+        "image/svg+xml" => ("SVG", is_svg(bytes)),
+        "application/pdf" => ("PDF", bytes.starts_with(b"%PDF")),
+        // A picture often has the ending of another kind. That gives nothing away.
+        _ => ("picture", ending_of(bytes).is_some_and(|ending| ending != "svg")),
+    };
+    ensure!(is_right, "The file for {name} is no {kind}, so it was not added");
+    Ok(())
+}
+
+/// The ending for a picture, from what is in it.
+pub fn ending_of(bytes: &[u8]) -> Option<&'static str> {
+    match image::guess_format(bytes) {
+        Ok(ImageFormat::Png) => Some("png"),
+        Ok(ImageFormat::Jpeg) => Some("jpg"),
+        Ok(ImageFormat::Gif) => Some("gif"),
+        Ok(ImageFormat::WebP) => Some("webp"),
+        _ => is_svg(bytes).then_some("svg"),
+    }
+}
+
+fn is_svg(bytes: &[u8]) -> bool {
+    // Many programs write a DTD into an SVG.
+    let options = ParsingOptions { allow_dtd: true, ..Default::default() };
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    roxmltree::Document::parse_with_options(text, options).is_ok_and(|file| file.root_element().tag_name().name() == "svg")
 }
 
 /// The images attached to a question, without the invalid ones.
