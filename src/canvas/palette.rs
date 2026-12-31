@@ -11,7 +11,7 @@ use super::{
     shortcuts::{joined, keys_of},
     toast, versions,
 };
-use crate::{composer, controls, menu_bar, search, settings::questions::Questions, theme::Theme};
+use crate::{composer, controls, menu_bar, search, settings::questions::Questions, text::markdown::Document, theme::Theme};
 use gpui::{
     Action, AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MenuItem, MouseButton, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledText, Subscription, WeakFocusHandle, Window, actions, div, point, prelude::FluentBuilder, px, svg,
@@ -341,7 +341,6 @@ impl Canvas {
     pub(super) fn palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let palette = self.palette.as_ref()?;
         let theme = *cx.global::<Theme>();
-        let key = |key: SharedString| div().flex_shrink_0().px(px(6.)).py(px(2.)).rounded(px(4.)).bg(theme.text.opacity(0.08)).text_size(px(9.5)).font_weight(FontWeight::MEDIUM).text_color(theme.faint).child(key);
         let head = div()
             .flex()
             .items_center()
@@ -350,7 +349,7 @@ impl Canvas {
             .py(px(13.))
             .child(svg().path("search").size(px(15.)).flex_shrink_0().text_color(theme.faint))
             .child(div().flex_1().min_w_0().text_size(px(14.)).child(Input::new(&palette.field)))
-            .child(key("Esc".into()));
+            .child(controls::key_hint("Esc", 1., &theme));
         let rows = palette.found.iter().enumerate().map(|(at, found)| {
             let is_chosen = at == palette.chosen;
             let row = div().id(("found", at)).role(gpui::Role::ListBoxOption).aria_selected(is_chosen).px(px(10.)).py(px(8.)).rounded(px(8.)).cursor_pointer().when(is_chosen, |row| row.bg(theme.highlight).aria_active_descendant());
@@ -364,7 +363,7 @@ impl Canvas {
                 Found::Card(id) => {
                     let label = self.title_of(id);
                     let card = self.index_of(id).map(|card| &self.cards[card]);
-                    let title = title.when(card.is_some_and(|card| card.is_pending), |title| title.child(div().flex_shrink_0().text_size(px(10.5)).text_color(theme.accent).child("writing…")));
+                    let title = title.when(card.is_some_and(|card| card.is_pending), |title| title.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme.accent).child("writing…")));
                     row.aria_label(label.clone()).child(title.child(name(label)).children(self.badge(id, &theme, cx))).children(card.map(|card| self.snippet(card, &palette.words, &theme)))
                 }
             };
@@ -393,7 +392,7 @@ impl Canvas {
             .border_t_1()
             .border_color(theme.border)
             .children(rows)
-            .when(is_empty, |list| list.child(div().px(px(12.)).pt(px(18.)).pb(px(14.)).text_center().text_size(px(12.)).text_color(theme.faint).child("Nothing matches that.")));
+            .when(is_empty, |list| list.child(div().px(px(12.)).pt(px(18.)).pb(px(14.)).text_center().text_size(px(12.)).text_color(theme.dim).child("Nothing matches that.")));
         let width = (f32::from(self.area.size.width) * 0.92).min(560.);
         let panel = div()
             .id("palette")
@@ -428,17 +427,28 @@ impl Canvas {
         let key = node.origin["lens"].as_str().filter(|key| !key.is_empty())?;
         let label = cx.global::<Questions>().find(!node.is_followup(), key).map_or(key.to_string(), |question| question.label.clone());
         let pill = div().flex_shrink_0().px(px(8.)).py(px(1.5)).rounded_full().border_1().border_color(theme.accent.opacity(0.3)).bg(theme.accent.opacity(0.07));
-        Some(pill.text_size(px(9.5)).line_height(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.accent).child(label.to_uppercase()))
+        Some(pill.text_size(px(10.)).line_height(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.accent).child(label.to_uppercase()))
     }
 
     fn snippet(&self, card: &Card, words: &[String], theme: &Theme) -> gpui::Div {
-        let parts = self.book.as_ref().and_then(|book| book.node(&card.id)).map(|node| search::snippet(words, node, card.words(node))).unwrap_or_default();
+        let text = (!card.is_pdf).then(|| in_one_line(&card.document));
+        let parts = self.book.as_ref().and_then(|book| book.node(&card.id)).map(|node| search::snippet(words, node, text.as_deref().unwrap_or(&node.markdown))).unwrap_or_default();
         let (mut text, mut marks) = (String::new(), vec![]);
         for (part, is_match) in parts {
             let start = text.len();
             text += &part.replace(['\n', '\r'], " ");
             marks.extend(is_match.then(|| (start..text.len(), HighlightStyle { color: Some(theme.heading), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })));
         }
-        div().mt(px(3.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11.5)).text_color(theme.dim).child(StyledText::new(text).with_highlights(marks))
+        div().mt(px(3.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(theme.dim).child(StyledText::new(text).with_highlights(marks))
     }
+}
+
+/// `Document::text` has nothing between two paragraphs, so their words would run together.
+fn in_one_line(document: &Document) -> String {
+    super::selected_text(document, &(0..document.text.len())).replace("\n\n", " ")
+}
+
+#[test]
+fn the_paragraphs_of_a_found_document_stay_apart() {
+    assert_eq!(in_one_line(&crate::text::markdown::parse("# River\n\nIt flows.\n\n- slow\n- fast")), "River It flows. slow fast");
 }

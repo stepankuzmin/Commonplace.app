@@ -93,7 +93,7 @@ impl Canvas {
                 .child(item("save-as", "Save as…", Some("download"), |canvas, window, cx| canvas.save_book_as(window, cx))),
             Menu::Reach => self.reach_menu(body, cx),
             Menu::Project => {
-                let words = div().child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Commonplace")).child(div().text_size(px(10.)).text_color(theme.dim).child("Open source · MIT"));
+                let words = div().child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Commonplace")).child(div().text_size(px(11.)).text_color(theme.dim).child("Open source · MIT"));
                 body.aria_label("Commonplace project")
                     .w(px(264.))
                     .child(div().flex().items_center().gap(px(10.)).px(px(10.)).pt(px(8.)).pb(px(12.)).child(controls::icon("mark", 20., theme.heading)).child(words))

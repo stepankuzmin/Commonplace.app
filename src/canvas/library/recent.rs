@@ -52,7 +52,7 @@ impl Canvas {
             .hover(move |style| style.bg(hover))
             .tooltip(controls::tip(file.display().to_string()))
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme.heading).child(name))
-            .child(div().flex_none().text_size(px(11.)).text_color(theme.faint).child(changed))
+            .child(div().flex_none().text_size(px(11.)).text_color(theme.dim).child(changed))
             .on_click(cx.listener(move |canvas, _, window, cx| canvas.open_path(file.clone(), window, cx)))
     }
 }

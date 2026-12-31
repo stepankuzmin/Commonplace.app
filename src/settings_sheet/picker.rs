@@ -192,7 +192,7 @@ pub(super) fn searchable(
     cx: &mut Context<Sheet>,
 ) -> [Deferred; 2] {
     controls::bare_field(query, theme, cx);
-    let search = div().flex().items_center().gap(px(8.)).px(px(10.)).py(px(8.)).border_b_1().border_color(theme.border).child(controls::icon("search", 13., theme.faint)).child(div().flex_1().child(Input::new(query))).child(controls::key_hint("esc", 1., theme));
+    let search = div().flex().items_center().gap(px(8.)).px(px(10.)).py(px(8.)).border_b_1().border_color(theme.border).child(controls::icon("search", 13., theme.faint)).child(div().flex_1().child(Input::new(query))).child(controls::key_hint("Esc", 1., theme));
     let list = controls::popover(theme)
         .id("picker")
         .key_context("Picker")
@@ -307,7 +307,7 @@ impl Sheet {
     fn row(&self, at: usize, picker: &Picker, current: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let line = div().h(px(30.)).w_full().flex().items_center().gap(px(7.));
         let (id, name, is_recommended, detail) = match (&picker.rows[at], &picker.models) {
-            (Row::Group(name), _) => return line.px(px(8.)).pt(px(6.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.faint).child(*name).into_any_element(),
+            (Row::Group(name), _) => return line.px(px(8.)).pt(px(6.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.dim).child(*name).into_any_element(),
             (Row::Exact(id), _) if picker.used_for == Use::Answers => (id.clone(), format!("Test “{id}”"), false, "for tools".to_string()),
             (Row::Exact(id), _) => (id.clone(), format!("Use “{id}”"), false, "as-is".to_string()),
             (Row::Model { at, is_recommended }, Look::Found(models)) => {
@@ -320,7 +320,7 @@ impl Sheet {
         option(("model", at), name.clone(), name, id == current, at == picker.active, theme)
             .on_click(cx.listener(move |sheet, _, window, cx| sheet.take_row(at, window, cx)))
             .when(is_recommended, |row| row.child(chip("Recommended", theme)))
-            .child(div().flex_none().text_size(px(11.)).text_color(theme.faint).child(detail))
+            .child(div().flex_none().text_size(px(11.)).text_color(theme.dim).child(detail))
             .into_any_element()
     }
 

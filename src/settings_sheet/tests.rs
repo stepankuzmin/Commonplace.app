@@ -53,6 +53,17 @@ fn a_question_changes_with_every_letter_and_escape_gives_back_one_level(cx: &mut
 }
 
 #[gpui::test]
+fn a_long_label_leaves_room_for_the_key_beside_it(cx: &mut TestAppContext) {
+    let (sheet, _, cx) = open(Section::Questions, cx);
+    let label = "Compare with everything else about rivers ".repeat(5);
+    sheet.update(cx, |sheet, cx| sheet.change_questions(|questions| questions.edit(true, "explain", &label, "Compare."), cx));
+    cx.run_until_parked();
+    let body = cx.debug_bounds("settings-body").expect("the page is there");
+    let pill = cx.debug_bounds("pill: explain").expect("the question is there");
+    assert!(pill.right() <= body.right(), "{pill:?} goes over the edge of {body:?}");
+}
+
+#[gpui::test]
 fn removed_questions_make_room_for_one_of_the_persons_own(cx: &mut TestAppContext) {
     let (sheet, _, cx) = open(Section::Questions, cx);
     sheet.update_in(cx, |sheet, window, cx| {

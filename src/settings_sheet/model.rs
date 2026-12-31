@@ -599,7 +599,7 @@ impl Sheet {
                 .flex_1()
                 .min_w_0()
                 .child(div().font_weight(FontWeight::MEDIUM).text_color(if is_selected { theme.heading } else { theme.text }).child(choice.name()))
-                .child(div().text_size(px(12.)).text_color(theme.faint).child(choice.detail()));
+                .child(div().text_size(px(12.)).text_color(theme.dim).child(choice.detail()));
             let chip = self.chip(choice, theme).map(|(words, color, has_dot)| {
                 div().flex_none().flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(color).when(has_dot, |chip| chip.child(div().size(px(5.)).rounded_full().bg(color))).child(words)
             });
@@ -732,7 +732,7 @@ impl Sheet {
     fn key_field(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let choice = self.model.choice;
         let is_shown = self.model.is_key_shown;
-        let get = (choice == Choice::OpenRouter).then(|| text_action("get-key", "Get a key ↗", theme).text_size(px(11.)).text_color(theme.dim).on_click(|_, _, cx| cx.open_url(KEYS_PAGE)));
+        let get = (choice == Choice::OpenRouter).then(|| text_action("get-key", "Get a key ↗", theme).text_size(px(11.)).text_color(theme.accent).on_click(|_, _, cx| cx.open_url(KEYS_PAGE)));
         let remove = self.model.has_key.then(|| text_action("remove-key", "Remove the saved key", theme).text_size(px(11.)).on_click(cx.listener(|sheet, _, window, cx| sheet.remove_key(window, cx))));
         let has_focus = self.model.key.focus_handle(cx).contains_focused(window, cx);
         controls::bare_field(&self.model.key, theme, cx);
@@ -846,7 +846,7 @@ impl Sheet {
                 .into_any_element(),
             Look::Found(models) => part.children(problem).child(div().text_size(px(11.)).text_color(theme.dim).child(format!("{} installed.", plural(models.len())))).into_any_element(),
             Look::Failed(failure) => {
-                let page = (failure.kind == Kind::Network).then(|| text_action("get-ollama", "Download Ollama ↗", theme).on_click(|_, _, cx| cx.open_url(ollama::DOWNLOAD_PAGE)));
+                let page = (failure.kind == Kind::Network).then(|| text_action("get-ollama", "Download Ollama ↗", theme).text_color(theme.accent).on_click(|_, _, cx| cx.open_url(ollama::DOWNLOAD_PAGE)));
                 part.child(div().text_color(theme.warn).child(failure.message.clone())).child(div().flex().gap(px(14.)).child(again("Retry", cx)).children(page)).into_any_element()
             }
         }

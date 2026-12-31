@@ -525,7 +525,7 @@ impl Canvas {
         if self.closed_banner == Some(title) {
             return None;
         }
-        let close = button("close-banner", "Dismiss", &theme).child("×").on_click(cx.listener(move |canvas, _, _, cx| {
+        let close = button("close-banner", "Dismiss", &theme).child(controls::icon("close", 16., theme.dim)).on_click(cx.listener(move |canvas, _, _, cx| {
             canvas.closed_banner = Some(title);
             cx.notify();
         }));

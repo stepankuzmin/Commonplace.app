@@ -166,7 +166,7 @@ impl Sheet {
                 .on_click(cx.listener(move |sheet, _, window, cx| sheet.show(section, window, cx)))
                 .child(*name)
         });
-        let identity = div().px(px(6.)).text_size(px(11.)).text_color(theme.faint).child(div().font_weight(FontWeight::MEDIUM).text_color(theme.dim).child("Commonplace")).child("This Mac").child(version(option_env!("COMMONPLACE_COMMIT")));
+        let identity = div().px(px(6.)).text_size(px(11.)).text_color(theme.dim).child(div().font_weight(FontWeight::MEDIUM).text_color(theme.text).child("Commonplace")).child("This Mac").child(version(option_env!("COMMONPLACE_COMMIT")));
         div()
             .w(px(176.))
             .flex_none()
@@ -178,7 +178,7 @@ impl Sheet {
             .border_r_1()
             .border_color(theme.border)
             .bg(theme.bar.opacity(0.55))
-            .child(div().px(px(6.)).mb(px(16.)).text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(theme.heading).child("Settings"))
+            .child(div().h(px(28.)).flex().items_center().px(px(6.)).mb(px(12.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Settings"))
             .child(div().flex().flex_col().gap(px(2.)).children(items))
             .child(div().flex_1())
             .child(identity)
@@ -200,7 +200,7 @@ fn row(label: impl Into<SharedString>, detail: impl Into<SharedString>, control:
         .flex_col()
         .gap(px(2.))
         .child(div().text_color(theme.heading).font_weight(FontWeight::MEDIUM).child(label.into()))
-        .when(!detail.is_empty(), |words| words.child(div().max_w(px(298.)).text_size(px(12.)).text_color(theme.faint).child(detail)));
+        .when(!detail.is_empty(), |words| words.child(div().max_w(px(298.)).text_size(px(12.)).text_color(theme.dim).child(detail)));
     div().flex().items_center().justify_between().gap(px(16.)).min_h(px(56.)).child(words).child(div().flex_none().child(control))
 }
 
@@ -233,6 +233,7 @@ impl Render for Sheet {
         let pane = div().flex_1().min_w_0().flex().flex_col().child(head).child(
             div()
                 .id("settings-body")
+                .debug_selector(|| "settings-body".into())
                 .role(gpui::Role::TabPanel)
                 .flex_1()
                 .min_h_0()

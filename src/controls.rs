@@ -92,15 +92,15 @@ pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>, is_enab
         .bg(color)
         .text_color(theme.on_accent)
         .text_size(px(13.))
-        .font_weight(FontWeight::BOLD)
+        .font_weight(FontWeight::SEMIBOLD)
         .map(|button| if is_enabled { button.hover(move |style| style.bg(color.opacity(0.9))) } else { button.opacity(0.45).cursor_default() })
         .child(label)
 }
 
-/// Words in the accent color that do something, inside other words.
+/// Words that do something, inside other words. The ones that open the browser are links and get the accent color.
 pub fn text_action(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let (label, bold) = (label.into(), theme.heading);
-    press(id, label.clone(), theme).flex_none().rounded(px(4.)).text_color(theme.accent).font_weight(FontWeight::SEMIBOLD).hover(move |style| style.text_color(bold)).child(label)
+    press(id, label.clone(), theme).flex_none().rounded(px(4.)).text_color(theme.dim).font_weight(FontWeight::SEMIBOLD).hover(move |style| style.text_color(bold)).child(label)
 }
 
 pub fn icon(name: &'static str, size: f32, color: gpui::Hsla) -> impl IntoElement {
@@ -110,7 +110,7 @@ pub fn icon(name: &'static str, size: f32, color: gpui::Hsla) -> impl IntoElemen
 /// A key of the keyboard beside the words of a button. `scale` is the zoom of the canvas, or 1.
 pub fn key_hint(key: impl Into<SharedString>, scale: f32, theme: &Theme) -> Div {
     let size = px(16. * scale);
-    div().flex_none().min_w(size).h(size).px(px(4. * scale)).flex().items_center().justify_center().rounded(px(4. * scale)).bg(theme.text.opacity(0.08)).text_size(px(9. * scale)).text_color(theme.dim).child(key.into())
+    div().flex_none().min_w(size).h(size).px(px(4. * scale)).flex().items_center().justify_center().rounded(px(4. * scale)).bg(theme.text.opacity(0.08)).text_size(px(10. * scale)).font_weight(FontWeight::NORMAL).text_color(theme.dim).child(key.into())
 }
 
 pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, is_on: bool, theme: &Theme) -> Stateful<Div> {
