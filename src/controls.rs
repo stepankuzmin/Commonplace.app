@@ -1,6 +1,6 @@
 //! Buttons, switches, fields and menus for the settings and every other dialog.
 
-use crate::theme::Theme;
+use crate::theme::{MEDIUM, Theme};
 use gpui::{
     AnyElement, AnyView, App, AppContext, BoxShadow, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, Role,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Toggled, Window, actions, div, point, prelude::FluentBuilder, px, svg,
@@ -77,7 +77,7 @@ pub fn quiet(id: impl Into<ElementId>, label: impl Into<SharedString>, theme: &T
 /// A quiet button whose words are too short to say what it does.
 pub fn quiet_as(id: impl Into<ElementId>, label: impl Into<SharedString>, words: impl Into<SharedString>, theme: &Theme) -> Stateful<Div> {
     let (hover, bold) = (theme.highlight, theme.heading);
-    press(id, label, theme).justify_center().flex_none().h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.dim).hover(move |style| style.bg(hover).text_color(bold)).child(words.into())
+    press(id, label, theme).justify_center().flex_none().h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(MEDIUM).text_color(theme.dim).hover(move |style| style.bg(hover).text_color(bold)).child(words.into())
 }
 
 /// The main button of a dialog.
@@ -131,7 +131,7 @@ pub fn segments(id: &'static str, choices: impl IntoIterator<Item = (SharedStrin
             .px(px(8.))
             .rounded(px(6.))
             .text_size(px(if fills { 11. } else { 12. }))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(MEDIUM)
             .text_color(if is_on { theme.heading } else { theme.dim })
             .when(is_on, |button| button.bg(theme.card_head).shadow_sm())
             .hover(move |style| style.text_color(bold))

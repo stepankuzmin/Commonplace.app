@@ -11,7 +11,7 @@ use super::{
     shortcuts::{joined, keys_of},
     toast, versions,
 };
-use crate::{composer, controls, menu_bar, search, settings::questions::Questions, text::markdown::Document, theme::Theme};
+use crate::{composer, controls, menu_bar, search, settings::questions::Questions, text::markdown::Document, theme::{MEDIUM, Theme}};
 use gpui::{
     Action, AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MenuItem, MouseButton, ParentElement, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledText, Subscription, WeakFocusHandle, Window, actions, div, point, prelude::FluentBuilder, px, svg,
@@ -353,7 +353,7 @@ impl Canvas {
         let rows = palette.found.iter().enumerate().map(|(at, found)| {
             let is_chosen = at == palette.chosen;
             let row = div().id(("found", at)).role(gpui::Role::ListBoxOption).aria_selected(is_chosen).px(px(10.)).py(px(8.)).rounded(px(8.)).cursor_pointer().when(is_chosen, |row| row.bg(theme.highlight).aria_active_descendant());
-            let title = div().flex().items_center().gap(px(7.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.heading);
+            let title = div().flex().items_center().gap(px(7.)).text_size(px(13.)).font_weight(MEDIUM).text_color(theme.heading);
             let name = |name: String| div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name);
             let row = match found {
                 Found::Command(command) => {

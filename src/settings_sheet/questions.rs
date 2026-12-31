@@ -5,7 +5,7 @@ use crate::{
     controls::{self, key_hint, press, quiet},
     book::LENSES,
     settings::questions::{Question, Questions, THUMBS},
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{AppContext, Context, Div, Entity, Focusable, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px};
 use gpui_base::input::{InputEvent, InputState, TextareaState};
@@ -112,7 +112,7 @@ impl Sheet {
         };
         let warn = theme.warn;
         let remove = (!is_reaction).then(|| {
-            let button = press("remove-question", "Remove", theme).h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.dim);
+            let button = press("remove-question", "Remove", theme).h(px(28.)).px(px(8.)).rounded(px(6.)).text_size(px(12.)).font_weight(MEDIUM).text_color(theme.dim);
             button.hover(move |style| style.bg(warn.opacity(0.1)).text_color(warn)).child("Remove").on_click(cx.listener(move |sheet, _, window, cx| {
                 sheet.close_editor(window, cx);
                 sheet.change_questions(|questions| questions.remove(is_selection, key, true), cx);
@@ -150,7 +150,7 @@ impl Sheet {
                 .py(px(5.))
                 .rounded(px(8.))
                 .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(MEDIUM)
                 .text_color(if is_open(key) { theme.heading } else { theme.dim })
                 .when(is_open(key), |pill| pill.bg(theme.highlight_strong))
                 .hover(move |style| style.bg(hover).text_color(bold))
@@ -170,7 +170,7 @@ impl Sheet {
                 .py(px(5.))
                 .rounded(px(8.))
                 .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(MEDIUM)
                 .text_color(theme.dim)
                 .hover(move |style| style.bg(hover).text_color(bold))
                 .tooltip(controls::tip("Add a quick question"))
@@ -208,7 +208,7 @@ impl Sheet {
                 .border_dashed()
                 .border_color(theme.border)
                 .text_size(px(11.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(MEDIUM)
                 .text_color(theme.dim)
                 .hover(move |style| style.bg(hover).text_color(bold))
                 .on_click(cx.listener(move |sheet, _, window, cx| {

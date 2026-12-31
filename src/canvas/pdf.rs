@@ -22,11 +22,11 @@ use crate::{
         select::{self, Pieces, Spot},
         view::{Place, View},
     },
-    theme::{Theme, between},
+    theme::{MEDIUM, Theme, between},
 };
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, CursorStyle, FontWeight, Hsla, IntoElement, MouseDownEvent, ParentElement, PathBuilder, Pixels,
+    AnyElement, App, BorderStyle, Bounds, BoxShadow, ContentMask, Context, Corners, CursorStyle, Hsla, IntoElement, MouseDownEvent, ParentElement, PathBuilder, Pixels,
     Point, RenderImage, SharedString, StatefulInteractiveElement, Styled, Task, TextRun, Window, black, bounds, div, fill, font, point, prelude::FluentBuilder, px, quad, size, svg, white,
 };
 use serde_json::{Map, Value, json};
@@ -1074,7 +1074,7 @@ fn paint_bars(view: &View, ground: &Ground, theme: &Theme, window: &mut Window) 
 
 fn text_width(words: &str, window: &Window) -> f32 {
     let mut face = font(".SystemUIFont");
-    face.weight = FontWeight::MEDIUM;
+    face.weight = MEDIUM;
     let run = TextRun { len: words.len(), font: face, color: black(), background_color: None, underline: None, strikethrough: None };
     window.text_system().shape_line(words.to_string().into(), px(11.), &[run], None).width().into()
 }

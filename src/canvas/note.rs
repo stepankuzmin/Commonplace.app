@@ -9,10 +9,10 @@ use crate::{
         layout::{Room, TextLayout, lay_out},
         markdown,
     },
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{
-    Anchor, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, ScrollHandle,
+    Anchor, AnyElement, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, ScrollHandle,
     StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, canvas, div, point, prelude::FluentBuilder, px,
 };
 use serde_json::json;
@@ -358,7 +358,7 @@ impl Canvas {
             .border_color(theme.border)
             .bg(theme.text.opacity(0.025))
             .text_size(px(11.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(MEDIUM)
             .child(
                 button("delete-note", "Delete note")
                     .text_color(theme.dim)
