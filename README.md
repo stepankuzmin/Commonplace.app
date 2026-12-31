@@ -7,7 +7,7 @@ A Mac app for reading something hard with an AI beside you. Open a document, sel
 - **More than text.** Answers can have formulas, highlighted code, tables, diagrams, and quizzes.
 - **Files you own.** A canvas is saved as a `.canvas` file in the open [JSON Canvas](https://jsoncanvas.org/spec/1.0/) format. You can also save it as a web page that opens in any browser.
 - **Private.** No account and no telemetry. You choose the AI provider and which additional canvases and files it can read. When you enable web access, search terms can reach other sites.
-- **Native.** Written in Rust with [GPUI](https://www.gpui.rs). The app is 46 MB.
+- **Native.** Written in Rust with [GPUI](https://www.gpui.rs). The app is 52 MB.
 
 ![A document about river deltas on the canvas, with two answers beside the passages they explain and a follow-up below one of them](.github/screenshots/canvas.png)
 
