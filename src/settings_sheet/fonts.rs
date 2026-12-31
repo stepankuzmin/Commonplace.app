@@ -24,13 +24,12 @@ pub(super) struct Picker {
     _load: Task<()>,
 }
 
-/// The fonts that fit a search. Without one, the usual font comes first.
+/// The fonts that fit a search, first those that start with it. Without one, the usual font comes first.
 fn find(names: &[String], usual: &str, query: &str) -> Vec<String> {
     let query = query.to_lowercase();
     let mut found: Vec<String> = names.iter().filter(|name| query.split_whitespace().all(|word| name.to_lowercase().contains(word))).cloned().collect();
-    if query.trim().is_empty() {
-        found.sort_by_key(|name| name.as_str() != usual);
-    }
+    let start = query.trim();
+    found.sort_by_key(|name| if start.is_empty() { name != usual } else { !name.to_lowercase().starts_with(start) });
     found
 }
 
@@ -153,5 +152,11 @@ mod tests {
         assert_eq!(find(&names, "Charter", " "), ["Charter", "Avenir", "PT Mono", "PT Serif"]);
         assert_eq!(find(&names, "Charter", "mono pt"), ["PT Mono"]);
         assert!(find(&names, "Charter", "comic").is_empty());
+    }
+
+    #[test]
+    fn a_font_that_starts_with_the_search_comes_first() {
+        let names = ["American Typewriter", "Avenir", "Writer"].map(String::from);
+        assert_eq!(find(&names, "Charter", " writer"), ["Writer", "American Typewriter"]);
     }
 }
