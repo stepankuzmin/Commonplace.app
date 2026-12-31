@@ -1,7 +1,7 @@
 //! Removes a branch, and brings it back until its message goes away.
 
 use super::{CanvasView, Drag, answers::Running, card::Card};
-use crate::{ai::Part, book::{Canvas, Document}};
+use crate::{ai::Part, book::{Canvas, Document, ids}, settings::access::{Access, Kind}};
 use gpui::{Context, Window};
 use std::{collections::{HashMap, HashSet}, sync::Arc, time::Duration};
 
@@ -15,7 +15,7 @@ pub(super) struct Removal {
     /// The starting document of the branch.
     root: String,
     /// Answers of a provider keep arriving, and wait here. An agent writes its answers into `documents`.
-    running: HashMap<String, Running>,
+    pub(super) running: HashMap<String, Running>,
     parts: Vec<(String, Part)>,
 }
 
@@ -134,6 +134,11 @@ impl CanvasView {
         // An agent may have written here in the meantime, and a layout that was not done when the branch went away was given up.
         ids.iter().for_each(|id| self.sync_card(id, cx));
         self.show_agent_work(cx);
+        // An answer may have asked for the web in the meantime, or the person may have allowed it for all.
+        if Access::of(cx).allows(Kind::Search) {
+            self.go_on_with_web(cx);
+        }
+        ids.iter().for_each(|id| self.show_wish(id, cx));
         // The answer above the branch may have come while it was away.
         self.ask_ready(cx);
         if self.current != removal.current && self.index_of(&removal.current).is_some() {
@@ -142,6 +147,7 @@ impl CanvasView {
                 self.open_in_reader(&removal.current, window, cx);
             }
         }
+        self.tell_about_wishes(cx);
         self.save_soon(false, cx);
         cx.notify();
     }
@@ -196,16 +202,22 @@ impl CanvasView {
 
     /// The branch is gone for good, and so are the files that only it needed.
     pub(super) fn finish_removal(&mut self, cx: &mut Context<Self>) {
-        let (Some(removal), Some(canvas)) = (self.removal.take(), &self.canvas) else { return };
+        let (Some(mut removal), Some(canvas)) = (self.removal.take(), &mut self.canvas) else { return };
         removal.running.values().for_each(Running::stop);
-        self.delete_assets(&canvas.orphaned_assets(&removal.documents));
-        let ids: Vec<String> = removal.documents.into_iter().map(|(_, document)| document.id.clone()).collect();
+        let ids: Vec<String> = removal.documents.iter().map(|(_, document)| document.id.clone()).collect();
+        // Pictures that only an earlier state of a card had go too.
+        removal.documents.extend(canvas.forget_deleted(&removal.documents, &ids::now()));
+        let orphaned = canvas.orphaned_assets(&removal.documents);
+        self.delete_assets(&orphaned);
         if let Some(canvas) = &mut self.canvas {
             canvas.forget_gone(&ids);
             canvas.forget_words(&ids);
         }
         self.tell_agent_removed(&ids, cx);
         self.save_soon(false, cx);
+        // Later, because this may run while another message takes the place of this one, or before the person leaves the canvas.
+        let canvas_view = cx.entity();
+        cx.defer(move |cx| canvas_view.update(cx, |canvas_view, cx| canvas_view.tell_about_wishes(cx)));
     }
 
     /// A file that cannot be deleted only takes up space.

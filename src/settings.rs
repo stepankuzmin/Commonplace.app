@@ -1,6 +1,8 @@
 //! Who answers, as the person has chosen it. Keys are only in the Keychain.
+pub mod access;
 pub mod key;
 pub mod questions;
+pub mod servers;
 
 use crate::{
     ai::{Failure, Kind, Provider, agents::Agent, openai::Server},

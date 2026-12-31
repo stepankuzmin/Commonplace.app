@@ -16,6 +16,7 @@ let turnCounter = 0;
 let active = 0;
 let maxActive = 0;
 const turns = new Map();
+const threads = new Map();
 
 function emit(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -40,6 +41,39 @@ function useTool(threadId, turnId) {
     say(threadId, turnId, `It is ${result.contentItems[0].text}.`);
     emit({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } });
   };
+}
+
+// Only a thread that starts with the web can search it. The app has to interrupt the one that asked.
+function useWeb(threadId, turnId, transcript) {
+  if (threads.get(threadId) === "live") {
+    say(threadId, turnId, transcript.includes("<assistant>Let me look.</assistant>") ? "Moles dig." : "What was said is gone.");
+    emit({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } });
+    return;
+  }
+  say(threadId, turnId, "Let me look.");
+  emit({ id: 900, method: "item/tool/call", params: { threadId, turnId, callId: "c", namespace: null, tool: "use_web", arguments: { query: "moles" } } });
+  finishTool = (result) => {
+    if (result.success) return;
+    say(threadId, turnId, "No web.");
+    emit({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } });
+  };
+}
+
+// Runs a tool before it asks for the web. A thread that does not hear that the tool has run would run it again, and every thread writes a title.
+function changeThenUseWeb(threadId, turnId, transcript) {
+  const isDone = transcript.includes("read") && transcript.includes('{"ids":["east"]}') && transcript.includes('{"text":"18"}');
+  const goOn = () => {
+    if (threads.get(threadId) === "live") {
+      say(threadId, turnId, "TITLE: Moles again\n\nMoles dig.");
+      emit({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } });
+      return;
+    }
+    emit({ id: 900, method: "item/tool/call", params: { threadId, turnId, callId: "w", namespace: null, tool: "use_web", arguments: { query: "moles" } } });
+  };
+  if (isDone) return goOn();
+  if (threads.get(threadId) !== "live") say(threadId, turnId, "TITLE: Moles\n\nLet me look.");
+  finishTool = goOn;
+  emit({ id: 900, method: "item/tool/call", params: { threadId, turnId, callId: "c", namespace: null, tool: "read", arguments: { ids: ["east"] } } });
 }
 
 let finishTool = null;
@@ -149,6 +183,7 @@ process.stdin.on("data", (chunk) => {
     } else if (method === "thread/start") {
       const threadId = `thread-${++threadCounter}`;
       dynamicTools = params.dynamicTools ?? [];
+      threads.set(threadId, params.config?.web_search);
       emit({ id, result: { thread: { id: threadId, ephemeral: true } } });
     } else if (method === "turn/start") {
       const turnId = `turn-${++turnCounter}`;
@@ -163,6 +198,14 @@ process.stdin.on("data", (chunk) => {
           turn: { id: turnId, status: "inProgress" },
         },
       });
+      if (params.input?.some((part) => part.text?.includes("CHANGE_THEN_USE_WEB"))) {
+        changeThenUseWeb(params.threadId, turnId, params.input[0].text);
+        continue;
+      }
+      if (params.input?.some((part) => part.text?.includes("USE_WEB"))) {
+        useWeb(params.threadId, turnId, params.input[0].text);
+        continue;
+      }
       if (params.input?.some((part) => part.text?.includes("USE_TOOL"))) {
         useTool(params.threadId, turnId);
         continue;

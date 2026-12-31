@@ -241,7 +241,7 @@ impl Sheet {
             .flex_col()
             .gap(px(16.))
             .child(self.surface(true, theme, window, cx))
-            .child(super::row("Follow-ups ask the same questions", "One set everywhere. Turn off to give follow-ups their own.", link, theme))
+            .child(super::row("Follow-ups ask the same questions", "Turn off to set follow-up questions separately.", link, theme))
             .when(!is_linked, |section| section.child(self.surface(false, theme, window, cx)))
     }
 }

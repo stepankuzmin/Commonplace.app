@@ -231,10 +231,10 @@ static SESSION: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tool(
             "open_canvas",
             "Show a canvas in Commonplace and become the agent that answers the person's questions in it. Give exactly one of canvas, path and content. path takes Markdown, PDF or JSON Canvas. It \
-            returns at once: call next_question to wait for the person. read, search and change need no open canvas.",
+            returns at once: call next_question to wait for the person. Every other tool except library needs a canvas that you opened with this one.",
             object([
                 ("canvas?", text("The id of a saved canvas, from library")),
-                ("path?", text("A Markdown, PDF or .canvas file")),
+                ("path?", text("A PDF, a .canvas file, or a text file that ends in .md, .markdown, .txt or .json")),
                 ("content?", text("The starting document of a new canvas, in Markdown")),
                 ("title?", text("The title of a new canvas. Needed with content and with a Markdown file")),
                 ("base_url?", text("The http address that the text came from, for its relative links and images")),

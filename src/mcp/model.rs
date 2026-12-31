@@ -1,4 +1,4 @@
-//! The tools of the model that answers in the app itself. It reaches only the canvases that the person gave it.
+//! The tools of the model that answers in the app itself. It reaches only the canvas that it answers in.
 
 use super::stored;
 use crate::{
@@ -7,27 +7,20 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-/// The tools that work on canvases. The model gets each question from the app, so it needs no session.
+/// The tools that work on a canvas. The model gets each question from the app, so it needs no session and no list of other canvases.
 pub fn tools() -> Vec<Value> {
-    tools::tools().to_vec()
+    tools::tools().iter().filter(|tool| tool["name"] != "library").cloned().collect()
 }
 
-/// Runs a tool on another thread than the main one. `canvases` are the ones that the model may use, and `ask` hands a call to the window
-/// that has the canvas.
-pub fn run(store: &Store, name: &str, args: &Value, by: &str, canvases: &[String], ask: impl Fn(&str, &Value) -> Value) -> Value {
+/// Runs a tool on another thread than the main one. `own` is the canvas of the answer, and `ask` hands a call to the window that has it.
+pub fn run(store: &Store, name: &str, args: &Value, by: &str, own: &str, ask: impl Fn(&str, &Value) -> Value) -> Value {
     match tools::check(name, args) {
         Some(Ok(())) if tools().iter().any(|tool| tool["name"] == name) => {}
         Some(Err(refusal)) => return refusal.write(),
         _ => return Refusal::new("invalid_action", format!("There is no tool {name}.")).write(),
     }
-    let open = || serde_json::from_value::<Vec<String>>(ask("open_ids", &Value::Null)).unwrap_or_default();
-    if name == "library" {
-        let open = open();
-        return stored::list(&store.keeping(open.clone()), args, &open, Some(canvases));
-    }
-    let id = stored::id(args, "canvas").unwrap_or_default();
-    if !canvases.contains(&id) {
-        return Refusal::new("forbidden", "The person has not given you this canvas. They can do that at the top of the window.").write();
+    if stored::id(args, "canvas").is_none_or(|id| id != own) {
+        return Refusal::new("forbidden", "You can use only the canvas of the question.").write();
     }
     let writes = matches!(name, "change" | "compact");
     // The files of this Mac are not the model's.
@@ -64,21 +57,19 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
-    fn a_model_reaches_only_the_canvases_it_was_given() {
+    fn a_model_reaches_only_the_canvas_of_its_answer() {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
         let canvases: Vec<Canvas> = ["Open", "Closed", "Secret"].map(|title| Canvas::new(title, &format!("The {title} text."), None)).into_iter().collect();
         canvases.iter().for_each(|canvas| store.save(canvas, &canvas.updated_at).unwrap());
-        let given: Vec<String> = canvases[..2].iter().map(|canvas| canvas.id.clone()).collect();
         let window = Mutex::new((Host::new(store.clone()), [canvases[0].clone()]));
         let ask = |name: &str, args: &Value| {
             let (host, shown) = &mut *window.lock().unwrap();
             host.for_model(name, args, shown)
         };
-        let run = |name: &str, args: Value| run(&store, name, &args, "The model", &given, ask);
-        let mut titles: Vec<String> = run("library", json!({}))["rows"].as_array().unwrap().iter().map(|row| row["title"].as_str().unwrap().to_string()).collect();
-        titles.sort();
-        assert_eq!(titles, ["Closed", "Open"]);
-        assert_eq!(run("library", json!({ "query": "Secret" }))["total"], 0);
+        let run_in = |own: &Canvas, name: &str, args: Value| run(&store, name, &args, "The model", &own.id, ask);
+        let run = |name: &str, args: Value| run_in(&canvases[0], name, args);
+        assert!(!tools().iter().any(|tool| tool["name"] == "library"));
+        assert!(run("library", json!({}))["rows"].is_null(), "it does not learn that there are other canvases");
         for tool in ["read", "search", "change"] {
             let args = match tool {
                 "search" => json!({ "canvas": canvases[2].id, "query": "text" }),
@@ -87,11 +78,11 @@ mod tests {
             };
             assert_eq!(run(tool, args)["error"], "forbidden");
         }
-        // Both the canvas in the window and the closed one can be read and changed.
+        // It can read and change its canvas in the window, and also after the person has closed it.
         for canvas in &canvases[..2] {
-            let read = run("read", json!({ "canvas": canvas.id }));
+            let read = run_in(canvas, "read", json!({ "canvas": canvas.id }));
             let add = json!({ "canvas": canvas.id, "revision": read["revision"], "operation_id": "o1", "actions": [{ "op": "add", "text": "New" }] });
-            assert_eq!(run("change", add)["status"], "saved", "{}", canvas.title);
+            assert_eq!(run_in(canvas, "change", add)["status"], "saved", "{}", canvas.title);
         }
         assert!(window.lock().unwrap().1[0].documents.len() == 2 && store.load(&canvases[1].id).unwrap().unwrap().documents.len() == 2);
         assert!(window.lock().unwrap().0.take_changes().iter().any(|change| matches!(change, Change::Cards { .. })));
@@ -99,6 +90,7 @@ mod tests {
         let with_file = json!({ "canvas": canvases[0].id, "revision": "x", "operation_id": "o2", "assets": [{ "name": "a.png", "file_path": "/etc/passwd" }], "actions": [{ "op": "add", "text": "New" }] });
         assert_eq!(run("change", with_file)["error"], "forbidden");
         assert_eq!(run("app", json!({ "canvas": canvases[0].id, "operation_id": "o3", "action": { "op": "reload" } }))["status"], "needs_confirmation");
+        assert_eq!(run("library", json!({}))["error"], "invalid_action");
         assert_eq!(run("open_canvas", json!({ "path": "/etc/passwd" }))["error"], "invalid_action");
         assert_eq!(run("read", json!({}))["error"], "invalid_action");
         std::fs::remove_dir_all(store.folder()).unwrap();

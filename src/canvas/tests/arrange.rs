@@ -52,7 +52,7 @@ fn a_pinned_card_keeps_its_window_and_returns_to_its_place(cx: &mut TestAppConte
     // The document opens again with its window.
     canvas_view.update_in(cx, |canvas_view, window, cx| {
         let canvas = canvas_view.canvas.clone().unwrap();
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
         assert_eq!((canvas_view.pins.len(), canvas_view.camera_of(card)), (1, moved));
     });
@@ -356,7 +356,7 @@ fn column(cx: &mut TestAppContext) -> (Entity<CanvasView>, &mut VisualTestContex
     }
     let (canvas_view, cx) = open(cx);
     canvas_view.update_in(cx, |canvas_view, window, cx| {
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     });
     cx.run_until_parked();
@@ -473,7 +473,7 @@ fn a_card_has_the_size_that_was_dragged_whatever_is_in_it(cx: &mut TestAppContex
 
     canvas_view.update_in(cx, |canvas_view, window, cx| {
         let canvas = canvas_view.canvas.clone().unwrap();
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     });
     cx.run_until_parked();

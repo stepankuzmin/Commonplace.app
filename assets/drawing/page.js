@@ -199,11 +199,13 @@ async function drawPage(stage, job) {
 const EMPTY = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4MCIgaGVpZ2h0PSI2MCIvPg==";
 
 async function diagram({ source, dark, open }) {
-  if (!open) source = source.replace(/(\bimg"?\s*:\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,}]+)/g, (whole, name) => (/https:|\/\//i.test(whole) ? `${name}"${EMPTY}"` : whole));
+  if (!open) source = source.replace(/(\bimg"?\s*:\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,}]+)/g, (whole, name) => (/https:|\/\//i.test(whole) && !/^["']?\s*data:/i.test(whole.slice(name.length)) ? `${name}"${EMPTY}"` : whole));
   // The bundle of Mermaid leaves the module under this name.
   const mermaid = globalThis.mermaid?.render ? globalThis.mermaid : __esbuild_esm_mermaid_nm.mermaid.default;
   mermaid.initialize({
     startOnLoad: false,
+    // The data of a picture is part of the text.
+    maxTextSize: 2e8,
     securityLevel: "strict",
     htmlLabels: false,
     suppressErrorRendering: true,

@@ -205,11 +205,6 @@ impl Store {
         Ok(self.canvases.join("views").join(format!("{}.json", check_id(id)?)))
     }
 
-    /// Which texts may load pictures from the web.
-    fn loads(&self, id: &str) -> Result<PathBuf> {
-        Ok(self.canvases.join("loads").join(format!("{}.json", check_id(id)?)))
-    }
-
     fn assets(&self, id: &str) -> Result<PathBuf> {
         Ok(self.canvases.join("assets").join(check_id(id)?))
     }
@@ -357,15 +352,12 @@ impl Store {
         Ok(Some(canvas))
     }
 
-    /// The place where the person was, and which pictures may load. Both are not in the file.
+    /// The place where the person was. It is not in the file.
     fn restore_place(&self, canvas: &mut Canvas) -> Result<()> {
         let id = canvas.id.clone();
         let view = fs::read(self.view(&id)?).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         if let Some(view) = view.filter(|view| view["book_id"] == *id) {
             canvas.set_view_state(&view["view_state"]);
-        }
-        if let Some(loads) = fs::read(self.loads(&id)?).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
-            canvas.read_loads(&loads);
         }
         Ok(())
     }
@@ -539,6 +531,8 @@ impl Store {
     pub fn tidy(&self) {
         // The next start is soon enough if an agent is writing.
         let Some(_turn) = self.turn_now() else { return };
+        // Older versions remembered here which pictures from the web the person had loaded.
+        let _ = remove_folder(&self.canvases.join("loads"));
         // Only these can have something to remove. Everything that was ever opened would make the start slower.
         for id in self.copies().collect::<Vec<_>>() {
             let _ = self.release_now(&id);
@@ -633,12 +627,8 @@ impl Store {
         write(&self.view(id)?, json!({ "book_id": id, "view_state": view_state }).to_string().as_bytes())
     }
 
-    pub fn save_loads(&self, canvas: &Canvas) -> Result<()> {
-        write(&self.loads(&canvas.id)?, canvas.write_loads().to_string().as_bytes())
-    }
-
     pub fn delete(&self, id: &str) -> Result<()> {
-        for path in [self.working_copy(id)?, self.summary(id)?, self.view(id)?, self.loads(id)?, self.home_file(id)?] {
+        for path in [self.working_copy(id)?, self.summary(id)?, self.view(id)?, self.home_file(id)?] {
             remove(&path)?;
         }
         remove_folder(&self.assets(id)?)
@@ -756,11 +746,8 @@ mod tests {
         let store = temporary();
         let path = file(&store, include_str!("../tests/fixtures/corpus/04-assets-png-svg.canvas"));
         let mut canvas = store.open_file(&path).unwrap();
-        // The place where the person was and the click on "Load" are not in the file.
+        // The place where the person was is not in the file.
         let root = canvas.root_id.clone();
-        canvas.allow_pictures(&root, ["https://e.org/a.png".to_string()]);
-        store.save_loads(&canvas).unwrap();
-        assert!(!store.export(&canvas.id).unwrap().contains("https://e.org/a.png"));
         canvas.set_view_state(&json!({ "mode": "canvas", "node_id": root, "view": { "x": 4, "y": 5.5, "scale": 1 } }));
         store.save_view(&canvas.id, &canvas.view_state).unwrap();
         let (before, files, list) = (store.load(&canvas.id).unwrap().unwrap(), store.files(&canvas.id).unwrap(), store.list());
@@ -774,7 +761,10 @@ mod tests {
         let draft = store.import(include_str!("../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
         fs::write(&path, "{}").unwrap();
         assert!(store.save(&again, &ids::now().into()).is_err());
+        let loads = store.canvases.join("loads");
+        fs::create_dir(&loads).unwrap();
         store.tidy();
+        assert!(!loads.exists(), "nothing remembers which pictures were loaded");
         let mut drafts = store.drafts();
         drafts.sort();
         assert_eq!((drafts, store.has_copy(&again.id).unwrap()), (vec![again.id.clone(), draft.id], true));

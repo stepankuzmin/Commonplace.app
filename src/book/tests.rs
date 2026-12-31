@@ -208,6 +208,33 @@ fn a_snapshot_leaves_out_what_the_person_did() {
 }
 
 #[test]
+fn a_snapshot_leaves_out_what_nobody_sees() {
+    let mut canvas = Canvas::new("Title", "New text", None);
+    let root = canvas.root_id.clone();
+    let ask = Ask { document_id: "ask".into(), parent_id: Some(root.clone()), quick_question: Some("eli5".into()), instruction: Some("I am dyslexic.".into()), ..Default::default() };
+    canvas.ask(ask, "1").unwrap();
+    canvas.answer("ask", None, Some("An answer."), None);
+    let reaction = New { id: "up".into(), parent_id: Some(root.clone()), markdown: "👍".into(), instruction: Some("I am in a hurry.".into()), is_note: true, is_docked: true, ..Default::default() };
+    canvas.create(reaction, "2").unwrap();
+    canvas.set_extension("up", "note", json!({ "docked": true, "reaction": true }));
+    let pdf = |is_converting: bool| json!({ "version": 2, "converting": is_converting, "converted": !is_converting, "original_markdown": "Old text" });
+    canvas.set_extension(&root, "pdf", pdf(false));
+    let page = portable::snapshot(&canvas, &Default::default());
+    assert!(!page.contains("I am dyslexic.") && !page.contains("I am in a hurry.") && !page.contains("Old text"));
+    let read = portable::import(&page).unwrap().0;
+    assert_eq!((read.documents["ask"].markdown.as_str(), &read.documents["ask"].origin["lens"]), ("An answer.", &json!("eli5")));
+    assert!(read.documents["up"].is_reaction() && read.documents["up"].markdown == "👍");
+    // A file of the person keeps all of it.
+    let saved = portable::export(&canvas, &Default::default()).unwrap();
+    assert!(["I am dyslexic.", "I am in a hurry.", "Old text"].iter().all(|text| saved.contains(text)));
+    // A PDF whose text is not finished gets its own text back when the snapshot is opened.
+    canvas.set_extension(&root, "pdf", pdf(true));
+    let mut read = portable::import(&portable::snapshot(&canvas, &Default::default())).unwrap().0;
+    assert_eq!(crate::pdf::convert::undo_unfinished(&mut read), std::slice::from_ref(&root));
+    assert_eq!(read.documents[&root].markdown, "Old text");
+}
+
+#[test]
 fn files_of_removed_cards_are_removed_unless_another_card_shows_them() {
     let mut canvas = Canvas::new("t", "![](asset:a.png)", None);
     let root = canvas.root_id.clone();

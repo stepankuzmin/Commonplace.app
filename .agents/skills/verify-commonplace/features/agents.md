@@ -1,6 +1,6 @@
 # Agents
 
-Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens a Canvas in the running app, waits, and answers the Questions that a person asks there. It can also list, read and add to saved Canvases.
+Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens a Canvas in the running app, waits, and answers the Questions that a person asks there. It can list the titles of the other Canvases, but it has to open one to read or change it.
 
 ## Sub-features
 
@@ -8,7 +8,7 @@ Claude Code and Codex start `Commonplace mcp` and use its tools. An agent opens 
 - `agent-answer` sends a Question to the agent and shows its Answer.
 - `agent-end` ends the Session, and the Canvas stays saved.
 - `agent-away` saves Questions while the agent is gone.
-- `agent-stored` lists, reads, searches and changes Canvases that are not open.
+- `agent-stored` lists the titles of saved Canvases for an agent. Only a script on the command line reads and changes one that nobody opened.
 - `agent-suggest` shows what an agent or a script wants to change in the person's words.
 
 ## How to get to it (user POV)

@@ -16,8 +16,6 @@ const RETRY: Duration = Duration::from_secs(2);
 enum Job {
     /// The canvas as it is now, and whether only the place where the person was changed.
     Save(Box<Canvas>, bool),
-    /// Which texts of the canvas may load pictures from the web.
-    SaveLoads(Box<Canvas>),
     /// Puts a canvas into a file that the person has chosen.
     SaveTo(Box<Canvas>, PathBuf, mpsc::Sender<Result<()>>),
     /// The canvas is closed.
@@ -59,10 +57,6 @@ impl Saver {
 
     pub fn delete(&self, id: &str) {
         let _ = self.jobs.send(Job::Delete(id.to_string()));
-    }
-
-    pub fn save_loads(&self, canvas: Canvas) {
-        let _ = self.jobs.send(Job::SaveLoads(Box::new(canvas)));
     }
 
     /// Returns when everything is on disk, or the error that kept it from there.
@@ -119,8 +113,6 @@ fn run(store: &Store, jobs: &mpsc::Receiver<Job>, report: impl Fn(Option<anyhow:
                 let not_before = before.map_or_else(Instant::now, |pending| pending.not_before);
                 waiting.insert(canvas.id.clone(), Pending { canvas, only_view, not_before });
             }
-            // Without this file the person is only asked again.
-            Ok(Job::SaveLoads(canvas)) => drop(store.save_loads(&canvas)),
             Ok(Job::SaveTo(canvas, path, done)) => {
                 let result = store.save_to(&canvas, &path);
                 if result.is_ok() {

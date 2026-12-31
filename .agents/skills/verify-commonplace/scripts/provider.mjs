@@ -1,6 +1,7 @@
 // A stand-in for an AI provider on this Mac. Usage: node provider.mjs ADDRESS_FILE LOG_FILE
 // The question decides what happens: SLOW writes for a minute, FAIL is refused with HTTP 500, PICTURE answers with a picture from the web,
-// ADD puts a card and a connection on the canvas with a tool, and COMPACT suggests to bring a branch back into the card above it.
+// ADD puts a card and a connection on the canvas with a tool, WEB reads example.com, COMPACT suggests to bring a branch back into the card above it, and SERVER uses the
+// last tool of the MCP servers with arguments for DeepWiki.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { setTimeout as pause } from "node:timers/promises";
@@ -21,7 +22,7 @@ function answer(question, title) {
 }
 
 // The next tool that the stand-in uses for a question, or nothing when it has everything.
-function nextCall(question, messages) {
+function nextCall(question, messages, tools) {
   const [, document, sourceId, canvas, revision] = /document (\S+), below document (\S+), in the canvas (\S+) at revision (\S+)\./.exec(words(messages[0].content)) ?? [];
   const results = messages.filter((message) => message.role === "tool").map((message) => JSON.parse(message.content));
   if (!document) return null;
@@ -29,6 +30,8 @@ function nextCall(question, messages) {
     const actions = [{ op: "add", title: "From the model", text: "The model put this card here.", alias: "new" }, { op: "link", source: "new", target: sourceId, label: "about" }];
     return { name: "change", arguments: { canvas, revision, operation_id: `add-${document}`, actions } };
   }
+  if (question.includes("WEB") && results.length === 0) return { name: "web_page", arguments: { url: "https://example.com" } };
+  if (question.includes("SERVER") && results.length === 0) return { name: tools.at(-1).function.name, arguments: { repoName: "facebook/react" } };
   if (!question.includes("COMPACT") || results.length > 1) return null;
   if (results.length === 0) return { name: "read", arguments: { canvas, view: "ancestors", ids: [sourceId] } };
   const [target, source] = results[0].rows.slice(-2);
@@ -38,7 +41,7 @@ function nextCall(question, messages) {
 const server = createServer(async (request, response) => {
   let body = "";
   for await (const part of request) body += part;
-  const messages = body ? JSON.parse(body).messages ?? [] : [];
+  const { messages = [], tools = [] } = body ? JSON.parse(body) : {};
   const question = messages.length ? words(messages.findLast((message) => message.role === "user").content) : "";
   const tool = messages.at(-1)?.role === "tool" ? messages.at(-1).content : undefined;
   appendFileSync(logFile, `${JSON.stringify({ method: request.method, url: request.url, question, tool })}\n`);
@@ -50,7 +53,7 @@ const server = createServer(async (request, response) => {
   if (!request.url.endsWith("/chat/completions")) return json(404, { error: { message: "The stand-in does not know this address" } });
   if (question.includes("FAIL")) return json(500, { error: { message: "The stand-in fails when it is asked to" } });
   response.writeHead(200, { "Content-Type": "text/event-stream" });
-  const next = nextCall(question, messages);
+  const next = nextCall(question, messages, tools);
   if (next) {
     const call = { index: 0, id: `call-${messages.length}`, type: "function", function: { name: next.name, arguments: JSON.stringify(next.arguments) } };
     response.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [call] } }] })}\n\n`);

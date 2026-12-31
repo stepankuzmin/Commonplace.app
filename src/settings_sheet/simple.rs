@@ -68,10 +68,10 @@ impl Sheet {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(row("Theme", "What the app follows.", themes, theme))
-            .child(row("Reading size", "Scales every card; each can fine-tune.", size, theme))
+            .child(row("Theme", "", themes, theme))
+            .child(row("Reading size", "Applies to every card.", size, theme))
             .child(row("Reading font", "For documents, answers and notes.", self.font_button(&READING_FONT, "Reading font", theme, cx), theme))
-            .child(row("Writing font", "For everything you write and edit.", self.font_button(&WRITING_FONT, "Writing font", theme, cx), theme))
+            .child(row("Writing font", "For text you write and edit.", self.font_button(&WRITING_FONT, "Writing font", theme, cx), theme))
     }
 
     pub(super) fn canvas(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -99,15 +99,15 @@ impl Sheet {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(row("Minimap", "Shows all cards and the part of the canvas view on the screen.", minimap, theme))
-            .child(row("Auto-collapse", "Collapses branches you've moved on from. Your current trail stays open.", toggle, theme))
+            .child(row("Minimap", "An overview of the canvas.", minimap, theme))
+            .child(row("Auto-collapse", "Collapses branches you haven't used for a while.", toggle, theme))
             .child(row("Collapse after", "", after, theme).when(!is_on, |row| row.opacity(0.45)))
     }
 
     pub(super) fn images(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let is_on = settings::draws_images(&self.store);
         let toggle = controls::switch("ai-images", "Draw with Codex", is_on, theme).on_click(cx.listener(move |sheet, _, _, cx| sheet.set("ai-images", (!is_on).then_some("on"), cx)));
-        let detail = "When you ask for a picture, your agent can use Codex to draw it. Each picture costs extra tokens, so this is off by default. Install Codex and sign in to use it.";
+        let detail = "Agents can draw pictures with Codex. Each picture uses extra tokens. Codex must be installed and signed in.";
         row("Draw with Codex", detail, toggle, theme)
     }
 }

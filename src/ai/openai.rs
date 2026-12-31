@@ -53,22 +53,10 @@ fn ask(server: &Server, messages: &Value, temperature: f64, tools: Option<(&Tool
         return Err(Failure::new(Kind::Settings, "A provider base URL is required."));
     }
     let address = if base.ends_with("/chat/completions") { base.to_string() } else { format!("{base}/chat/completions") };
-    let mut body = json!({ "model": server.model, "messages": messages, "stream": true, "temperature": temperature });
-    if !server.reasoning.is_empty() {
-        body["reasoning_effort"] = server.reasoning.as_str().into();
-    }
-    if let Some((tools, may_call)) = tools {
-        body["tools"] = tools.functions();
-        if !may_call {
-            body["tool_choice"] = "none".into();
-        }
-        if tools.web && address.starts_with("https://openrouter.ai/") {
-            body["tools"].as_array_mut().expect("the tools are a list").push(json!({ "type": "openrouter:web_search" }));
-        }
-    }
+    let body = body(server, &address, messages, temperature, tools);
     let mut headers = vec![("Content-Type", "application/json".to_string()), ("Accept", "text/event-stream".to_string())];
     headers.extend(server.key.as_ref().map(|key| ("Authorization", format!("Bearer {key}"))));
-    if address.starts_with("https://openrouter.ai/") {
+    if address.starts_with(OPENROUTER) {
         headers.push(("X-Title", "Commonplace".to_string()));
     }
     let request = Request { address: &address, headers, body: Some(body.to_string().into_bytes()), follows_redirects: false, patience: web::THINKING };
@@ -78,7 +66,7 @@ fn ask(server: &Server, messages: &Value, temperature: f64, tools: Option<(&Tool
         let status = response.status;
         let failure = refusal(status, &String::from_utf8_lossy(&response.all(1024 * 1024).unwrap_or_default()));
         let is_about_tools = tools.is_some() && matches!(status, 400 | 404 | 422) && failure.message.to_lowercase().contains("tool");
-        return Err(if is_about_tools { Failure::new(Kind::Model, "This model cannot use tools, so it cannot work with your canvases. Choose another model in Settings.") } else { failure });
+        return Err(if is_about_tools { Failure::new(Kind::Model, "This model cannot use tools. Choose another model in Settings.") } else { failure });
     }
     let mut events = Events::default();
     while let Some(data) = response.next_chunk().map_err(network)? {
@@ -86,6 +74,30 @@ fn ask(server: &Server, messages: &Value, temperature: f64, tools: Option<(&Tool
     }
     events.finish(&mut text)?;
     Ok(events)
+}
+
+const OPENROUTER: &str = "https://openrouter.ai/";
+
+fn body(server: &Server, address: &str, messages: &Value, temperature: f64, tools: Option<(&Tools, bool)>) -> Value {
+    let mut body = json!({ "model": server.model, "messages": messages, "stream": true, "temperature": temperature });
+    if address.starts_with(OPENROUTER) {
+        // OpenRouter passes the text on to other companies. Only those that do not store it or train on it may get it.
+        body["provider"] = json!({ "data_collection": "deny" });
+    }
+    if !server.reasoning.is_empty() {
+        body["reasoning_effort"] = server.reasoning.as_str().into();
+    }
+    if let Some((tools, may_call)) = tools {
+        let searches = address.starts_with(OPENROUTER);
+        body["tools"] = tools.functions(searches);
+        if !may_call {
+            body["tool_choice"] = "none".into();
+        }
+        if searches && tools.has_open_web() {
+            body["tools"].as_array_mut().expect("the tools are a list").push(json!({ "type": "openrouter:web_search" }));
+        }
+    }
+    body
 }
 
 /// Lines of `data: {…}`, which arrive in pieces that may end anywhere, even inside a letter.
@@ -183,7 +195,7 @@ pub fn acts(server: &Server) -> Result<bool, Failure> {
     };
     let list = vec![json!({ "name": "ready", "description": "Says that you are ready.", "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false } })];
     let messages = json!([{ "role": "user", "content": "Call the tool ready once. Then reply with the word done." }]);
-    match stream(server, &messages, 0., Some(&Tools { list, run: Arc::new(run), web: false }), |_| {}, |_| {}) {
+    match stream(server, &messages, 0., Some(&Tools { list, run: Arc::new(run), web: None }), |_| {}, |_| {}) {
         Err(failure) if failure.kind != Kind::Model && !was_used.load(Ordering::SeqCst) => Err(failure),
         _ => Ok(was_used.load(Ordering::SeqCst)),
     }
@@ -195,6 +207,9 @@ fn refusal(status: u16, body: &str) -> Failure {
         true => body.chars().take(180).collect(),
         false => json["error"]["message"].as_str().or(json["message"].as_str()).unwrap_or_default().to_string(),
     };
+    if status == 404 && detail.contains("data policy") {
+        return Failure::new(Kind::Model, "No company offers this model without storing your text. Choose another model in Settings.");
+    }
     let (kind, reason) = match status {
         401 => (Kind::Refused, "Bad or missing API key".to_string()),
         403 => (Kind::Refused, format!("Provider returned HTTP {status}")),
@@ -286,6 +301,31 @@ mod tests {
     fn an_error_in_the_stream_ends_the_answer() {
         let failure = Events::default().push(b"data: {\"error\":{\"message\":\"No credit\"}}\n", &mut |_: &str| {}).unwrap_err();
         assert_eq!((failure.kind, failure.message.as_str()), (Kind::Provider, "No credit"));
+    }
+
+    #[test]
+    fn openrouter_may_only_ask_companies_that_keep_no_text() {
+        let server = |address: &str| Server { address: address.into(), key: None, model: "m".into(), reasoning: String::new() };
+        let body = |address: &str| body(&server(address), &format!("{address}/chat/completions"), &json!([]), 0., None);
+        assert_eq!(body("https://openrouter.ai/api/v1")["provider"], json!({ "data_collection": "deny" }));
+        // Another server may refuse a field that it does not know.
+        assert!(body("http://localhost:11434/v1").get("provider").is_none());
+        let failure = refusal(404, r#"{"error":{"message":"No endpoints found matching your data policy. Configure: https://openrouter.ai/settings/privacy"}}"#);
+        assert_eq!(failure, Failure::new(Kind::Model, "No company offers this model without storing your text. Choose another model in Settings."));
+    }
+
+    #[test]
+    fn openrouter_searches_only_after_the_person_allowed_it() {
+        use crate::ai::tools::{Web, Wish};
+        let server = Server { address: String::new(), key: None, model: "m".into(), reasoning: String::new() };
+        let web = Web::new(Arc::default(), |_| true);
+        let tools = Tools { list: vec![], run: Arc::new(|_, _| Value::Null), web: Some(web.clone()) };
+        let offered = |address: &str| body(&server, address, &json!([]), 0., Some((&tools, true)))["tools"].clone();
+        let before = offered(OPENROUTER);
+        assert_eq!((before.as_array().unwrap().len(), &before[0]["function"]["name"]), (1, &json!("use_web")));
+        assert!(web.allows(Wish::Search("moles".into())));
+        assert_eq!(offered(OPENROUTER), json!([{ "type": "openrouter:web_search" }]));
+        assert_eq!(offered("http://localhost:11434/v1"), json!([]), "no other server has this search");
     }
 
     #[test]

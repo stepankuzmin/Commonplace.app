@@ -43,6 +43,8 @@ pub(super) struct NotePanel {
     is_at_dot: bool,
     layout: Arc<TextLayout>,
     scroll: ScrollHandle,
+    /// The link under the pointer.
+    pointed: Option<u32>,
     field: Option<(Entity<Composer>, Subscription)>,
     focus: FocusHandle,
     opened_at: Instant,
@@ -82,6 +84,7 @@ impl CanvasView {
             is_at_dot,
             layout: Arc::new(lay_out(self.cards[note].parsed.clone(), self.note_room(note), window.text_system())),
             scroll: ScrollHandle::new(),
+            pointed: None,
             field: None,
             focus,
             opened_at: Instant::now(),
@@ -174,10 +177,12 @@ impl CanvasView {
         if text.is_empty() || canvas.document(&id).is_none_or(|document| document.markdown == text) {
             return;
         }
+        let before = canvas.documents[&id].clone();
         canvas.update(&id, Update { markdown: Some(text.to_string()), ..Default::default() });
+        self.delete_unused(&before, cx);
         let system = self.system(cx);
         // Notes are short, so the new words can be shown in the next frame.
-        let parsed = Arc::new(markdown::parse_document(self.canvas.as_ref().and_then(|canvas| canvas.document(&id)).expect("the note was just written")));
+        let parsed = Arc::new(markdown::parse_document(self.canvas.as_ref().and_then(|canvas| canvas.document(&id)).expect("the note was just written"), &self.loads));
         let is_rough = parsed.is_rough;
         self.cards[note].change(|card| card.set_parsed(parsed.clone(), &system));
         if self.note.as_ref().is_some_and(|open| open.note == id) {
@@ -199,7 +204,8 @@ impl CanvasView {
     pub(super) fn fit_open_note(&mut self, cx: &mut Context<Self>) {
         let Some(card) = self.note.as_ref().and_then(|open| self.index_of(&open.note)) else { return };
         let layout = Arc::new(lay_out(self.cards[card].parsed.clone(), self.note_room(card), &self.system(cx)));
-        self.note.as_mut().expect("it is open").layout = layout;
+        let open = self.note.as_mut().expect("it is open");
+        (open.layout, open.pointed) = (layout, None);
     }
 
     pub(super) fn open_note_text(&self) -> Option<Arc<TextLayout>> {
@@ -283,8 +289,12 @@ impl CanvasView {
 
     fn note_text(&self, open: &NotePanel, cx: &mut Context<Self>) -> AnyElement {
         let layout = open.layout.clone();
-        let (painted, pressed) = (layout.clone(), layout.clone());
+        let (painted, pressed, pointed) = (layout.clone(), layout.clone(), layout.clone());
+        let words = open.pointed.and_then(|link| layout.parsed.words_of_link(link)).unwrap_or_else(|| "Double-click to edit".into());
+        // The place of a point of the window in the text.
         let scroll = open.scroll.clone();
+        let to_text = move |at: gpui::Point<Pixels>| at - scroll.bounds().origin - scroll.offset() - point(px(16.), px(14.));
+        let from_window = to_text.clone();
         let canvas_view = cx.entity();
         let text = canvas(|_, _, _| {}, move |area, _, window, cx: &mut App| {
             let theme = *cx.global::<Theme>();
@@ -298,12 +308,20 @@ impl CanvasView {
             .max_h(px(264.))
             .overflow_y_scroll()
             .track_scroll(&open.scroll)
-            .tooltip(controls::tip("Double-click to edit"))
             .px(px(16.))
             .py(px(14.))
-            .child(div().h(px(layout.height)).w(px(TEXT_WIDTH)).child(text.size_full()))
+            // With another name for each link, its words do not stay when the pointer goes on.
+            .child(div().id(("note-words", open.pointed.map_or(0, |link| link as usize + 1))).debug_selector(|| "note-words".into()).tooltip(controls::tip(words)).h(px(layout.height)).w(px(TEXT_WIDTH)).child(text.size_full()))
+            .on_mouse_move(cx.listener(move |canvas_view, event: &gpui::MouseMoveEvent, _, cx| {
+                let at = from_window(event.position);
+                let link = pointed.link_index_at(at.x.into(), at.y.into(), &[]);
+                if let Some(open) = canvas_view.note.as_mut().filter(|open| open.pointed != link) {
+                    open.pointed = link;
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |canvas_view, event: &ClickEvent, window, cx| {
-                let at = event.position() - scroll.bounds().origin - scroll.offset() - point(px(16.), px(14.));
+                let at = to_text(event.position());
                 if event.click_count() == 2 {
                     canvas_view.edit_note(window, cx);
                     let open = canvas_view.note.as_ref().and_then(|open| Some((open.field.as_ref()?.0.clone(), canvas_view.canvas.as_ref()?.document(&open.note)?)));
@@ -313,10 +331,10 @@ impl CanvasView {
                     }
                     return;
                 }
-                if pressed.is_load(at.x.into(), at.y.into())
+                if let Some(allow) = pressed.allow_at(at.x.into(), at.y.into())
                     && let Some(card) = canvas_view.note.as_ref().and_then(|open| canvas_view.index_of(&open.note))
                 {
-                    return canvas_view.load_pictures(card, cx);
+                    return canvas_view.allow(card, allow, cx);
                 }
                 if let Some(link) = pressed.link_at(at.x.into(), at.y.into(), &[]).filter(|link| link.contains(':')) {
                     cx.open_url(link);

@@ -124,7 +124,7 @@ fn a_typed_model_is_taken_only_after_it_used_a_tool(cx: &mut TestAppContext) {
         }
         (settings::setting(&store, Choice::Custom, "model"), sheet.read_with(cx, |sheet, _| sheet.model.trial_words().to_string()))
     };
-    assert_eq!(try_one("talker"), (String::new(), "talker cannot use tools, so it cannot work with your canvases. Choose another model.".into()));
+    assert_eq!(try_one("talker"), (String::new(), "talker cannot use tools. Choose another model.".into()));
     assert_eq!(try_one("actor"), ("actor".into(), String::new()));
     assert_eq!(settings::known_to_act(&store, Choice::Custom), ["actor"]);
     settings::set(&store, Choice::Custom, "address", "http://other").unwrap();
@@ -220,4 +220,107 @@ fn canvas_settings_switches_the_minimap_on_and_off(cx: &mut TestAppContext) {
         cx.run_until_parked();
         sheet.read_with(cx, |sheet, _| assert_eq!(sheet.store.preferences().get("minimap").is_some_and(|value| value == "on"), shown));
     }
+}
+
+fn wait_for(cx: &mut VisualTestContext, is_there: impl Fn(&mut VisualTestContext) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !is_there(cx) {
+        assert!(std::time::Instant::now() < deadline, "it never came");
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn a_server_is_added_by_its_address_and_a_sign_in_in_the_browser(cx: &mut TestAppContext) {
+    use crate::{ai::tests::service::service, settings::servers::{self, tests::{Place, browse}}};
+    cx.executor().allow_parking();
+    let (address, state) = service(true);
+    let (sheet, is_closed, cx) = open(Section::Model, cx);
+    sheet.update_in(cx, |sheet, window, cx| sheet.show(Section::Servers, window, cx));
+    let place = Place(sheet.read_with(cx, |sheet, _| sheet.store.clone()));
+    let rows = |cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, _| sheet.servers.as_ref().unwrap().rows());
+    let typed = |cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, cx| sheet.servers.as_ref().unwrap().typed(cx));
+    let problem = |cx: &mut VisualTestContext| sheet.read_with(cx, |sheet, _| sheet.servers.as_ref().unwrap().problem.clone());
+
+    // What does not work stays in the field.
+    cx.simulate_input("mcp.example.com");
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, |cx| !problem(cx).is_empty());
+    assert_eq!((problem(cx).as_str(), typed(cx).as_str()), ("Enter a full URL, like https://mcp.example.com/mcp.", "mcp.example.com"));
+
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input(&address);
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, |cx| cx.opened_url().is_some());
+    assert!(rows(cx).is_empty() && problem(cx).is_empty());
+    browse(cx.opened_url().unwrap());
+    wait_for(cx, |cx| !rows(cx).is_empty());
+    assert_eq!((rows(cx), typed(cx)), (vec![("Paper Search".to_string(), "2 tools".to_string())], String::new()));
+
+    // The server takes the sign-in back. The person sees it the next time and signs in again.
+    state.lock().unwrap().token = Some("another".into());
+    state.lock().unwrap().is_revoked = true;
+    sheet.update_in(cx, |sheet, window, cx| sheet.show(Section::Appearance, window, cx));
+    sheet.update_in(cx, |sheet, window, cx| sheet.show(Section::Servers, window, cx));
+    assert_eq!(rows(cx)[0].1, "Connecting…");
+    wait_for(cx, |cx| rows(cx)[0].1 == "Signed out");
+    let button = cx.debug_bounds("server-sign-in").expect("there is a way to sign in");
+    let before = cx.opened_url();
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    wait_for(cx, |cx| cx.opened_url() != before);
+    browse(cx.opened_url().unwrap());
+    wait_for(cx, |cx| rows(cx)[0].1 == "2 tools");
+
+    let button = cx.debug_bounds("server-remove").unwrap();
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    wait_for(cx, |cx| rows(cx).is_empty());
+    assert!(servers::list(&place.0).is_empty() && !is_closed.get());
+}
+
+#[gpui::test]
+fn a_sign_in_that_the_person_cancels_leaves_the_address_and_no_server(cx: &mut TestAppContext) {
+    use crate::{ai::tests::service::service, settings::servers::{self, tests::Place}};
+    cx.executor().allow_parking();
+    let (address, state) = service(true);
+    let (sheet, _, cx) = open(Section::Model, cx);
+    sheet.update_in(cx, |sheet, window, cx| sheet.show(Section::Servers, window, cx));
+    let place = Place(sheet.read_with(cx, |sheet, _| sheet.store.clone()));
+    cx.simulate_input(&address);
+    cx.simulate_keystrokes("enter");
+    wait_for(cx, |cx| cx.opened_url().is_some());
+    cx.run_until_parked();
+    let cancel = cx.debug_bounds("server-cancel").expect("there is a way back");
+    cx.simulate_click(cancel.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let (typed, problem) = sheet.read_with(cx, |sheet, cx| (sheet.servers.as_ref().unwrap().typed(cx), sheet.servers.as_ref().unwrap().problem.clone()));
+    assert_eq!((typed, problem), (address, String::new()));
+    let redirect = state.lock().unwrap().asked["registered"].clone();
+    let port = url::Url::parse(&redirect).unwrap().port().unwrap();
+    wait_for(cx, |_| std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    assert!(servers::list(&place.0).is_empty());
+}
+
+#[gpui::test]
+fn the_privacy_page_allows_the_web_until_the_person_quits_or_asks_again(cx: &mut TestAppContext) {
+    use crate::settings::access::{self, Access, Kind};
+    let (sheet, _, cx) = open(Section::Privacy, cx);
+    let allows = |cx: &mut VisualTestContext| cx.update(|_, cx| [Kind::Search, Kind::Images].map(|kind| Access::of(cx).allows(kind)));
+    assert_eq!(allows(cx), [false, false], "the app asks first");
+    // The keyboard goes from the close button through the sections to the choices.
+    cx.update(|window, cx| {
+        let focus = sheet.focus_handle(cx);
+        (0..SECTIONS.len() + 3).for_each(|_| controls::step_focus(&focus, false, window, cx));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert_eq!(allows(cx), [true, false]);
+    // The page follows what the person allows elsewhere.
+    cx.update(|_, cx| {
+        access::set(Kind::Search, false, cx);
+        access::set(Kind::Images, true, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(allows(cx), [false, true]);
 }

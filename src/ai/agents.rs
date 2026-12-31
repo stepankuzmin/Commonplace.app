@@ -4,7 +4,8 @@
 use super::{
     Failure, Kind,
     openai::Model,
-    tools::{SERVER, Tools},
+    title::TitleReader,
+    tools::{ALLOW_WEB, SERVER, Tools, USE_WEB, Web},
 };
 use crate::book::ids;
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,13 +146,21 @@ fn end(child: &Arc<Mutex<Child>>) {
     });
 }
 
+/// Takes other accounts away from a tool. An API key in the environment would be used instead of the sign-in, and cost money.
+pub(crate) fn forget_keys(command: &mut Command) {
+    for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"] {
+        command.env_remove(name);
+    }
+}
+
 fn start(agent: Agent, arguments: &[&str], folder: &Path, environment: &[(&str, &Path)]) -> Result<Running, Failure> {
     let path = std::env::join_paths(folders()).unwrap_or_default();
     let mut command = Command::new(find(agent)?);
     command.args(arguments).current_dir(folder).env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    // An API key in the environment would be used instead of the sign-in, and cost money.
-    for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"] {
-        command.env_remove(name);
+    forget_keys(&mut command);
+    // The app leaves out the settings of the person, and with them a choice to send no usage statistics and error reports.
+    if agent == Agent::Claude {
+        command.envs([("DISABLE_TELEMETRY", "1"), ("DISABLE_ERROR_REPORTING", "1")]);
     }
     command.envs(environment.iter().copied());
     let mut child = command.spawn().map_err(|_| Failure::new(Kind::Missing, format!("Could not start {}.", agent.name())))?;
@@ -187,6 +196,18 @@ pub(super) fn read_values(output: impl Read, sender: &mpsc::Sender<Value>) {
 }
 
 impl Running {
+    /// What the tool says next, until the time for the answer is over. The time in which the person decides about the web does not count.
+    fn next(&self, end: Instant, web: Option<&Web>) -> Option<Value> {
+        loop {
+            let left = (end + web.map_or(Duration::ZERO, Web::waited)).saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(value) => return Some(value),
+                Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => {}
+                Err(_) => return None,
+            }
+        }
+    }
+
     fn send(&mut self, value: &Value) -> Result<(), Failure> {
         let failed = |_| Failure::new(Kind::Provider, "Could not send the request to the tool.");
         let input = self.input.as_mut().expect("the input is open");
@@ -243,6 +264,8 @@ pub fn stream(agent: Agent, turn: Turn, started: impl FnOnce(Cancel), text: impl
 
 /// What Claude Code brings itself to look at the web.
 const CLAUDE_WEB: &str = "WebSearch,WebFetch";
+/// Claude Code reads the documentation of well-known projects without a question. This rule makes it ask for every page.
+const ASK_FOR_PAGES: &str = r#"{"permissions":{"ask":["WebFetch"]}}"#;
 const NO_SERVERS: &str = r#"{"mcpServers":{}}"#;
 
 fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
@@ -252,8 +275,9 @@ fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text:
     // The socket closes when the answer ends, however it ends.
     let served = tools.map(|tools| tools.serve(folder)).transpose().map_err(|error| Failure::new(Kind::Provider, error.to_string()))?;
     let servers = served.as_ref().map_or_else(|| NO_SERVERS.to_string(), |served| served.config.to_string());
-    let own = tools.filter(|tools| tools.web).map_or("", |_| CLAUDE_WEB);
-    let allowed = [&format!("mcp__{SERVER}"), own].join(",");
+    let web = tools.and_then(|tools| tools.web.as_ref());
+    let own = web.map_or("", |_| CLAUDE_WEB);
+    let (allowed, allow_web) = (format!("mcp__{SERVER}"), format!("mcp__{SERVER}__{ALLOW_WEB}"));
     #[rustfmt::skip]
     let mut arguments = vec![
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", model, "--effort", effort,
@@ -261,8 +285,13 @@ fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text:
     ];
     // Safe mode also leaves out servers from the command line, so with tools the settings of the person are left out by name.
     match tools {
-        Some(_) => arguments.extend(["--setting-sources", "", "--permission-mode", "dontAsk", "--allowedTools", allowed.trim_end_matches(',')]),
+        Some(_) => arguments.extend(["--setting-sources", "", "--allowedTools", &allowed]),
         None => arguments.push("--safe-mode"),
+    }
+    if !own.is_empty() {
+        // Everything that is not allowed yet, which is only the web, goes to the app first. Without a mode, some versions start in one
+        // in which a model decides instead of the person.
+        arguments.extend(["--permission-mode", "default", "--settings", ASK_FOR_PAGES, "--permission-prompt-tool", &allow_web]);
     }
     let mut running = start(Agent::Claude, &arguments, folder, &[])?;
     started(Cancel(running.child.clone()));
@@ -274,12 +303,12 @@ fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text:
     running.send(&json!({ "type": "user", "message": { "role": "user", "content": content } }))?;
     running.input = None; // The question is complete.
 
-    let deadline = std::time::Instant::now() + WHOLE;
-    let mut wait = START;
+    let mut end = Instant::now() + START;
+    let whole = Instant::now() + WHOLE;
     let mut answered_by = model.to_owned();
     let (mut has_text, mut is_next) = (false, false);
-    while let Ok(event) = running.lines.recv_timeout(wait) {
-        wait = deadline.saturating_duration_since(std::time::Instant::now());
+    while let Some(event) = running.next(end, web) {
+        end = whole;
         if let Some(name) = event["event"]["message"]["model"].as_str().or(event["message"]["model"].as_str()).filter(|name| !name.is_empty()) {
             answered_by = name.to_owned();
         }
@@ -291,10 +320,10 @@ fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text:
                 let names = |list: &str, name: &str| event[list].as_array().into_iter().flatten().map(|one| one.as_str().or(one[name].as_str()).unwrap_or_default().to_string()).collect::<Vec<_>>();
                 let is_known = |name: &String| tools.is_some() && (name.starts_with(&format!("mcp__{SERVER}__")) || own.split(',').any(|known| known == name));
                 if !names("tools", "name").iter().all(is_known) || names("mcp_servers", "name").iter().any(|name| tools.is_none() || name != SERVER) {
-                    return Err(Failure::new(Kind::Provider, "Claude Code started with tools of its own, so the question was not sent on."));
+                    return Err(Failure::new(Kind::Provider, "Claude Code started with unexpected tools. The question was not sent."));
                 }
                 if tools.is_some() && names("mcp_servers", "status") != ["connected"] {
-                    return Err(Failure::new(Kind::Provider, "Claude Code could not reach the tools of Commonplace."));
+                    return Err(Failure::new(Kind::Provider, "Claude Code couldn't connect to the tools in Commonplace."));
                 }
             }
             // What it writes after it has used a tool is a paragraph of its own.
@@ -321,7 +350,7 @@ fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text:
             _ => {}
         }
     }
-    Err(Failure::new(Kind::Provider, if wait == START { "Claude Code did not start in time." } else { "Claude Code stopped before finishing the answer." }))
+    Err(Failure::new(Kind::Provider, if end != whole { "Claude Code did not start in time." } else { "Claude Code stopped before finishing the answer." }))
 }
 
 /// A conversation with `codex app-server`: requests with a number, their results, and events in between.
@@ -381,6 +410,12 @@ const CODEX_SETTINGS: &str = r#"sandbox_mode = "read-only"
 approval_policy = "never"
 web_search = "disabled"
 
+[analytics]
+enabled = false
+
+[history]
+persistence = "none"
+
 [features]
 multi_agent = false
 
@@ -418,86 +453,146 @@ fn ask_codex(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text: 
         return Err(Failure::new(Kind::NoImages, "Codex cannot use this image with the selected model."));
     }
     let (mut server, mode) = Server::start(folder, home, started)?;
-    #[rustfmt::skip]
-    let thread = server.request("thread/start", json!({
-        "model": model, "cwd": folder, "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": true, "developerInstructions": system,
-        "environments": [], "dynamicTools": tools.map_or_else(|| json!([]), Tools::dynamic), "selectedCapabilityRoots": [],
-        "config": { "web_search": if tools.is_some_and(|tools| tools.web) { "live" } else { "disabled" } },
-    }))?;
-    let mut answered_by = thread["model"].as_str().unwrap_or(model).to_owned();
-    let thread = thread["thread"]["id"].as_str().ok_or_else(|| Failure::new(Kind::Provider, "Codex could not start the answer."))?.to_string();
-    let effort = if reasoning.is_empty() { Value::Null } else { reasoning.into() };
-    let mut input = vec![json!({ "type": "text", "text": transcript })];
-    input.extend(images.iter().map(|image| json!({ "type": "image", "url": image, "detail": "auto" })));
-    #[rustfmt::skip]
-    let request = json!({
-        "threadId": thread, "input": input, "cwd": folder, "environments": [], "approvalPolicy": "never",
-        "sandboxPolicy": { "type": "readOnly", "networkAccess": false }, "model": model, "effort": effort, "summary": "none",
-        "collaborationMode": { "mode": mode, "settings": { "model": model, "reasoning_effort": effort, "developer_instructions": system } },
-    });
-    let id = server.next;
-    server.running.send(&json!({ "method": "turn/start", "id": id, "params": request }))?;
-
-    let deadline = std::time::Instant::now() + WHOLE;
-    let (mut streamed, mut is_next) = (String::new(), false);
-    while let Ok(message) = server.running.lines.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-        if message["id"] == id && !message["error"].is_null() {
-            return Err(Agent::Codex.failure(message["error"]["message"].as_str().unwrap_or_default()));
+    let (mut said, mut done) = (String::new(), vec![]);
+    // Codex learns only at the start of a thread whether it can search the web. Once the person allows it, the answer goes on in a new one.
+    loop {
+        let mut before = if said.is_empty() { String::new() } else { format!("\n<assistant>{said}</assistant>") };
+        if !done.is_empty() {
+            before += &format!("\n<tools>These calls have already run for this answer. What they did is done, so never repeat one that worked.\n{}</tools>", done.join("\n"));
         }
-        let params = &message["params"];
-        if params["threadId"] != thread.as_str() {
-            continue;
+        let mut input = vec![json!({ "type": "text", "text": transcript.clone() + &before })];
+        input.extend(images.iter().map(|image| json!({ "type": "image", "url": image, "detail": "auto" })));
+        let thread = Thread { model, reasoning, system: &system, input, folder, mode: &mode, tools };
+        let mut is_first = !said.is_empty();
+        // Every thread is told to start with a title, but the answer has only one.
+        let mut title = is_first.then(|| TitleReader::new(""));
+        let mut write = |part: &str| {
+            if part.is_empty() {
+                return;
+            }
+            for part in std::mem::take(&mut is_first).then_some("\n\n").into_iter().chain([part]) {
+                said += part;
+                text(part);
+            }
+        };
+        let answered_by = server.answer(thread, &mut done, &mut |part: &str| match &mut title {
+            Some(title) => write(&title.push(part)),
+            None => write(part),
+        })?;
+        if let Some(title) = &mut title {
+            write(title.finish().trim_end());
         }
-        // Codex asks this app to do something, and waits.
-        if let Some(call) = message.get("id").filter(|_| message["method"].is_string()) {
-            let reply = match tools.filter(|_| message["method"] == "item/tool/call") {
-                Some(tools) => {
-                    let value = tools.call(params["tool"].as_str().unwrap_or_default(), &params["arguments"]);
-                    json!({ "id": call, "result": { "success": !value["error"].is_string(), "contentItems": [{ "type": "inputText", "text": value.to_string() }] } })
-                }
-                None => json!({ "id": call, "error": { "code": -32601, "message": "Unsupported" } }),
-            };
-            server.running.send(&reply)?;
-            continue;
-        }
-        match message["method"].as_str() {
-            Some("model/rerouted") => {
-                if let Some(name) = params["toModel"].as_str() {
-                    answered_by = name.to_owned();
-                }
-            }
-            Some("item/agentMessage/delta") => {
-                if let Some(part) = params["delta"].as_str() {
-                    if std::mem::take(&mut is_next) {
-                        text("\n\n");
-                    }
-                    streamed += part;
-                    text(part);
-                }
-            }
-            Some("item/completed") if params["item"]["type"] == "agentMessage" => {
-                // The whole text may have an end that was never streamed.
-                if let Some(rest) = params["item"]["text"].as_str().and_then(|whole| whole.strip_prefix(streamed.as_str())).filter(|rest| !rest.is_empty()) {
-                    if std::mem::take(&mut is_next) {
-                        text("\n\n");
-                    }
-                    streamed += rest;
-                    text(rest);
-                }
-                // The next message starts from nothing.
-                is_next |= !std::mem::take(&mut streamed).is_empty();
-            }
-            Some("turn/completed") => {
-                let turn = &params["turn"];
-                if turn["status"] == "completed" && turn["error"].is_null() {
-                    return Ok(answered_by);
-                }
-                return Err(Agent::Codex.failure(turn["error"]["message"].as_str().unwrap_or_default()));
-            }
-            _ => {}
+        if let Some(answered_by) = answered_by {
+            return Ok(answered_by);
         }
     }
-    Err(Failure::new(Kind::Provider, "Codex stopped unexpectedly."))
+}
+
+/// What Codex needs for one thread.
+struct Thread<'a> {
+    model: &'a str,
+    reasoning: &'a str,
+    system: &'a str,
+    input: Vec<Value>,
+    folder: &'a Path,
+    mode: &'a Value,
+    tools: Option<&'a Tools>,
+}
+
+impl Server {
+    /// Asks in a new thread and returns the model that answered, or nothing when the question needs a thread with the web. `done` gets the
+    /// calls that have run, for the next thread.
+    fn answer(&mut self, thread: Thread, done: &mut Vec<String>, text: &mut impl FnMut(&str)) -> Result<Option<String>, Failure> {
+        let Thread { model, reasoning, system, input, folder, mode, tools } = thread;
+        let web = tools.and_then(|tools| tools.web.as_ref());
+        let has_web = web.is_some_and(Web::is_open);
+        #[rustfmt::skip]
+        let thread = self.request("thread/start", json!({
+            "model": model, "cwd": folder, "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": true, "developerInstructions": system,
+            "environments": [], "dynamicTools": tools.map_or_else(|| json!([]), Tools::dynamic), "selectedCapabilityRoots": [],
+            "config": { "web_search": if has_web { "live" } else { "disabled" } },
+        }))?;
+        let mut answered_by = thread["model"].as_str().unwrap_or(model).to_owned();
+        let thread = thread["thread"]["id"].as_str().ok_or_else(|| Failure::new(Kind::Provider, "Codex could not start the answer."))?.to_string();
+        let effort = if reasoning.is_empty() { Value::Null } else { reasoning.into() };
+        #[rustfmt::skip]
+        let request = json!({
+            "threadId": thread, "input": input, "cwd": folder, "environments": [], "approvalPolicy": "never",
+            "sandboxPolicy": { "type": "readOnly", "networkAccess": false }, "model": model, "effort": effort, "summary": "none",
+            "collaborationMode": { "mode": mode, "settings": { "model": model, "reasoning_effort": effort, "developer_instructions": system } },
+        });
+        let id = self.next;
+        self.running.send(&json!({ "method": "turn/start", "id": id, "params": request }))?;
+
+        let end = Instant::now() + WHOLE;
+        let (mut streamed, mut is_next) = (String::new(), false);
+        while let Some(message) = self.running.next(end, web) {
+            if message["id"] == id && !message["error"].is_null() {
+                return Err(Agent::Codex.failure(message["error"]["message"].as_str().unwrap_or_default()));
+            }
+            let params = &message["params"];
+            if params["threadId"] != thread.as_str() {
+                continue;
+            }
+            // Codex asks this app to do something, and waits.
+            if let Some(call) = message.get("id").filter(|_| message["method"].is_string()) {
+                let reply = match tools.filter(|_| message["method"] == "item/tool/call") {
+                    Some(tools) => {
+                        let name = params["tool"].as_str().unwrap_or_default();
+                        let value = tools.call(name, &params["arguments"]);
+                        if name != USE_WEB {
+                            done.push(format!("{name} {} returned {value}", params["arguments"]));
+                        }
+                        json!({ "id": call, "result": { "success": !value["error"].is_string(), "contentItems": [{ "type": "inputText", "text": value.to_string() }] } })
+                    }
+                    None => json!({ "id": call, "error": { "code": -32601, "message": "Unsupported" } }),
+                };
+                self.running.send(&reply)?;
+                if !has_web && params["tool"] == USE_WEB && web.is_some_and(Web::is_open) {
+                    self.request("turn/interrupt", json!({ "threadId": thread, "turnId": params["turnId"] }))?;
+                    return Ok(None);
+                }
+                continue;
+            }
+            match message["method"].as_str() {
+                Some("model/rerouted") => {
+                    if let Some(name) = params["toModel"].as_str() {
+                        answered_by = name.to_owned();
+                    }
+                }
+                Some("item/agentMessage/delta") => {
+                    if let Some(part) = params["delta"].as_str() {
+                        if std::mem::take(&mut is_next) {
+                            text("\n\n");
+                        }
+                        streamed += part;
+                        text(part);
+                    }
+                }
+                Some("item/completed") if params["item"]["type"] == "agentMessage" => {
+                    // The whole text may have an end that was never streamed.
+                    if let Some(rest) = params["item"]["text"].as_str().and_then(|whole| whole.strip_prefix(streamed.as_str())).filter(|rest| !rest.is_empty()) {
+                        if std::mem::take(&mut is_next) {
+                            text("\n\n");
+                        }
+                        streamed += rest;
+                        text(rest);
+                    }
+                    // The next message starts from nothing.
+                    is_next |= !std::mem::take(&mut streamed).is_empty();
+                }
+                Some("turn/completed") => {
+                    let turn = &params["turn"];
+                    if turn["status"] == "completed" && turn["error"].is_null() {
+                        return Ok(Some(answered_by));
+                    }
+                    return Err(Agent::Codex.failure(turn["error"]["message"].as_str().unwrap_or_default()));
+                }
+                _ => {}
+            }
+        }
+        Err(Failure::new(Kind::Provider, "Codex stopped unexpectedly."))
+    }
 }
 
 /// Checks that a tool is installed and signed in, and lists its models. It asks no question, so it uses nothing of a plan.

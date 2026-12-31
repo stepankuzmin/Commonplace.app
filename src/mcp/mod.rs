@@ -35,7 +35,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The longest message an agent may send.
@@ -168,11 +168,22 @@ pub fn run(store: Store, mut input: impl BufRead, output: impl Write + Send + 's
     if let Some(app) = server.app.lock().unwrap().take() {
         app.leave();
     }
+    server.stop_drawing();
     server.pictures.forget_all();
     Ok(())
 }
 
 impl Server {
+    /// Ends every Codex that still draws, and waits until what it saved is deleted, but not for long. Nobody could do that later.
+    fn stop_drawing(&self) {
+        self.running.lock().unwrap().values().for_each(Stop::stop);
+        let turns: Vec<_> = self.drawing.lock().unwrap().values().cloned().collect();
+        let start = Instant::now();
+        while turns.iter().any(|turn| turn.try_lock().is_err()) && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn write(&self, message: &Value) {
         let mut output = self.output.lock().unwrap();
         // An agent that has closed its end gets no answer, and the input ends soon.
@@ -235,14 +246,10 @@ impl Server {
         let call = Call { server: self.clone(), id: id.clone(), name: name.to_string(), stop, files: None, _progress: progress };
         match name {
             "library" => self.list(call, args),
-            "read" | "search" | "asset" => self.look(call, name, args),
+            "read" | "search" | "asset" | "change" | "compact" | "app" if !self.has_opened(args) => call.end(Ok(host::no_session())),
+            "read" | "search" | "asset" => self.ask_app(call, name, args),
             "change" | "compact" => self.change(call, &tools::as_change(name, args)),
-            "app" => match self.app() {
-                Some(app) => {
-                    call.forward(&app, "app", &json!({ "sent": args, "by": *self.agent.lock().unwrap() }));
-                }
-                None => call.end(Ok(Refusal::new("session_closed", "Commonplace does not run. Call open_canvas first.").write())),
-            },
+            "app" => self.ask_app(call, "app", &json!({ "sent": args, "by": *self.agent.lock().unwrap() })),
             "answer" => open::answer(call, args, &self.agent.lock().unwrap().clone()),
             "open_canvas" => open::open(call, args),
             "next_question" => self.next(call, args),
@@ -301,40 +308,31 @@ impl Server {
         app.clone()
     }
 
-    /// Lets the app do something with a canvas that it has open, or else does it with the file.
-    /// First comes the turn, and then the question who has the canvas. Otherwise the app could open it in between.
-    fn open_or_saved(self: &Arc<Self>, call: Call, name: &str, args: &Value, saved: impl FnOnce(&Store, &Value) -> Result<Value> + Send + 'static) {
-        let turn = match self.store.wait_for_turn() {
-            Ok(turn) => turn,
-            Err(error) => return call.end(Err(error)),
-        };
-        let Some(app) = self.app() else { return call.end(saved(&self.store, args)) };
-        let own_args = args.clone();
-        app.call(name, args, move |result| {
-            let is_open = !matches!(&result, Ok(value) if value["is_open"] == false) && !matches!(&result, Err(error) if error.is::<Lost>());
-            let result = if is_open { result } else { saved(&call.server.store, &own_args) };
-            drop(turn);
-            call.end(result);
-        });
+    /// Whether this agent has opened the canvas. It reaches no other one, so that the person sees on the screen what it works with.
+    fn has_opened(&self, args: &Value) -> bool {
+        let canvas = stored::id(args, "canvas");
+        self.app().is_some_and(|app| app.sessions().into_iter().any(|(_, opened)| Some(opened) == canvas))
+    }
+
+    /// Lets the app do something with a canvas that this agent has opened.
+    fn ask_app(&self, call: Call, name: &str, args: &Value) {
+        let Some(app) = self.app() else { return call.end(Ok(host::no_session())) };
+        // The person may have closed the canvas in the meantime.
+        app.call(name, args, move |result| call.end(result.map(|value| if value["is_open"] == false { host::no_session() } else { value })));
     }
 
     fn list(&self, call: Call, args: &Value) {
-        let Some(app) = self.app() else { return call.end(Ok(stored::list(&self.store, args, &[], None))) };
+        let Some(app) = self.app() else { return call.end(Ok(stored::list(&self.store, args, &[]))) };
         let args = args.clone();
         app.call("open_ids", &Value::Null, move |result| {
             let store = &call.server.store;
             let result = match result {
-                Ok(ids) => serde_json::from_value(ids).map(|ids: Vec<String>| stored::list(&store.keeping(ids.clone()), &args, &ids, None)).map_err(Into::into),
-                Err(error) if error.is::<Lost>() => Ok(stored::list(store, &args, &[], None)),
+                Ok(ids) => serde_json::from_value(ids).map(|ids: Vec<String>| stored::list(&store.keeping(ids.clone()), &args, &ids)).map_err(Into::into),
+                Err(error) if error.is::<Lost>() => Ok(stored::list(store, &args, &[])),
                 Err(error) => Err(error),
             };
             call.end(result);
         });
-    }
-
-    fn look(self: &Arc<Self>, call: Call, name: &str, args: &Value) {
-        let own_name = name.to_string();
-        self.open_or_saved(call, name, args, move |store, args| Ok(stored::look(store, &own_name, args)));
     }
 
     /// Waits for the next question, or as long as the agent wants.
@@ -350,7 +348,7 @@ impl Server {
     }
 
     /// Changes a canvas. The agent cannot say who it is, because that decides what it may change.
-    fn change(self: &Arc<Self>, call: Call, args: &Value) {
+    fn change(&self, call: Call, args: &Value) {
         let files = match open::new_files(&self.store, args) {
             Ok(files) => files,
             Err(error) => return call.end(Ok(Refusal::new("invalid_action", format!("{error}.")).write())),
@@ -361,7 +359,7 @@ impl Server {
         }
         let args = json!({ "sent": args, "by": *self.agent.lock().unwrap() });
         let call = Call { files: Some(files), ..call };
-        self.open_or_saved(call, "change", &args, stored::change);
+        self.ask_app(call, "change", &args);
     }
 }
 
@@ -432,11 +430,11 @@ fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
     )
     .unwrap();
     assert_eq!(
-        stored::list(&store, &json!({"query":"Empty root"}), &[], None)["total"],
+        stored::list(&store, &json!({"query":"Empty root"}), &[])["total"],
         0
     );
     assert_eq!(
-        stored::list(&store, &json!({"query":"Deep lineage"}), &[], None)["rows"][0]["canvas"],
+        stored::list(&store, &json!({"query":"Deep lineage"}), &[])["rows"][0]["canvas"],
         canvas.id
     );
     std::fs::remove_dir_all(store.folder()).unwrap();

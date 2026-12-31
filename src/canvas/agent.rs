@@ -52,7 +52,7 @@ pub fn listen(store: &Store, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut events = match serving.await {
             Ok(events) => events,
-            Err(error) => return eprintln!("Agents cannot reach this app. {error:#}"),
+            Err(error) => return eprintln!("Agents can't connect. {error:#}"),
         };
         while let Some(event) = events.next().await {
             // An agent may open a canvas after the person has closed the window. Every other call gets its answer without one.
@@ -212,14 +212,14 @@ fn words(work: Work, away: Option<Away>, is_empty: bool) -> &'static str {
 
 /// What the banner says: its title and the rest.
 fn banner_words(away: Option<Away>, ended: Option<&str>, has_questions: bool) -> Option<(&'static str, String)> {
-    let questions = if has_questions { " Your unanswered questions are saved and will be answered there." } else { "" };
+    let questions = if has_questions { " Your unanswered questions are saved too." } else { "" };
     Some(match (away, ended) {
-        (Some(Away::Quiet), _) => ("The agent went quiet", "The agent may have stopped. You can keep asking. Commonplace saves your questions until the agent returns.".into()),
+        (Some(Away::Quiet), _) => ("The agent isn't responding", "You can keep asking. Your questions are saved until the agent returns.".into()),
         (Some(Away::Cancelled), _) => {
-            ("The agent stopped listening", "You can keep asking. Commonplace saves your questions until the agent returns to this canvas.".into())
+            ("The agent stopped listening", "You can keep asking. Your questions are saved until the agent returns.".into())
         }
-        (None, Some("done")) => ("Session ended", format!("This canvas is saved. Reopen it from your terminal any time to keep exploring with the agent.{questions}")),
-        (None, Some(_)) => ("The agent has left", format!("Everything answered so far is saved. Reopen this canvas from your terminal to keep exploring with the agent.{questions}")),
+        (None, Some("done")) => ("Session ended", format!("The canvas is saved. Reopen it from your terminal to continue.{questions}")),
+        (None, Some(_)) => ("The agent left", format!("The canvas is saved. Reopen it from your terminal to continue.{questions}")),
         (None, None) => return None,
     })
 }
@@ -330,15 +330,18 @@ impl CanvasView {
             // The provider may be at work here. The agent has its questions now.
             self.stop_all_answers();
             self.stop_transcriptions();
+            // Nor does the provider wait for the web any more.
+            let waiting: Vec<String> = self.cards.iter().filter(|card| card.parsed.wish.is_some()).map(|card| card.id.clone()).collect();
+            waiting.iter().for_each(|id| self.lay_out_soon(id, cx));
             self.show_agent_work(cx);
             // Questions that wait for a passage are not among those that the agent has.
             return self.go_on(cx);
         }
         let Some(canvas) = cx.global::<Agents>().0.parked(&id).cloned() else { return };
-        let (store, text_system) = (self.store.clone(), cx.text_system().clone());
+        let (store, loads, text_system) = (self.store.clone(), self.loads.clone(), cx.text_system().clone());
         let reading = cx.background_spawn(async move {
             let _ = crate::canvas::library::note_opening(&store, &canvas.id);
-            let cards = read_cards(&canvas, &text_system);
+            let cards = read_cards(&canvas, &loads, &text_system);
             (canvas, cards)
         });
         cx.spawn_in(window, async move |canvas_view, cx| {
@@ -400,7 +403,7 @@ impl CanvasView {
                     card.change(|card| card.tail = Tail::Agent { words, since: Instant::now(), is_away: true });
                 }
                 // The agent has left. Now the provider can answer, too.
-                None if matches!(card.tail, Tail::Agent { .. }) => card.change(|card| card.tail = unanswered("Saved. The agent answers it when it opens this canvas again.", card.w, &system)),
+                None if matches!(card.tail, Tail::Agent { .. }) => card.change(|card| card.tail = unanswered("Saved until the agent opens this canvas again.", card.w, &system)),
                 None => {}
             }
         }
@@ -554,9 +557,9 @@ mod tests {
     #[test]
     fn a_banner_says_why_nobody_answers() {
         assert!(banner_words(None, None, true).is_none());
-        assert_eq!(banner_words(Some(Away::Quiet), None, false).unwrap().0, "The agent went quiet");
+        assert_eq!(banner_words(Some(Away::Quiet), None, false).unwrap().0, "The agent isn't responding");
         let (title, text) = banner_words(None, Some("agent_exited"), true).unwrap();
-        assert!(title == "The agent has left" && text.ends_with("will be answered there."));
+        assert!(title == "The agent left" && text.ends_with("questions are saved too."));
     }
 }
 

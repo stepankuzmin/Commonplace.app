@@ -2,6 +2,7 @@
 
 use super::{CanvasView, library::Menu};
 use crate::{
+    composer::Copied,
     controls::{self, menu_item},
     book::{Canvas, shorten},
     settings::questions::Questions,
@@ -40,7 +41,9 @@ impl CanvasView {
             (true, _) => format!("Copied the trail with {count} documents"),
             (false, _) => format!("Copied “{}” as Markdown", shorten(canvas.document(id).map(|document| document.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Untitled"), 40)),
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(markdown(canvas, id, trail, cx.global::<Questions>())));
+        let words = markdown(canvas, id, trail, cx.global::<Questions>());
+        cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
+        cx.set_global(Copied(words));
         self.show_toast(message, cx);
     }
 
@@ -91,7 +94,6 @@ impl CanvasView {
                 .child(item("copy-document", "Copy document as Markdown", Some("copy"), |canvas_view, _, cx| canvas_view.copy_at_hand(false, cx)))
                 .child(controls::line(&theme).mx(px(8.)))
                 .child(item("save-as", "Save as…", Some("download"), |canvas_view, window, cx| canvas_view.save_canvas_as(window, cx))),
-            Menu::Reach => self.reach_menu(body, cx),
             Menu::Project => {
                 let words = div().child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Commonplace")).child(div().text_size(px(11.)).text_color(theme.dim).child("Open source · MIT"));
                 body.aria_label("Commonplace project")

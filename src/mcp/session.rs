@@ -497,15 +497,17 @@ impl Session {
     pub fn draw(&mut self, canvas: &Canvas, store: &Store, args: &Value, changes: &mut Vec<Change>) -> Value {
         let id = stored::id(args, "request").unwrap_or_default();
         let Some(document) = self.pending(canvas, &id).map(|document| document.id.clone()) else { return not_pending() };
+        let file_of = |name: &str| if assets::is_image(name) { store.asset(&canvas.id, name).ok().filter(|file| file.is_file()) } else { None };
         let mut plan = json!({ "canvas": canvas.id });
         if let Some(name) = args["edit_of"].as_str().filter(|name| !name.is_empty()) {
             let thread = canvas.documents.values().find_map(|document| document.extension("generated_images")[name]["thread_id"].as_str()).filter(|thread| is_thread(thread));
             let Some(thread) = thread else { return problem("missing_source", &format!("Generated image {name} was not found in this canvas.")) };
             plan["thread_id"] = thread.into();
+            // Codex has no file of it any more.
+            plan["reference"] = file_of(name).map(|file| file.to_string_lossy().into_owned()).into();
         }
         if let Some(name) = args["reference"].as_str().filter(|name| !name.is_empty()) {
-            let file = if assets::is_image(name) { store.asset(&canvas.id, name).ok() } else { None };
-            let Some(file) = file.filter(|file| file.is_file()) else { return problem("missing_source", "The image reference is not available in this session.") };
+            let Some(file) = file_of(name) else { return problem("missing_source", "The image reference is not available in this session.") };
             plan["reference"] = file.to_string_lossy().into();
         }
         self.requests.get_mut(&id).expect("it is pending").is_drawing = true;

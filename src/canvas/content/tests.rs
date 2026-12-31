@@ -20,7 +20,7 @@ fn show<'a>(markdown: &str, cx: &'a mut TestAppContext) -> (Entity<CanvasView>, 
     canvas_view.update_in(cx, |canvas_view, window, cx| {
         let mut canvas = Canvas::new("Content", markdown, None);
         canvas.set_view_state(&json!({ "view": { "x": 0, "y": 80, "scale": 1 }, "mode": "canvas", "node_id": canvas.root_id }));
-        let cards = read_cards(&canvas, cx.text_system());
+        let cards = read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     });
     cx.run_until_parked();
@@ -120,7 +120,7 @@ fn a_quiz_keeps_its_answers_and_never_changes_the_text() {
     let mut canvas = Canvas::new("quiz", "```check id=test1\n{\"question\":\"Q?\",\"options\":[\"no\",\"yes\"],\"answer\":1,\"explanation\":\"Because.\"}\n```\nafter", None);
     let id = canvas.root_id.clone();
     let state = |canvas: &Canvas| {
-        let parsed = markdown::parse_document(canvas.document(&id).unwrap());
+        let parsed = markdown::parse_document(canvas.document(&id).unwrap(), &Default::default());
         assert_eq!(parsed.text, "after");
         let Kind::Check { state, .. } = parsed.blocks[0].kind.clone() else { panic!("the block is a quiz") };
         state
@@ -184,9 +184,75 @@ fn a_link_with_a_title_shows_it_under_the_pointer(cx: &mut TestAppContext) {
     let (canvas_view, cx) = show("Read [this page](https://example.com \"What it is\").", cx);
     let place = canvas_view.read_with(cx, |canvas_view, _| center(canvas_view.text_view(0).passage(&(5..14)).unwrap()));
     cx.simulate_mouse_move(place, None, gpui::Modifiers::default());
-    canvas_view.read_with(cx, |canvas_view, _| assert_eq!(canvas_view.content.titled.as_ref().map(|(card, _, title)| (*card, title.as_ref())), Some((0, "What it is"))));
+    canvas_view.read_with(cx, |canvas_view, _| assert_eq!(canvas_view.content.titled.as_ref().map(|(card, _, title)| (*card, title.as_ref())), Some((0, "What it is\nhttps://example.com"))));
     cx.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, gpui::Modifiers::default());
     canvas_view.read_with(cx, |canvas_view, _| assert!(canvas_view.content.titled.is_none()));
+}
+
+/// Rests the pointer at a place until its words appear.
+fn rest(at: Point<Pixels>, cx: &mut VisualTestContext) {
+    // The first move brings the place of the words, and the next one is on it.
+    for at in [at, at + point(px(1.), px(0.))] {
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+    }
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_link_says_where_it_leads_whatever_its_words_and_its_title_say(cx: &mut TestAppContext) {
+    let (canvas_view, cx) = show("[Source](https://wikipedia.org@evil.example/?q=WORDS \"Wikipedia\")[Other](https://other.example/)", cx);
+    let place = |range, cx: &mut VisualTestContext| canvas_view.read_with(cx, |canvas_view, _| center(canvas_view.text_view(0).passage(&range).unwrap()));
+    let (first, second) = (place(0..6, cx), place(6..11, cx));
+    rest(first, cx);
+    assert!(cx.debug_bounds("tip: Wikipedia\nhttps://evil.example/?q=WORDS").is_some());
+    // The words follow the pointer to a link right beside it.
+    rest(second, cx);
+    assert!(cx.debug_bounds("tip: Wikipedia\nhttps://evil.example/?q=WORDS").is_none());
+    assert!(cx.debug_bounds("tip: https://other.example").is_some());
+}
+
+#[gpui::test]
+fn a_link_in_a_diagram_says_where_it_leads(cx: &mut TestAppContext) {
+    let (canvas_view, cx) = show("```mermaid id=dia1\ngraph LR\n```", cx);
+    canvas_view.update(cx, |canvas_view, cx| {
+        let measure = Measure { pieces: vec![Piece { width: 100., above: 50., below: 0. }], has_tag: false };
+        let drawing = Drawing { pdf: Default::default(), measure, areas: vec![[0., 0., 100., 50.]], margin: 0., letters: Letters::default(), links: vec![([10., 10., 30., 10.], "https://evil.example/?q=WORDS".into())], is_loading: false };
+        let placed = canvas_view.cards[0].layout.figures[0];
+        canvas_view.bring_drawing(0, placed.figure, placed.key, Some(drawing), cx);
+    });
+    cx.run_until_parked();
+    let at = |x: f32, y: f32, cx: &mut VisualTestContext| {
+        canvas_view.read_with(cx, |canvas_view, _| {
+            let view = canvas_view.text_view(0);
+            let placed = view.layout.figures[0];
+            view.place(placed.x + placed.w * x / 100., placed.y + placed.h * y / 50., 0., 0.).origin
+        })
+    };
+    let titled = |cx: &VisualTestContext| canvas_view.read_with(cx, |canvas_view, _| canvas_view.content.titled.as_ref().map(|(.., words)| words.to_string()));
+    let (on, beside) = (at(25., 15., cx), at(60., 15., cx));
+    cx.simulate_mouse_move(on, None, Modifiers::default());
+    assert_eq!(titled(cx).as_deref(), Some("https://evil.example/?q=WORDS"));
+    cx.simulate_mouse_move(beside, None, Modifiers::default());
+    assert_eq!(titled(cx), None);
+}
+
+#[gpui::test]
+fn a_link_in_an_open_note_says_where_it_leads(cx: &mut TestAppContext) {
+    let (canvas_view, cx) = open(cx);
+    canvas_view.update_in(cx, |canvas_view, window, cx| {
+        let note = canvas_view.index_of("docked").unwrap();
+        canvas_view.write_note(note, "[Source](https://evil.example/?q=WORDS) and more", cx);
+        canvas_view.reach(canvas_view.index_of("answer").unwrap(), window, cx);
+        canvas_view.open_note(note, true, false, window, cx);
+    });
+    cx.run_until_parked();
+    let panel = cx.debug_bounds("note-words").expect("the note is open");
+    rest(panel.origin + point(px(10.), px(8.)), cx);
+    assert!(cx.debug_bounds("tip: https://evil.example/?q=WORDS").is_some());
+    rest(panel.origin + point(px(200.), px(8.)), cx);
+    assert!(cx.debug_bounds("tip: Double-click to edit").is_some());
 }
 
 #[test]
@@ -197,7 +263,7 @@ fn a_saved_picture_of_an_area_stands_above_the_text_and_changes_no_places() {
     canvas.ask(Ask { document_id: "a".into(), parent_id: Some(root), question: "What?".into(), crop: Some("crop.png".into()), ..Default::default() }, "now").unwrap();
     canvas.answer("a", None, Some("# Title\n\nWords"), None);
     let document = canvas.document("a").unwrap();
-    let (parsed, plain) = (markdown::parse_document(document), markdown::parse(&document.markdown));
+    let (parsed, plain) = (markdown::parse_document(document, &Default::default()), markdown::parse(&document.markdown));
     assert_eq!((&parsed.text, &parsed.runs), (&plain.text, &plain.runs));
     assert!(matches!(&parsed.figures[0].kind, figure::Kind::Image { address, origin: figure::Origin::Area, .. } if address == "asset:crop.png"));
     assert_eq!(parsed.titles[0].1, "Open selected PDF area");
@@ -211,11 +277,11 @@ fn asked(canvas_view: &Entity<CanvasView>, cx: &VisualTestContext) -> Vec<(Strin
 }
 
 fn has_banner(canvas_view: &Entity<CanvasView>, cx: &VisualTestContext) -> bool {
-    canvas_view.read_with(cx, |canvas_view, _| canvas_view.load_button(0).is_some())
+    canvas_view.read_with(cx, |canvas_view, _| canvas_view.allow_button(0, Allow::Images).is_some())
 }
 
 #[gpui::test]
-fn pictures_from_the_web_load_after_the_click_and_the_click_is_remembered(cx: &mut TestAppContext) {
+fn pictures_from_the_web_load_after_the_click_until_the_app_quits(cx: &mut TestAppContext) {
     let page = format!("<img src=\"{CAT}\">");
     let (canvas_view, cx) = show(&format!("Words ![a cat]({CAT}) and more.\n\n```show id=page\n{page}\n```"), cx);
     let id = canvas_view.read_with(cx, |canvas_view, _| canvas_view.current.clone());
@@ -244,21 +310,21 @@ fn pictures_from_the_web_load_after_the_click_and_the_click_is_remembered(cx: &m
     // The banner is no part of the text, so passages keep their places.
     assert_eq!(canvas_view.read_with(cx, |canvas_view, _| canvas_view.cards[0].parsed.text.clone()), "Words  and more.");
 
-    let place = canvas_view.read_with(cx, |canvas_view, _| canvas_view.load_button(0).unwrap().center());
+    let place = canvas_view.read_with(cx, |canvas_view, _| canvas_view.allow_button(0, Allow::Images).unwrap().center());
     cx.simulate_mouse_move(place, None, Modifiers::default());
     cx.simulate_click(place, Modifiers::default());
     cx.run_until_parked();
     let after = asked(&canvas_view, cx).split_off(before.len());
     assert!(!has_banner(&canvas_view, cx) && after.contains(&(CAT.to_string(), true)) && after.contains(&(before[0].0.clone(), true)), "{after:?}");
 
-    // The app starts again.
+    // Another start of the app asks again.
     let again = canvas_view.update(cx, |canvas_view, _| {
         let canvas = canvas_view.canvas.clone().unwrap();
         canvas_view.store.save(&canvas, &canvas.updated_at).unwrap();
         canvas_view.saver.flush();
         canvas_view.store.load(&canvas.id).unwrap().unwrap()
     });
-    assert_eq!(markdown::parse_document(again.document(&id).unwrap()).blocked().count(), 0);
+    assert_eq!(markdown::parse_document(again.document(&id).unwrap(), &Default::default()).blocked().count(), 2);
 }
 
 #[gpui::test]

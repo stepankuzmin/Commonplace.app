@@ -369,7 +369,7 @@ impl CanvasView {
             return;
         }
         #[cfg(test)]
-        pictures.asked.push((shown.figure.remote().unwrap_or_default(), shown.figure.web == figure::Web::Open));
+        pictures.asked.push((shown.figure.remote().unwrap_or_default().0, shown.figure.web == figure::Web::Open));
         let name = shown.name;
         let Kind::Image { address, .. } = &shown.figure.kind else {
             pictures.sources.insert(name, None);

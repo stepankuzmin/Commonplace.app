@@ -5,7 +5,7 @@ use super::{
     Canvas, Document,
     read::{arrangement, short_digest, state},
     tools::Refusal,
-    versions::Field,
+    versions::{Field, hidden_in},
 };
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
@@ -38,6 +38,8 @@ pub struct Entry {
     pub result: Value,
     /// Whether the person agreed to it before it happened.
     pub is_approved: bool,
+    /// Whether undo may still take it back. Not after the person has deleted a card that undo needs.
+    can_undo: bool,
     /// The title of the canvas before and after, if the change renamed it.
     title: Option<String>,
     title_after: Option<String>,
@@ -52,6 +54,27 @@ pub struct Entry {
     fields: Vec<(String, Value, Value)>,
     /// The words that the agent put into empty fields: whether it is a changed question, the card and the words.
     drafts: Vec<(bool, String, String)>,
+}
+
+/// The cards at both ends of a connection.
+fn ends(link: &Value) -> impl Iterator<Item = &str> {
+    ["fromNode", "toNode"].into_iter().filter_map(|end| link[end].as_str())
+}
+
+impl Entry {
+    /// The cards that the change took off the canvas.
+    fn removed(&self) -> impl Iterator<Item = &String> {
+        self.before.iter().map(|(_, document)| &document.id).filter(|id| !self.after.iter().any(|(after, _)| after == *id))
+    }
+
+    /// Whether undo needs one of these cards: to put it back, to put something below or beside it, or to see that nobody has changed it.
+    fn needs(&self, cards: &HashSet<String>) -> bool {
+        let documents = self.before.iter().map(|(_, document)| document);
+        let above = documents.clone().filter_map(|document| document.parent_id.as_ref());
+        let named = documents.clone().chain(hidden_in(documents)).map(|document| &document.id).chain(above);
+        let mut named = named.chain(self.after.iter().map(|(id, _)| id)).chain(self.drafts.iter().map(|(_, id, _)| id));
+        named.any(|id| cards.contains(id)) || self.links_before.iter().flat_map(ends).any(|id| cards.contains(id))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -83,7 +106,7 @@ impl Log {
     pub(super) fn write(&self, mut place: impl FnMut(&Arc<Document>) -> usize) -> Vec<Value> {
         let write = |entry: &Entry| {
             let before: Vec<Value> = entry.before.iter().map(|(at, document)| json!([at, place(document)])).collect();
-            json!({ "operation": entry.operation, "request": entry.request, "by": entry.by, "at": entry.at, "words": entry.words, "result": entry.result, "is_approved": entry.is_approved, "title": entry.title, "title_after": entry.title_after,
+            json!({ "operation": entry.operation, "request": entry.request, "by": entry.by, "at": entry.at, "words": entry.words, "result": entry.result, "is_approved": entry.is_approved, "can_undo": entry.can_undo, "title": entry.title, "title_after": entry.title_after,
                 "before": before, "after": entry.after, "links_before": entry.links_before, "links_after": entry.links_after,
                 "fields": entry.fields, "drafts": entry.drafts })
         };
@@ -104,6 +127,7 @@ impl Log {
                 words: text("words")?,
                 result: raw["result"].clone(),
                 is_approved: raw["is_approved"] != false,
+                can_undo: raw["can_undo"] != false,
                 title: text("title"),
                 title_after: text("title_after"),
                 before: before.collect::<Option<_>>()?,
@@ -173,6 +197,7 @@ impl Canvas {
             words: change.words,
             result: result(&changed, &ids),
             is_approved: change.is_approved,
+            can_undo: true,
             title: (self.title != changed.title).then(|| self.title.clone()),
             title_after: (self.title != changed.title).then(|| changed.title.clone()),
             before,
@@ -208,6 +233,7 @@ impl Canvas {
             words: "suggested a change".into(),
             result,
             is_approved: true,
+            can_undo: true,
             title: None,
             title_after: None,
             before: vec![],
@@ -223,6 +249,9 @@ impl Canvas {
     pub(super) fn put_back_change(&mut self, operation: &str) -> Result<(), Refusal> {
         let entry = self.log.find(operation).cloned().ok_or_else(|| Refusal::new("missing_source", format!("There is no change {operation} that can be undone.")))?;
         let conflict = |what: String| Err(Refusal::new("conflict", format!("{what} has changed since. Undo would lose that.")));
+        if !entry.can_undo {
+            return Err(Refusal::new("conflict", "A card of this change was deleted since, so it cannot be undone."));
+        }
         if let Some((id, _)) = entry.after.iter().find(|(id, after)| self.document(id).is_none_or(|document| !is_as_left(document, after))) {
             return conflict(format!("Card {id}"));
         }
@@ -251,9 +280,6 @@ impl Canvas {
         let will_be_here = |id: &str| entry.before.iter().any(|(_, document)| document.id == id) || self.document(id).is_some() && !added.iter().any(|added| *added == id);
         if let Some((_, document)) = entry.before.iter().find(|(_, document)| document.parent_id.as_ref().is_some_and(|parent| !will_be_here(parent))) {
             return conflict(format!("What is above card {}", document.id));
-        }
-        fn ends(link: &Value) -> impl Iterator<Item = &str> {
-            ["fromNode", "toNode"].into_iter().filter_map(|end| link[end].as_str())
         }
         let is_dangling = entry.links_before.iter().any(|link| ends(link).any(|id| !will_be_here(id)));
         let is_later = self.references().any(|link| !entry.links_after.contains(link) && ends(link).any(|id| added.iter().any(|added| *added == id)));
@@ -297,6 +323,37 @@ impl Canvas {
         // The entry stays, so that the agent does not do the same again if it repeats the call.
         self.put_back_change(operation)?;
         Ok(ids)
+    }
+
+    /// Takes everything that cards said out of the changes of agents, because the person has deleted these cards for good. Returns what
+    /// they were before the changes. A card that an older version still has is not gone. A change whose undo needs a deleted card keeps
+    /// only what tells a repeated call, and undo refuses it, also for its other cards.
+    pub fn forget_deleted(&mut self, removed: &[(usize, Arc<Document>)], now: &str) -> Vec<(usize, Arc<Document>)> {
+        let documents = removed.iter().map(|(_, document)| document);
+        let mut gone: HashSet<String> = documents.clone().chain(hidden_in(documents)).map(|document| document.id.clone()).filter(|id| !self.knows(id)).collect();
+        let mut forgotten = vec![];
+        while let Some(at) = self.log.0.iter().position(|entry| entry.can_undo && entry.needs(&gone)) {
+            let entry = &mut self.log.0[at];
+            let removed: Vec<String> = entry.removed().cloned().collect();
+            forgotten.append(&mut entry.before);
+            *entry = Entry { can_undo: false, title: None, title_after: None, after: vec![], links_before: vec![], links_after: vec![], fields: vec![], drafts: vec![], ..entry.clone() };
+            // Nothing else brings back what an agent had removed below a deleted card.
+            gone.extend(removed.into_iter().filter(|id| !self.knows(id) && !self.log.0.iter().any(|entry| entry.removed().any(|removed| removed == id))));
+        }
+        let is_gone = |link: &Value| ends(link).any(|id| gone.contains(id));
+        for entry in &mut self.log.0 {
+            let is_named = entry.fields.iter().any(|(id, ..)| gone.contains(id)) || entry.links_after.iter().any(is_gone);
+            // Undo still gives the other cards their colors back, and takes away the connections that the agent made between them.
+            entry.fields.retain(|(id, ..)| !gone.contains(id));
+            entry.links_after.retain(|link| !is_gone(link));
+            let is_empty = entry.before.is_empty() && entry.after.is_empty() && entry.fields.is_empty() && entry.links_before.is_empty() && entry.links_after.is_empty() && entry.drafts.is_empty() && entry.title.is_none();
+            entry.can_undo &= !(is_named && is_empty);
+        }
+        self.edges_mut().retain(|link| !is_gone(link));
+        self.forget_words(&gone.iter().cloned().collect::<Vec<_>>());
+        self.drop_proposals_about(&gone, now);
+        forgotten.retain(|(_, document)| gone.contains(&document.id));
+        forgotten
     }
 
     /// Forgets everything that only this app can say about agents, because the file comes from elsewhere.

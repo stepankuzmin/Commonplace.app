@@ -10,8 +10,8 @@ use super::{
     versions::Scope,
 };
 use crate::{
-    composer::{self, Composer, HINT, Pictures, Place, Purpose, QUESTION},
-    book::{Ask, Canvas, New, Update, assets, ids, versions::Field},
+    composer::{self, Composer, Copied, HINT, Pictures, Place, Purpose, QUESTION},
+    book::{Ask, Canvas, Document, New, Update, assets, ids, json_canvas, versions::Field},
     pictures::Picture,
     text::markdown::PLAIN_LINE,
     theme::Theme,
@@ -357,6 +357,25 @@ impl CanvasView {
         true
     }
 
+    /// Deletes the pictures that the person took out of a text, unless something can still bring them back. In doubt a picture stays.
+    pub(super) fn delete_unused(&mut self, before: &Document, cx: &App) {
+        let shown = |document: &Document| assets::images_in(&document.markdown);
+        let now = self.canvas.as_ref().and_then(|canvas| canvas.document(&before.id)).map(shown).unwrap_or_default();
+        let mut names: Vec<String> = shown(before).difference(&now).cloned().collect();
+        if names.is_empty() {
+            return;
+        }
+        // Everything that is saved with the canvas: other documents, versions, words that were not sent, and changes of agents that wait or can be undone.
+        let mut words = vec![];
+        self.with_removed(|canvas| words.push(json_canvas::write(canvas, &canvas.updated_at).to_string()));
+        words.extend(self.writing_in().map(|field| field.read(cx).draft(cx)));
+        words.extend(self.note.as_ref().and_then(|note| note.typed(cx)).map(|(_, words)| words));
+        words.extend(self.conversions.values().map(|note| note.markdown.clone()));
+        words.extend(cx.try_global::<Copied>().map(|copied| copied.0.clone()));
+        names.retain(|name| !words.iter().any(|words| words.contains(name)));
+        self.delete_assets(&names);
+    }
+
     fn keep_writing(&mut self, text: &str, asks: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(writing) = &self.writing else { return };
         if let Some(id) = writing.what.card() {
@@ -366,10 +385,11 @@ impl CanvasView {
             self.delete_assets(&unused);
             if is_answer {
                 self.keep_answer(&id, text, cx);
-            } else if let Some(card) = card
-                && !(asks && self.turn_into_question(card, Some(text), window, cx))
-            {
+            } else if let Some(card) = card {
                 self.write_note(card, text, cx);
+                if asks {
+                    self.turn_into_question(card, None, window, cx);
+                }
             }
             return;
         }

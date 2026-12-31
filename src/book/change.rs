@@ -10,7 +10,7 @@ use super::{
     versions::Field,
 };
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 /// The name under which a card keeps which agent wrote its words.
 pub(super) const WROTE: &str = "wrote";
@@ -185,6 +185,8 @@ impl Work<'_> {
             "reanchor" => {
                 let id = self.id(action, "id")?;
                 let parent = self.document(&id).parent_id.clone().filter(|_| self.document(&id).origin.is_object()).ok_or_else(|| invalid(format!("Card {id} is about no other card.")))?;
+                // The passage of a question is the person's, also when the agent wrote the answer.
+                self.needs_approval |= self.document(&id).is_ask();
                 self.is_own(&id, "text");
                 self.set_passage(&id, &parent, text(action, "quote").unwrap_or_default())
             }
@@ -227,7 +229,7 @@ impl Work<'_> {
                 if !self.document(&id).is_ask() || !assets::is_image(name) || names.len() == assets::MOST_ATTACHMENTS {
                     return Err(invalid(format!("Only a question takes images, and at most {}.", assets::MOST_ATTACHMENTS)));
                 }
-                self.is_own(&id, "text");
+                self.needs_approval = true;
                 names.push(name.to_string());
                 self.canvas.document_mut(&id).and_then(|document| document.origin.as_object_mut()).ok_or_else(|| invalid("This card has no question."))?.insert("attachment_assets".into(), names.into());
                 Ok(())
@@ -411,9 +413,14 @@ impl Work<'_> {
         if !fields.contains(&field) {
             return Err(wrong());
         }
-        // A color arranges cards and says nothing.
-        if field != "color" {
-            self.is_own(id, "text");
+        match field {
+            // A color arranges cards and says nothing.
+            "color" => {}
+            // The question is the person's, also when the agent wrote the answer.
+            "question" | "instruction" => self.needs_approval = true,
+            _ => {
+                self.is_own(id, "text");
+            }
         }
         match field {
             "question" => self.canvas.document_mut(id).ok_or_else(wrong)?.set_question(value),
@@ -552,6 +559,11 @@ impl Canvas {
 fn named(action: &Value) -> impl Iterator<Item = String> {
     let sources = action["sources"].as_array().into_iter().flatten().filter_map(Value::as_str);
     ["id", "parent", "source", "target"].into_iter().filter_map(|name| text(action, name)).chain(sources).map(clean_id)
+}
+
+/// Whether a call names one of these cards. What only the app can do comes as one action.
+pub(super) fn names_any(args: &Value, cards: &HashSet<String>) -> bool {
+    actions_of(args).iter().chain(args.get("action")).flat_map(named).any(|id| cards.contains(&id))
 }
 
 /// Says to the person what an agent did.

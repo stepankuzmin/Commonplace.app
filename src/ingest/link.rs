@@ -68,8 +68,11 @@ struct Page {
     bytes: Vec<u8>,
 }
 
-fn download(mut url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr) -> bool) -> Result<Page> {
-    let deadline = Instant::now() + PATIENCE;
+fn download(url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr) -> bool) -> Result<Page> {
+    download_until(Instant::now() + PATIENCE, url, limit, schemes, is_allowed)
+}
+
+fn download_until(deadline: Instant, mut url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr) -> bool) -> Result<Page> {
     for _ in 0..=5 {
         let endpoint = target(&url, schemes, is_allowed)?;
         let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
@@ -78,7 +81,7 @@ fn download(mut url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr)
         let mut child = Command::new("/usr/bin/curl")
             .env_clear()
             .args(["--disable", "--silent", "--globoff", "--noproxy", "*", "--proto", "=http,https", "--connect-timeout", "15", "--speed-limit", "1", "--speed-time", "30"])
-            .args(["--user-agent", concat!("Mozilla/5.0 (Macintosh) Commonplace/", env!("CARGO_PKG_VERSION"))])
+            .args(["--user-agent", "Mozilla/5.0 (compatible; Commonplace)"])
             .args(["--header", "Accept: text/html,application/pdf;q=0.9,text/plain;q=0.5,*/*;q=0.1"])
             .args(["--connect-to", &format!("::{endpoint}"), "--max-time", &remaining.to_string(), "--max-filesize", &limit.to_string()])
             .args(["--write-out", "\n%{json}", "--url", url.as_str()])
@@ -97,18 +100,18 @@ fn download(mut url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr)
         let status = child.wait()?;
         ensure!(is_whole && status.code() != Some(63), "The file is larger than {} MB.", limit / 1024 / 1024);
         ensure!(status.success(), "{}", problem(status.code()));
-        let split = bytes.iter().rposition(|byte| *byte == b'\n').context("The site sent no answer.")?;
+        let split = bytes.iter().rposition(|byte| *byte == b'\n').context("The site didn't respond.")?;
         let info: serde_json::Value = serde_json::from_slice(&bytes[split + 1..])?;
         bytes.truncate(split);
         let status = info["http_code"].as_u64().unwrap_or_default();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            url = Url::parse(info["redirect_url"].as_str().context("The site sent the way to another page without its address.")?)?;
+            url = Url::parse(info["redirect_url"].as_str().context("The site sent an invalid redirect.")?)?;
             continue;
         }
         ensure!((200..300).contains(&status), "That page couldn't be fetched right now (HTTP {status}).");
         return Ok(Page { url, kind: info["content_type"].as_str().unwrap_or_default().to_ascii_lowercase(), bytes });
     }
-    bail!("That page leads from one address to the next without an end.")
+    bail!("That page redirects too many times.")
 }
 
 /// What the number means with which curl ended.
@@ -122,11 +125,15 @@ fn problem(code: Option<i32>) -> String {
 }
 
 pub(crate) fn fetch_image(url: &Url) -> Result<Vec<u8>> {
-    Ok(download(url.clone(), 20 * 1024 * 1024, IMAGES, public)?.bytes)
+    fetch_image_until(Instant::now() + PATIENCE, url)
+}
+
+pub(crate) fn fetch_image_until(deadline: Instant, url: &Url) -> Result<Vec<u8>> {
+    Ok(download_until(deadline, url.clone(), 20 * 1024 * 1024, IMAGES, public)?.bytes)
 }
 
 pub fn open(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Canvas> {
-    fetch(store, input, say).and_then(|canvas| super::by_person(store, canvas)).map_err(|error| if input.trim().is_empty() { error } else { anyhow!("{error:#} {ELSE}") })
+    fetch(store, input, say).map_err(|error| if input.trim().is_empty() { error } else { anyhow!("{error:#} {ELSE}") })
 }
 
 /// Reads a page as Markdown without keeping it: its title and its text.
@@ -333,6 +340,16 @@ mod tests {
         assert!(download(start, 100, IMAGES, but_loopback).err().unwrap().to_string().contains("Only https"));
         let requests = serving.join().unwrap();
         assert!(requests.iter().all(|request| !request.contains("cookie:") && !request.contains("authorization:")));
+        assert!(requests.iter().all(|request| request.contains("\r\nuser-agent: mozilla/5.0 (compatible; commonplace)\r\n")), "{requests:?}");
+    }
+
+    #[test]
+    fn a_site_that_says_nothing_is_left_at_the_deadline() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/a.png", server.local_addr().unwrap())).unwrap();
+        let start = Instant::now();
+        let error = download_until(start + Duration::from_millis(2500), url, 100, PAGES, |_| true).err().unwrap();
+        assert!(error.to_string().contains("too long") && start.elapsed() < Duration::from_secs(10), "{error} after {:?}", start.elapsed());
     }
 
     #[test]

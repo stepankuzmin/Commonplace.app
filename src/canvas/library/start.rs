@@ -22,12 +22,12 @@ enum Way {
 }
 
 impl Way {
-    /// The title, what it is for, the hint in the field, and the button.
-    fn words(self) -> [&'static str; 4] {
+    /// The title, the hint in the field, and the button.
+    fn words(self) -> [&'static str; 3] {
         match self {
-            Way::Ask => ["Ask a question", "What would you like to understand?", "Ask anything…", "Start exploring"],
-            Way::Paste => ["Paste text or Markdown", "Paste anything you want to explore. We'll keep the Markdown intact.", "Paste text or Markdown here…", "Open in Commonplace"],
-            Way::Link => ["Open a link", "Paste a link to an article, paper, or webpage. arXiv works especially well.", "https://…", "Open in Commonplace"],
+            Way::Ask => ["Ask a question", "Ask anything…", "Ask"],
+            Way::Paste => ["Paste text or Markdown", "Paste text or Markdown here…", "Open"],
+            Way::Link => ["Open a link", "https://…", "Open"],
         }
     }
 }
@@ -138,7 +138,8 @@ impl CanvasView {
             Way::Paste => (10, 15),
             Way::Link => (1, 3),
         };
-        let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(rows.0, rows.1).submit_on_enter(way != Way::Paste).placeholder(way.words()[2]));
+        let [_, hint, _] = way.words();
+        let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(rows.0, rows.1).submit_on_enter(way != Way::Paste).placeholder(hint));
         let text = self.entry_text(cx);
         if !text.is_empty() {
             field.update(cx, |field, cx| field.set_value(text, window, cx));
@@ -177,7 +178,7 @@ impl CanvasView {
         match way {
             Way::Ask => self.load("Starting canvas…", from, move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
             Way::Link => self.load("Opening the page…", from, move |store, say| ingest::link::open(store, &text, say), window, cx),
-            Way::Paste => self.load("Reading the text…", from, move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
+            Way::Paste => self.load("Reading the text…", from, move |store, _| ingest::save(store, ingest::paste(&text)?), window, cx),
         }
     }
 
@@ -196,12 +197,12 @@ impl CanvasView {
             .shadow_md()
             .font_weight(FontWeight::SEMIBOLD)
             .hover(move |style| style.border_color(edge).text_color(bold).bg(bar))
-            .when(!is_ready, |button| button.tooltip(controls::tip("Choose who answers before starting a canvas.")))
+            .when(!is_ready, |button| button.tooltip(controls::tip("Choose a provider first.")))
             .on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.new_canvas(window, cx)))
             .child(controls::icon("plus", 14., theme.dim))
             .child("New Canvas")
             .child(controls::key_hint("⌘N", 1., theme));
-        let words = if is_ready { "Model settings" } else { "Choose who answers" };
+        let words = if is_ready { "Model settings" } else { "Choose a provider" };
         let setup = press("start-setup", words, theme)
             .px(px(16.))
             .py(px(10.))
@@ -267,9 +268,9 @@ impl CanvasView {
     }
 
     fn ways(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let way = |name: &'static str, title: &'static str, detail: &'static str| {
+        let way = |name: &'static str, title: &'static str| {
             let (edge, hover) = (theme.accent.opacity(0.5), theme.accent.opacity(0.07));
-            let words = div().flex_1().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(title)).child(div().text_size(px(12.)).text_color(theme.dim).child(detail));
+            let words = div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(title);
             press(name, title, theme)
                 .gap(px(10.))
                 .px(px(11.))
@@ -289,14 +290,14 @@ impl CanvasView {
             .flex_col()
             .gap(px(7.))
             .child(head.mb(px(7.)))
-            .child(way("question", "Ask a question", "Begin with something you want to understand.").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_way(Way::Ask, window, cx))))
-            .child(way("file", "Open a document", "Bring in a PDF or Markdown file from your device.").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_file(window, cx))))
-            .child(way("paste", "Paste text or Markdown", "Start from your clipboard.").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_way(Way::Paste, window, cx))))
-            .child(way("link", "Open a link", "Start from an article, paper, or webpage.").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_way(Way::Link, window, cx))))
+            .child(way("question", "Ask a question").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_way(Way::Ask, window, cx))))
+            .child(way("file", "Open a PDF or Markdown file").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_file(window, cx))))
+            .child(way("paste", "Paste text or Markdown").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_way(Way::Paste, window, cx))))
+            .child(way("link", "Open a link").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_way(Way::Link, window, cx))))
     }
 
     fn way(&self, way: Way, field: &Entity<TextareaState>, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
-        let [title, detail, _, go] = way.words();
+        let [title, _, go] = way.words();
         let back = quiet_as("all-ways", "All options", "← All options", theme).px(px(6.)).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.open_entry(window, cx)));
         let is_busy = self.library.is_busy();
         let keys = if way == Way::Paste { "⌘↵" } else { "↵" };
@@ -308,7 +309,7 @@ impl CanvasView {
             .flex_col()
             .gap(px(14.))
             .child(div().flex().child(back))
-            .child(div().child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(title)).child(div().mt(px(3.)).text_color(theme.dim).child(detail)))
+            .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(title))
             .child(area)
             .child(div().flex().justify_end().child(go))
     }

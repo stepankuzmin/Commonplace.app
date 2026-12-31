@@ -4,8 +4,10 @@ mod active;
 mod arrange;
 mod changes;
 mod keyboard;
+mod loads;
 mod omnibox;
 mod shortcuts;
+mod unused_pictures;
 mod versions;
 mod windows;
 mod zoom;
@@ -46,7 +48,7 @@ pub(super) fn open(cx: &mut TestAppContext) -> (Entity<CanvasView>, &mut VisualT
     canvas_view.update_in(cx, |canvas_view, window, cx| {
         window.activate_window();
         let canvas = example();
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     });
     cx.run_until_parked();
@@ -254,7 +256,7 @@ fn a_question_is_asked_again_without_the_pictures_that_failed(cx: &mut TestAppCo
         canvas_view.receive("q", Part::Text("Fine.".into()), cx);
         canvas_view.receive("q", Part::End(Ok("test-model".into())), cx);
         assert_eq!(canvas_view.canvas.as_ref().unwrap().document("q").unwrap().markdown, "Fine.");
-        assert!(canvas_view.toasts.iter().any(|toast| toast.says("The model answered using only the text, because the pasted images were too large for it.")));
+        assert!(canvas_view.toasts.iter().any(|toast| toast.says("The pasted images were too large. The model used only the text.")));
     });
 }
 
@@ -373,7 +375,7 @@ fn the_menu_renames_and_a_reaction_stays_with_its_text(cx: &mut TestAppContext) 
         canvas_view.add_reaction(1, json!({ "offset_start": 0, "offset_end": 5 }), "Words".into(), "up", cx);
         let reaction = canvas_view.cards.len() - 1;
         assert!(canvas_view.is_reaction(reaction) && canvas_view.dots_of(1).iter().all(|dot| dot.child != reaction));
-        assert_eq!(canvas_view.canvas.as_ref().unwrap().documents.values().last().unwrap().origin["instruction"], "This landed well — use a similar approach.");
+        assert_eq!(canvas_view.canvas.as_ref().unwrap().documents.values().last().unwrap().origin["instruction"], "This worked well. Use a similar approach.");
         assert!(!canvas_view.canvas.as_ref().unwrap().can_become_question(&canvas_view.cards[reaction].id));
     });
 }
@@ -436,14 +438,14 @@ fn an_agent_works_on_the_screen_and_behind_it(cx: &mut TestAppContext) {
     // Another document covers this one, and the agent goes on behind it.
     let other = Canvas::new("Other", "text", None);
     canvas_view.update_in(cx, |canvas_view, window, cx| {
-        let cards = card::read_cards(&other, cx.text_system());
+        let cards = card::read_cards(&other, &Default::default(), cx.text_system());
         canvas_view.show(other.clone(), cards, window, cx);
     });
     send(call("answer", answer(1, "and rest.", true)), cx);
     assert_eq!(title(cx).as_deref(), Some("Other"));
     // What is read from the disk is old. The canvas view shows what the agent has.
     canvas_view.update_in(cx, |canvas_view, window, cx| {
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas.clone(), cards, window, cx);
     });
     cx.run_until_parked();
@@ -744,7 +746,7 @@ fn an_answer_keeps_its_provider_when_settings_change_mid_request(cx: &mut TestAp
             assert_eq!(card.title_mark, expected);
             assert_eq!(card.title_left(), canvas_view.cards[0].title_left());
             let canvas = canvas_view.canvas.as_ref().unwrap();
-            let restored = card::read_cards(canvas, cx.text_system());
+            let restored = card::read_cards(canvas, &Default::default(), cx.text_system());
             assert_eq!(restored.iter().find(|card| card.id == id).unwrap().title_mark, expected);
         }
     });

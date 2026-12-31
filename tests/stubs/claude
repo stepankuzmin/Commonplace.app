@@ -46,7 +46,7 @@ process.stdin.on("data", (chunk) => {
   input += chunk;
 });
 // Uses a tool of an MCP server the way Claude Code does.
-async function callTool({ command, args: words }) {
+async function callTool({ command, args: words }, wanted, input = { ids: ["east"] }) {
   const server = spawn(command, words, { stdio: ["pipe", "pipe", "inherit"] });
   const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
   const ask = async (id, method, params) => {
@@ -56,7 +56,8 @@ async function callTool({ command, args: words }) {
   await ask(1, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "claude-code", version: "1" } });
   server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
   const { tools } = await ask(2, "tools/list", {});
-  const result = await ask(3, "tools/call", { name: tools[0].name, arguments: { ids: ["east"] } });
+  const name = wanted ? tools.find((tool) => tool.name === wanted).name : tools[0].name;
+  const result = await ask(3, "tools/call", { name, arguments: input });
   server.kill();
   return result.content[0].text;
 }
@@ -85,15 +86,47 @@ process.stdin.on("end", async () => {
     slash_commands: [],
   });
 
+  const say = (words) => {
+    emit({ type: "stream_event", event: { type: "message_start", message: { model: "claude-sonnet-fake" } } });
+    emit({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: words } } });
+  };
+
+  // Claude Code asks the tool that its arguments name before it searches.
+  if (text.includes("USE_WEB")) {
+    say("Let me look.");
+    const isAllowed = args[args.indexOf("--allowedTools") + 1].includes("Web");
+    const wanted = args[args.indexOf("--permission-prompt-tool") + 1].replace("mcp__commonplace__", "");
+    const input = { query: "moles" };
+    const said = isAllowed ? { behavior: "nobody was asked" } : JSON.parse(await callTool(server, wanted, { tool_name: "WebSearch", input, tool_use_id: "t" }));
+    say(said.behavior === "allow" && said.updatedInput.query === "moles" ? "Moles dig." : said.behavior === "deny" ? "No web." : said.behavior);
+    emit({ type: "result", is_error: false, result: "" });
+    process.exit(0);
+  }
+
+  // Claude Code reads the documentation of well-known projects without a question, unless a rule tells it to ask. In auto mode it asks for
+  // no page. Older versions start in that mode when they send no statistics.
+  if (text.includes("READ_DOCS")) {
+    const after = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+    const asks = after("--permission-mode") === "default" && JSON.parse(after("--settings") ?? "{}").permissions?.ask?.includes("WebFetch");
+    const wanted = after("--permission-prompt-tool").replace("mcp__commonplace__", "");
+    const input = { url: "https://docs.python.org/3/", prompt: "What is new?" };
+    const said = asks ? JSON.parse(await callTool(server, wanted, { tool_name: "WebFetch", input, tool_use_id: "t" })) : { behavior: "nobody was asked" };
+    say(said.behavior === "deny" ? "No web." : said.behavior);
+    emit({ type: "result", is_error: false, result: "" });
+    process.exit(0);
+  }
+
   if (text.includes("USE_TOOL")) {
-    const say = (words) => {
-      emit({ type: "stream_event", event: { type: "message_start", message: { model: "claude-sonnet-fake" } } });
-      emit({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: words } } });
-    };
     say("Let me look.");
     say(`It is ${await callTool(server)}.`);
     emit({ type: "result", is_error: false, result: "" });
     process.exit(0);
+  }
+
+  if (text.includes("WHAT_IS_OFF")) {
+    const names = ["DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
+    emit({ type: "result", is_error: false, result: names.filter((name) => process.env[name]).join(" ") });
+    return;
   }
 
   if (text.includes("OVERSIZED_LINE")) {

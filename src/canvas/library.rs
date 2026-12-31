@@ -43,7 +43,6 @@ enum Origin {
 pub(super) enum Menu {
     Project,
     Share,
-    Reach,
 }
 
 /// What the app says while it opens something, and why it could not.
@@ -202,6 +201,7 @@ impl CanvasView {
         self.library.status = Some(Status::Busy(busy.to_string()));
         let (store, saver, text_system) = (super::agent::store_for_opening(&self.store, cx), self.saver.clone(), cx.text_system().clone());
         let (sender, mut said) = futures::channel::mpsc::unbounded();
+        let loads = self.loads.clone();
         let (is_new, wanted) = (from != Origin::Known, Arc::new(()));
         let is_wanted = Arc::downgrade(&wanted);
         let work = cx.background_spawn(async move {
@@ -210,7 +210,7 @@ impl CanvasView {
             let made = is_new.then(|| Made::new(&store, &canvas));
             ensure!(is_wanted.strong_count() > 0, "Something else was opened.");
             note_opening(&store, &canvas.id)?;
-            let cards = read_cards(&canvas, &text_system);
+            let cards = read_cards(&canvas, &loads, &text_system);
             anyhow::Ok((canvas, cards, made))
         });
         let loading = cx.spawn_in(window, async move |canvas_view, cx| {

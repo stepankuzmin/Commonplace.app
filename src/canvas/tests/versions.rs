@@ -40,7 +40,7 @@ pub(super) fn tree() -> Canvas {
 pub(super) fn open_canvas(canvas: Canvas, cx: &mut TestAppContext) -> (Entity<CanvasView>, &mut VisualTestContext) {
     let (canvas_view, cx) = open(cx);
     canvas_view.update_in(cx, |canvas_view, window, cx| {
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     });
     cx.run_until_parked();
@@ -275,7 +275,7 @@ fn a_canvas_that_was_left_during_the_search_finds_its_passages_when_it_opens(cx:
     let canvas = library::open_saved(&store, &id).unwrap();
     assert_eq!((canvas.asking("b"), &canvas.document("b").unwrap().origin["anchor"]), (None, &Value::Null), "the old place is not taken for the new one");
     canvas_view.update_in(cx, |canvas_view, window, cx| {
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     });
     cx.run_until_parked();
@@ -786,7 +786,7 @@ fn a_canvas_that_is_left_in_the_middle_has_its_old_answers_and_the_new_words(cx:
     let canvas = library::open_saved(&store, &id).unwrap();
     assert_eq!((canvas.document("a").unwrap().markdown.as_str(), canvas.draft("c")), ("All rabbits can dig.", Some("What is c? Or not?")));
     assert_eq!((canvas.asking("a").map(|asking| asking.state), canvas.asking("b")), (Some(State::Failed), None));
-    let cards = card::read_cards(&canvas, &cx.update(|_, cx| cx.text_system().clone()));
+    let cards = card::read_cards(&canvas, &Default::default(), &cx.update(|_, cx| cx.text_system().clone()));
     assert!(matches!(cards[1].tail, card::Tail::Unanswered(_)) && !cards[1].is_empty());
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
@@ -865,14 +865,14 @@ fn an_agent_gets_each_question_when_it_is_ready_with_the_new_text_above_it(cx: &
     let id = canvas_view.read_with(cx, |canvas_view, _| canvas_view.canvas.as_ref().unwrap().id.clone());
     let other = Canvas::new("Other", "text", None);
     canvas_view.update_in(cx, |canvas_view, window, cx| {
-        let cards = card::read_cards(&other, cx.text_system());
+        let cards = card::read_cards(&other, &Default::default(), cx.text_system());
         canvas_view.show(other, cards, window, cx);
     });
     agent.answer(&fourth, "New c.", cx);
     canvas_view.update_in(cx, |canvas_view, window, cx| {
         let mut read = Canvas::new("Root", "", None);
         read.id = id;
-        let cards = card::read_cards(&read, cx.text_system());
+        let cards = card::read_cards(&read, &Default::default(), cx.text_system());
         canvas_view.show(read, cards, window, cx);
     });
     cx.run_until_parked();
@@ -889,7 +889,7 @@ fn an_agent_goes_on_with_a_branch_in_a_canvas_that_is_not_on_the_screen(cx: &mut
     let first = agent.question().unwrap();
     let other = Canvas::new("Other", "text", None);
     canvas_view.update_in(cx, |canvas_view, window, cx| {
-        let cards = card::read_cards(&other, cx.text_system());
+        let cards = card::read_cards(&other, &Default::default(), cx.text_system());
         canvas_view.show(other, cards, window, cx);
     });
     agent.answer(&first, "Today rabbits sleep.", cx);
@@ -994,7 +994,7 @@ fn a_file_from_elsewhere_asks_nothing_when_it_opens(cx: &mut TestAppContext) {
         let text = crate::book::portable::export(&canvas, &Default::default()).unwrap();
         canvas_view.update_in(cx, |canvas_view, window, cx| {
             let canvas = canvas_view.store.import(&text).unwrap();
-            let cards = card::read_cards(&canvas, cx.text_system());
+            let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
             canvas_view.show(canvas, cards, window, cx);
         });
         cx.run_until_parked();
@@ -1056,7 +1056,7 @@ fn an_imported_question_stays_unsent_when_its_passage_returns(cx: &mut TestAppCo
     let canvas = store.import(&file).unwrap();
     assert_eq!(canvas.draft("b"), Some("Changed words"));
     canvas_view.update_in(cx, |canvas_view, window, cx| {
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     });
     cx.run_until_parked();
@@ -1140,7 +1140,7 @@ fn words_that_were_not_sent_are_there_when_the_canvas_opens_again(cx: &mut TestA
     let is_empty = |canvas: &Canvas| [Field::Below("a"), Field::Passage("a"), Field::Reader].iter().all(|field| canvas.unsent(*field).is_empty());
     assert_eq!((canvas.unsent(Field::Below("a")), canvas.unsent(Field::Passage("a")), canvas.unsent(Field::Reader)), ("Below", "Passage two", "Reader"));
     canvas_view.update_in(cx, |canvas_view, window, cx| {
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
         assert_eq!(canvas_view.reader.composer.as_ref().unwrap().0.read(cx).draft(cx), "Reader");
         assert!(canvas_view.has_draft("a") && canvas_view.writing.is_none(), "the words wait for the next branch");
@@ -1331,7 +1331,7 @@ fn the_stop_key_also_takes_back_a_question_that_waits(cx: &mut TestAppContext) {
     assert_eq!((state(&canvas_view, "d", cx), running(&canvas_view, cx)), (None, vec!["a".to_string()]));
     // The selected card has nothing to stop any more, so the key is for the answer that is written.
     cx.simulate_keystrokes("cmd-.");
-    assert!(canvas_view.read_with(cx, |canvas_view, _| canvas_view.running["a"].is_stopped()));
+    assert_eq!((state(&canvas_view, "a", cx), running(&canvas_view, cx)), (Some(State::Failed), vec![]));
 }
 
 #[gpui::test]
@@ -1357,8 +1357,8 @@ fn last_rewrite_stops_first(cx: &mut TestAppContext) {
     assert_eq!(running(&canvas_view, cx), ["b", "d"]);
     cx.simulate_keystrokes("cmd-.");
     canvas_view.read_with(cx, |canvas_view, _| {
-        assert!(canvas_view.running["b"].is_stopped());
-        assert!(!canvas_view.running["d"].is_stopped());
+        assert!(!canvas_view.running.contains_key("b"));
+        assert!(canvas_view.running.contains_key("d"));
     });
 }
 
@@ -1538,7 +1538,7 @@ fn closing_or_replacing_a_canvas_with_the_palette_open_keeps_the_answer(cx: &mut
                 canvas_view.close(window, cx);
             } else {
                 let canvas = example();
-                let cards = card::read_cards(&canvas, cx.text_system());
+                let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
                 canvas_view.show(canvas, cards, window, cx);
             }
             assert!(canvas_view.writing_in().is_none() && canvas_view.saver.flush().is_none());
@@ -1783,7 +1783,7 @@ fn a_question_grows_with_its_answer(cx: &mut TestAppContext) {
     canvas_view.update_in(cx, |canvas_view, window, cx| {
         canvas_view.set_pinned(card, false, window, cx);
         let canvas = canvas_view.canvas.clone().unwrap();
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     });
     cx.run_until_parked();

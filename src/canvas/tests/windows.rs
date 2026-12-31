@@ -11,7 +11,7 @@ fn another(first: &Entity<CanvasView>, canvas: Option<&str>, cx: &mut VisualTest
     if let Some(canvas) = canvas {
         let canvas = store_of(first, cx).load(canvas).unwrap().unwrap();
         let _ = cx.update(|_, cx| window.update(cx, |canvas_view, window, cx| {
-            let cards = card::read_cards(&canvas, cx.text_system());
+            let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
             canvas_view.show(canvas, cards, window, cx);
         }));
     }
@@ -240,9 +240,9 @@ fn the_question_on_closing_says_why_the_file_does_not_have_everything(cx: &mut T
     let id = store.canvas_at(&file).unwrap();
     (0..201).for_each(|at| store.replace_asset(&id, &format!("{at}.png"), b"picture").unwrap());
     canvas_view.update(cx, |canvas_view, cx| canvas_view.save_soon(false, cx));
-    assert!(ask(cx).starts_with("Its last changes could not be saved in its file."));
+    assert!(ask(cx).starts_with("The last changes are not in its file."));
     std::fs::write(&file, "Theirs").unwrap();
-    assert!(ask(cx).starts_with("Another app has changed, moved or deleted its file."));
+    assert!(ask(cx).starts_with("Another app changed, moved or deleted its file."));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
@@ -350,7 +350,7 @@ fn an_agent_uses_the_window_that_opened_its_canvas_during_layout(cx: &mut TestAp
     let canvas = show_again(&canvas_view, cx);
     let id = canvas.id.clone();
     TestAppContext::update(cx, |cx| second.update(cx, |canvas_view, window, cx| {
-        let cards = card::read_cards(&canvas, cx.text_system());
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
         canvas_view.show(canvas, cards, window, cx);
     })).unwrap();
     cx.run_until_parked();
@@ -584,7 +584,7 @@ fn a_window_opens_the_file_saved_after_the_cards_were_laid_out(cx: &mut TestAppC
     let mut canvas = Canvas::new("Before", "Text", None);
     saver.save_to(canvas.clone(), store.folder().join("another.canvas")).recv().unwrap().unwrap();
     let read = store.load(&canvas.id).unwrap().unwrap();
-    let cards = cx.update(|_, cx| card::read_cards(&read, cx.text_system()));
+    let cards = cx.update(|_, cx| card::read_cards(&read, &Default::default(), cx.text_system()));
     canvas.title = "Newer".into();
     store.save(&canvas, &canvas.updated_at).unwrap();
     saver.release(&canvas.id);
@@ -685,7 +685,7 @@ fn deleting_deletes_only_the_canvas_that_the_question_was_about(cx: &mut TestApp
     assert!(cx.has_pending_prompt());
     canvas_view.update_in(cx, |canvas_view, window, cx| {
         let other = store.load("other").unwrap().unwrap();
-        let cards = card::read_cards(&other, cx.text_system());
+        let cards = card::read_cards(&other, &Default::default(), cx.text_system());
         canvas_view.show(other, cards, window, cx);
     });
     cx.simulate_prompt_answer("Delete");
@@ -896,7 +896,7 @@ fn changes_that_cannot_be_read_any_more_are_told_once(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         assert_eq!(root_text(&canvas_view, cx), "Sea");
-        canvas_view.read_with(cx, |canvas_view, _| canvas_view.toasts.iter().any(|toast| toast.starts_with("Your last changes to this canvas could not be read.")))
+        canvas_view.read_with(cx, |canvas_view, _| canvas_view.toasts.iter().any(|toast| toast.starts_with("Your last changes could not be read.")))
     };
     assert_eq!([told(), told()], [true, false]);
 }

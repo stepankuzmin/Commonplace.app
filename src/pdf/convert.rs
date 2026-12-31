@@ -199,7 +199,7 @@ pub fn can_read(store: &Store) -> Result<(), String> {
         return if has_model { Ok(()) } else { Err("Choose a PDF transcription model in Model settings.".into()) };
     }
     let Ok(models) = openai::models(&settings::setting(store, choice, "address"), None) else {
-        return Err("PDF transcription is disabled because Commonplace couldn't verify a local vision model. Check the local endpoint in Model settings.".into());
+        return Err("Couldn't check for a vision model. Check the endpoint in Model settings.".into());
     };
     can_see(&models, model.trim()).map_err(str::to_string)
 }
@@ -207,9 +207,8 @@ pub fn can_read(store: &Store) -> Result<(), String> {
 fn can_see(models: &[Model], chosen: &str) -> Result<(), &'static str> {
     let sees = |model: &&Model| model.sees == Some(true);
     match models.iter().find(sees) {
-        _ if models.is_empty() => Err("PDF transcription is disabled because no local models are installed."),
-        None if models.iter().any(|model| model.sees.is_none()) => Err("PDF transcription is disabled because Commonplace couldn't confirm that an installed local model supports vision."),
-        None => Err("Install a local model that supports vision to enable PDF transcription."),
+        None if models.iter().any(|model| model.sees.is_none()) => Err("Couldn't confirm that an installed model supports vision."),
+        None => Err("Install a vision model to transcribe PDFs."),
         Some(_) if models.iter().filter(sees).any(|model| model.id == chosen) => Ok(()),
         Some(_) => Err("Choose an installed vision model for PDF transcription in Model settings."),
     }
@@ -221,7 +220,7 @@ fn only_an_installed_model_that_sees_can_read_pages() {
     let (blind, seeing, unknown) = (model("a", Some(false)), model("b", Some(true)), model("c", None));
     assert_eq!(can_see(&[blind.clone(), seeing.clone()], "b"), Ok(()));
     assert!(can_see(&[blind.clone(), seeing], "a").unwrap_err().starts_with("Choose an installed vision model"));
-    assert!(can_see(&[blind.clone(), unknown], "a").unwrap_err().contains("couldn't confirm"));
-    assert!(can_see(&[blind], "a").unwrap_err().starts_with("Install a local model"));
-    assert!(can_see(&[], "a").unwrap_err().contains("no local models"));
+    assert!(can_see(&[blind.clone(), unknown], "a").unwrap_err().contains("Couldn't confirm"));
+    assert!(can_see(&[blind], "a").unwrap_err().starts_with("Install a vision model"));
+    assert!(can_see(&[], "a").unwrap_err().starts_with("Install a vision model"));
 }

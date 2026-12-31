@@ -2,7 +2,7 @@
 
 use super::{Part, attached::ROW, camera::Rect, pdf::Marks, pins::Pin};
 use crate::{
-    book::{Canvas, Document, assets, versions::{Asking, State}},
+    book::{Canvas, Document, assets, loads::Loads, versions::{Asking, State}},
     pdf::Source,
     composer::QUESTION,
     settings::{self, questions::asked},
@@ -54,6 +54,8 @@ pub enum Tail {
     None,
     /// The answer is arriving since then.
     Writing(Instant),
+    /// The answer is on its way since then, and waits for something that the person decides.
+    Waiting(Instant),
     /// An agent has the question since then, and this is what it does.
     Agent { words: &'static str, since: Instant, is_away: bool },
     /// Why there is no answer. A button below it asks again.
@@ -76,8 +78,8 @@ impl Tail {
     pub fn height(&self, is_empty: bool) -> f32 {
         match self {
             Tail::None => 0.,
-            Tail::Writing(_) | Tail::Agent { .. } if is_empty => 122.,
-            Tail::Writing(_) | Tail::Agent { .. } => GAP + 20.,
+            Tail::Writing(_) | Tail::Waiting(_) | Tail::Agent { .. } if is_empty => 122.,
+            Tail::Writing(_) | Tail::Waiting(_) | Tail::Agent { .. } => GAP + 20.,
             Tail::Unanswered(reason) | Tail::Lost(reason) => reason.height + GAP + RETRY + self.above(is_empty),
             Tail::Failed { reason, .. } => 2. * BOX + BOX_TITLE + reason.height + 10. + BOX_RETRY.1 + self.above(is_empty),
         }
@@ -98,6 +100,7 @@ impl Tail {
     pub fn caret(&self) -> Option<(Instant, bool)> {
         match self {
             Tail::Writing(since) => Some((*since, true)),
+            Tail::Waiting(since) => Some((*since, false)),
             Tail::Agent { since, is_away, .. } => Some((*since, !is_away)),
             _ => None,
         }
@@ -111,7 +114,7 @@ impl Tail {
     /// The button that asks again, from where the tail starts.
     pub fn button(&self) -> Option<Rect> {
         match self {
-            Tail::None | Tail::Agent { .. } | Tail::Writing(_) => None,
+            Tail::None | Tail::Agent { .. } | Tail::Writing(_) | Tail::Waiting(_) => None,
             Tail::Unanswered(reason) => Some(Rect { x: 0., y: reason.height + GAP, w: 58., h: RETRY }),
             Tail::Lost(reason) => Some(Rect { x: 0., y: reason.height + GAP, w: 96., h: RETRY }),
             Tail::Failed { reason, can_retry } => can_retry.then(|| retry_place(reason)),
@@ -239,13 +242,13 @@ pub fn title_layout(title: &str, width: f32, system: &WindowTextSystem) -> Arc<T
 
 impl Card {
     /// Lays out a document. It is slow, so many cards are made on background threads.
-    pub fn new(canvas: &Canvas, document: &Document, system: &WindowTextSystem) -> Card {
+    pub fn new(canvas: &Canvas, document: &Document, loads: &Loads, system: &WindowTextSystem) -> Card {
         let is_root = document.id == canvas.root_id;
         let (default_w, default_h) = if is_root { ROOT_SIZE } else { CHILD_SIZE };
         let (w, max_h) = document.size.map_or((default_w, default_h), |(w, h)| (w as f32, h as f32));
         // A PDF shows its pages. Its text is for the questions about it.
         let is_pdf = Source::shown(document).is_some();
-        let parsed = if is_pdf { Arc::default() } else { Arc::new(markdown::parse_document(document)) };
+        let parsed = if is_pdf { Arc::default() } else { Arc::new(markdown::parse_document(document, loads)) };
         let mut card = Card::sized(document, parsed, (w, max_h), document.font_scale, system);
         (card.is_root, card.is_pdf) = (is_root, is_pdf);
         if canvas.asking(&document.id).is_some() {
@@ -315,7 +318,7 @@ impl Card {
         self.tail = match asking.map(|asking| asking.state) {
             Some(State::Queued) => Tail::Agent { words: "Waiting for the answer above", since: Instant::now(), is_away: true },
             Some(State::Lost) => Tail::Lost(plain_reason("The passage is missing or appears more than once in the new answer.", self.w, system)),
-            Some(State::Failed) => unanswered("There was no new answer. This is the one from before.", self.w, system),
+            Some(State::Failed) => unanswered("No new answer. Showing the previous one.", self.w, system),
             _ if self.is_pending => unanswered("This question has no answer yet.", self.w, system),
             _ => Tail::None,
         };
@@ -333,7 +336,7 @@ impl Card {
 
     /// Whether its answer is written now, or waits to be written again.
     pub fn can_stop(&self) -> bool {
-        self.asking.is_some_and(|asking| asking.state != State::Failed) || self.is_pending && matches!(self.tail, Tail::Writing(_))
+        self.asking.is_some_and(|asking| asking.state != State::Failed) || self.is_pending && matches!(self.tail, Tail::Writing(_) | Tail::Waiting(_))
     }
 
     /// The buttons in the head from right to left: what each does, its icon and where it starts, counted from the right edge.
@@ -523,7 +526,7 @@ impl Card {
     }
 
     /// The height of the question above the text.
-    fn above(&self) -> f32 {
+    pub fn above(&self) -> f32 {
         self.question_height().map_or(0., |height| height + GAP) + if self.attached.is_empty() { 0. } else { ROW }
     }
 
@@ -651,7 +654,7 @@ pub fn text_width(card_width: f32) -> f32 {
 }
 
 /// Makes the cards of a canvas on every core.
-pub fn read_cards(canvas: &Canvas, text_system: &Arc<gpui::TextSystem>) -> Vec<Card> {
+pub fn read_cards(canvas: &Canvas, loads: &Loads, text_system: &Arc<gpui::TextSystem>) -> Vec<Card> {
     let documents: Vec<&Document> = canvas.documents.values().map(|document| &**document).collect();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(documents.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -662,7 +665,7 @@ pub fn read_cards(canvas: &Canvas, text_system: &Arc<gpui::TextSystem>) -> Vec<C
             while let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 && let Some(document) = documents.get(index)
             {
-                done.push((index, Card::new(canvas, document, &system)));
+                done.push((index, Card::new(canvas, document, loads, &system)));
             }
             done
         };
