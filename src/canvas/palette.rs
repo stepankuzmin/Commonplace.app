@@ -258,7 +258,7 @@ impl CanvasView {
             commands.push(command(if self.is_ask(card) { ANSWER } else { DOCUMENT }, |canvas_view, card, _, window, cx| canvas_view.edit_whole_answer(card, window, cx), None));
         }
         if self.reader.is_shown {
-            commands.extend(self.question_items(&id).into_iter().map(|(item, _, label)| command(label, run_item, Some(item))));
+            commands.extend(self.question_items(&id).into_iter().chain(self.merge_items(&id)).map(|(item, _, label)| command(label, run_item, Some(item))));
         } else {
             // An open note has a command with this name.
             if self.can_edit_note(card) && self.note.is_none() {

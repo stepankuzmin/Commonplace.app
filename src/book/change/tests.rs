@@ -594,3 +594,29 @@ fn a_suggestion_about_a_deleted_card_does_not_wait_any_more() {
     canvas.approve("o2", "now").unwrap();
     assert_eq!(canvas.documents["west"].title, "West");
 }
+
+#[test]
+fn merge_cards_preserves_the_tree_on_failure_and_undo_after_reopening() {
+    let mut canvas = plan();
+    let root = canvas.root_id.clone();
+    assert!(canvas.merge_request(&root, Merge::Parent).is_none());
+    assert!(canvas.merge_request("west", Merge::Children).is_none());
+    let request = canvas.merge_request(&root, Merge::Children).unwrap();
+    assert_eq!(request.content[0]["text"], "Choose a bid.");
+    assert_eq!(request.sources, ["east", "west", "freight"]);
+    let before = canvas.documents.clone();
+    assert!(canvas.finish_merge(&request, " ", "empty").is_err());
+    assert_eq!(canvas.documents, before);
+    canvas.edit_text("freight", "Updated freight.", "now");
+    assert!(canvas.finish_merge(&request, "Stale", "late").is_err());
+    assert_eq!(canvas.documents["freight"].markdown, "Updated freight.");
+    let request = canvas.merge_request(&root, Merge::Children).unwrap();
+    canvas.finish_merge(&request, "Both bids are 18.", "merge").unwrap();
+    let mut canvas = reopen(&canvas);
+    assert_eq!(canvas.documents.len(), 1);
+    assert_eq!(canvas.documents[&root].markdown, "Both bids are 18.");
+    canvas.undo_for_person("merge").unwrap();
+    assert_eq!(canvas.documents.len(), 4);
+    assert_eq!(canvas.documents[&root].markdown, "Choose a bid.");
+    assert_eq!(canvas.documents["freight"].markdown, "Updated freight.");
+}

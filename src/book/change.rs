@@ -359,10 +359,7 @@ impl Work<'_> {
         self.needs_approval = true;
         let id = self.id(action, "id")?;
         let ids = self.canvas.branch(&id);
-        self.canvas.take(&ids).map_err(|error| invalid(error.to_string()))?;
-        self.canvas.edges_mut().retain(|edge| !["fromNode", "toNode"].iter().any(|end| ids.iter().any(|id| edge[end] == **id)));
-        self.canvas.forget_gone(&ids);
-        Ok(())
+        self.canvas.remove_documents(&ids)
     }
 
     /// Makes a card from an older version, with other words. The version stays.
@@ -709,3 +706,68 @@ pub fn change(canvas: &mut Canvas, args: &Value, by: &str, now: &str) -> Result<
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Merge {
+    Parent,
+    Children,
+}
+
+#[derive(PartialEq)]
+pub struct MergeRequest {
+    canvas: String,
+    selected: String,
+    scope: Merge,
+    target: String,
+    pub sources: Vec<String>,
+    pub content: Value,
+}
+
+impl Canvas {
+    fn remove_documents(&mut self, ids: &[String]) -> Result<(), Refusal> {
+        self.take(ids).map_err(|error| invalid(error.to_string()))?;
+        self.edges_mut().retain(|edge| !["fromNode", "toNode"].iter().any(|end| ids.iter().any(|id| edge[end] == **id)));
+        self.forget_gone(ids);
+        Ok(())
+    }
+
+    pub fn merge_request(&self, id: &str, scope: Merge) -> Option<MergeRequest> {
+        let mut sources = self.branch(id);
+        let target = match scope {
+            Merge::Parent => self.document(id)?.parent_id.clone()?,
+            Merge::Children => sources.remove(0),
+        };
+        if sources.is_empty() || sources.contains(&target) || sources.contains(&self.root_id) {
+            return None;
+        }
+        let mut content = vec![];
+        for key in std::iter::once(&target).chain(&sources) {
+            let doc = self.document(key)?;
+            if doc.is_pending || self.live.busy.contains(key) || self.live.answering.contains(key) || self.draft(key).is_some()
+                || !self.unsent(Field::Below(key)).is_empty() || !self.unsent(Field::Passage(key)).is_empty() {
+                return None;
+            }
+            content.push(json!({"id": key, "parent": doc.parent_id, "title": doc.title, "question": doc.question(), "text": doc.markdown}));
+        }
+        Some(MergeRequest { canvas: self.id.clone(), selected: id.into(), scope, target, sources, content: content.into() })
+    }
+
+    pub fn finish_merge(&mut self, request: &MergeRequest, markdown: &str, operation: &str) -> Result<Vec<String>, Refusal> {
+        if self.merge_request(&request.selected, request.scope).as_ref() != Some(request) {
+            return Err(invalid("The cards changed. Try merging again."));
+        }
+        let now = super::ids::now();
+        let mut changed = self.clone();
+        if !changed.edit_text(&request.target, markdown, &now) {
+            return Err(invalid("The model returned no changes. All cards were kept."));
+        }
+        changed.remove_documents(&request.sources)?;
+        let change = Change { operation, args: &request.content, by: "Commonplace", at: &now, words: "merged the cards".into(), is_approved: true };
+        let mut documents = vec![];
+        self.take_over(changed, change, |_, ids| {
+            documents.extend_from_slice(ids);
+            json!({"changed": ids})
+        });
+        Ok(documents)
+    }
+}

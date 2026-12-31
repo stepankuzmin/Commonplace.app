@@ -22,6 +22,7 @@ pub mod keys;
 mod leave;
 pub mod letters;
 mod menu;
+mod merge;
 mod note;
 mod paint;
 pub mod palette;

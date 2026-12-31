@@ -223,3 +223,18 @@ fn saving_during_a_search_leaves_the_keyboard_in_the_search(cx: &mut TestAppCont
         assert_eq!(keyboard::document("docked", &canvas_view, cx).markdown, "Why?!", "{panel}");
     }
 }
+
+#[gpui::test]
+fn merge_cards_from_the_palette(cx: &mut TestAppContext) {
+    let (view, cx) = versions::open_canvas(versions::tree(), cx);
+    view.update(cx, |view, _| view.selected_card = Some("b".into()));
+    let commands = offered("merge", &view, cx);
+    assert!(commands.iter().any(|name| name.to_lowercase() == "merge branch into parent"));
+    assert!(commands.iter().any(|name| name.to_lowercase() == "merge children into this card"));
+    run("merge branch into parent", cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.index_of("b").is_none());
+        assert!(view.index_of("c").is_none());
+        assert!(view.index_of("d").is_some());
+    });
+}

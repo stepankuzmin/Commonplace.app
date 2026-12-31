@@ -772,3 +772,27 @@ fn the_question_that_is_being_answered_does_not_block_its_own_branch(cx: &mut Te
     let is_outdated = canvas_view.read_with(cx, |canvas_view, _| { let canvas = canvas_view.canvas.as_ref().unwrap(); canvas.is_outdated(&canvas.children("a").find(|child| child.is_finding()).unwrap().id) });
     assert!(!is_outdated);
 }
+
+#[gpui::test]
+fn merge_cards_and_undo(cx: &mut TestAppContext) {
+    let (view, cx) = open_canvas(tree(), cx);
+    for (id, label, gone) in [("b", "Merge branch into parent", vec!["b", "c"]), ("a", "Merge children into this card", vec!["b", "c", "d", "n"])] {
+        let before = view.read_with(cx, |view, _| view.canvas.as_ref().unwrap().documents.clone());
+        view.update_in(cx, |view, window, cx| {
+            view.toggle_card_menu(view.index_of(id).unwrap(), window, cx);
+            view.choose_in_menu(label, window, cx);
+        });
+        cx.run_until_parked();
+        assert_shown(&view, cx);
+        view.read_with(cx, |view, _| {
+            let canvas = view.canvas.as_ref().unwrap();
+            assert_eq!(canvas.documents["a"].markdown, "Combined words.");
+            assert_eq!(canvas.documents.len(), before.len() - gone.len());
+            assert!(gone.iter().all(|id| canvas.document(id).is_none()));
+        });
+        view.update_in(cx, |view, window, cx| view.press_toast(window, cx));
+        cx.run_until_parked();
+        assert_shown(&view, cx);
+        view.read_with(cx, |view, _| assert_eq!(view.canvas.as_ref().unwrap().documents, before));
+    }
+}

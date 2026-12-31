@@ -1,5 +1,6 @@
 //! The menu of a card.
 
+use crate::book::change::Merge;
 use super::{CanvasView, card::HEAD, fold::{Scope, is_collapsed}, versions::Scope as Again};
 use crate::{
     controls::{icon, line, popover, press, with_menu_keys},
@@ -29,6 +30,7 @@ pub(super) enum Item {
     Ask,
     EditQuestion,
     Again(Again),
+    Merge(Merge),
     Versions,
     Pin,
     Collapse(Scope),
@@ -77,11 +79,24 @@ impl CanvasView {
         }
         let mut groups = vec![texts];
         groups.extend(Some(self.question_items(&card.id)).filter(|items| !items.is_empty()));
+        groups.extend(Some(self.merge_items(&card.id)).filter(|items| !items.is_empty()));
         groups.extend([pin, collapses]);
         if !card.is_root {
             groups.push(vec![(Item::Delete, "delete", "Delete branch")]);
         }
         groups
+    }
+
+    pub(super) fn merge_items(&self, id: &str) -> Vec<(Item, &'static str, &'static str)> {
+        let Some(canvas) = &self.canvas else { return vec![] };
+        let mut items = vec![];
+        if canvas.document(id).is_some_and(|doc| doc.parent_id.is_some()) && id != canvas.root_id {
+            items.push((Item::Merge(Merge::Parent), "fold-branch", "Merge branch into parent"));
+        }
+        if canvas.children(id).next().is_some() {
+            items.push((Item::Merge(Merge::Children), "fold-children", "Merge children into this card"));
+        }
+        items
     }
 
     /// What the menu offers for questions. The whole tree can also be asked again from its first document.
@@ -142,6 +157,7 @@ impl CanvasView {
                 let id = self.cards[card].id.clone();
                 self.rewrite(&id, scope, cx);
             }
+            Item::Merge(scope) => self.merge(card, scope, cx),
             Item::Versions => self.toggle_versions(card, window, cx),
             Item::Pin => self.set_pinned(card, self.cards[card].pin.is_none(), window, cx),
             Item::Collapse(scope) => self.collapse(card, scope, cx),
