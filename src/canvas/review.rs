@@ -5,7 +5,7 @@ use crate::{
     book::{ids, proposals::Step, tools::{Refusal, clean_id}},
     composer::{self, Composer, Pictures, Purpose},
     controls,
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, FontWeight, Subscription, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
 use serde_json::Value;
@@ -180,7 +180,7 @@ impl Canvas {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.heading).child(step.title.clone()))
+                .child(div().font_weight(MEDIUM).text_color(theme.heading).child(step.title.clone()))
                 .when(!step.before.is_empty(), |view| view.child(part(&step.before).bg(theme.code).text_color(theme.dim).line_through()))
                 // The words of a finding come first.
                 .children(field.clone().filter(|_| at == 0))
@@ -199,6 +199,7 @@ impl Canvas {
         let edit = can_edit.then(|| controls::quiet("edit-finding", "Edit", &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.edit_finding(window, cx))));
         let panel = controls::popover(&theme)
             .id("review-panel")
+            .debug_selector(|| "review-panel".into())
             .role(gpui::Role::Group)
             .aria_label("Suggested change")
             .flex()

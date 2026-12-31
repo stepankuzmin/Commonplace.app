@@ -1,8 +1,8 @@
 //! The buttons at the top of the window.
 
 use super::{Canvas, library::Menu};
-use crate::{controls, book::Update, theme::Theme};
-use gpui::{AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px, svg};
+use crate::{controls, book::Update, theme::{MEDIUM, Theme}};
+use gpui::{AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px, svg};
 
 pub(super) fn pill(theme: &Theme) -> Div {
     div().flex().items_center().gap(px(6.)).bg(theme.bar).border_1().border_color(theme.border).rounded(px(10.)).py(px(7.)).px(px(10.)).shadow_md().occlude()
@@ -76,7 +76,7 @@ impl Canvas {
             .justify_between()
             .font_family(".SystemUIFont")
             .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(MEDIUM)
             .text_color(theme.dim)
             .child(tools)
             .child(self.pdf_bar_room(cx))

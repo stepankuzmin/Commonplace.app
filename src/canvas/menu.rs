@@ -3,10 +3,10 @@
 use super::{Canvas, card::HEAD, fold::{Scope, is_folded}, versions::Scope as Again};
 use crate::{
     controls::{icon, line, popover, press, with_menu_keys},
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{
-    Anchor, AnyElement, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, anchored, div,
+    Anchor, AnyElement, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, anchored, div,
     point, px, size,
 };
 use std::time::Instant;
@@ -164,7 +164,7 @@ impl Canvas {
             .flex()
             .gap(px(2.))
             .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(MEDIUM)
             .text_color(theme.dim)
             .child(size(Item::Smaller, "smaller", "Decrease text size", "A−".into(), 24., cx))
             .child(size(Item::UsualSize, "usual", "Reset text size to 100%", percent.into(), 44., cx))

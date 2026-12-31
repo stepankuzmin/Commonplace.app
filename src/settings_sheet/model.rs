@@ -11,7 +11,7 @@ use crate::{
     controls::{self, press, primary, quiet_as, text_action},
     settings::{self, CHOICES, Choice, key},
     store::Store,
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use futures::StreamExt;
 use gpui::{
@@ -598,10 +598,10 @@ impl Sheet {
             let words = div()
                 .flex_1()
                 .min_w_0()
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(if is_selected { theme.heading } else { theme.text }).child(choice.name()))
+                .child(div().font_weight(MEDIUM).text_color(if is_selected { theme.heading } else { theme.text }).child(choice.name()))
                 .child(div().text_size(px(12.)).text_color(theme.dim).child(choice.detail()));
             let chip = self.chip(choice, theme).map(|(words, color, has_dot)| {
-                div().flex_none().flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(color).when(has_dot, |chip| chip.child(div().size(px(5.)).rounded_full().bg(color))).child(words)
+                div().flex_none().flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(MEDIUM).text_color(color).when(has_dot, |chip| chip.child(div().size(px(5.)).rounded_full().bg(color))).child(words)
             });
             let head = press(choice.key(), choice.name(), theme)
                 .role(gpui::Role::RadioButton)

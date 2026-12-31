@@ -8,7 +8,7 @@ use crate::{
     ai::{Failure, Kind, openai::{self, Model}},
     controls::{self, press, text_action},
     settings::{self, Choice},
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{
     AnyElement, AppContext, Context, Deferred, Div, ElementId, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -174,7 +174,7 @@ pub(super) fn option(id: impl Into<ElementId>, label: impl Into<SharedString>, n
         .when(is_active, |row| row.bg(hover))
         .hover(move |style| style.bg(hover))
         .child(div().w(px(14.)).flex_none().children(is_selected.then(|| controls::icon("check", 12., theme.accent))))
-        .child(div().flex_1().min_w_0().truncate().font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(if is_selected { theme.heading } else { theme.text }).child(name))
+        .child(div().flex_1().min_w_0().truncate().font_weight(if is_selected { FontWeight::SEMIBOLD } else { MEDIUM }).text_color(if is_selected { theme.heading } else { theme.text }).child(name))
 }
 
 /// A word that marks one line of a list.

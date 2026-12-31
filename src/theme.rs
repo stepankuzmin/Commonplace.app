@@ -1,7 +1,7 @@
 //! The colors of the app.
 
 use crate::text::markdown::Ink;
-use gpui::{Global, Hsla, Rgba, WindowAppearance, rgb, rgba};
+use gpui::{FontWeight, Global, Hsla, Rgba, WindowAppearance, rgb, rgba};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
@@ -51,6 +51,20 @@ pub struct Theme {
 }
 
 impl Global for Theme {}
+
+/// Between regular and semibold. The font of macOS shows `FontWeight::MEDIUM`, which is 500, as regular.
+pub const MEDIUM: FontWeight = FontWeight(510.);
+
+#[test]
+fn medium_words_are_neither_regular_nor_semibold() {
+    let system = gpui::WindowTextSystem::new(std::sync::Arc::new(gpui::TextSystem::new(std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new()))));
+    let width = |weight: FontWeight| {
+        let run = gpui::TextRun { len: 12, font: gpui::Font { weight, ..gpui::font(".SystemUIFont") }, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+        f32::from(system.shape_line("Reading size".into(), gpui::px(13.), &[run], None).width)
+    };
+    let [regular, medium, semibold] = [FontWeight::NORMAL, MEDIUM, FontWeight::SEMIBOLD].map(width);
+    assert!(regular < medium && medium < semibold, "{regular} {medium} {semibold}");
+}
 
 /// CSS `color-mix(in srgb, a share, b)`.
 fn mix(a: Rgba, share: f32, b: Rgba) -> Rgba {

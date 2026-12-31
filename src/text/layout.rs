@@ -299,6 +299,9 @@ fn the_paper_of_an_image_stands_around_it() {
 /// The space before and after inline code, in the size of its letters.
 const CODE_SPACE: f32 = 0.38;
 
+/// How far the number of a list may stand out to the left of the text. A card has a little more space there.
+const HANG: f32 = 14.;
+
 struct Builder<'a> {
     layout: TextLayout,
     system: &'a WindowTextSystem,
@@ -842,14 +845,17 @@ impl Builder<'_> {
                 let font = font_for(Face::Doc, Weight::Regular, false);
                 let run = TextRun { len: number.len(), font, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
                 let shaped = self.system.layout_line(number.as_str(), px(em), &[run], None);
+                // A number that does not fit comes closer to the words, and then gets smaller.
+                let width = f32::from(shaped.width);
+                let share = ((left + HANG - em * 0.2) / width).min(1.);
                 let (first_glyph, first_span) = (self.layout.glyphs.len(), self.layout.spans.len());
                 for run in &shaped.runs {
                     let start = self.layout.glyphs.len() as u32;
-                    self.layout.glyphs.extend(run.glyphs.iter().map(|glyph| Glyph { index: 0, x: glyph.position.x.into(), id: glyph.id }));
+                    self.layout.glyphs.extend(run.glyphs.iter().map(|glyph| Glyph { index: 0, x: f32::from(glyph.position.x) * share, id: glyph.id }));
                     let glyphs = (start, self.layout.glyphs.len() as u32);
-                    self.layout.spans.push(Span { glyphs, font: run.font_id, size: em, is_emoji: false, ink: Ink::Dim, is_link: false, is_struck: false, baseline });
+                    self.layout.spans.push(Span { glyphs, font: run.font_id, size: em * share, is_emoji: false, ink: Ink::Dim, is_link: false, is_struck: false, baseline });
                 }
-                let x = left - em * 0.45 - f32::from(shaped.width);
+                let x = (left - em * 0.45 - width).max(-HANG);
                 let kind = MarkKind::Number { spans: first_span..self.layout.spans.len(), glyphs: first_glyph..self.layout.glyphs.len() };
                 self.layout.marks.push(Mark { x, y: line.y, kind });
                 return;
@@ -1383,6 +1389,20 @@ mod tests {
         let layout = laid_out("1. ```\n   make check\n   ```\n2. Then push\n3. $$x$$", 400., Some(Piece { width: 1., above: 3., below: 1. }));
         let numbers: Vec<&Mark> = layout.marks.iter().filter(|mark| matches!(mark.kind, MarkKind::Number { .. })).collect();
         assert_eq!(numbers.len(), 3);
+    }
+
+    #[test]
+    fn a_wide_number_stays_on_the_card_and_beside_its_words() {
+        let system = WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new()))));
+        for (source, em) in [("9. Nine", 14.), ("12. Twelve", 14.), ("12. Twelve", 28.), ("120. Many", 28.), ("12000. Very many", 28.)] {
+            let layout = lay_out(Arc::new(crate::text::markdown::parse(source)), Room::plain(400., em), &system);
+            let MarkKind::Number { glyphs, spans } = &layout.marks[0].kind else { panic!("it is a number") };
+            let (x, size) = (layout.marks[0].x, layout.spans[spans.start].size);
+            // The last glyph is the dot, which is narrower than half a letter.
+            let end = x + layout.glyphs[glyphs.end - 1].x + 0.3 * size;
+            assert!(x >= -HANG && end < layout.lines[0].x, "{source} at {em}: {x} to {end}, words from {}", layout.lines[0].x);
+            assert_eq!(size == em, !source.starts_with("120"), "{source} at {em} has {size}");
+        }
     }
 
     #[test]

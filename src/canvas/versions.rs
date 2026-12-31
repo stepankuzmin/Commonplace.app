@@ -5,10 +5,10 @@ use crate::{
     book::{Book, Node, ids, shorten, versions::{State, Unsettled}},
     controls::{icon, popover, press, with_menu_keys},
     text::passages::find_again,
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{
-    Anchor, AnyElement, AppContext, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Task, Window, anchored, div, point,
+    Anchor, AnyElement, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Task, Window, anchored, div, point,
     prelude::FluentBuilder, px,
 };
 use jiff::Timestamp;
@@ -552,7 +552,7 @@ impl Canvas {
                 .flex_1()
                 .min_w_0()
                 .child(div().text_size(px(11.)).text_color(theme.dim).child(cut(origin_of(node, version, now))))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.heading).child(cut(shorten(&node.whole_question().replace('\n', " "), 120))))
+                .child(div().font_weight(MEDIUM).text_color(theme.heading).child(cut(shorten(&node.whole_question().replace('\n', " "), 120))))
                 .child(div().text_size(px(12.)).child(cut(shorten(first_line, 120))));
             press(("version", version), format!("Version {}{}", version + 1, if is_shown { ", shown" } else { "" }), &theme)
                 .role(gpui::Role::MenuItem)

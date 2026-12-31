@@ -10,7 +10,7 @@ use crate::{
         markdown::PLAIN_LINE,
         source::{Look, Part, looks},
     },
-    theme::Theme,
+    theme::{MEDIUM, Theme},
 };
 use gpui::{
     Div, ExternalPaths, ObjectFit, StyledImage, img, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
@@ -164,6 +164,26 @@ fn the_same_lines_stay_in_sight_when_the_letters_change_their_size(cx: &mut gpui
         let above = field.read_with(cx, |field, cx| -f32::from(field.text.read(cx).scroll_offset().y) / (EDIT_LINE * scale * letters));
         assert!((above - 10.).abs() < 0.1, "{above} lines are above the field at {scale} and {letters}");
     }
+}
+
+#[gpui::test]
+fn a_long_quick_question_leaves_room_for_its_key(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        let mut questions = Questions::default();
+        questions.edit(true, "explain", &"Compare with everything else about rivers ".repeat(9), "Compare.");
+        cx.set_global(questions);
+        gpui_base::init(cx);
+    });
+    let (field, cx) = cx.add_window_view(|window, cx| Composer::new(5, window, cx));
+    field.update(cx, |field, cx| {
+        field.selection = true;
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(px(360.), px(300.)));
+    cx.run_until_parked();
+    let key = cx.debug_bounds("key: 1").expect("it is there");
+    assert!(key.right() <= px(360.) && key.size.width >= px(16.), "{key:?}");
 }
 
 pub const HINT: &str = "Ask or note…";
@@ -422,11 +442,11 @@ impl Composer {
             .h(px(28. * scale))
             .rounded(px(8. * scale))
             .text_size(px(11. * scale))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(MEDIUM)
             .text_color(if is_main && is_on { theme.heading } else { theme.dim })
             .map(|button| if is_on { button.cursor_pointer().hover(move |style| style.bg(hover).text_color(bold)).active(move |style| style.bg(press)) } else { button.opacity(0.5) })
-            .child(label)
-            .child(key_hint(key, scale, theme))
+            .child(div().min_w_0().truncate().child(label))
+            .child(key_hint(key, scale, theme).debug_selector(|| format!("key: {key}")))
     }
 }
 
