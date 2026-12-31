@@ -505,9 +505,13 @@ impl Canvas {
         Rect { x: 0., y: TASKBAR, w, h: h - TASKBAR }
     }
 
+    fn card_bounds(&self) -> Option<Rect> {
+        self.order.iter().map(|i| self.cards[*i].frame()).reduce(|all, frame| all.union(&frame))
+    }
+
     /// Where all cards can be seen.
     fn camera_for_all(&self) -> Option<Camera> {
-        let content = self.order.iter().map(|i| self.cards[*i].frame()).reduce(|all, frame| all.union(&frame))?;
+        let content = self.card_bounds()?;
         let clear = self.clear_area();
         let camera = Camera::framing(content, clear.w, clear.h);
         Some(Camera { x: camera.x + clear.x, y: camera.y + clear.y, ..camera })
@@ -1260,6 +1264,7 @@ impl Render for Canvas {
             .children(pinned_content)
             .children(pinned_stops)
             .when(shows_canvas, |view| view.child(paint::pointer(cx.entity())))
+            .when(self.setup.shows_minimap && !self.reader.is_shown && !self.order.is_empty(), |view| view.child(paint::minimap(cx.entity(), cx.global::<Theme>())))
             .children(reader)
             .children(reader_content)
             .children(popup)

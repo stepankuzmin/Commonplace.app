@@ -706,3 +706,20 @@ fn a_card_keeps_the_size_that_was_dragged_while_it_is_changed(cx: &mut TestAppCo
         assert_eq!(sizes(&canvas, id, cx), [(300, h as i32); 2]);
     }
 }
+
+#[gpui::test]
+fn minimap_shortcut_and_palette_share_the_saved_setting(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let check = |shown: bool, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("minimap").is_some(), shown);
+        canvas.read_with(cx, |canvas, _| assert_eq!(canvas.store.preferences().get("minimap").is_some_and(|value| value == "on"), shown));
+    };
+    check(false, cx);
+    cx.simulate_keystrokes("cmd-shift-m");
+    check(true, cx);
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_input("toggle minimap");
+    cx.simulate_keystrokes("enter");
+    check(false, cx);
+}

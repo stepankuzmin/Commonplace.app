@@ -31,6 +31,7 @@ pub enum Event {
     ReadingSize(f32),
     Fonts,
     AutoTidy,
+    Minimap,
     /// Another provider, model or key answers from now on.
     Provider,
     /// The person has finished the setup.

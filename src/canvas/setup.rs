@@ -30,6 +30,7 @@ pub(super) struct Setup {
     pub is_ready: Option<bool>,
     /// Whether the images here were laid out for the dark theme.
     was_dark: Option<bool>,
+    pub shows_minimap: bool,
     /// The answers that were tried again with another model.
     retried: HashSet<String>,
 }
@@ -74,6 +75,7 @@ impl Canvas {
             self.setup._appearance = Some(cx.observe_window_appearance(window, |canvas, window, cx| canvas.apply_theme(window, cx)));
             self.apply_theme(window, cx);
             self.read_auto_tidy(cx);
+            self.setup.shows_minimap = settings::shows_minimap(&self.store);
         }
     }
 
@@ -112,6 +114,21 @@ impl Canvas {
             self.show_toast(format!("The theme could not be saved. {error:#}"), cx);
         }
         self.everywhere(Self::apply_theme, window, cx);
+    }
+
+    pub(super) fn toggle_minimap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = settings::toggle_minimap(&self.store) {
+            return self.show_toast(format!("The minimap setting could not be saved. {error:#}"), cx);
+        }
+        self.sync_minimap(window, cx);
+    }
+
+    fn sync_minimap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = settings::shows_minimap(&self.store);
+        self.everywhere(|canvas, _, cx| {
+            canvas.setup.shows_minimap = shown;
+            cx.notify();
+        }, window, cx);
     }
 
     /// Lays out every document again in another size.
@@ -173,6 +190,7 @@ impl Canvas {
         let sheet = cx.new(|cx| Sheet::new(store, section, purpose, window, cx));
         window.focus(&sheet.focus_handle(cx), cx);
         let events = cx.subscribe_in(&sheet, window, |canvas, _, event, window, cx| match event {
+            Event::Minimap => canvas.sync_minimap(window, cx),
             Event::Theme => canvas.everywhere(Self::apply_theme, window, cx),
             Event::AutoTidy => canvas.everywhere(|canvas, _, cx| canvas.read_auto_tidy(cx), window, cx),
             Event::ReadingSize(scale) => canvas.everywhere(|canvas, window, cx| canvas.set_reading_scale(*scale, window, cx), window, cx),

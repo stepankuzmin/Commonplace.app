@@ -3,7 +3,7 @@
 use super::{
     Canvas, Part,
     card::{Card, Tail},
-    commands::{Alone, EditAnswer, EditQuestion, Help, LastMark, NewNote, NextMark, Rewrite, RewriteBranch, Source, StopAnswer, ZoomToFit},
+    commands::{Alone, EditAnswer, EditQuestion, Help, LastMark, NewNote, NextMark, Rewrite, RewriteBranch, Source, StopAnswer, ToggleMinimap, ZoomToFit},
     fold,
     keys::{Branch, Delete, Fold, Left, OpenMark, Right},
     menu::Item,
@@ -35,7 +35,7 @@ pub(super) fn keys() -> Vec<KeyBinding> {
 }
 
 /// Commands of one place that are not in the menu bar.
-const OF_PLACES: [(&str, &dyn Action); 16] = [
+const OF_PLACES: [(&str, &dyn Action); 17] = [
     ("Stop Answer", &StopAnswer),
     ("Ask About Note", &note::Ask),
     ("Edit Note", &note::Edit),
@@ -51,6 +51,7 @@ const OF_PLACES: [(&str, &dyn Action); 16] = [
     ("Previous Document", &Left),
     ("Read Alone", &Alone),
     ("New Note", &NewNote),
+    ("Toggle Minimap", &ToggleMinimap),
     ("Zoom to Fit", &ZoomToFit),
 ];
 
