@@ -17,7 +17,7 @@ fn main() {
             (format.preferredFilenameExtension().unwrap().to_string(), name.to_string())
         })
         .collect();
-    assert_eq!(formats, [("canvas", "JSON Canvas"), ("html", "Web Page")].map(|(ending, name)| (ending.to_string(), name.to_string())));
+    assert_eq!(formats, [("canvas", "JSON Canvas"), ("html", "HTML Snapshot")].map(|(ending, name)| (ending.to_string(), name.to_string())));
     assert!(panel.showsContentTypes(), "nobody could choose the format");
     assert!(panel.nameFieldStringValue().to_string().starts_with("Rivers"));
     println!("test result: ok. 1 passed; 0 failed");

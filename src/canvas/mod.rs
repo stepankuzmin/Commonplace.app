@@ -1,4 +1,4 @@
-//! The canvas: what is on it, where it is on the screen, and what the mouse and the trackpad do to it.
+//! The canvas view: what is on it, where it is on the screen, and what the mouse and the trackpad do to it.
 
 pub mod agent;
 mod access;
@@ -51,10 +51,10 @@ mod writing;
 
 use crate::{
     composer::Composer,
-    book::{Book, SMALLEST, Update},
+    book::{Canvas, SMALLEST, Update},
     motion::Fade,
     store::{Saver, Store},
-    text::markdown::{Document, whole},
+    text::markdown::{ParsedText, whole},
     theme::Theme,
 };
 use camera::{Camera, Rect};
@@ -88,7 +88,7 @@ const BUTTONS: f32 = 0.3;
 const TASKBAR: f32 = 40.;
 /// A press that moves no farther than this, in points, is a click.
 const STILL: f64 = 3.;
-/// How long the canvas takes to move to a card.
+/// How long the canvas view takes to move to a card.
 const GLIDE: Duration = Duration::from_millis(270);
 /// How long a passage or a card stands out after a jump to it.
 const FLASH: Duration = Duration::from_millis(520);
@@ -112,10 +112,10 @@ struct Glow {
 #[derive(Clone, Debug)]
 enum Drag {
     None,
-    /// The canvas follows the pointer. A press that is released before it moves was a click.
+    /// The canvas view follows the pointer. A press that is released before it moves was a click.
     Pan { press: MouseDownEvent, camera: Camera, has_moved: bool },
     Minimap { map: Camera, press: Point<Pixels>, grab: Point<Pixels>, moved: bool },
-    /// Cards keep their distance to the pointer on the canvas. They stay where they are until the press is more than a click.
+    /// Cards keep their distance to the pointer in the canvas view. They stay where they are until the press is more than a click.
     Cards { grab: (f32, f32), origins: Vec<(usize, f32, f32)>, has_moved: bool },
     /// The corner of a card keeps its distance to the pointer.
     /// After a double-click it gives the usual size back, if the pointer has not moved.
@@ -136,15 +136,15 @@ pub enum Part {
     Body,
     Stop,
     Retry,
-    /// The button that folds the card.
-    Fold,
+    /// The button that collapses the card.
+    Collapse,
     /// The button that opens the document in the reader.
     Open,
-    /// The button of a pinned window that shows the place of its card on the canvas.
+    /// The button of a pinned window that shows the place of its card in the canvas view.
     Locate,
     /// The pin that closes a pinned window.
     Unpin,
-    /// The place of a pinned card on the canvas.
+    /// The place of a pinned card in the canvas view.
     Origin,
     /// The button that opens the menu.
     Menu,
@@ -156,11 +156,11 @@ pub enum Part {
 
 impl Part {
     fn is_button(self) -> bool {
-        matches!(self, Part::Stop | Part::Retry | Part::Fold | Part::Open | Part::Menu | Part::Locate | Part::Unpin | Part::Versions)
+        matches!(self, Part::Stop | Part::Retry | Part::Collapse | Part::Open | Part::Menu | Part::Locate | Part::Unpin | Part::Versions)
     }
 }
 
-/// A card on its way from the dot of its note to its place on the canvas.
+/// A card on its way from the dot of its note to its place in the canvas view.
 struct Flight {
     card: usize,
     /// Where it started, in the window.
@@ -168,21 +168,21 @@ struct Flight {
     since: Instant,
 }
 
-pub struct Canvas {
+pub struct CanvasView {
     library: library::Library,
     /// The open menu of the taskbar, with the keyboard.
     menu: Option<(library::Menu, FocusHandle)>,
     /// Whether a question or save panel is waiting for an answer.
     is_asking: bool,
     toasts: Vec<toast::Toast>,
-    book: Option<Book>,
+    canvas: Option<Canvas>,
     setup: setup::Setup,
     store: Store,
     saver: Saver,
     /// Waits for a pause in the changes, then saves them.
     saving: Option<Task<()>>,
     /// Whether anything but the view has changed since the last save.
-    is_document_changed: bool,
+    is_canvas_changed: bool,
     /// Whether the person has moved the view. Until then, every opening shows all cards.
     has_moved_view: bool,
     pub cards: Vec<Card>,
@@ -194,13 +194,13 @@ pub struct Canvas {
     children: Vec<Vec<usize>>,
     parents: Vec<Option<usize>>,
     pub camera: Camera,
-    /// The canvas on the screen.
+    /// The canvas view on the screen.
     area: Bounds<Pixels>,
     drag: Drag,
     scroll: Scroll<usize>,
     pub selection: Option<Selection>,
-    /// The id of the card that was clicked last. The pointer drags and scrolls this one, and moves the canvas over all others.
-    active: Option<String>,
+    /// The id of the card that was clicked last. The pointer drags and scrolls this one, and moves the canvas view over all others.
+    selected_card: Option<String>,
     hovered: Option<usize>,
     /// The corner of this card is under the pointer.
     hovered_corner: Option<usize>,
@@ -236,7 +236,7 @@ pub struct Canvas {
     renaming: Option<rename::Rename>,
     review: review::Review,
     /// Notes that became questions and have no answer yet, as they were.
-    conversions: HashMap<String, crate::book::Node>,
+    conversions: HashMap<String, crate::book::Document>,
     /// The branch that can be brought back.
     removal: Option<remove::Removal>,
     palette: Option<palette::Palette>,
@@ -247,27 +247,27 @@ pub struct Canvas {
     tabs: panes::TabTitles,
     /// The document the person was in last, by its id.
     current: String,
-    /// The canvas moves from one place to another since then.
+    /// The canvas view moves from one place to another since then.
     glide: Option<(Camera, Camera, Instant)>,
     /// The card or passage that stands out since then.
     flash: Option<(usize, Instant)>,
     glows: HashMap<usize, Glow>,
     /// Cards slide or appear until then.
     moves_until: Option<Instant>,
-    auto_tidy: auto_tidy::AutoTidy,
+    auto_collapse: auto_tidy::AutoCollapse,
     keyboard_lost: Option<gpui::Subscription>,
     /// The card that the keyboard has reached.
     keyed: Option<access::Keyed>,
-    /// The last step of the canvas under a card that is dragged to the edge of the window.
+    /// The last step of the canvas view under a card that is dragged to the edge of the window.
     edge_scrolled_at: Option<Instant>,
     /// Frames keep coming until then, even when nothing changes.
     awake_until: Option<Instant>,
 }
 
-impl Canvas {
+impl CanvasView {
     pub fn new(store: Store, saver: Saver, cx: &mut Context<Self>) -> Self {
         Self {
-            book: None,
+            canvas: None,
             library: Default::default(),
             menu: None,
             toasts: vec![],
@@ -275,7 +275,7 @@ impl Canvas {
             store,
             saver,
             saving: None,
-            is_document_changed: false,
+            is_canvas_changed: false,
             has_moved_view: false,
             cards: vec![],
             order: vec![],
@@ -287,7 +287,7 @@ impl Canvas {
             drag: Drag::None,
             scroll: Scroll::default(),
             selection: None,
-            active: None,
+            selected_card: None,
             hovered: None,
             hovered_corner: None,
             zoomed_at: None,
@@ -327,7 +327,7 @@ impl Canvas {
             flash: None,
             glows: HashMap::new(),
             moves_until: None,
-            auto_tidy: Default::default(),
+            auto_collapse: Default::default(),
             keyboard_lost: None,
             keyed: None,
             edge_scrolled_at: None,
@@ -335,7 +335,7 @@ impl Canvas {
         }
     }
 
-    /// Saves the open book and ends everything that belongs to it.
+    /// Saves the open canvas and ends everything that belongs to it.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.keep_all_text(window, cx) {
             return false;
@@ -357,53 +357,53 @@ impl Canvas {
         self.content.clear();
         self.attached.clear();
         self.layouts.clear();
-        (self.selection, self.active, self.hovered, self.drag) = (None, None, None, Drag::None);
+        (self.selection, self.selected_card, self.hovered, self.drag) = (None, None, None, Drag::None);
         self.scroll.end();
         true
     }
 
-    /// Replaces everything on the canvas and returns to where the person was.
-    pub fn show(&mut self, book: Book, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
-        // Someone may be typing in the settings while a book arrives.
+    /// Replaces everything in the canvas view and returns to where the person was.
+    pub fn show(&mut self, canvas: Canvas, cards: Vec<Card>, window: &mut Window, cx: &mut Context<Self>) {
+        // Someone may be typing in the settings while a canvas arrives.
         let before = self.had_keyboard(window, cx).filter(|_| self.setup.is_open());
         if !self.leave(window, cx) {
             return;
         }
-        crate::window::opened(&book.id, cx);
+        crate::window::opened(&canvas.id, cx);
         self.library.end();
         self.close_entry(window, cx);
         self.give_back(before, window, cx);
-        if !self.has_book(&book.id) {
-            self.release_book(cx);
+        if !self.has_canvas(&canvas.id) {
+            self.release_canvas(cx);
         }
-        let (book, changed) = self.latest(book, cx);
+        let (canvas, changed) = self.latest(canvas, cx);
         self.order = (0..cards.len()).filter(|i| !cards[*i].is_docked).collect();
         self.pins = self.order.iter().copied().filter(|i| cards[*i].pin.is_some()).collect();
         self.cards = cards;
         self.cards.iter_mut().for_each(|card| card.share_sizes(&self.content.pictures.sizes));
-        for card in self.cards.iter_mut().filter(|card| card.document.is_rough || !card.document.figures.is_empty()) {
-            card.opened_with = book.nodes.get(&card.id).cloned();
+        for card in self.cards.iter_mut().filter(|card| card.parsed.is_rough || !card.parsed.figures.is_empty()) {
+            card.opened_with = canvas.documents.get(&card.id).cloned();
         }
         self.link_cards();
-        let view = &book.view_state["view"];
+        let view = &canvas.view_state["view"];
         let part = |name: &str| view[name].as_f64().map(|part| part as f32);
         let camera = (|| Some(Camera { x: part("x")?, y: part("y")?, scale: part("scale")? }))();
         self.has_moved_view = camera.is_some();
         self.frames_all = camera.is_none();
         self.camera = camera.unwrap_or(self.camera);
-        let known = book.view_state["node_id"].as_str().filter(|id| book.node(id).is_some());
-        self.current = known.unwrap_or(&book.root_id).to_string();
-        let (state, opened) = (book.view_state.clone(), book.id.clone());
-        self.book = Some(book);
+        let known = canvas.view_state["node_id"].as_str().filter(|id| canvas.document(id).is_some());
+        self.current = known.unwrap_or(&canvas.root_id).to_string();
+        let (state, opened) = (canvas.view_state.clone(), canvas.id.clone());
+        self.canvas = Some(canvas);
         self.show_latest(changed, cx);
         if let Some(copy) = self.store.take_damaged() {
-            self.show_toast_with("Your last changes to this book could not be read. This is what its file has.", "Show in Finder", move |_, _, cx| cx.reveal_path(&copy), cx);
+            self.show_toast_with("Your last changes to this canvas could not be read. This is what its file has.", "Show in Finder", move |_, _, cx| cx.reveal_path(&copy), cx);
         }
         self.look_for_recent(cx);
         self.undo_unfinished_texts(cx);
         self.restore_reader(&state, window, cx);
-        // The book may have been left while its passages were looked for, or while its agent was between two questions.
-        if self.has_agent(cx) || self.book.as_ref().is_some_and(|book| book.unsettled().next().is_some()) {
+        // The canvas may have been left while its passages were looked for, or while its agent was between two questions.
+        if self.has_agent(cx) || self.canvas.as_ref().is_some_and(|canvas| canvas.unsettled().next().is_some()) {
             self.go_on(cx);
         }
         self.warm(self.current.clone());
@@ -417,7 +417,7 @@ impl Canvas {
         let timer = cx.background_executor().timer(Duration::from_secs(1));
         let composer = cx.new(|cx| Composer::new(7, window, cx));
         composer.update(cx, |composer, _| composer.passes_scroll = true);
-        let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.reader_event(event, window, cx));
+        let events = cx.subscribe_in(&composer, window, |canvas_view, _, event, window, cx| canvas_view.reader_event(event, window, cx));
         self.reader.composer = Some((composer, events));
         self.show_unsent(window, cx);
         // The first sideways title takes 22 ms, because AppKit prepares its fonts. Later ones take 0.1 ms.
@@ -426,9 +426,9 @@ impl Canvas {
             timer.await;
             crate::sideways::draw("A👍👎", 12., gpui::black(), 40., 80., 2.);
         });
-        cx.spawn(async move |canvas, cx| {
+        cx.spawn(async move |canvas_view, cx| {
             fonts.await;
-            let _ = canvas.update(cx, |canvas, _| canvas.needs_popup_ahead = true);
+            let _ = canvas_view.update(cx, |canvas_view, _| canvas_view.needs_popup_ahead = true);
         })
         .detach();
         cx.notify();
@@ -438,13 +438,13 @@ impl Canvas {
     fn save_soon(&mut self, is_only_view: bool, cx: &mut Context<Self>) {
         self.has_moved_view |= is_only_view;
         // Moving the view does not hold back a change that is waiting to be saved.
-        if is_only_view && self.is_document_changed && self.saving.is_some() {
+        if is_only_view && self.is_canvas_changed && self.saving.is_some() {
             return;
         }
-        self.is_document_changed |= !is_only_view;
-        self.saving = Some(cx.spawn(async move |canvas, cx| {
+        self.is_canvas_changed |= !is_only_view;
+        self.saving = Some(cx.spawn(async move |canvas_view, cx| {
             cx.background_executor().timer(SAVE_PAUSE).await;
-            let _ = canvas.update(cx, |canvas, _| canvas.save());
+            let _ = canvas_view.update(cx, |canvas_view, _| canvas_view.save());
         }));
     }
 
@@ -454,39 +454,39 @@ impl Canvas {
             return;
         }
         let state = self.view_state();
-        let Some(book) = &mut self.book else { return };
-        book.set_view_state(&state);
-        self.saver.save(book.clone(), !std::mem::take(&mut self.is_document_changed));
+        let Some(canvas) = &mut self.canvas else { return };
+        canvas.set_view_state(&state);
+        self.saver.save(canvas.clone(), !std::mem::take(&mut self.is_canvas_changed));
     }
 
     /// Stops all answers and returns when everything is on disk.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_entry(cx);
-        // Logout cannot wait for an open field. Save the rest of the book even if that field stays open.
+        // Logout cannot wait for an open field. Save the rest of the canvas even if that field stays open.
         self.keep_all_text(window, cx);
         self.drop_toast(true);
         self.finish_removal(cx);
         self.stop_all_answers();
         self.give_up_unfinished(cx);
         self.save();
-        self.book.iter().for_each(|book| library::note_opened(&self.store, &book.id));
+        self.canvas.iter().for_each(|canvas| library::note_opened(&self.store, &canvas.id));
         // An agent goes on with it, and it comes back with the next window.
-        self.release_book(cx);
+        self.release_canvas(cx);
         self.saver.flush();
     }
 
-    /// Whether a slow first book still has the window to itself.
+    /// Whether a slow first canvas still has the window to itself.
     pub fn is_empty_for_opening(&self) -> bool {
-        self.book.is_none() && !self.library.is_busy() && !self.library.has_entry() && !self.is_asking && self.writing.is_none() && !self.setup.is_open()
+        self.canvas.is_none() && !self.library.is_busy() && !self.library.has_entry() && !self.is_asking && self.writing.is_none() && !self.setup.is_open()
     }
 
     #[cfg(test)]
     pub(crate) fn shown_title(&self) -> Option<String> {
-        self.book.as_ref().map(|book| book.title.clone())
+        self.canvas.as_ref().map(|canvas| canvas.title.clone())
     }
 
-    pub fn has_book(&self, id: &str) -> bool {
-        self.book.as_ref().is_some_and(|book| book.id == id)
+    pub fn has_canvas(&self, id: &str) -> bool {
+        self.canvas.as_ref().is_some_and(|canvas| canvas.id == id)
     }
 
     fn view_state(&self) -> Value {
@@ -500,7 +500,7 @@ impl Canvas {
         state
     }
 
-    /// The part of the canvas that no buttons cover.
+    /// The part of the canvas view that no buttons cover.
     fn clear_area(&self) -> Rect {
         let (w, h) = (f32::from(self.area.size.width), f32::from(self.area.size.height));
         Rect { x: 0., y: TASKBAR, w, h: h - TASKBAR }
@@ -528,7 +528,7 @@ impl Canvas {
         }
     }
 
-    /// Moves the canvas. What the keyboard asks for is there at once, and only the pointer gets a movement to follow.
+    /// Moves the canvas view. What the keyboard asks for is there at once, and only the pointer gets a movement to follow.
     fn fly_to(&mut self, to: Camera, is_instant: bool, cx: &mut Context<Self>) {
         self.glide = None;
         if is_instant || cx.reduce_motion() { self.camera = to } else { self.glide = Some((self.camera, to, Instant::now())) }
@@ -536,21 +536,21 @@ impl Canvas {
         cx.notify();
     }
 
-    /// A point of the window on the canvas.
-    fn to_canvas(&self, position: Point<Pixels>) -> (f32, f32) {
+    /// A point of the window in the canvas view.
+    fn to_canvas_view(&self, position: Point<Pixels>) -> (f32, f32) {
         let position = position - self.area.origin;
-        self.camera.to_canvas(position.x.into(), position.y.into())
+        self.camera.to_canvas_view(position.x.into(), position.y.into())
     }
 
     fn visible(&self) -> Rect {
-        let (x, y) = self.camera.to_canvas(0., 0.);
+        let (x, y) = self.camera.to_canvas_view(0., 0.);
         Rect { x, y, w: f32::from(self.area.size.width) / self.camera.scale, h: f32::from(self.area.size.height) / self.camera.scale }
     }
 
     /// The front card at a point of the window, and the part of it that is there. Pinned cards are before all others.
     fn hit(&self, at: Point<Pixels>) -> Option<(usize, Part)> {
         let part = |card: &Card, camera: Camera| {
-            let (x, y) = camera.to_canvas(at.x.into(), at.y.into());
+            let (x, y) = camera.to_canvas_view(at.x.into(), at.y.into());
             card.part_at(x, y, camera.scale >= BUTTONS)
         };
         let pinned = self.pins.iter().rev().find_map(|&i| Some((i, part(self.cards[i].live(), self.camera_of(i))?)));
@@ -562,17 +562,17 @@ impl Canvas {
         })
     }
 
-    /// The card at a point of the window. The place that a pinned card has left is canvas.
+    /// The card at a point of the window. The place that a pinned card has left is canvas view.
     fn card_at(&self, at: Point<Pixels>) -> Option<(usize, Part)> {
         self.hit(at).filter(|(_, part)| *part != Part::Origin)
     }
 
-    /// Whether the pointer selects and scrolls the text of this card and does not move the canvas. A pinned window is above the canvas, so it needs no click.
+    /// Whether the pointer selects and scrolls the text of this card and does not move the canvas view. A pinned window is above the canvas view, so it needs no click.
     fn is_active(&self, card: usize) -> bool {
-        self.cards[card].pin.is_some() || self.active.as_ref() == Some(&self.cards[card].id)
+        self.cards[card].pin.is_some() || self.selected_card.as_ref() == Some(&self.cards[card].id)
     }
 
-    /// Where a card is on the screen: a pinned one stays while the canvas moves.
+    /// Where a card is on the screen: a pinned one stays while the canvas view moves.
     fn camera_of(&self, card: usize) -> Camera {
         self.cards[card].pin.as_ref().map_or(self.camera, |pin| pin.camera)
     }
@@ -585,7 +585,7 @@ impl Canvas {
         }
     }
 
-    /// The text of a card where the person sees it now: in the reader or on the canvas.
+    /// The text of a card where the person sees it now: in the reader or in the canvas view.
     fn text_view(&self, card: usize) -> TextView<'_> {
         if self.reader.is_shown
             && let Some(pane) = self.reader.index_of(&self.cards[card].id)
@@ -602,7 +602,7 @@ impl Canvas {
         let view = self.text_view(card);
         let (x, y) = view.to_text(at);
         let index = if clicks < 2 { view.layout.index_at(x, y, view.shifts) } else { view.layout.letter_at(x, y, view.shifts) };
-        unit_at(&view.layout.document, index, clicks)
+        unit_at(&view.layout.parsed, index, clicks)
     }
 
     /// Opens what a dot stands for, or a note whose text is pressed twice. Returns whether there was something to open.
@@ -641,7 +641,7 @@ impl Canvas {
         Camera { x: w / 2. - x * scale, y: h / 2. - y * scale, scale }
     }
 
-    /// Moves the canvas until a card can be read.
+    /// Moves the canvas view until a card can be read.
     fn dive_to(&mut self, card: usize, is_instant: bool, cx: &mut Context<Self>) {
         self.fly_to(self.camera_for(card), is_instant, cx);
         self.raise(card);
@@ -699,7 +699,7 @@ impl Canvas {
         self.glows.retain(|_, glow| !glow.edge.is_gone());
         let is_glowing = self.glows.values().any(|glow| glow.edge.is_moving());
         self.moves_until = self.moves_until.filter(|until| *until > Instant::now());
-        self.pause_auto_tidy(window);
+        self.pause_auto_collapse(window);
         self.flight = self.flight.take().filter(|flight| flight.since.elapsed() < paint::FLIGHT);
         self.step_reader(window, cx) | self.flight.is_some() | self.step_edge_scroll(window, cx) | is_glowing | self.moves_until.is_some() | self.glide.is_some() | self.flash.is_some() | (!cx.reduce_motion() && self.shows_writing())
     }
@@ -737,10 +737,10 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Makes a card the active one and takes the press on it.
+    /// Makes a card the selected one and takes the press on it.
     fn press_card(&mut self, card: usize, part: Part, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (x, y) = self.camera_of(card).to_canvas(event.position.x.into(), event.position.y.into());
-        self.active = Some(self.cards[card].id.clone());
+        let (x, y) = self.camera_of(card).to_canvas_view(event.position.x.into(), event.position.y.into());
+        self.selected_card = Some(self.cards[card].id.clone());
         if !self.is_keyed(card) {
             self.keyed = None;
         }
@@ -784,8 +784,8 @@ impl Canvas {
     /// Gives a card another size, whatever is in it, and its text another width.
     fn resize(&mut self, card: usize, (w, h): (f32, f32), window: &Window) {
         let system = window.text_system().clone();
-        if let Some(node) = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)) {
-            self.cards[card].live_mut().resize(node, (w.max(SMALLEST.0), h.max(SMALLEST.1)), &system);
+        if let Some(document) = self.canvas.as_ref().and_then(|canvas| canvas.document(&self.cards[card].id)) {
+            self.cards[card].live_mut().resize(document, (w.max(SMALLEST.0), h.max(SMALLEST.1)), &system);
         }
     }
 
@@ -796,7 +796,7 @@ impl Canvas {
             self.resize(index, (card.w, card.open_height()), window);
             return self.keep_window(index, cx);
         }
-        // A note or a question that was written on the empty canvas is narrower than the others.
+        // A note or a question that was written in the empty canvas view is narrower than the others.
         let is_free = card.parent.is_none() && !card.is_root && (card.is_note || card.question.is_some());
         self.resize(index, if card.is_root { card::ROOT_SIZE } else if is_free { writing::FREE } else { card::CHILD_SIZE }, window);
         let card = &mut self.cards[index];
@@ -805,8 +805,8 @@ impl Canvas {
             card.max_h = writing::note_height(card);
         }
         card.scroll_by(0.);
-        if let Some(book) = &mut self.book {
-            book.fit_to_text(&card.id, (card.w.into(), card.max_h.into()));
+        if let Some(canvas) = &mut self.canvas {
+            canvas.fit_to_text(&card.id, (card.w.into(), card.max_h.into()));
         }
         self.save_soon(false, cx);
     }
@@ -864,7 +864,7 @@ impl Canvas {
                 self.save_soon(true, cx);
             }
             Drag::Cards { grab, origins, has_moved } => {
-                let (x, y) = self.to_canvas(at);
+                let (x, y) = self.to_canvas_view(at);
                 let (dx, dy) = (x - grab.0, y - grab.1);
                 if !has_moved && f64::from(dx.hypot(dy) * self.camera.scale) <= STILL {
                     return;
@@ -878,7 +878,7 @@ impl Canvas {
             }
             Drag::Corner { card, grab, has_moved, .. } => {
                 let (card, camera, shown) = (*card, self.camera_of(*card), self.cards[*card].live());
-                let (x, y) = camera.to_canvas(at.x.into(), at.y.into());
+                let (x, y) = camera.to_canvas_view(at.x.into(), at.y.into());
                 let (w, h) = (x - grab.0, y - grab.1);
                 if !has_moved && f64::from((w - shown.w).hypot(h - shown.height()) * camera.scale) <= STILL {
                     return;
@@ -897,15 +897,15 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Writes where cards were dragged into the document.
+    /// Writes where cards were dragged into the canvas.
     fn keep_positions(&mut self, origins: &[(usize, f32, f32)], cx: &mut Context<Self>) {
-        let Some(book) = &mut self.book else { return };
+        let Some(canvas) = &mut self.canvas else { return };
         let mut has_moved = false;
         for (card, from_x, from_y) in origins {
             let card = &self.cards[*card];
             if (card.x, card.y) != (*from_x, *from_y) {
-                book.update(&card.id, Update { position: Some((card.x.into(), card.y.into())), ..Default::default() });
-                fold::translate(book, &card.id, ((card.x - from_x).into(), (card.y - from_y).into()));
+                canvas.update(&card.id, Update { position: Some((card.x.into(), card.y.into())), ..Default::default() });
+                fold::translate(canvas, &card.id, ((card.x - from_x).into(), (card.y - from_y).into()));
                 has_moved = true;
             }
         }
@@ -925,10 +925,10 @@ impl Canvas {
         }
         let unit = self.unit_at(card, at, clicks);
         let selection = self.selection.as_mut().expect("there is a selection");
-        selection.range = whole(&self.cards[card].document, selection.anchor.start.min(unit.start)..selection.anchor.end.max(unit.end));
+        selection.range = whole(&self.cards[card].parsed, selection.anchor.start.min(unit.start)..selection.anchor.end.max(unit.end));
     }
 
-    /// Writes where cards were dragged, or how large they are now, into the document.
+    /// Writes where cards were dragged, or how large they are now, into the canvas.
     fn keep_dragged(&mut self, drag: &Drag, window: &Window, cx: &mut Context<Self>) {
         match drag {
             Drag::Cards { origins, .. } => self.keep_positions(origins, cx),
@@ -936,8 +936,8 @@ impl Canvas {
             Drag::Window { card, .. } | Drag::Corner { card, .. } if self.cards[*card].pin.is_some() => self.keep_window(*card, cx),
             Drag::Corner { card, has_moved: true, .. } => {
                 let card = &self.cards[*card];
-                if let Some(book) = &mut self.book {
-                    book.resize(&card.id, (card.w.into(), card.max_h.into()));
+                if let Some(canvas) = &mut self.canvas {
+                    canvas.resize(&card.id, (card.w.into(), card.max_h.into()));
                 }
                 self.save_soon(false, cx);
             }
@@ -952,7 +952,7 @@ impl Canvas {
             return;
         }
         let center = if *moved { at - *grab } else { *press };
-        let (x, y) = map.to_canvas(center.x.into(), center.y.into());
+        let (x, y) = map.to_canvas_view(center.x.into(), center.y.into());
         self.camera.x = f32::from(self.area.size.width) / 2. - x * self.camera.scale;
         self.camera.y = f32::from(self.area.size.height) / 2. - y * self.camera.scale;
         self.save_soon(true, cx);
@@ -968,12 +968,12 @@ impl Canvas {
         if let Drag::Pan { press, has_moved: false, .. } = &drag {
             let press = press.clone();
             match self.card_at(press.position) {
-                // The card was not active yet, so the click on it begins only now.
+                // The card was not selected yet, so the click on it begins only now.
                 Some((card, part)) => {
                     self.press_card(card, part, &press, window, cx);
                     drag = std::mem::replace(&mut self.drag, Drag::None);
                 }
-                None => self.active = None,
+                None => self.selected_card = None,
             }
         }
         if let Drag::Figure(press) = drag {
@@ -1029,8 +1029,8 @@ impl Canvas {
         };
         let under = self.card_at(event.position).map(|(card, _)| card).filter(|card| self.is_active(*card) && self.has_more(*card, event.position));
         let has_moved = match self.scroll.target(phase, Instant::now(), || under) {
-            Target::Canvas if matches!(event.delta, ScrollDelta::Lines(_)) => return self.zoom(event.position, factor, cx),
-            Target::Canvas => {
+            Target::CanvasView if matches!(event.delta, ScrollDelta::Lines(_)) => return self.zoom(event.position, factor, cx),
+            Target::CanvasView => {
                 self.camera.x += delta.0 * TRACKPAD_PAN_SPEED;
                 self.camera.y += delta.1 * TRACKPAD_PAN_SPEED;
                 delta != (0., 0.)
@@ -1095,7 +1095,7 @@ impl Canvas {
         if let Some((words, _)) = self.picked_words(cx.global::<Theme>()) {
             cx.write_to_clipboard(ClipboardItem::new_string(words));
         } else if let Some(selection) = self.selection.as_ref().filter(|selection| !selection.range.is_empty()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected_text(&self.cards[selection.card].document, &selection.range)));
+            cx.write_to_clipboard(ClipboardItem::new_string(selected_text(&self.cards[selection.card].parsed, &selection.range)));
         } else if let Some(text) = self.selected_page_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -1103,7 +1103,7 @@ impl Canvas {
 
     fn select_all(&mut self, _: &gpui_base::input::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(selection) = &mut self.selection {
-            selection.range = 0..self.cards[selection.card].document.text.len();
+            selection.range = 0..self.cards[selection.card].parsed.text.len();
             cx.notify();
         }
     }
@@ -1124,7 +1124,7 @@ impl Canvas {
             (Drag::Page { card, surface, .. }, _) => self.pdf_cursor(*card, *surface, position),
             (Drag::None, Some((card, Part::Body))) => {
                 let cursor = if self.cards[card].is_pdf { self.pdf_cursor(card, self.pdf_surface(card), position) } else { self.text_cursor(card, position) };
-                // Only what can be clicked shows itself on a card that is not active. The rest of it moves the canvas.
+                // Only what can be clicked shows itself on a card that is not selected. The rest of it moves the canvas view.
                 if self.is_active(card) || cursor == CursorStyle::PointingHand { cursor } else { CursorStyle::OpenHand }
             }
             (Drag::None, Some((_, part))) if part.is_button() => CursorStyle::PointingHand,
@@ -1180,7 +1180,7 @@ impl Canvas {
     }
 }
 
-/// How much farther than two fingers the canvas moves. The content of a card moves as far as the fingers.
+/// How much farther than two fingers the canvas view moves. The content of a card moves as far as the fingers.
 const TRACKPAD_PAN_SPEED: f32 = 2.;
 /// How much one line of a wheel zooms, as a power of e: about a tenth.
 const WHEEL_ZOOM: f32 = 0.1;
@@ -1195,38 +1195,38 @@ fn distance(event: &ScrollEvent) -> (f32, f32) {
 }
 
 /// The letter, word or paragraph around a place in the text.
-fn unit_at(document: &Document, index: usize, clicks: usize) -> Range<usize> {
+fn unit_at(parsed: &ParsedText, index: usize, clicks: usize) -> Range<usize> {
     use unicode_segmentation::UnicodeSegmentation;
     if clicks < 2 {
         return index..index;
     }
-    let block = document.blocks.iter().map(|block| &block.range).rfind(|range| range.start <= index && index <= range.end).cloned().unwrap_or(index..index);
+    let block = parsed.blocks.iter().map(|block| &block.range).rfind(|range| range.start <= index && index <= range.end).cloned().unwrap_or(index..index);
     if clicks > 2 {
         return block;
     }
-    if let Some(figure) = document.figures.iter().find(|figure| figure.range.contains(&index)) {
+    if let Some(figure) = parsed.figures.iter().find(|figure| figure.range.contains(&index)) {
         return figure.range.clone();
     }
-    let words = document.text[block.clone()].split_word_bound_indices();
+    let words = parsed.text[block.clone()].split_word_bound_indices();
     words.map(|(at, word)| block.start + at..block.start + at + word.len()).find(|word| word.contains(&index)).unwrap_or(index..index)
 }
 
 /// Text as other apps should get it, with line breaks between blocks.
-pub fn selected_text(document: &Document, range: &Range<usize>) -> String {
-    let parts = document.blocks.iter().filter_map(|block| {
+pub fn selected_text(parsed: &ParsedText, range: &Range<usize>) -> String {
+    let parts = parsed.blocks.iter().filter_map(|block| {
         let part = block.range.start.max(range.start)..block.range.end.min(range.end);
-        (part.start < part.end).then(|| document.words(&part))
+        (part.start < part.end).then(|| parsed.words(&part))
     });
     parts.collect::<Vec<_>>().join("\n\n")
 }
 
-impl Focusable for Canvas {
+impl Focusable for CanvasView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
 
-impl Render for Canvas {
+impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.pace(window, cx);
         self.sync_theme(window, cx);
@@ -1248,8 +1248,8 @@ impl Render for Canvas {
         self.prepare_pictures(window, cx);
         self.focus_first_option(window, cx);
         let reader = self.reader(window, cx);
-        // The canvas is not drawn behind the reader.
-        let shows_canvas = !self.reader.is_shown || self.reader.flight.is_some();
+        // The canvas view is not drawn behind the reader.
+        let shows_canvas_view = !self.reader.is_shown || self.reader.flight.is_some();
         let (stops, pinned_stops) = self.stops(window, cx);
         let popup = self.popup_field(window, cx);
         let popup_ahead = self.popup_ahead(window, cx);
@@ -1260,30 +1260,30 @@ impl Render for Canvas {
         let mut content = [vec![], vec![], vec![]];
         let surface = if self.reader.is_shown { 2 } else { usize::from(self.hovered.is_some_and(|card| self.cards[card].pin.is_some())) };
         content[surface] = self.content(cx);
-        let [canvas_content, pinned_content, reader_content] = content;
-        let pins = (shows_canvas && !self.pins.is_empty()).then(|| div().absolute().size_full().child(pins::Windows(cx.entity())));
+        let [canvas_view_content, pinned_content, reader_content] = content;
+        let pins = (shows_canvas_view && !self.pins.is_empty()).then(|| div().absolute().size_full().child(pins::Windows(cx.entity())));
         // The keys belong to an element beside the fields, not around them, so that a letter typed in a field is only a letter.
         // Every document in the reader has a place of its own, so that VoiceOver says which one the keys work on.
-        let read = self.book.as_ref().filter(|_| self.reader.is_shown).and_then(|book| book.node(&self.current));
-        let (id, place) = read.map_or(("keys".to_string(), "Canvas".to_string()), |node| (format!("keys-{}", node.id), node.title.clone()));
+        let read = self.canvas.as_ref().filter(|_| self.reader.is_shown).and_then(|canvas| canvas.document(&self.current));
+        let (id, place) = read.map_or(("keys".to_string(), "Canvas".to_string()), |document| (format!("keys-{}", document.id), document.title.clone()));
         let keys = div().id(gpui::SharedString::from(id)).role(gpui::Role::Group).aria_label(place).track_focus(&self.focus);
         let keys = self.with_keys(keys, "", cx);
         div()
             .size_full()
             .relative()
             .bg(cx.global::<Theme>().background)
-            .on_action(cx.listener(|canvas, _: &keys::NextStop, window, cx| canvas.step_stop(false, window, cx)))
-            .on_action(cx.listener(|canvas, _: &keys::LastStop, window, cx| canvas.step_stop(true, window, cx)))
-            .on_action(cx.listener(|canvas, _: &palette::Find, window, cx| canvas.toggle_palette(Lead::Documents, window, cx)))
-            .on_action(cx.listener(|canvas, _: &palette::Commands, window, cx| canvas.toggle_palette(Lead::Commands, window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &keys::NextStop, window, cx| canvas_view.step_stop(false, window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &keys::LastStop, window, cx| canvas_view.step_stop(true, window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &palette::Find, window, cx| canvas_view.toggle_palette(Lead::Documents, window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &palette::Commands, window, cx| canvas_view.toggle_palette(Lead::Commands, window, cx)))
             .child(keys)
-            .when(shows_canvas, |view| view.child(div().absolute().size_full().child(paint::Surface(cx.entity()))))
-            .children(canvas_content)
+            .when(shows_canvas_view, |view| view.child(div().absolute().size_full().child(paint::Surface(cx.entity()))))
+            .children(canvas_view_content)
             .children(stops)
             .children(pins)
             .children(pinned_content)
             .children(pinned_stops)
-            .when(shows_canvas, |view| view.child(paint::pointer(cx.entity())))
+            .when(shows_canvas_view, |view| view.child(paint::pointer(cx.entity())))
             .when(self.setup.shows_minimap && !self.reader.is_shown && !self.order.is_empty(), |view| view.child(paint::minimap(cx.entity(), cx.global::<Theme>())))
             .children(reader)
             .children(reader_content)

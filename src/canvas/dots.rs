@@ -1,6 +1,6 @@
 //! The dots in the margin of a document: one for each note that stays with its text, and in the reader one for each branch.
 
-use super::{BUTTONS, Canvas, view::TextView};
+use super::{BUTTONS, CanvasView, view::TextView};
 use crate::theme::Theme;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled, Window, bounds, div, point, px, quad, size,
@@ -39,7 +39,7 @@ fn column(middles: impl IntoIterator<Item = Option<f32>>) -> Vec<f32> {
     tops.collect()
 }
 
-impl Canvas {
+impl CanvasView {
     /// The dots of a document where the person sees it now.
     pub(super) fn dots_of(&self, card: usize) -> Vec<Dot> {
         let pane = self.reader.index_of(&self.cards[card].id).filter(|_| self.reader.is_shown);
@@ -52,7 +52,7 @@ impl Canvas {
         let is_in_margin = |child: &usize| match self.cards[*child].is_docked {
             // A reaction shows on its passage. Only one that has lost its passage needs a dot.
             true => !self.is_reaction(*child) || !self.cards[card].is_pending && !self.cards[*child].is_about_a_part(),
-            // On the canvas a branch has a card of its own.
+            // In the canvas view a branch has a card of its own.
             false => pane.is_some(),
         };
         let mut children: Vec<usize> = self.children[card].iter().copied().filter(is_in_margin).collect();
@@ -95,7 +95,7 @@ impl Canvas {
     }
 
     pub(super) fn is_reaction(&self, card: usize) -> bool {
-        self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(|node| node.is_reaction())
+        self.canvas.as_ref().and_then(|canvas| canvas.document(&self.cards[card].id)).is_some_and(|document| document.is_reaction())
     }
 
     pub(super) fn dot_at(&self, card: usize, at: Point<Pixels>) -> Option<usize> {
@@ -170,9 +170,9 @@ impl Canvas {
     pub(super) fn dot_tip(&self, card: usize, area: Bounds<Pixels>, cx: &Context<Self>) -> Option<AnyElement> {
         let child = self.pointed.filter(|pointed| pointed.is_dot && !self.cards[pointed.child].is_docked)?.child;
         let dot = self.dots_of(card).into_iter().find(|dot| dot.child == child)?;
-        let node = self.book.as_ref()?.node(&self.cards[child].id)?;
+        let document = self.canvas.as_ref()?.document(&self.cards[child].id)?;
         let theme = *cx.global::<Theme>();
-        let words = node.origin["question"].as_str().filter(|question| !question.is_empty()).unwrap_or(if node.title.is_empty() { "Untitled" } else { &node.title });
+        let words = document.origin["question"].as_str().filter(|question| !question.is_empty()).unwrap_or(if document.title.is_empty() { "Untitled" } else { &document.title });
         let tip = crate::controls::popover(&theme).max_w(px(240.)).px(px(10.)).py(px(6.)).rounded(px(8.)).text_size(px(12.)).line_height(px(17.)).text_color(theme.heading).child(words.to_string());
         let right = area.right() - dot.center.x + px(RADIUS + 12.);
         let row = div().absolute().right(right).top(dot.center.y - area.top() - px(200.)).h(px(400.)).flex().items_center().child(tip);

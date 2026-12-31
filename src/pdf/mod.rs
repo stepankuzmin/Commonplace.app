@@ -8,7 +8,7 @@ pub mod select;
 pub mod view;
 
 use crate::{
-    book::{Book, Node, assets, portable},
+    book::{Canvas, Document, assets, portable},
     store::Store,
 };
 use anyhow::{Result, ensure};
@@ -31,14 +31,14 @@ pub struct Source {
 
 impl Source {
     /// The PDF that a document shows. A document whose text was made by the model shows that text.
-    pub fn shown(node: &Node) -> Option<Source> {
-        let pdf = node.extension("pdf");
-        if pdf["converted"] == true || pdf["converting"] == true { None } else { Source::of(node).filter(|source| !source.pages.is_empty()) }
+    pub fn shown(document: &Document) -> Option<Source> {
+        let pdf = document.extension("pdf");
+        if pdf["converted"] == true || pdf["converting"] == true { None } else { Source::of(document).filter(|source| !source.pages.is_empty()) }
     }
 
     /// Reads and checks what a file says about the PDF. With an error in it, the document is only text.
-    pub fn of(node: &Node) -> Option<Source> {
-        let pdf = node.extension("pdf");
+    pub fn of(document: &Document) -> Option<Source> {
+        let pdf = document.extension("pdf");
         let (pages, lines) = (pdf["pages"].as_array()?, pdf["lines"].as_array()?);
         if pdf["version"].as_f64()? != 2. || pages.len() > 100 || lines.len() > 25_000 || pdf["page_count"].as_f64()? < pages.len() as f64 {
             return None;
@@ -50,7 +50,7 @@ impl Source {
         if !asset.ends_with(".pdf") || assets::check_name(asset, "").is_err() || !is_hash || !has_size {
             return None;
         }
-        let length = node.markdown.encode_utf16().count() as f64;
+        let length = document.markdown.encode_utf16().count() as f64;
         let mut last = 0.;
         for line in lines {
             let (_, start, end) = (line["p"].as_f64()?, line["s"].as_f64()?, line["e"].as_f64()?);
@@ -77,7 +77,7 @@ pub struct Name<'a> {
 }
 
 /// Saves a PDF as a new document with its text. `progress` hears how many of the pages are ready.
-pub fn import_pdf(store: &Store, bytes: Vec<u8>, name: Name, base_url: Option<&str>, progress: impl Fn(usize, usize)) -> Result<Book> {
+pub fn import_pdf(store: &Store, bytes: Vec<u8>, name: Name, base_url: Option<&str>, progress: impl Fn(usize, usize)) -> Result<Canvas> {
     let Name { title, fallback, label, id } = name;
     ensure!(bytes.len() <= MAX_BYTES, "PDF file exceeds the 100 MB limit: {label}");
     ensure!(bytes.starts_with(b"%PDF"), "{label} is not a PDF: expected a %PDF header.");
@@ -90,43 +90,43 @@ pub fn import_pdf(store: &Store, bytes: Vec<u8>, name: Name, base_url: Option<&s
         script.run("importPage", &[script::number(page)])?;
         progress(page + 1, count);
     }
-    let mut document = script.run("finishImport", &[script::text(title), script::text(fallback), script::text(&source.to_string())])?;
-    let text = |name: &str| document[name].as_str().unwrap_or_default();
-    let mut book = Book::new(text("title"), text("markdown"), base_url);
-    let root = book.root_id.clone();
-    book.set_extension(&root, "pdf", document["extension"].take());
-    book.id = id.unwrap_or(book.id);
-    portable::avoid_id(&mut book, |id| store.exists(id));
-    let saved = store.put_asset(&book.id, &asset, &bytes).and_then(|_| store.save_new(&mut book));
+    let mut imported = script.run("finishImport", &[script::text(title), script::text(fallback), script::text(&source.to_string())])?;
+    let text = |name: &str| imported[name].as_str().unwrap_or_default();
+    let mut canvas = Canvas::new(text("title"), text("markdown"), base_url);
+    let root = canvas.root_id.clone();
+    canvas.set_extension(&root, "pdf", imported["extension"].take());
+    canvas.id = id.unwrap_or(canvas.id);
+    portable::avoid_id(&mut canvas, |id| store.exists(id));
+    let saved = store.put_asset(&canvas.id, &asset, &bytes).and_then(|_| store.save_new(&mut canvas));
     if let Err(error) = saved {
-        let _ = store.delete(&book.id);
+        let _ = store.delete(&canvas.id);
         return Err(error);
     }
-    Ok(book)
+    Ok(canvas)
 }
 
 /// The place on a page that a question is about.
-pub struct Region {
+pub struct Area {
     asset: String,
     page: Page,
     bounds: [f64; 4],
 }
 
-impl Region {
+impl Area {
     /// A question without a place of its own is about the place of the answer that it goes on from.
-    pub fn of(book: &Book, node: &Node) -> Option<Region> {
-        let mut above = book.node(node.parent_id.as_deref()?);
-        let anchor = [Some(node), above].into_iter().flatten().map(|node| &node.origin["anchor"]["pdf"]).find(|anchor| anchor.is_object())?;
+    pub fn of(canvas: &Canvas, document: &Document) -> Option<Area> {
+        let mut above = canvas.document(document.parent_id.as_deref()?);
+        let anchor = [Some(document), above].into_iter().flatten().map(|document| &document.origin["anchor"]["pdf"]).find(|anchor| anchor.is_object())?;
         let number = anchor["fragments"][0]["page"].as_u64()?;
         let source = loop {
-            let node = above?;
-            if let Some(source) = Source::of(node) {
+            let document = above?;
+            if let Some(source) = Source::of(document) {
                 break source;
             }
-            above = node.parent_id.as_deref().and_then(|parent| book.node(parent));
+            above = document.parent_id.as_deref().and_then(|parent| canvas.document(parent));
         };
         let page = source.pages.into_iter().find(|page| page.number == number)?;
-        Some(Region { bounds: bounds_of(anchor, number)?, asset: source.asset, page })
+        Some(Area { bounds: bounds_of(anchor, number)?, asset: source.asset, page })
     }
 
     /// The place as another process gets it, which draws the picture.
@@ -134,9 +134,9 @@ impl Region {
         json!({ "asset": self.asset, "page": self.page.write(), "bounds": self.bounds })
     }
 
-    pub fn read(place: &Value) -> Option<Region> {
+    pub fn read(place: &Value) -> Option<Area> {
         let bounds: Vec<f64> = place["bounds"].as_array()?.iter().map(Value::as_f64).collect::<Option<_>>()?;
-        Some(Region { asset: place["asset"].as_str()?.to_string(), page: Page::read(&place["page"])?, bounds: bounds.try_into().ok()? })
+        Some(Area { asset: place["asset"].as_str()?.to_string(), page: Page::read(&place["page"])?, bounds: bounds.try_into().ok()? })
     }
 
     pub fn page(&self) -> u64 {
@@ -144,8 +144,8 @@ impl Region {
     }
 
     /// A PNG picture of the place with a little space around it. It is slow, so it belongs on another thread.
-    pub fn picture(&self, store: &Store, book: &str) -> Result<Vec<u8>> {
-        draw::Document::open(&store.asset(book, &self.asset)?)?.crop(&self.page, self.bounds, draw::SPACE, draw::LONGEST)
+    pub fn picture(&self, store: &Store, canvas: &str) -> Result<Vec<u8>> {
+        draw::PdfFile::open(&store.asset(canvas, &self.asset)?)?.crop(&self.page, self.bounds, draw::SPACE, draw::LONGEST)
     }
 }
 

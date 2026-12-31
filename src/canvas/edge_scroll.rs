@@ -1,14 +1,14 @@
-//! Carries a card past the edge of the window. While a dragged card is at the edge, the canvas moves under it.
+//! Carries a card past the edge of the window. While a dragged card is at the edge, the canvas view moves under it.
 
-use super::{Canvas, Drag, camera::Rect};
+use super::{CanvasView, Drag, camera::Rect};
 use gpui::{Context, Window};
 use std::time::{Duration, Instant};
 
-/// The canvas moves when the pointer is this close to the edge, in points of the window at every zoom.
+/// The canvas view moves when the pointer is this close to the edge, in points of the window at every zoom.
 const BAND: f32 = 16.;
 /// Points per second at the edge and beyond it.
 const FASTEST: f32 = 400.;
-/// The canvas must not jump after a frame that took long.
+/// The canvas view must not jump after a frame that took long.
 const LONGEST_STEP: Duration = Duration::from_millis(64);
 
 /// How fast the view moves along one axis. When both edges are near, the nearer one counts.
@@ -22,8 +22,8 @@ fn velocity(x: f32, y: f32, area: Rect) -> (f32, f32) {
     if area.w <= 0. || area.h <= 0. { (0., 0.) } else { (speed(x, area.x, area.right()), speed(y, area.y, area.bottom())) }
 }
 
-impl Canvas {
-    /// Moves the canvas under a card that is dragged to the edge. Returns whether it moves.
+impl CanvasView {
+    /// Moves the canvas view under a card that is dragged to the edge. Returns whether it moves.
     pub(super) fn step_edge_scroll(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let is_dragged = match self.drag {
             Drag::Cards { has_moved, .. } => has_moved,
@@ -51,7 +51,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_canvas_moves_faster_the_closer_the_pointer_is_to_the_edge() {
+    fn the_canvas_view_moves_faster_the_closer_the_pointer_is_to_the_edge() {
         let area = Rect { x: 0., y: 40., w: 1000., h: 700. };
         assert_eq!(velocity(500., 400., area), (0., 0.));
         assert_eq!(velocity(16., 400., area), (0., 0.));

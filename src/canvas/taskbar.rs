@@ -1,6 +1,6 @@
 //! The buttons at the top of the window.
 
-use super::{Canvas, library::Menu};
+use super::{CanvasView, library::Menu};
 use crate::{controls, book::Update, theme::{MEDIUM, Theme}};
 use gpui::{AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px, svg};
 
@@ -29,44 +29,44 @@ pub(super) fn gap(theme: &Theme) -> Div {
     div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(theme.border)
 }
 
-impl Canvas {
+impl CanvasView {
     pub(super) fn taskbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
         let middle = self.area.origin + point(self.area.size.width / 2., self.area.size.height / 2.);
         let tools = pill(&theme)
-            .child(button("project", "About Commonplace", &theme).child(controls::icon("mark", 16., theme.heading)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Project, window, cx))))
+            .child(button("project", "About Commonplace", &theme).child(controls::icon("mark", 16., theme.heading)).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.toggle_menu(Menu::Project, window, cx))))
             .child(gap(&theme))
             .child(self.new_button(cx))
             .child(gap(&theme));
         let tools = if self.reader.is_shown {
             tools
-                .child(button("smaller", "Decrease text size", &theme).child("A−").on_click(cx.listener(|canvas, _, window, cx| canvas.change_text_size(-0.1, window, cx))))
-                .child(button("larger", "Increase text size", &theme).child("A+").on_click(cx.listener(|canvas, _, window, cx| canvas.change_text_size(0.1, window, cx))))
+                .child(button("smaller", "Decrease text size", &theme).child("A−").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.change_text_size(-0.1, window, cx))))
+                .child(button("larger", "Increase text size", &theme).child("A+").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.change_text_size(0.1, window, cx))))
         } else {
             let zoom = format!("{:.0}%", self.camera.scale * 100.);
             tools
-                .child(button("zoom-out", "Zoom out", &theme).child(icon("zoom-out", &theme)).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 0.87, cx))))
-                .child(button("zoom", "Zoom to 100%", &theme).w(px(44.)).child(zoom).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 1. / canvas.camera.scale, cx))))
-                .child(button("zoom-in", "Zoom in", &theme).child(icon("zoom-in", &theme)).on_click(cx.listener(move |canvas, _, _, cx| canvas.zoom(middle, 1.15, cx))))
-                .child(button("tidy", "Tidy up layout · ⇧⌘T", &theme).child(icon("tidy", &theme)).on_click(cx.listener(|canvas, event: &gpui::ClickEvent, _, cx| canvas.tidy(event.is_keyboard(), cx))))
+                .child(button("zoom-out", "Zoom out", &theme).child(icon("zoom-out", &theme)).on_click(cx.listener(move |canvas_view, _, _, cx| canvas_view.zoom(middle, 0.87, cx))))
+                .child(button("zoom", "Zoom to 100%", &theme).w(px(44.)).child(zoom).on_click(cx.listener(move |canvas_view, _, _, cx| canvas_view.zoom(middle, 1. / canvas_view.camera.scale, cx))))
+                .child(button("zoom-in", "Zoom in", &theme).child(icon("zoom-in", &theme)).on_click(cx.listener(move |canvas_view, _, _, cx| canvas_view.zoom(middle, 1.15, cx))))
+                .child(button("tidy", "Tidy up layout · ⇧⌘T", &theme).child(icon("tidy", &theme)).on_click(cx.listener(|canvas_view, event: &gpui::ClickEvent, _, cx| canvas_view.tidy(event.is_keyboard(), cx))))
         };
         let back = self.reader.is_shown.then(|| {
-            pill(&theme).child(button("back", "Back to canvas · Esc", &theme).px(px(4.)).child(icon("contract", &theme)).child("Back to canvas").on_click(cx.listener(|canvas, event: &gpui::ClickEvent, window, cx| {
-                canvas.close_reader(window, cx);
+            pill(&theme).child(button("back", "Back to canvas view · Esc", &theme).px(px(4.)).child(icon("contract", &theme)).child("Back to canvas view").on_click(cx.listener(|canvas_view, event: &gpui::ClickEvent, window, cx| {
+                canvas_view.close_reader(window, cx);
                 // The keyboard goes on from the card of the document.
-                if let Some(card) = canvas.index_of(&canvas.current).filter(|_| event.is_keyboard()) {
-                    canvas.reach(card, window, cx);
+                if let Some(card) = canvas_view.index_of(&canvas_view.current).filter(|_| event.is_keyboard()) {
+                    canvas_view.reach(card, window, cx);
                 }
             })))
         });
-        let share = self.book.is_some().then(|| button("share", "Share", &theme).child(icon("share", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_menu(Menu::Share, window, cx))));
+        let share = self.canvas.is_some().then(|| button("share", "Share", &theme).child(icon("share", &theme)).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.toggle_menu(Menu::Share, window, cx))));
         let session = pill(&theme)
             .children(self.review_button(cx))
             .children(self.agent_usage(cx))
             .children(self.reach_button(cx))
             .children(share)
-            .child(button("theme", "Toggle theme", &theme).child(icon("theme", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_theme(window, cx))))
-            .child(button("settings", "Settings", &theme).child(icon("settings", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.toggle_settings(window, cx))));
+            .child(button("theme", "Toggle theme", &theme).child(icon("theme", &theme)).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.toggle_theme(window, cx))))
+            .child(button("settings", "Settings", &theme).child(icon("settings", &theme)).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.toggle_settings(window, cx))));
         let bar = div()
             .absolute()
             .top(px(14.))
@@ -98,8 +98,8 @@ impl Canvas {
             return self.set_window_text_size(card, size, cx);
         }
         let id = self.cards[card].id.clone();
-        let Some(book) = &mut self.book else { return };
-        book.update(&id, Update { font_scale: Some(size), ..Default::default() });
+        let Some(canvas) = &mut self.canvas else { return };
+        canvas.update(&id, Update { font_scale: Some(size), ..Default::default() });
         self.cards[card].text_scale = size;
         self.lay_out_soon(&id, cx);
         self.save_soon(false, cx);

@@ -1,7 +1,7 @@
 //! JSON Canvas 1.0. Only the reading trail needs a tree. Keep the complete graph for saving.
 
 use super::{
-    Book, Node,
+    Canvas, Document,
     anchor::{self, number},
     assets, ids,
     log::Log,
@@ -23,7 +23,7 @@ pub(crate) struct JsonCanvas {
     edges: Vec<Value>,
 }
 
-impl Book {
+impl Canvas {
     /// Every connection in the file, also the ones between cards that are not on the canvas now.
     pub(super) fn edges(&self) -> impl Iterator<Item = &Value> {
         self.json_canvas.edges.iter()
@@ -57,8 +57,8 @@ impl Book {
             "group" => Some(part("label").to_string()),
             _ => None,
         };
-        if let (Some(shown), Some(node)) = (shown, self.node_mut(id)) {
-            node.markdown = shown;
+        if let (Some(shown), Some(document)) = (shown, self.document_mut(id)) {
+            document.markdown = shown;
         }
         self.set_json_fields(id, Some(fields));
     }
@@ -91,27 +91,27 @@ fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     value[key].as_str().with_context(|| format!("Canvas {key} must be a string"))
 }
 
-pub fn read(file: Value) -> Result<Book> {
+pub fn read(file: Value) -> Result<Canvas> {
     let Value::Object(mut fields) = file else { bail!("Expected a JSON Canvas object") };
     ensure!(!fields.contains_key("schema_version") && !fields.contains_key("format_version"), "Expected JSON Canvas");
     let mut meta = fields.shift_remove("commonplace").unwrap_or_default();
     ensure!(meta.is_null() || meta.is_object(), "Invalid Commonplace metadata");
-    let mut nodes = IndexMap::new();
+    let mut documents = IndexMap::new();
     let mut extras = HashMap::new();
     for mut raw in array(&mut fields, "nodes")? {
         let id = string(&raw, "id")?.to_owned();
-        ensure!(!nodes.contains_key(&id), "Duplicate node {id}");
-        let node = read_node(&mut raw, id.clone(), meta["root"] == id)?;
-        nodes.insert(id.clone(), Arc::new(node));
+        ensure!(!documents.contains_key(&id), "Duplicate node {id}");
+        let document = read_node(&mut raw, id.clone(), meta["root"] == id)?;
+        documents.insert(id.clone(), Arc::new(document));
         extras.insert(id, raw);
     }
     let mut edges = array(&mut fields, "edges")?;
-    let (mut archive, log) = read_versions(&mut nodes, &mut extras, &meta["root"])?;
+    let (mut archive, log) = read_versions(&mut documents, &mut extras, &meta["root"])?;
     let mut seen = HashSet::new();
     for edge in &edges {
         ensure!(seen.insert(string(edge, "id")?), "Duplicate edge");
         let (from, to) = (string(edge, "fromNode")?, string(edge, "toNode")?);
-        ensure!(nodes.contains_key(from) && nodes.contains_key(to), "Missing edge endpoint");
+        ensure!(documents.contains_key(from) && documents.contains_key(to), "Missing edge endpoint");
         for key in ["fromSide", "toSide"] {
             ensure!(edge.get(key).is_none() || matches!(string(edge, key)?, "left" | "right" | "top" | "bottom"), "Invalid edge side");
         }
@@ -121,75 +121,75 @@ pub fn read(file: Value) -> Result<Book> {
         for key in ["label", "color"] {
             ensure!(edge.get(key).is_none_or(Value::is_string), "Invalid edge {key}");
         }
-        if nodes[to].parent_id.is_some() || is_reference(edge) {
+        if documents[to].parent_id.is_some() || is_reference(edge) {
             continue;
         }
         let mut ancestor = Some(from);
         while let Some(id) = ancestor.filter(|id| *id != to) {
-            ancestor = nodes[id].parent_id.as_deref();
+            ancestor = documents[id].parent_id.as_deref();
         }
         if ancestor.is_none() {
-            Arc::make_mut(&mut nodes[to]).parent_id = Some(from.to_owned());
+            Arc::make_mut(&mut documents[to]).parent_id = Some(from.to_owned());
         }
     }
-    // A group lies behind its cards, so it often comes first in the file. It starts the book only when no card can.
-    let starts = || nodes.values().filter(|node| node.parent_id.is_none()).map(|node| node.id.as_str());
+    // A group lies behind its cards, so it often comes first in the file. It starts the canvas only when no card can.
+    let starts = || documents.values().filter(|document| document.parent_id.is_none()).map(|document| document.id.as_str());
     let first = || starts().find(|id| extras[*id]["type"] != "group").or_else(|| starts().next());
-    let root_id = meta["root"].as_str().filter(|id| nodes.contains_key(*id)).or_else(first).unwrap_or_default().to_owned();
-    let title = meta["title"].as_str().map(str::to_owned).unwrap_or_else(|| nodes.get(&root_id).map(|node| node.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Untitled").to_owned());
+    let root_id = meta["root"].as_str().filter(|id| documents.contains_key(*id)).or_else(first).unwrap_or_default().to_owned();
+    let title = meta["title"].as_str().map(str::to_owned).unwrap_or_else(|| documents.get(&root_id).map(|document| document.title.as_str()).filter(|title| !title.is_empty()).unwrap_or("Untitled").to_owned());
     let file_id = meta["id"].as_str().map(str::to_owned);
     let id = file_id.clone().unwrap_or_else(ids::whimsical);
     edges.append(&mut array(&mut archive, "edges")?);
     let entries = |name: &str| archive.get(name).and_then(Value::as_object).into_iter().flatten();
     // An answer that was running gives way to the version before it, so without one there is nothing to go back to.
-    let can_go_back = |id: &str| nodes.get(id).is_some_and(|node: &Arc<Node>| !node.history.others.is_empty());
+    let can_go_back = |id: &str| documents.get(id).is_some_and(|document: &Arc<Document>| !document.history.others.is_empty());
     let asking = entries("asking").filter_map(|(id, asking)| Some((id.clone(), versions::read_asking(asking)?))).filter(|(id, asking)| asking.state != versions::State::Running || can_go_back(id)).collect();
     let words = |name: &str| archive.get(name).map(versions::read_words).unwrap_or_default();
     let (drafts, unsent) = (words("drafts"), words("unsent"));
     let unsettled = entries("unsettled").map(|(id, unsettled)| (id.clone(), versions::read_unsettled(unsettled))).collect();
     let proposals = archive.get("proposals").map(proposals::read).unwrap_or_default();
     let json_canvas = Arc::new(JsonCanvas { fields, nodes: extras, edges });
-    Ok(Book { id, title, root_id, file_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), nodes, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new(), live: Default::default(), log, proposals })
+    Ok(Canvas { id, title, root_id, file_id, copy_stamp: None, created_at: meta["created_at"].take(), updated_at: meta["updated_at"].take(), view_state: view_state(&meta["view_state"]), documents, json_canvas, asking, drafts, unsent, unsettled, runs: HashMap::new(), live: Default::default(), log, proposals })
 }
 
-/// Takes the versions out of the nodes that keep them. Returns the rest of what the first document keeps about versions, and what agents changed.
-fn read_versions(nodes: &mut IndexMap<String, Arc<Node>>, extras: &mut HashMap<String, Value>, root: &Value) -> Result<(Map<String, Value>, Log)> {
-    let archive = nodes.values_mut().find_map(|node| Arc::make_mut(node).extensions.shift_remove(ARCHIVE));
+/// Takes the versions out of the documents that keep them. Returns the rest of what the starting document keeps about versions, and what agents changed.
+fn read_versions(documents: &mut IndexMap<String, Arc<Document>>, extras: &mut HashMap<String, Value>, root: &Value) -> Result<(Map<String, Value>, Log)> {
+    let archive = documents.values_mut().find_map(|document| Arc::make_mut(document).extensions.shift_remove(ARCHIVE));
     let mut archive = if let Some(Value::Object(archive)) = archive { archive } else { Map::new() };
-    let mut read: Vec<Arc<Node>> = vec![];
-    // A node comes after the ones in its own versions.
+    let mut read: Vec<Arc<Document>> = vec![];
+    // A document comes after the ones in its own versions.
     for mut raw in array(&mut archive, "nodes")? {
         let id = string(&raw, "id")?.to_owned();
-        let mut node = read_node(&mut raw, id.clone(), *root == id)?;
-        node.parent_id = raw["parent"].as_str().map(str::to_owned);
-        take_history(&mut node, &read)?;
-        read.push(Arc::new(node));
+        let mut document = read_node(&mut raw, id.clone(), *root == id)?;
+        document.parent_id = raw["parent"].as_str().map(str::to_owned);
+        take_history(&mut document, &read)?;
+        read.push(Arc::new(document));
         raw.as_object_mut().expect("a node was read from it").shift_remove("parent");
         extras.entry(id).or_insert(raw);
     }
-    for node in nodes.values_mut() {
-        take_history(Arc::make_mut(node), &read)?;
+    for document in documents.values_mut() {
+        take_history(Arc::make_mut(document), &read)?;
     }
     let log = Log::read(&archive.shift_remove("changes").unwrap_or_default(), &read);
     Ok((archive, log))
 }
 
-fn take_history(node: &mut Node, archive: &[Arc<Node>]) -> Result<()> {
-    if let Some(versions) = node.extensions.shift_remove(VERSIONS) {
-        node.history = versions::read_history(&versions, archive)?;
+fn take_history(document: &mut Document, archive: &[Arc<Document>]) -> Result<()> {
+    if let Some(versions) = document.extensions.shift_remove(VERSIONS) {
+        document.history = versions::read_history(&versions, archive)?;
     }
     Ok(())
 }
 
 /// The connections of cards that are in a version and not on the canvas.
-pub(super) fn hidden_edges(book: &Book) -> Vec<&Value> {
-    let hidden: HashSet<&str> = versions::hidden_in(book.nodes.values()).into_iter().map(|node| node.id.as_str()).collect();
+pub(super) fn hidden_edges(canvas: &Canvas) -> Vec<&Value> {
+    let hidden: HashSet<&str> = versions::hidden_in(canvas.documents.values()).into_iter().map(|document| document.id.as_str()).collect();
     let ends = |edge: &'_ Value| [&edge["fromNode"], &edge["toNode"]].map(|end| end.as_str().unwrap_or_default().to_owned());
     let is_hidden = |edge: &&Value| {
         let ends = ends(edge);
-        ends.iter().all(|end| book.nodes.contains_key(end) || hidden.contains(end.as_str())) && !ends.iter().all(|end| book.nodes.contains_key(end))
+        ends.iter().all(|end| canvas.documents.contains_key(end) || hidden.contains(end.as_str())) && !ends.iter().all(|end| canvas.documents.contains_key(end))
     };
-    book.json_canvas.edges.iter().filter(is_hidden).collect()
+    canvas.json_canvas.edges.iter().filter(is_hidden).collect()
 }
 
 /// Names a card from another app, which has no title of its own.
@@ -198,7 +198,7 @@ fn first_line(markdown: &str) -> String {
     super::shorten(line.unwrap_or_default(), 80)
 }
 
-fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Node> {
+fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Document> {
     let pixel = |key: &str| raw[key].as_i64().map(|n| n as f64).with_context(|| format!("Canvas {key} must be an integer"));
     let position = (pixel("x")?, pixel("y")?);
     let size = (pixel("width")?, pixel("height")?);
@@ -234,7 +234,7 @@ fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Node> {
         Some("answered") | None => false,
         _ => bail!("Persisted node {id} status is invalid"),
     };
-    let mut node = Node {
+    let mut document = Document {
         parent_id: None,
         title: optional("title").unwrap_or_else(|| first_line(&markdown)),
         markdown,
@@ -253,13 +253,13 @@ fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Node> {
         history: Default::default(),
         id,
     };
-    normalize_base(&mut node);
+    normalize_base(&mut document);
     if let Value::Object(extensions) = meta["extensions"].take() {
-        node.extensions = extensions;
+        document.extensions = extensions;
     }
-    node.origin = meta["origin"].take();
+    document.origin = meta["origin"].take();
     // A place in a PDF comes from another app, so it is cleaned before anything uses it.
-    if let Some(anchor) = node.origin.get_mut("anchor").and_then(Value::as_object_mut)
+    if let Some(anchor) = document.origin.get_mut("anchor").and_then(Value::as_object_mut)
         && let Some(pdf) = anchor.get("pdf").filter(|pdf| pdf.is_object() || pdf.is_array())
     {
         match anchor::normalize_pdf(pdf) {
@@ -267,7 +267,7 @@ fn read_node(raw: &mut Value, id: String, root: bool) -> Result<Node> {
             None => drop(anchor.shift_remove("pdf")),
         }
     }
-    Ok(node)
+    Ok(document)
 }
 
 fn check_origin(origin: &Value, id: &str) -> Result<()> {
@@ -310,16 +310,16 @@ fn check_origin(origin: &Value, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn write(book: &Book, updated_at: &Value) -> Value {
-    let mut file = Value::Object(book.json_canvas.fields.clone());
-    file["commonplace"] = json!({"id":book.id,"title":book.title,"root":book.root_id,
-        "created_at":book.created_at,"updated_at":updated_at,"view_state":book.view_state});
+pub fn write(canvas: &Canvas, updated_at: &Value) -> Value {
+    let mut file = Value::Object(canvas.json_canvas.fields.clone());
+    file["commonplace"] = json!({"id":canvas.id,"title":canvas.title,"root":canvas.root_id,
+        "created_at":canvas.created_at,"updated_at":updated_at,"view_state":canvas.view_state});
     let mut edges = Vec::new();
     let mut ids = HashSet::new();
     let mut links = HashSet::new();
-    for edge in &book.json_canvas.edges {
+    for edge in &canvas.json_canvas.edges {
         let (from, to) = (edge["fromNode"].as_str().unwrap(), edge["toNode"].as_str().unwrap());
-        if book.nodes.contains_key(from) && book.nodes.contains_key(to) {
+        if canvas.documents.contains_key(from) && canvas.documents.contains_key(to) {
             ids.insert(edge["id"].as_str().unwrap().to_owned());
             if !is_reference(edge) {
                 links.insert((from, to));
@@ -327,87 +327,87 @@ pub fn write(book: &Book, updated_at: &Value) -> Value {
             edges.push(edge.clone());
         }
     }
-    let mut nodes = Vec::new();
+    let mut documents = Vec::new();
     let mut archive = Archive::default();
-    let size_of = |node: &Node| size_of(book, node);
+    let size_of = |document: &Document| size_of(canvas, document);
     // Other apps show a docked note as a card, so it gets a place to the right of all cards, level with its parent or below the note before it.
-    let right = book.nodes.values().filter(|node| !node.is_docked()).map(|node| node.position.0 + size_of(node).0).reduce(f64::max).unwrap_or_default();
+    let right = canvas.documents.values().filter(|document| !document.is_docked()).map(|document| document.position.0 + size_of(document).0).reduce(f64::max).unwrap_or_default();
     let mut free = f64::MIN;
-    for node in book.nodes.values() {
-        if let Some(from) = node.parent_id.as_deref().filter(|from| book.nodes.contains_key(*from) && !links.contains(&(*from, node.id.as_str()))) {
-            let mut id = format!("edge-{}", node.id);
+    for document in canvas.documents.values() {
+        if let Some(from) = document.parent_id.as_deref().filter(|from| canvas.documents.contains_key(*from) && !links.contains(&(*from, document.id.as_str()))) {
+            let mut id = format!("edge-{}", document.id);
             while !ids.insert(id.clone()) {
                 id.push('_');
             }
-            edges.push(json!({"id":id,"fromNode":from,"toNode":node.id}));
+            edges.push(json!({"id":id,"fromNode":from,"toNode":document.id}));
         }
-        let place = if node.is_docked() {
-            let parent = node.parent_id.as_deref().and_then(|parent| book.node(parent));
+        let place = if document.is_docked() {
+            let parent = document.parent_id.as_deref().and_then(|parent| canvas.document(parent));
             let y = parent.map_or(0., |parent| parent.position.1).max(free);
-            free = y + size_of(node).1 + 30.;
+            free = y + size_of(document).1 + 30.;
             (right + 70., y)
         } else {
-            node.position
+            document.position
         };
-        let versions = archive.write(book, &node.history);
-        nodes.push(write_node(book, node, place, versions));
+        let versions = archive.write(canvas, &document.history);
+        documents.push(write_node(canvas, document, place, versions));
     }
-    if let Some((archive, root)) = archive.finish(book).zip(book.nodes.get_index_of(&book.root_id)) {
-        nodes[root]["commonplace"]["extensions"][ARCHIVE] = archive;
+    if let Some((archive, root)) = archive.finish(canvas).zip(canvas.documents.get_index_of(&canvas.root_id)) {
+        documents[root]["commonplace"]["extensions"][ARCHIVE] = archive;
     }
-    file["nodes"] = nodes.into();
+    file["nodes"] = documents.into();
     file["edges"] = edges.into();
     file
 }
 
-fn size_of(book: &Book, node: &Node) -> (f64, f64) {
-    node.size.unwrap_or_else(|| default_size(node.id == book.root_id))
+fn size_of(canvas: &Canvas, document: &Document) -> (f64, f64) {
+    document.size.unwrap_or_else(|| default_size(document.id == canvas.root_id))
 }
 
-/// A node as the file has it. `versions` are the other ones of the same question.
-pub(super) fn write_node(book: &Book, node: &Node, (x, y): (f64, f64), versions: Option<Value>) -> Value {
-    let mut raw = book.json_canvas.nodes.get(&node.id).cloned().unwrap_or_else(|| json!({"type":"text"}));
+/// A document as the file has it. `versions` are the other ones of the same question.
+pub(super) fn write_node(canvas: &Canvas, document: &Document, (x, y): (f64, f64), versions: Option<Value>) -> Value {
+    let mut raw = canvas.json_canvas.nodes.get(&document.id).cloned().unwrap_or_else(|| json!({"type":"text"}));
     if raw["type"] == "text" {
-        raw["text"] = node.markdown.clone().into();
+        raw["text"] = document.markdown.clone().into();
     }
-    raw["id"] = node.id.clone().into();
-    let size = size_of(book, node);
+    raw["id"] = document.id.clone().into();
+    let size = size_of(canvas, document);
     raw["x"] = (x.round() as i64).into();
     raw["y"] = (y.round() as i64).into();
     raw["width"] = (size.0.round().max(1.) as i64).into();
     raw["height"] = (size.1.round().max(1.) as i64).into();
-    raw["commonplace"] = metadata(node);
+    raw["commonplace"] = metadata(document);
     if let Some(versions) = versions {
         raw["commonplace"]["extensions"][VERSIONS] = versions;
     }
     raw
 }
 
-fn metadata(node: &Node) -> Value {
-    let (base_url, base_url_source) = base(node);
+fn metadata(document: &Document) -> Value {
+    let (base_url, base_url_source) = base(document);
     json!({
-        "title": node.title, "autoSize": node.size.is_none(),
+        "title": document.title, "autoSize": document.size.is_none(),
         "base_url": base_url, "base_url_source": base_url_source,
-        "origin": node.origin,
-        "font_scale": number(node.font_scale),
-        "collapsed": node.collapsed,
-        "status": if node.is_pending { "pending" } else { "answered" },
-        "read": node.read,
-        "created_at": node.created_at,
-        "extensions": extensions(&node.extensions),
+        "origin": document.origin,
+        "font_scale": number(document.font_scale),
+        "collapsed": document.collapsed,
+        "status": if document.is_pending { "pending" } else { "answered" },
+        "read": document.read,
+        "created_at": document.created_at,
+        "extensions": extensions(&document.extensions),
     })
 }
 
 /// An address counts only together with where it came from.
-fn base(node: &Node) -> (Option<String>, Option<&str>) {
-    let source = node.base_url_source.as_deref().filter(|source| ["explicit", "frontmatter", "inherited"].contains(source));
-    let address = node.base_url.as_deref().filter(|_| source.is_some()).and_then(anchor::web_address);
+fn base(document: &Document) -> (Option<String>, Option<&str>) {
+    let source = document.base_url_source.as_deref().filter(|source| ["explicit", "frontmatter", "inherited"].contains(source));
+    let address = document.base_url.as_deref().filter(|_| source.is_some()).and_then(anchor::web_address);
     (address.clone(), source.filter(|_| address.is_some()))
 }
 
-pub fn normalize_base(node: &mut Node) {
-    let (address, source) = base(node);
-    (node.base_url_source, node.base_url) = (source.map(str::to_string), address);
+pub fn normalize_base(document: &mut Document) {
+    let (address, source) = base(document);
+    (document.base_url_source, document.base_url) = (source.map(str::to_string), address);
 }
 
 /// Four names are known, and the empty ones of them are dropped. Every other name stays as it is.

@@ -1,7 +1,7 @@
 //! Writing where the text stands: a new note where the person clicked twice, and a note, an answer or a question that is changed.
 
 use super::{
-    BUTTONS, Canvas,
+    BUTTONS, CanvasView,
     asking::floating,
     camera::Rect,
     card::{self, Card, CHILD_SIZE, EM, FOOT, HEAD, RADIUS, text_width},
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     composer::{self, Composer, HINT, Pictures, Place, Purpose, QUESTION},
-    book::{Ask, Book, New, Update, assets, ids, versions::Field},
+    book::{Ask, Canvas, New, Update, assets, ids, versions::Field},
     pictures::Picture,
     text::markdown::PLAIN_LINE,
     theme::Theme,
@@ -24,7 +24,7 @@ use std::time::Duration;
 /// A new note is this wide. It grows with its text, but not without end.
 const NEW: (f32, f32) = (300., 180.);
 const TALLEST: f32 = 460.;
-/// The most that a card on the empty canvas takes until someone resizes it.
+/// The most that a card in the empty canvas view takes until someone resizes it.
 pub(super) const FREE: (f32, f32) = (NEW.0, TALLEST);
 /// Below this zoom, nobody could read what they type in a new branch.
 const READABLE: f32 = 0.6;
@@ -35,7 +35,7 @@ const INSET: (f32, f32) = (17., 15.);
 /// What is written, and where.
 #[derive(Clone, PartialEq)]
 enum What {
-    /// A new note at a place of the canvas.
+    /// A new note at a place of the canvas view.
     New((f32, f32)),
     /// The rest is about a card.
     Note(String),
@@ -70,16 +70,16 @@ pub(super) struct Writing {
     _events: Subscription,
 }
 
-/// How tall a note on the canvas is for its words.
+/// How tall a note in the canvas view is for its words.
 pub(super) fn note_height(card: &Card) -> f32 {
     card.full_height().clamp(NEW.1, TALLEST).round()
 }
 
-impl Canvas {
-    /// Starts a note on the empty canvas.
+impl CanvasView {
+    /// Starts a note in the empty canvas view.
     pub(super) fn start_note(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.book.is_some() {
-            let place = self.to_canvas(at);
+        if self.canvas.is_some() {
+            let place = self.to_canvas_view(at);
             self.write(What::New(place), "", 15, Pictures::Below, window, cx);
             self.writing.as_ref().expect("it is open").field.update(cx, |field, _| field.has_source = false);
         }
@@ -97,7 +97,7 @@ impl Canvas {
         let place = (x as f32, y as f32);
         self.bring_into_view(Rect { x: place.0, y: place.1, w: CHILD_SIZE.0, h: NEW.1 }, cx);
         let id = self.cards[parent].id.clone();
-        let unsent = self.book.as_ref().map(|book| book.unsent(Field::Below(&id)).to_string()).unwrap_or_default();
+        let unsent = self.canvas.as_ref().map(|canvas| canvas.unsent(Field::Below(&id)).to_string()).unwrap_or_default();
         self.write(What::New(place), &unsent, 15, Pictures::Ignored, window, cx);
         self.writing.as_mut().expect("it is open").parent = Some(id);
     }
@@ -108,13 +108,13 @@ impl Canvas {
         }
     }
 
-    /// Opens a card on the canvas and brings it close enough that its words can be changed. In the reader they can be read already.
+    /// Opens a card in the canvas view and brings it close enough that its words can be changed. In the reader they can be read already.
     fn bring_close(&mut self, card: usize, cx: &mut Context<Self>) {
         if self.reader.is_shown {
             return;
         }
         if self.cards[card].is_collapsed {
-            self.fold(card, fold::Scope::Card, cx);
+            self.collapse(card, fold::Scope::Card, cx);
         }
         if self.cards[card].pin.is_none() {
             self.make_readable(cx);
@@ -122,7 +122,7 @@ impl Canvas {
         }
     }
 
-    /// Changes the words that the person wrote: a question, or a note on the canvas.
+    /// Changes the words that the person wrote: a question, or a note in the canvas view.
     pub(super) fn edit_own_words(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.bring_close(card, cx);
         if !self.edit_question(card, window, cx) && self.can_edit_note(card) {
@@ -135,7 +135,7 @@ impl Canvas {
         self.edit_answer(card, window, cx);
     }
 
-    /// Notes are only changed on the canvas.
+    /// Notes are only changed in the canvas view.
     pub(super) fn can_edit_note(&self, card: usize) -> bool {
         self.cards[card].is_note && !self.reader.is_shown
     }
@@ -164,7 +164,7 @@ impl Canvas {
     /// Changes a note on its card.
     pub(super) fn write_on_card(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.cards[card].id.clone();
-        let Some(text) = self.book.as_ref().and_then(|book| book.node(&id)).map(|node| node.markdown.clone()) else { return };
+        let Some(text) = self.canvas.as_ref().and_then(|canvas| canvas.document(&id)).map(|document| document.markdown.clone()) else { return };
         self.selection = None;
         self.write(What::Note(id), &text, self.edit_rows(card), Pictures::InText, window, cx);
     }
@@ -200,7 +200,7 @@ impl Canvas {
         let mut rows = 10;
         if let Some(card) = self.index_of(&id).filter(|_| !self.reader.is_shown) {
             if self.cards[card].is_collapsed {
-                self.fold(card, fold::Scope::Card, cx);
+                self.collapse(card, fold::Scope::Card, cx);
             }
             // All of the question is in sight, however low the card is.
             let live = self.cards[card].live_mut();
@@ -240,19 +240,19 @@ impl Canvas {
         self.glide = None;
         let purpose = match what {
             What::New(_) => Purpose::New,
-            What::Note(ref id) => Purpose::Note { can_ask: self.book.as_ref().is_some_and(|book| book.can_become_question(id)) },
-            What::Answer(ref id) if self.book.as_ref().and_then(|book| book.node(id)).is_some_and(|node| node.is_ask()) => Purpose::Answer,
+            What::Note(ref id) => Purpose::Note { can_ask: self.canvas.as_ref().is_some_and(|canvas| canvas.can_become_question(id)) },
+            What::Answer(ref id) if self.canvas.as_ref().and_then(|canvas| canvas.document(id)).is_some_and(|document| document.is_ask()) => Purpose::Answer,
             What::Answer(_) => Purpose::Document,
             What::Question(_) => Purpose::Question,
         };
         let field = cx.new(|cx| Composer::with_words(text, rows, purpose, pictures, window, cx));
         window.focus(&field.focus_handle(cx), cx);
-        let events = cx.subscribe_in(&field, window, |canvas, field, event, window, cx| {
+        let events = cx.subscribe_in(&field, window, |canvas_view, field, event, window, cx| {
             // A panel borrows the keyboard. An explicit save must still be able to finish the edit.
-            if matches!(event, composer::Event::Left) && (canvas.palette.is_some() || canvas.shortcuts.is_some()) {
+            if matches!(event, composer::Event::Left) && (canvas_view.palette.is_some() || canvas_view.shortcuts.is_some()) {
                 return;
             }
-            canvas.writing_event(field.clone(), event, window, cx);
+            canvas_view.writing_event(field.clone(), event, window, cx);
         });
         self.writing = Some(Writing { what, parent: None, field, saved: vec![], _events: events });
         cx.notify();
@@ -271,9 +271,9 @@ impl Canvas {
             // A window that goes behind another one leaves the note open.
             composer::Event::Left if field.focus_handle(cx).contains_focused(window, cx) => {}
             composer::Event::Left if field.read(cx).is_busy() => {
-                cx.spawn_in(window, async move |canvas, cx| {
+                cx.spawn_in(window, async move |canvas_view, cx| {
                     cx.background_executor().timer(Duration::from_millis(25)).await;
-                    let _ = canvas.update_in(cx, |canvas, window, cx| canvas.writing_event(field, &composer::Event::Left, window, cx));
+                    let _ = canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.writing_event(field, &composer::Event::Left, window, cx));
                 })
                 .detach();
             }
@@ -291,7 +291,7 @@ impl Canvas {
             composer::Event::Say(message) => self.show_toast(*message, cx),
             composer::Event::Quick(key, text) => {
                 if let Some(parent) = self.parent_in_writing() {
-                    self.end_branch(|canvas, window, cx| canvas.ask(parent, None, text, Some(key), window, cx), window, cx);
+                    self.end_branch(|canvas_view, window, cx| canvas_view.ask(parent, None, text, Some(key), window, cx), window, cx);
                 }
             }
             composer::Event::Typed => {
@@ -326,7 +326,7 @@ impl Canvas {
             composer::Event::Ask(text) if self.is_question(id, text) => {
                 self.keep_draft(id, Some(text), cx);
                 self.end_writing(window, cx);
-                self.regenerate(id, Scope::One, cx);
+                self.rewrite(id, Scope::One, cx);
             }
             composer::Event::Close => {
                 self.keep_draft(id, None, cx);
@@ -342,12 +342,12 @@ impl Canvas {
         }
     }
 
-    /// Saves pictures with the document. Returns whether all of them are saved.
+    /// Saves pictures with the canvas. Returns whether all of them are saved.
     pub(super) fn save_pictures(&mut self, pictures: &[Picture], cx: &mut Context<Self>) -> bool {
-        let Some(book) = &self.book else { return false };
+        let Some(canvas) = &self.canvas else { return false };
         let mut saved = vec![];
         for picture in pictures {
-            if let Err(error) = self.store.put_asset(&book.id, &picture.name, &picture.bytes) {
+            if let Err(error) = self.store.put_asset(&canvas.id, &picture.name, &picture.bytes) {
                 self.delete_assets(&saved);
                 self.show_toast(format!("Couldn't save those images. {error:#}"), cx);
                 return false;
@@ -375,8 +375,8 @@ impl Canvas {
         }
         // Without the card it came from, a branch becomes a card of its own in the same place.
         if let Some(parent) = self.parent_in_writing() {
-            let make = |canvas: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if asks && !canvas.cards[parent].is_busy() { canvas.ask(parent, None, text, None, window, cx) } else { canvas.add_note(parent, None, text, true, cx) }
+            let make = |canvas_view: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if asks && !canvas_view.cards[parent].is_busy() { canvas_view.ask(parent, None, text, None, window, cx) } else { canvas_view.add_note(parent, None, text, true, cx) }
             };
             return self.end_branch(make, window, cx);
         }
@@ -388,12 +388,12 @@ impl Canvas {
         let names: Vec<String> = pictures.into_iter().map(|picture| picture.name).collect();
         self.end_writing(window, cx);
         let (id, position, size) = (ids::uuid(), (x.into(), y.into()), Some((FREE.0.into(), FREE.1.into())));
-        let Some(book) = &mut self.book else { return };
+        let Some(canvas) = &mut self.canvas else { return };
         let made = if asks {
-            book.ask(Ask { node_id: id.clone(), question: text.to_string(), attachments: names, position, size, ..Default::default() }, &ids::now())
+            canvas.ask(Ask { document_id: id.clone(), question: text.to_string(), attachments: names, position, size, ..Default::default() }, &ids::now())
         } else {
             let parts: Vec<String> = Some(text.to_string()).filter(|text| !text.is_empty()).into_iter().chain(names.iter().map(|name| shown_in_text(name))).collect();
-            book.create(New { id: id.clone(), markdown: parts.join("\n\n"), is_note: true, position, size, ..Default::default() }, &ids::now())
+            canvas.create(New { id: id.clone(), markdown: parts.join("\n\n"), is_note: true, position, size, ..Default::default() }, &ids::now())
         };
         if let Err(error) = made {
             return self.show_toast(error.to_string(), cx);
@@ -404,11 +404,11 @@ impl Canvas {
             let height = note_height(&self.cards[card]);
             self.cards[card].change(|card| card.max_h = height);
             self.cards[card].settled = Some(self.cards[card].open_height());
-            if let Some(book) = &mut self.book {
-                book.update(&id, Update { size: Some((NEW.0.into(), height.into())), ..Default::default() });
+            if let Some(canvas) = &mut self.canvas {
+                canvas.update(&id, Update { size: Some((NEW.0.into(), height.into())), ..Default::default() });
             }
         }
-        // The first card of an empty book.
+        // The first card of an empty canvas.
         if self.current.is_empty() {
             self.set_current(&id, window, cx);
         }
@@ -417,38 +417,38 @@ impl Canvas {
         }
     }
 
-    /// Changes the document in a way that can take cards off the canvas. Words that someone still writes on such a card go with it.
+    /// Changes the canvas in a way that can take cards off the canvas view. Words that someone still writes on such a card go with it.
     /// So do words on a card that gives way to the same card of another version. Otherwise they wait for the end of the edit, because Escape takes them back.
-    pub(super) fn change_cards<T>(&mut self, change: impl Fn(&mut Book) -> T, cx: &App) -> Option<T> {
+    pub(super) fn change_cards<T>(&mut self, change: impl Fn(&mut Canvas) -> T, cx: &App) -> Option<T> {
         let words = self.open_words(cx);
-        let book = self.book.as_mut()?;
+        let canvas = self.canvas.as_mut()?;
         if words.is_empty() {
-            return Some(change(book));
+            return Some(change(canvas));
         }
-        let mut with_words = book.clone();
+        let mut with_words = canvas.clone();
         for (what, text) in &words {
             match what {
                 Open::Title(id) => with_words.update(id, Update { title: Some(text.clone()), ..Default::default() }),
                 Open::Note(id) => with_words.update(id, Update { markdown: Some(text.clone()), ..Default::default() }),
-                Open::Question(id) if with_words.node(id).is_some_and(|node| node.whole_question() == *text) => {}
+                Open::Question(id) if with_words.document(id).is_some_and(|document| document.whole_question() == *text) => {}
                 Open::Question(id) => with_words.set_draft(id, Some(text)),
                 Open::Answer(id) => drop(with_words.edit_answer(id, text, &ids::now())),
             }
         }
-        let read = |book: &Book| -> Vec<_> {
+        let read = |canvas: &Canvas| -> Vec<_> {
             let card = |(Open::Title(id) | Open::Note(id) | Open::Question(id) | Open::Answer(id), _): &(Open, String)| {
-                let node = book.node(id)?;
-                Some((node.title.clone(), node.markdown.clone(), book.draft(id).map(str::to_string)))
+                let document = canvas.document(id)?;
+                Some((document.title.clone(), document.markdown.clone(), canvas.draft(id).map(str::to_string)))
             };
             words.iter().map(card).collect()
         };
         let written = read(&with_words);
         let result = change(&mut with_words);
         if read(&with_words) == written {
-            return Some(change(book));
+            return Some(change(canvas));
         }
         // The document has these words now. A field that stayed open would put them into the other version too.
-        *book = with_words;
+        *canvas = with_words;
         (self.writing, self.note, self.renaming) = (None, None, None);
         Some(result)
     }
@@ -491,7 +491,7 @@ impl Canvas {
         }
     }
 
-    /// The field in which someone writes on the canvas.
+    /// The field in which someone writes in the canvas view.
     pub(super) fn writing_in(&self) -> Option<Entity<Composer>> {
         self.writing.as_ref().map(|writing| writing.field.clone())
     }
@@ -500,7 +500,7 @@ impl Canvas {
         self.writing.as_ref().is_some_and(|writing| writing.what.card() == Some(id))
     }
 
-    /// The field in the reader, over the words that are changed. Notes are only changed on the canvas.
+    /// The field in the reader, over the words that are changed. Notes are only changed in the canvas view.
     fn writing_in_pane(&self, writing: &Writing, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pane = self.reader.index_of(writing.what.card()?).filter(|_| !matches!(writing.what, What::Note(_)))?;
         let (view, shown) = (self.pane_view(pane), &self.reader.panes[pane]);
@@ -519,8 +519,8 @@ impl Canvas {
     /// The field for a new card, in the place of that card. It looks like the field at selected text.
     fn new_field(&self, writing: &Writing, (x, y): (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let scale = self.camera.scale;
-        // A question on the empty canvas is about the whole book, so the first document has to be there. In an empty book the question starts it.
-        let is_complete = self.book.as_ref().is_some_and(|book| book.nodes.is_empty() || book.node(&book.root_id).is_some_and(|root| !root.is_pending));
+        // A question in the empty canvas view is about the whole canvas, so the starting document has to be there. In an empty canvas the question starts it.
+        let is_complete = self.canvas.as_ref().is_some_and(|canvas| canvas.documents.is_empty() || canvas.document(&canvas.root_id).is_some_and(|root| !root.is_pending));
         let can_ask = if writing.parent.is_some() { self.parent_in_writing().is_some_and(|parent| !self.cards[parent].is_busy()) } else { is_complete };
         let hint = self.field_hint(cx);
         writing.field.update(cx, |field, cx| {

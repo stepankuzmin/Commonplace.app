@@ -40,7 +40,7 @@ thread_local! {
     static TAKEN: Cell<Option<(usize, Option<Retained<AnyObject>>)>> = const { Cell::new(None) };
 }
 
-/// A frame of the canvas that another one is sure to follow.
+/// A frame of the canvas view that another one is sure to follow.
 #[derive(Clone, Copy)]
 struct Frame {
     began: f64,
@@ -90,7 +90,7 @@ impl Line {
     }
 }
 
-/// Says that the canvas starts to draw a frame. Only a frame that another one is sure to follow can be left out.
+/// Says that the canvas view starts to draw a frame. Only a frame that another one is sure to follow can be left out.
 pub(super) fn frame_begins(refresh: f64, is_followed: bool) {
     FRAME.set(is_followed.then(|| Frame { began: CACurrentMediaTime(), refresh }));
     if !is_followed {
@@ -101,7 +101,7 @@ pub(super) fn frame_begins(refresh: f64, is_followed: bool) {
 /// Prepares the second frame after a pause, before it is drawn into this layer. Another one has to follow.
 ///
 /// macOS drops the first frame when the second one asks for its drawable 2 to 3 ms after a refresh, which is how long the
-/// canvas takes to draw. So the second one gets its drawable now. When the refresh came while the first one was being drawn,
+/// canvas view takes to draw. So the second one gets its drawable now. When the refresh came while the first one was being drawn,
 /// macOS drops it anyway, and the second one would wait in line. Then the second one is left out, unless it shows something
 /// new and the first one still has a chance.
 pub(super) fn second_frame_begins(layer: &AnyObject, shows_the_same: bool) {

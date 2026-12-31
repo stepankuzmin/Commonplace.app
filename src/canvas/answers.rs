@@ -1,7 +1,7 @@
 //! Asks questions and shows the answers in their cards while they arrive.
 
 use super::{
-    Canvas,
+    CanvasView,
     asking::Passage,
     camera::Rect,
     paint,
@@ -12,8 +12,8 @@ use super::{
 };
 use crate::{
     ai::{self, Failure, Kind, Part, Stop, prompts, title::first_heading},
-    book::{Ask, New, Node, Run, Update, assets, ids},
-    pdf::Region,
+    book::{Ask, New, Document, Run, Update, assets, ids},
+    pdf::Area,
     pictures,
     settings::{self, questions::Questions},
     text::{layout::{Room, lay_out}, markdown},
@@ -50,7 +50,7 @@ impl Running {
     }
 }
 
-impl Canvas {
+impl CanvasView {
     /// Keeps the space between cards when one of them has grown. Where the person has put cards, they are only moved out of the way.
     pub(super) fn keep_gaps(&mut self, cx: &mut Context<Self>) {
         let resized = if let Drag::Corner { card, .. } = &self.drag { Some(*card) } else { None };
@@ -62,8 +62,8 @@ impl Canvas {
                 continue;
             };
             let is_as_opened = || {
-                let node = self.book.as_ref().and_then(|book| book.node(&card.id));
-                let is_same = |before: &Arc<Node>| node.is_some_and(|node| node.markdown == before.markdown && node.font_scale == before.font_scale);
+                let document = self.canvas.as_ref().and_then(|canvas| canvas.document(&card.id));
+                let is_same = |before: &Arc<Document>| document.is_some_and(|document| document.markdown == before.markdown && document.font_scale == before.font_scale);
                 card.writing.is_none() && matches!(card.tail, Tail::None) && card.opened_with.as_ref().is_some_and(is_same)
             };
             if height < settled || resized == Some(index) || height > settled + 0.5 && is_as_opened() {
@@ -91,13 +91,13 @@ impl Canvas {
             is_held: held.iter().any(|(held, ..)| held == card),
         };
         let down = make_room(&shown.iter().map(block).collect::<Vec<_>>());
-        let Some(book) = &mut self.book else { return };
+        let Some(canvas) = &mut self.canvas else { return };
         let mut has_moved = false;
         for (index, down) in shown.into_iter().zip(down).filter(|(_, down)| *down > 0.) {
             let card = &mut self.cards[index];
             card.y += down;
-            book.update(&card.id, Update { position: Some((card.x.into(), card.y.into())), ..Default::default() });
-            fold::translate(book, &card.id, (0., down.into()));
+            canvas.update(&card.id, Update { position: Some((card.x.into(), card.y.into())), ..Default::default() });
+            fold::translate(canvas, &card.id, (0., down.into()));
             has_moved = true;
         }
         if has_moved {
@@ -115,7 +115,7 @@ impl Canvas {
 
     /// A card with everything below it, as far as it takes up space.
     fn branch_bounds(&self, card: usize) -> Rect {
-        // A folded card opens again, and needs its room then.
+        // A collapsed card opens again, and needs its room then.
         let frame = self.cards[card].open_frame();
         if self.cards[card].is_collapsed {
             return frame;
@@ -140,8 +140,8 @@ impl Canvas {
             Passage::Block { block, text, .. } => return (json!({ "block": { "block_id": block, "selected_text": text } }), text.clone()),
             Passage::Page(passage) => return (json!({ "offset_start": 0, "offset_end": 0, "pdf": passage.anchor }), passage.text.clone()),
         };
-        let document = &self.cards[card].document;
-        (json!({ "offset_start": document.place_in_file(range.start), "offset_end": document.place_in_file(range.end) }), document.words(range).trim().to_string())
+        let parsed = &self.cards[card].parsed;
+        (json!({ "offset_start": parsed.place_in_file(range.start), "offset_end": parsed.place_in_file(range.end) }), parsed.words(range).trim().to_string())
     }
 
     /// Asks about a passage of a card, or about all of it.
@@ -157,11 +157,11 @@ impl Canvas {
         let is_followup = selection.is_none();
         let (anchor, selected_text) = selection.unwrap_or_default();
         let ask = Ask {
-            node_id: ids::uuid(),
+            document_id: ids::uuid(),
             parent_id: Some(self.cards[parent].id.clone()),
             selected_text,
             question: question.to_string(),
-            lens: quick.map(str::to_string),
+            quick_question: quick.map(str::to_string),
             instruction: quick.and_then(|key| cx.global::<Questions>().find(!is_followup, key)).map(|preset| preset.instruction.clone()),
             anchor,
             is_followup,
@@ -169,11 +169,11 @@ impl Canvas {
             size: Some((CHILD_SIZE.0.into(), CHILD_SIZE.1.into())),
             ..Default::default()
         };
-        let id = ask.node_id.clone();
-        let Some(book) = &mut self.book else { return };
-        book.ask(ask, &ids::now()).expect("the parent is in the document");
+        let id = ask.document_id.clone();
+        let Some(canvas) = &mut self.canvas else { return };
+        canvas.ask(ask, &ids::now()).expect("the parent is in the canvas");
         if let Some(preset) = quick.and_then(|key| cx.global::<Questions>().find(!is_followup, key)) {
-            book.update(&id, Update { title: Some(preset.label.clone()), ..Default::default() });
+            canvas.update(&id, Update { title: Some(preset.label.clone()), ..Default::default() });
         }
         self.add_card(&id, cx);
         self.start_answer(&id, cx);
@@ -182,7 +182,7 @@ impl Canvas {
 
     pub(super) fn add_reaction(&mut self, parent: usize, anchor: Value, selected_text: String, key: &str, cx: &mut Context<Self>) {
         let Some(reaction) = cx.global::<Questions>().find(true, key).filter(|q| q.reaction()) else { return };
-        let Some(book) = &mut self.book else { return };
+        let Some(canvas) = &mut self.canvas else { return };
         let id = ids::uuid();
         let new = New {
             id: id.clone(),
@@ -195,8 +195,8 @@ impl Canvas {
             anchor,
             ..Default::default()
         };
-        book.create(new, &ids::now()).expect("the parent is in the document and a reaction has a glyph");
-        book.set_extension(&id, "note", json!({"docked":true,"reaction":true}));
+        canvas.create(new, &ids::now()).expect("the parent is in the canvas and a reaction has a glyph");
+        canvas.set_extension(&id, "note", json!({"docked":true,"reaction":true}));
         self.add_card(&id, cx);
     }
 
@@ -216,18 +216,18 @@ impl Canvas {
             ..Default::default()
         };
         let id = new.id.clone();
-        let Some(book) = &mut self.book else { return };
-        book.create(new, &ids::now()).expect("the parent is in the document and the note has text");
+        let Some(canvas) = &mut self.canvas else { return };
+        canvas.create(new, &ids::now()).expect("the parent is in the canvas and the note has text");
         self.add_card(&id, cx);
     }
 
-    /// Shows a node that has just been added to the document. A new card rises into its place.
+    /// Shows a document that has just been added to the canvas. A new card rises into its place.
     pub(super) fn add_card(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(index) = self.insert_card(id, cx) else { return };
         let card = &mut self.cards[index];
         // It got its place just now, so the other cards need not move.
         card.settled = Some(card.open_height());
-        // A note on the empty canvas was written there and is in its place already.
+        // A note in the empty canvas view was written there and is in its place already.
         if !card.is_docked && card.parent.is_some() && !cx.reduce_motion() {
             card.entered_at = Some(Instant::now());
             self.cards_move_for(paint::ENTER);
@@ -236,16 +236,16 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Makes the card of a node that has none, and returns its place among the cards.
+    /// Makes the card of a document that has none, and returns its place among the cards.
     pub(super) fn insert_card(&mut self, id: &str, cx: &mut Context<Self>) -> Option<usize> {
         let system = self.system(cx);
-        let book = self.book.as_ref()?;
-        let node = book.node(id)?;
-        let mut card = Card::new(book, node, &system);
+        let canvas = self.canvas.as_ref()?;
+        let document = canvas.document(id)?;
+        let mut card = Card::new(canvas, document, &system);
         card.share_sizes(&self.content.pictures.sizes);
-        let is_rough = card.document.is_rough;
-        let parent = node.parent_id.as_deref().and_then(|parent| self.index_of(parent));
-        card.find_anchor(node, parent.map(|parent| &*self.cards[parent].document));
+        let is_rough = card.parsed.is_rough;
+        let parent = document.parent_id.as_deref().and_then(|parent| self.index_of(parent));
+        card.find_anchor(document, parent.map(|parent| &*self.cards[parent].parsed));
         let index = self.cards.len();
         if !card.is_docked {
             self.order.push(index);
@@ -272,47 +272,47 @@ impl Canvas {
     fn start_answer_with(&mut self, id: &str, has_images: bool, lost_images: bool, cx: &mut Context<Self>) {
         self.stop_answer(id);
         // Every way to a model or an agent leads through here, so no question goes out with words that may be gone from the text above it.
-        if let Some(book) = self.book.as_mut().filter(|book| book.lacks_passage(id)) {
-            book.wait_for_passage(id);
+        if let Some(canvas) = self.canvas.as_mut().filter(|canvas| canvas.lacks_passage(id)) {
+            canvas.wait_for_passage(id);
             self.sync_cards(&[id.to_string()], cx);
             return self.go_on(cx);
         }
         if self.ask_agent(id, cx) {
             return;
         }
-        let (Some(index), Some(book)) = (self.index_of(id), &mut self.book) else { return };
-        // The model works from this state of the book.
-        let revision = book.revision();
-        book.remember(&revision);
-        let Some(node) = book.node(id).filter(|node| node.is_pending) else { return };
-        let pasted = assets::attachments(&node.origin["attachment_assets"]);
+        let (Some(index), Some(canvas)) = (self.index_of(id), &mut self.canvas) else { return };
+        // The model works from this state of the canvas.
+        let revision = canvas.revision();
+        canvas.remember(&revision);
+        let Some(document) = canvas.document(id).filter(|document| document.is_pending) else { return };
+        let pasted = assets::attachments(&document.origin["attachment_assets"]);
         let lost_images = lost_images && !pasted.is_empty();
         // Pasted pictures go instead of the picture of the place on a page that the question is about.
-        let region = if has_images && pasted.is_empty() { Region::of(book, node) } else { None };
+        let area = if has_images && pasted.is_empty() { Area::of(canvas, document) } else { None };
         let images = if has_images { pasted } else { vec![] };
-        let has_images = !images.is_empty() || region.is_some();
-        let book_id = book.id.clone();
+        let has_images = !images.is_empty() || area.is_some();
+        let canvas_id = canvas.id.clone();
         let store = self.store.clone();
-        let place = [book_id.clone(), revision, id.to_string()];
+        let place = [canvas_id.clone(), revision, id.to_string()];
         type Messages = Box<dyn FnOnce() -> Value + Send>;
-        let (messages, temperature, fallback): (Messages, _, _) = match node.origin["web_root_question"].as_str().filter(|_| node.id == book.root_id) {
+        let (messages, temperature, fallback): (Messages, _, _) = match document.origin["web_root_question"].as_str().filter(|_| document.id == canvas.root_id) {
             Some(question) => {
                 let messages = prompts::explain(question);
                 (Box::new(|| messages), 0.35, None)
             }
             None => {
-                let mut question = prompts::Question::new(book, node);
+                let mut question = prompts::Question::new(canvas, document);
                 question.place = Some(place);
                 let fallback = question.fallback_title.clone();
                 let messages = move || {
-                    question.images = pictures::for_model(&store, &book_id, &images, region);
+                    question.images = pictures::for_model(&store, &canvas_id, &images, area);
                     question.messages()
                 };
                 (Box::new(messages), 0.4, Some(fallback))
             }
         };
-        let title = node.title.clone();
-        book.progress(id, "", None);
+        let title = document.title.clone();
+        canvas.progress(id, "", None);
         let system = self.system(cx);
         let now = Instant::now();
         self.cards[index].change(|card| {
@@ -323,15 +323,15 @@ impl Canvas {
         let (sender, mut parts) = futures::channel::mpsc::unbounded();
         let store = self.store.clone();
         let provider = settings::chosen(&store);
-        // The first document of a book has nothing around it to work with.
+        // The starting document of a canvas has nothing around it to work with.
         let tools = fallback.as_ref().and_then(|_| self.tools_for_answer(provider.by(), provider.reads_web(), cx));
         let (tools, calls) = tools.unzip();
-        // Tests of the canvas never ask anyone. They hand in the parts of the answer themselves.
+        // Tests of the canvas view never ask anyone. They hand in the parts of the answer themselves.
         let stop = if cfg!(test) { Stop::default() } else { ai::ask(move || settings::provider(&store, provider), messages, temperature, fallback, tools, move |part| drop(sender.unbounded_send(part))) };
         let own_id = id.to_string();
-        let receiving = cx.spawn(async move |canvas, cx| {
+        let receiving = cx.spawn(async move |canvas_view, cx| {
             while let Some(part) = parts.next().await {
-                if canvas.update(cx, |canvas, cx| canvas.receive(&own_id, part, cx)).is_err() {
+                if canvas_view.update(cx, |canvas_view, cx| canvas_view.receive(&own_id, part, cx)).is_err() {
                     return;
                 }
             }
@@ -348,7 +348,7 @@ impl Canvas {
     }
 
     pub(super) fn stop_all_answers(&mut self) {
-        self.stop_text_versions();
+        self.stop_transcriptions();
         self.running.drain().for_each(|(_, running)| running.stop.stop());
     }
 
@@ -358,7 +358,7 @@ impl Canvas {
         {
             return removal.keep(id, part);
         }
-        let (Some(running), Some(book)) = (self.running.get_mut(id), &mut self.book) else { return };
+        let (Some(running), Some(canvas)) = (self.running.get_mut(id), &mut self.canvas) else { return };
         match part {
             Part::Title(title) => {
                 let system = WindowTextSystem::new(cx.text_system().clone());
@@ -371,7 +371,7 @@ impl Canvas {
             Part::Text(text) => {
                 running.text += &text;
                 running.run.step += 1;
-                book.progress(id, &running.text, Some(running.run.clone()));
+                canvas.progress(id, &running.text, Some(running.run.clone()));
                 self.lay_out_soon(id, cx);
                 // A pause for each part would put off saving until the end of a long answer.
                 if self.saving.is_none() {
@@ -389,7 +389,7 @@ impl Canvas {
                 }
                 if failure.kind == Kind::NoImages && self.can_try(id) {
                     let id = id.to_string();
-                    return self.show_toast_with(failure.message, "Ask without images", move |canvas, _, cx| canvas.try_text_only(&id, cx), cx);
+                    return self.show_toast_with(failure.message, "Ask without images", move |canvas_view, _, cx| canvas_view.try_text_only(&id, cx), cx);
                 }
                 self.help_after(id, failure, cx);
             }
@@ -397,18 +397,18 @@ impl Canvas {
                 let running = self.running.remove(id).expect("it is running");
                 self.conversions.remove(id);
                 let lost_images = running.lost_images;
-                let is_root = id == book.root_id;
-                if (is_root || book.asking(id).is_some()) && running.text.trim().is_empty() {
+                let is_root = id == canvas.root_id;
+                if (is_root || canvas.asking(id).is_some()) && running.text.trim().is_empty() {
                     return self.fail(id, &Failure::new(Kind::Provider, "The provider sent a blank answer."), cx);
                 }
                 let title = if is_root { first_heading(&running.text).or(running.title) } else { running.title };
-                book.answer(id, title.as_deref(), Some(&running.text), None);
-                book.wrote(id, running.provider.by());
+                canvas.answer(id, title.as_deref(), Some(&running.text), None);
+                canvas.wrote(id, running.provider.by());
                 let provider = running.provider.key();
-                book.set_extension(id, "answer", json!({ "provider": provider, "model": model }));
-                let title = book.node(id).map(|node| node.title.clone()).unwrap_or_default();
+                canvas.set_extension(id, "answer", json!({ "provider": provider, "model": model }));
+                let title = canvas.document(id).map(|document| document.title.clone()).unwrap_or_default();
                 if is_root {
-                    book.title = title.clone();
+                    canvas.title = title.clone();
                 }
                 let system = self.system(cx);
                 if let Some(index) = self.index_of(id) {
@@ -448,7 +448,7 @@ impl Canvas {
 
     /// Lays out the text of a card on another thread, so that a long answer never holds up a frame.
     pub(super) fn lay_out_soon(&mut self, id: &str, cx: &mut Context<Self>) {
-        let (Some(index), Some(node)) = (self.index_of(id), self.book.as_ref().and_then(|book| book.nodes.get(id)).cloned()) else { return };
+        let (Some(index), Some(document)) = (self.index_of(id), self.canvas.as_ref().and_then(|canvas| canvas.documents.get(id)).cloned()) else { return };
         // When a layout is done, it looks for text that has arrived since.
         if self.layouts.contains_key(id) || self.cards[index].is_pdf {
             return;
@@ -463,49 +463,49 @@ impl Canvas {
         let id = id.to_string();
         let own_id = id.clone();
         let work = cx.background_spawn(async move {
-            let document = Arc::new(markdown::parse_node(&node));
+            let parsed = Arc::new(markdown::parse_document(&document));
             let system = WindowTextSystem::new(text_system);
-            let lay_out = |(width, em, resized): (f32, f32, HashMap<usize, f32>)| Arc::new(lay_out(document.clone(), Room { width, em, sizes: Some(&sizes), resized: Some(&resized) }, &system));
-            let question = |(width, em, _): &(f32, f32, HashMap<usize, f32>)| card::question_layout(&node, *width, *em, &system);
+            let lay_out = |(width, em, resized): (f32, f32, HashMap<usize, f32>)| Arc::new(lay_out(parsed.clone(), Room { width, em, sizes: Some(&sizes), resized: Some(&resized) }, &system));
+            let question = |(width, em, _): &(f32, f32, HashMap<usize, f32>)| card::question_layout(&document, *width, *em, &system);
             let (own_question, window_question) = (question(&own), window.as_ref().and_then(question));
             let layout = lay_out(own);
             let pane = pane.map(|room| (room.0, room.1, lay_out(room)));
             let window = window.map(lay_out);
-            (node, document, (own_question, layout), pane, (window_question, window))
+            (document, parsed, (own_question, layout), pane, (window_question, window))
         });
-        let task = cx.spawn(async move |canvas, cx| {
-            let (node, document, (question, layout), pane, (window_question, window)) = work.await;
-            let _ = canvas.update(cx, |canvas, cx| {
-                canvas.layouts.remove(&own_id);
-                let Some(index) = canvas.index_of(&own_id) else { return };
-                canvas.cards[index].set_question(question);
-                canvas.cards[index].set_text(document.clone(), layout);
-                if let (Some(pin), Some(layout)) = (&mut canvas.cards[index].pin, window) {
+        let task = cx.spawn(async move |canvas_view, cx| {
+            let (document, parsed, (question, layout), pane, (window_question, window)) = work.await;
+            let _ = canvas_view.update(cx, |canvas_view, cx| {
+                canvas_view.layouts.remove(&own_id);
+                let Some(index) = canvas_view.index_of(&own_id) else { return };
+                canvas_view.cards[index].set_question(question);
+                canvas_view.cards[index].set_text(parsed.clone(), layout);
+                if let (Some(pin), Some(layout)) = (&mut canvas_view.cards[index].pin, window) {
                     pin.card.set_question(window_question);
-                    pin.card.set_text(document, layout);
+                    pin.card.set_text(parsed, layout);
                 }
-                if let (Some((width, em, layout)), Some(index)) = (pane, canvas.reader.index_of(&own_id)) {
-                    canvas.reader.panes[index].set_layout(layout, width, em);
+                if let (Some((width, em, layout)), Some(index)) = (pane, canvas_view.reader.index_of(&own_id)) {
+                    canvas_view.reader.panes[index].set_layout(layout, width, em);
                 }
-                canvas.find_anchors_in(index);
-                if canvas.note.as_ref().is_some_and(|open| open.is_about(&own_id)) {
-                    canvas.fit_open_note(cx);
+                canvas_view.find_anchors_in(index);
+                if canvas_view.note.as_ref().is_some_and(|open| open.is_about(&own_id)) {
+                    canvas_view.fit_open_note(cx);
                 }
-                let is_current = canvas.book.as_ref().and_then(|book| book.node(&own_id)).is_none_or(|now| now.markdown == node.markdown && now.loads == node.loads && now.extension("learn") == node.extension("learn"));
+                let is_current = canvas_view.canvas.as_ref().and_then(|canvas| canvas.document(&own_id)).is_none_or(|now| now.markdown == document.markdown && now.loads == document.loads && now.extension("learn") == document.extension("learn"));
                 // Sizes of figures may have arrived in the meantime too.
-                let is_waiting = canvas.waits_for_sizes(&canvas.cards[index].live().layout) || canvas.reader.panes.iter().any(|pane| pane.id == own_id && canvas.waits_for_sizes(&pane.layout));
+                let is_waiting = canvas_view.waits_for_sizes(&canvas_view.cards[index].live().layout) || canvas_view.reader.panes.iter().any(|pane| pane.id == own_id && canvas_view.waits_for_sizes(&pane.layout));
                 // The person may have chosen another size too.
-                if !is_current || is_waiting || rooms(&canvas.cards[index]) != before {
-                    canvas.lay_out_soon(&own_id, cx);
-                } else if !canvas.cards[index].is_busy() {
-                    canvas.cards[index].change(|card| {
+                if !is_current || is_waiting || rooms(&canvas_view.cards[index]) != before {
+                    canvas_view.lay_out_soon(&own_id, cx);
+                } else if !canvas_view.cards[index].is_busy() {
+                    canvas_view.cards[index].change(|card| {
                         // A reason why there is no new answer stays.
                         if card.tail.caret().is_some() {
                             card.tail = Tail::None;
                         }
                     });
                 } else {
-                    canvas.show_agent_work(cx);
+                    canvas_view.show_agent_work(cx);
                 }
                 cx.notify();
             });
@@ -516,10 +516,10 @@ impl Canvas {
     /// Finds the passages that branches of a card are about in its new text.
     pub(super) fn find_anchors_in(&mut self, card: usize) {
         // While an answer is written again, nobody knows yet where the passages will be.
-        let document = (!self.cards[card].is_pending).then(|| self.cards[card].document.clone());
+        let parsed = (!self.cards[card].is_pending).then(|| self.cards[card].parsed.clone());
         for child in self.children[card].clone() {
-            if let Some(node) = self.book.as_ref().and_then(|book| book.node(&self.cards[child].id)) {
-                self.cards[child].find_anchor(node, document.as_deref());
+            if let Some(document) = self.canvas.as_ref().and_then(|canvas| canvas.document(&self.cards[child].id)) {
+                self.cards[child].find_anchor(document, parsed.as_deref());
             }
         }
     }
@@ -533,45 +533,45 @@ mod tests {
     #[gpui::test]
     fn stop_stays_in_the_toolbar_as_the_answer_grows(cx: &mut gpui::TestAppContext) {
         use crate::ai::Part as Answer;
-        let (canvas, cx) = open(cx);
-        let (id, x, y) = canvas.update_in(cx, |canvas, window, cx| {
-            canvas.ask(0, None, "Why?", None, window, cx);
-            let card = canvas.cards.last().unwrap();
+        let (canvas_view, cx) = open(cx);
+        let (id, x, y) = canvas_view.update_in(cx, |canvas_view, window, cx| {
+            canvas_view.ask(0, None, "Why?", None, window, cx);
+            let card = canvas_view.cards.last().unwrap();
             let (_, _, right) = card.buttons().find(|(part, ..)| *part == Part::Stop).unwrap();
             let (x, y) = (card.x + card.w - right + 12., card.y + card::HEAD / 2.);
             assert_eq!(card.part_at(x, y, true), Some(Part::Stop));
             assert!(card.tail_button().is_none());
             let id = card.id.clone();
-            canvas.receive(&id, Answer::Text("One more sentence. ".repeat(12)), cx);
-            canvas.reach(canvas.index_of(&id).unwrap(), window, cx);
+            canvas_view.receive(&id, Answer::Text("One more sentence. ".repeat(12)), cx);
+            canvas_view.reach(canvas_view.index_of(&id).unwrap(), window, cx);
             (id, x, y)
         });
         cx.run_until_parked();
-        canvas.update_in(cx, |canvas, window, cx| {
-            let card = canvas.cards.last().unwrap();
+        canvas_view.update_in(cx, |canvas_view, window, cx| {
+            let card = canvas_view.cards.last().unwrap();
             assert!(!card.is_empty());
             assert_eq!(card.part_at(x, y, true), Some(Part::Stop));
             assert!(card.tail_button().is_none());
-            let index = canvas.index_of(&id).unwrap();
-            canvas.press_button(index, Part::Stop, true, window, cx);
-            assert!(canvas.running[&id].stop.is_stopped());
-            canvas.receive(&id, Answer::End(Err(Failure::new(Kind::Stopped, "Stopped."))), cx);
-            let card = canvas.cards.last().unwrap();
+            let index = canvas_view.index_of(&id).unwrap();
+            canvas_view.press_button(index, Part::Stop, true, window, cx);
+            assert!(canvas_view.running[&id].stop.is_stopped());
+            canvas_view.receive(&id, Answer::End(Err(Failure::new(Kind::Stopped, "Stopped."))), cx);
+            let card = canvas_view.cards.last().unwrap();
             assert_eq!(card.part_at(x, y, true), Some(Part::Head));
             let retry = card.tail_button().unwrap();
             assert_eq!(card.part_at(retry.x + 1., retry.y + 1., true), Some(Part::Retry));
         });
         cx.run_until_parked();
-        canvas.update_in(cx, |canvas, window, cx| {
-            let index = canvas.index_of(&id).unwrap();
-            canvas.press_button(index, Part::Retry, true, window, cx);
-            assert!(!canvas.running[&id].stop.is_stopped());
-            canvas.open_in_reader(&id, window, cx);
-            canvas.reader.flight = None;
+        canvas_view.update_in(cx, |canvas_view, window, cx| {
+            let index = canvas_view.index_of(&id).unwrap();
+            canvas_view.press_button(index, Part::Retry, true, window, cx);
+            assert!(!canvas_view.running[&id].stop.is_stopped());
+            canvas_view.open_in_reader(&id, window, cx);
+            canvas_view.reader.flight = None;
         });
         cx.run_until_parked();
-        canvas.read_with(cx, |canvas, _| {
-            assert!(canvas.tail_button(canvas.reader.panes.len() - 1).is_none());
+        canvas_view.read_with(cx, |canvas_view, _| {
+            assert!(canvas_view.tail_button(canvas_view.reader.panes.len() - 1).is_none());
         });
     }
 }

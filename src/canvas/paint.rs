@@ -1,10 +1,10 @@
-//! Paints the canvas. Only what is on the screen is painted.
+//! Paints the canvas view. Only what is on the screen is painted.
 
 use super::{
     attached::ROW,
     content::pictures::Pictures,
     auto_tidy::SLIDE,
-    BUTTONS, Canvas, Drag, IDLE, ZOOM_REST,
+    BUTTONS, CanvasView, Drag, IDLE, ZOOM_REST,
     camera::{Camera, Rect},
     card::{BAR, Card, EDGE, EM, HEAD, RADIUS, em_for, text_width},
     edges,
@@ -41,7 +41,7 @@ pub(super) struct Look {
     pub theme: Theme,
 }
 
-pub struct Surface(pub Entity<Canvas>);
+pub struct Surface(pub Entity<CanvasView>);
 
 const GRID: f32 = 26.;
 /// How long a new card takes to appear.
@@ -67,9 +67,9 @@ impl Element for Surface {
         (window.request_layout(style, [], cx), ())
     }
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, area: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Hitbox {
-        self.0.update(cx, |canvas, _| {
-            if std::mem::take(&mut canvas.frames_all) {
-                canvas.frame_all();
+        self.0.update(cx, |canvas_view, _| {
+            if std::mem::take(&mut canvas_view.frames_all) {
+                canvas_view.frame_all();
             }
         });
         window.insert_hitbox(area, HitboxBehavior::Normal)
@@ -77,20 +77,20 @@ impl Element for Surface {
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, area: Bounds<Pixels>, _: &mut (), hitbox: &mut Hitbox, window: &mut Window, cx: &mut App) {
         let theme = *cx.global::<Theme>();
-        self.0.update(cx, |canvas, cx| {
+        self.0.update(cx, |canvas_view, cx| {
             window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                window.paint_layer(|window| canvas.paint_dots(&theme, window));
-                window.paint_layer(|window| canvas.paint_edges(&theme, window));
-                canvas.paint_cards(&theme, window, cx);
+                window.paint_layer(|window| canvas_view.paint_dots(&theme, window));
+                window.paint_layer(|window| canvas_view.paint_edges(&theme, window));
+                canvas_view.paint_cards(&theme, window, cx);
             });
-            let needs_frame = canvas.needs_frame();
+            let needs_frame = canvas_view.needs_frame();
             // Frames with bars take little time, so they prepare the letters while the zoom goes on.
-            let is_free = !needs_frame || !canvas.is_readable();
-            if (is_free && canvas.draw_ahead(&theme, window, cx)) || needs_frame {
+            let is_free = !needs_frame || !canvas_view.is_readable();
+            if (is_free && canvas_view.draw_ahead(&theme, window, cx)) || needs_frame {
                 window.request_animation_frame();
             }
             #[cfg(feature = "bench")]
-            canvas.report();
+            canvas_view.report();
         });
         if hitbox.is_hovered(window) || !matches!(self.0.read(cx).drag, Drag::None) {
             window.set_cursor_style(self.0.read(cx).cursor(window.mouse_position()), hitbox);
@@ -100,24 +100,24 @@ impl Element for Surface {
 }
 
 /// Follows the pointer. It lies over the cards with their fields and buttons and under every other window, so what covers it also covers the cards.
-pub(super) fn pointer(canvas: Entity<Canvas>) -> impl IntoElement {
+pub(super) fn pointer(canvas_view: Entity<CanvasView>) -> impl IntoElement {
     let listen = move |_, area: Hitbox, window: &mut Window, _: &mut App| {
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase.bubble() {
-                canvas.update(cx, |canvas, cx| canvas.mouse_moved(event, !area.is_hovered(window), window, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.mouse_moved(event, !area.is_hovered(window), window, cx));
             }
         });
     };
     gpui::canvas(|area, window, _| window.insert_hitbox(area, HitboxBehavior::Normal), listen).absolute().size_full()
 }
 
-pub(super) fn minimap(canvas: Entity<Canvas>, theme: &Theme) -> impl IntoElement {
+pub(super) fn minimap(canvas_view: Entity<CanvasView>, theme: &Theme) -> impl IntoElement {
     let map = gpui::canvas(|area, window, _| window.insert_hitbox(area, HitboxBehavior::Normal), move |area, hitbox, window, cx| {
-        let entity = canvas.clone();
-        let canvas = canvas.read(cx);
-        let Some(cards) = canvas.card_bounds() else { return };
-        let visible = canvas.visible();
-        let map = if let Drag::Minimap { map, .. } = canvas.drag {
+        let entity = canvas_view.clone();
+        let canvas_view = canvas_view.read(cx);
+        let Some(cards) = canvas_view.card_bounds() else { return };
+        let visible = canvas_view.visible();
+        let map = if let Drag::Minimap { map, .. } = canvas_view.drag {
             map
         } else {
             let mut map = Camera::minimap(cards.union(&visible), area.size.width.into(), area.size.height.into());
@@ -126,23 +126,23 @@ pub(super) fn minimap(canvas: Entity<Canvas>, theme: &Theme) -> impl IntoElement
             map
         };
         let viewport = map.place_rect(visible);
-        let cursor = if matches!(canvas.drag, Drag::Minimap { .. }) { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand };
+        let cursor = if matches!(canvas_view.drag, Drag::Minimap { .. }) { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand };
         window.set_cursor_style(cursor, &hitbox);
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase.bubble() && event.button == MouseButton::Left && hitbox.is_hovered(window) {
-                entity.update(cx, |canvas, cx| {
+                entity.update(cx, |canvas_view, cx| {
                     let press = event.position;
                     let grab = if viewport.contains(&press) { press - viewport.center() } else { Point::default() };
-                    canvas.glide = None;
-                    canvas.drag = Drag::Minimap { map, press, grab, moved: false };
+                    canvas_view.glide = None;
+                    canvas_view.drag = Drag::Minimap { map, press, grab, moved: false };
                     cx.notify();
                 });
             }
         });
         let theme = cx.global::<Theme>();
-        for &index in &canvas.order {
-            let card = &canvas.cards[index];
-            let color = if canvas.is_active(index) { theme.edge_anchor } else if card.is_note { theme.note_border } else { theme.border_strong };
+        for &index in &canvas_view.order {
+            let card = &canvas_view.cards[index];
+            let color = if canvas_view.is_active(index) { theme.edge_anchor } else if card.is_note { theme.note_border } else { theme.border_strong };
             window.paint_quad(fill(map.place_rect(card.frame()), color));
         }
         window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
@@ -168,37 +168,37 @@ pub(super) fn minimap(canvas: Entity<Canvas>, theme: &Theme) -> impl IntoElement
 
 impl Surface {
     fn listen(&self, hitbox: &Hitbox, window: &mut Window) {
-        let (canvas, area) = (self.0.clone(), hitbox.clone());
+        let (canvas_view, area) = (self.0.clone(), hitbox.clone());
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase.bubble() && event.button == MouseButton::Right && area.is_hovered(window) {
-                canvas.update(cx, |canvas, cx| canvas.fold_at(event.position, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.fold_at(event.position, cx));
             } else if phase.bubble() && event.button == MouseButton::Left && area.is_hovered(window) {
-                canvas.update(cx, |canvas, cx| canvas.mouse_down(event, window, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.mouse_down(event, window, cx));
             }
         });
-        let canvas = self.0.clone();
+        let canvas_view = self.0.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.bubble() && event.button == MouseButton::Left {
-                canvas.update(cx, |canvas, cx| canvas.mouse_up(event, window, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.mouse_up(event, window, cx));
             }
         });
-        let (canvas, area) = (self.0.clone(), hitbox.clone());
+        let (canvas_view, area) = (self.0.clone(), hitbox.clone());
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase.bubble() && area.should_handle_scroll(window) {
-                canvas.update(cx, |canvas, cx| canvas.scrolled(event, window, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.scrolled(event, window, cx));
             }
         });
-        let (canvas, area) = (self.0.clone(), hitbox.clone());
+        let (canvas_view, area) = (self.0.clone(), hitbox.clone());
         window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
             if phase.bubble() && area.is_hovered(window) {
-                canvas.update(cx, |canvas, cx| canvas.pinched(event, window, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.pinched(event, window, cx));
             }
         });
     }
 }
 
-impl Canvas {
-    /// Where a point of the canvas is in the window.
+impl CanvasView {
+    /// Where a point of the canvas view is in the window.
     pub(super) fn place(&self, x: f32, y: f32) -> Point<Pixels> {
         self.camera.place(x, y)
     }
@@ -207,7 +207,7 @@ impl Canvas {
         self.camera.place_rect(rect)
     }
 
-    /// The dots stay where they are while the canvas moves.
+    /// The dots stay where they are while the canvas view moves.
     fn paint_dots(&mut self, theme: &Theme, window: &mut Window) {
         const TILES: u32 = 10;
         let tile = GRID * TILES as f32;
@@ -312,7 +312,7 @@ impl Canvas {
         }
     }
 
-    /// A card that flies to its place is painted as if the canvas were elsewhere.
+    /// A card that flies to its place is painted as if the canvas view were elsewhere.
     fn flight_of(&self, card: usize, theme: &Theme) -> Option<(Camera, Theme)> {
         let flight = self.flight.as_ref().filter(|flight| flight.card == card)?;
         let to = self.place_rect(self.cards[card].frame());
@@ -333,8 +333,8 @@ impl Canvas {
 
     /// The color and the width of the edge of a card.
     pub(super) fn edge_of(&self, index: usize, card: &Card, scale: f32, theme: &Theme) -> (Hsla, Pixels) {
-        // A pinned card is active in its window and not at its place on the canvas.
-        if self.active.as_ref() == Some(&card.id) && card.is_window == self.cards[index].pin.is_some() {
+        // A pinned card is selected in its window and not at its place in the canvas view.
+        if self.selected_card.as_ref() == Some(&card.id) && card.is_window == self.cards[index].pin.is_some() {
             return (theme.accent, px((1.5 * scale).max(1.5)));
         }
         let color = if card.is_root || card.id == self.current { theme.border_strong } else if card.is_note { theme.note_border } else { theme.border };
@@ -348,7 +348,7 @@ impl Canvas {
         let radius = px(RADIUS * scale);
         let (paper, head) = if card.is_note { (theme.note, theme.note_head) } else { (theme.card, theme.card_head) };
         let (border, line) = self.edge_of(index, card, scale, theme);
-        // A window is glass above the canvas.
+        // A window is glass above the canvas view.
         let head = if card.is_window { theme.bar } else { head };
         let (drop, blur) = if card.is_window { (16., 20.) } else if theme.is_dark { (6., 12.) } else { (4., 9.) };
         // The farther edge comes first, and the card covers the lower part of both.
@@ -685,7 +685,7 @@ impl TextPainter<'_> {
     }
 
     fn paint_figure(&self, placed: &Placed, window: &mut Window) {
-        let figure = &self.layout.document.figures[placed.figure];
+        let figure = &self.layout.parsed.figures[placed.figure];
         let mut area = self.area(placed.x - self.shift(placed.wide), placed.y, placed.w, placed.h);
         if self.theme.is_dark && matches!(figure.kind, figure::Kind::Image { origin: figure::Origin::Text, .. }) {
             // The paper around the image.

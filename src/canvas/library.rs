@@ -1,4 +1,4 @@
-//! Every way to get a book on the canvas: from a file, from the web or from a question.
+//! Every way to get a canvas in the canvas view: from a file, from the web or from a question.
 
 mod recent;
 mod start;
@@ -6,12 +6,12 @@ mod start;
 mod tests;
 
 use super::{
-    Canvas,
+    CanvasView,
     card::read_cards,
     setup::After,
     taskbar::{button, icon},
 };
-use crate::{window, book::Book, ingest, settings_sheet::Purpose, store::{LAST, Store}, theme::Theme};
+use crate::{window, book::Canvas, ingest, settings_sheet::Purpose, store::{LAST, Store}, theme::Theme};
 pub(super) use recent::ago;
 use anyhow::{Result, bail, ensure};
 use futures::StreamExt;
@@ -21,11 +21,11 @@ use gpui::{
 };
 use std::{path::PathBuf, sync::Arc};
 
-actions!(library, [NewDocument, OpenFile]);
+actions!(library, [NewCanvas, OpenFile]);
 
 /// The one that is being opened now. It is still there at the next start if opening it ended the app.
 pub(crate) const OPENING: &str = "opening-book";
-/// After this long nothing of a book is new any more, not even an image from the web.
+/// After this long nothing of a canvas is new any more, not even an image from the web.
 pub(super) const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(PartialEq)]
@@ -33,8 +33,8 @@ enum Origin {
     Entry(gpui::SharedString),
     File,
     /// A file that another app changed, in place of this version of it. The person agreed that the version goes away.
-    Changed(Box<Book>),
-    /// A book that the app knows already.
+    Changed(Box<Canvas>),
+    /// A canvas that the app knows already.
     Known,
 }
 
@@ -54,7 +54,7 @@ enum Status {
 }
 
 impl Library {
-    /// Whether the dialog that starts a book is open.
+    /// Whether the dialog that starts a canvas is open.
     pub(super) fn has_entry(&self) -> bool {
         self.entry.is_some()
     }
@@ -79,18 +79,18 @@ impl Library {
     }
 }
 
-/// The book to open at the start: the last one, or the one that changed last.
+/// The canvas to open at the start: the last one, or the one that changed last.
 pub fn first(store: &Store) -> Option<String> {
     let last = store.preferences().get(LAST).and_then(|id| id.as_str()).map(str::to_string);
     last.filter(|id| store.exists(id)).or_else(|| store.list().into_iter().next().map(|summary| summary.id))
 }
 
-/// A book that was just made and that no window has taken yet. If none does, it is forgotten, because without a file it would come back at the next start.
+/// A canvas that was just made and that no window has taken yet. If none does, it is forgotten, because without a file it would come back at the next start.
 pub struct Made(Option<(Store, String)>);
 
 impl Made {
-    pub fn new(store: &Store, book: &Book) -> Made {
-        Made(Some((store.clone(), book.id.clone())))
+    pub fn new(store: &Store, canvas: &Canvas) -> Made {
+        Made(Some((store.clone(), canvas.id.clone())))
     }
 
     pub fn keep(mut self) {
@@ -119,22 +119,22 @@ pub fn note_opened(store: &Store, id: &str) {
     }
 }
 
-pub fn open_saved(store: &Store, id: &str) -> Result<Book> {
+pub fn open_saved(store: &Store, id: &str) -> Result<Canvas> {
     let _turn = store.turn_soon();
     let file = store.file_of(id).filter(|file| file.exists());
-    let mut book = match (store.load(id)?, file) {
-        (Some(book), _) => book,
-        // Another book took its place. The person chose the file, whatever is in it.
+    let mut canvas = match (store.load(id)?, file) {
+        (Some(canvas), _) => canvas,
+        // Another canvas took its place. The person chose the file, whatever is in it.
         (None, Some(file)) => store.open_file(&file)?,
-        (None, None) => bail!("That book no longer exists."),
+        (None, None) => bail!("That canvas no longer exists."),
     };
     // The app may have ended in the middle of an answer.
-    book.give_up_unfinished();
-    Ok(book)
+    canvas.give_up_unfinished();
+    Ok(canvas)
 }
 
-impl Canvas {
-    /// Says why something could not be opened: in the dialog if it is there, and below the canvas otherwise.
+impl CanvasView {
+    /// Says why something could not be opened: in the dialog if it is there, and below the canvas view otherwise.
     pub fn file_error(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
         self.library.status = Some(Status::Failed(format!("{error:#}")));
         cx.notify();
@@ -145,8 +145,8 @@ impl Canvas {
         self.show_toast(format!("Your last change is not saved yet. {error}"), cx);
     }
 
-    /// Starts another book, or first the setup without which nobody could answer in it.
-    pub fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Starts another canvas, or first the setup without which nobody could answer in it.
+    pub fn new_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.library.has_entry() {
             self.dismiss_panels(window, cx);
             return self.focus_entry(window, cx);
@@ -156,47 +156,47 @@ impl Canvas {
         }
         let store = self.store.clone();
         let look = cx.background_spawn(async move { crate::settings::is_ready(&store) });
-        cx.spawn_in(window, async move |canvas, cx| {
+        cx.spawn_in(window, async move |canvas_view, cx| {
             let is_ready = look.await;
-            let _ = canvas.update_in(cx, |canvas, window, cx| {
-                canvas.setup.is_ready = Some(is_ready);
-                if is_ready { canvas.open_entry(window, cx) } else { canvas.open_setup(Purpose::Setup, Some(After::New), window, cx) }
+            let _ = canvas_view.update_in(cx, |canvas_view, window, cx| {
+                canvas_view.setup.is_ready = Some(is_ready);
+                if is_ready { canvas_view.open_entry(window, cx) } else { canvas_view.open_setup(Purpose::Setup, Some(After::New), window, cx) }
             });
         })
         .detach();
     }
 
-    /// Reads a book on another thread and shows it. `read` may say what it is doing.
-    /// The book that is open must be safe before.
-    fn load(&mut self, busy: &'static str, from: Origin, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads a canvas on another thread and shows it. `read` may say what it is doing.
+    /// The canvas that is open must be safe before.
+    fn load(&mut self, busy: &'static str, from: Origin, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Canvas> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         let settled = self.can_replace(&from, window, cx);
-        cx.spawn_in(window, async move |canvas, cx| {
+        cx.spawn_in(window, async move |canvas_view, cx| {
             if settled.await {
-                let _ = canvas.update_in(cx, |canvas, window, cx| canvas.load_now(busy, from, read, window, cx));
+                let _ = canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.load_now(busy, from, read, window, cx));
             }
         })
         .detach();
     }
 
-    /// The submitted form stays until its book arrives. Everything else must be safe to leave.
+    /// The submitted form stays until its canvas arrives. Everything else must be safe to leave.
     fn can_replace(&mut self, from: &Origin, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         match from {
-            Origin::Entry(sent) if *sent == self.entry_text(cx) => self.let_go_of_book(window, cx),
+            Origin::Entry(sent) if *sent == self.entry_text(cx) => self.let_go_of_canvas(window, cx),
             Origin::Changed(seen) if !self.has_entry_text(cx) && self.keep_all_text(window, cx) && self.has_same_words(seen) => Task::ready(true),
             _ => self.let_go(window, cx),
         }
     }
 
     /// Whether nothing but the place of the person has changed since then.
-    fn has_same_words(&self, seen: &Book) -> bool {
+    fn has_same_words(&self, seen: &Canvas) -> bool {
         let mut seen = seen.clone();
-        self.book.as_ref().is_some_and(|book| {
-            seen.view_state = book.view_state.clone();
-            *book == seen
+        self.canvas.as_ref().is_some_and(|canvas| {
+            seen.view_state = canvas.view_state.clone();
+            *canvas == seen
         })
     }
 
-    fn load_now(&mut self, busy: &str, from: Origin, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Book> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_now(&mut self, busy: &str, from: Origin, read: impl FnOnce(&Store, &dyn Fn(String)) -> Result<Canvas> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         // The one that is open may be the one to read, so its last change goes to the disk first.
         self.save();
         self.library.status = Some(Status::Busy(busy.to_string()));
@@ -206,77 +206,77 @@ impl Canvas {
         let is_wanted = Arc::downgrade(&wanted);
         let work = cx.background_spawn(async move {
             saver.flush();
-            let book = read(&store, &move |words| drop(sender.unbounded_send(words)))?;
-            let made = is_new.then(|| Made::new(&store, &book));
+            let canvas = read(&store, &move |words| drop(sender.unbounded_send(words)))?;
+            let made = is_new.then(|| Made::new(&store, &canvas));
             ensure!(is_wanted.strong_count() > 0, "Something else was opened.");
-            note_opening(&store, &book.id)?;
-            let cards = read_cards(&book, &text_system);
-            anyhow::Ok((book, cards, made))
+            note_opening(&store, &canvas.id)?;
+            let cards = read_cards(&canvas, &text_system);
+            anyhow::Ok((canvas, cards, made))
         });
-        let loading = cx.spawn_in(window, async move |canvas, cx| {
+        let loading = cx.spawn_in(window, async move |canvas_view, cx| {
             while let Some(words) = said.next().await {
-                let _ = canvas.update(cx, |canvas, cx| {
-                    canvas.library.status = Some(Status::Busy(words));
+                let _ = canvas_view.update(cx, |canvas_view, cx| {
+                    canvas_view.library.status = Some(Status::Busy(words));
                     cx.notify();
                 });
             }
             let result = work.await;
-            // Nothing may come between the last question to the person and the book, so the window waits for an agent before.
-            let Ok(store) = canvas.read_with(cx, |canvas, _| canvas.store.clone()) else { return };
+            // Nothing may come between the last question to the person and the canvas, so the window waits for an agent before.
+            let Ok(store) = canvas_view.read_with(cx, |canvas_view, _| canvas_view.store.clone()) else { return };
             let is_quiet = cx.background_spawn(async move { store.turn_soon().is_some() }).await;
             // A save may have failed or someone may have written more during the read.
-            if let Ok((book, ..)) = &result {
-                let Ok(answer) = canvas.update_in(cx, |canvas, window, cx| canvas.can_replace(&from, window, cx)) else { return };
+            if let Ok((canvas, ..)) = &result {
+                let Ok(answer) = canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.can_replace(&from, window, cx)) else { return };
                 if !answer.await {
-                    let _ = canvas.update(cx, |canvas, cx| {
-                        note_opened(&canvas.store, &book.id);
-                        canvas.library.end();
+                    let _ = canvas_view.update(cx, |canvas_view, cx| {
+                        note_opened(&canvas_view.store, &canvas.id);
+                        canvas_view.library.end();
                         cx.notify();
                     });
                     return;
                 }
             }
-            let _ = canvas.update_in(cx, |canvas, window, cx| match result {
-                Ok((book, cards, made)) => {
-                    // An agent that has heard that nobody has this book may still be writing. It is done by now, unless it has just begun.
-                    let turn = canvas.store.turn_now();
+            let _ = canvas_view.update_in(cx, |canvas_view, window, cx| match result {
+                Ok((canvas, cards, made)) => {
+                    // An agent that has heard that nobody has this canvas may still be writing. It is done by now, unless it has just begun.
+                    let turn = canvas_view.store.turn_now();
                     made.into_iter().for_each(Made::keep);
-                    if window::activate_book(&book.id, cx) {
-                        canvas.library.end();
+                    if window::activate_canvas(&canvas.id, cx) {
+                        canvas_view.library.end();
                         cx.notify();
                         return;
                     }
-                    // The main thread never waits for an agent, because the agent may wait for the main thread. One that hangs keeps nobody from the book.
-                    if !canvas.store.is_current(&book) || is_quiet && turn.is_none() {
-                        return canvas.reload(book.id, from, window, cx);
+                    // The main thread never waits for an agent, because the agent may wait for the main thread. One that hangs keeps nobody from the canvas.
+                    if !canvas_view.store.is_current(&canvas) || is_quiet && turn.is_none() {
+                        return canvas_view.reload(canvas.id, from, window, cx);
                     }
-                    let root = book.root_id.clone();
+                    let root = canvas.root_id.clone();
                     // Only a question that the person has just sent. A file can have the one of someone else.
-                    let asks = matches!(from, Origin::Entry(_)) && book.node(&root).is_some_and(|node| node.is_pending && node.origin["web_root_question"].is_string());
+                    let asks = matches!(from, Origin::Entry(_)) && canvas.document(&root).is_some_and(|document| document.is_pending && document.origin["web_root_question"].is_string());
                     if matches!(from, Origin::Changed(_)) {
-                        canvas.discard_book(window, cx);
+                        canvas_view.discard_canvas(window, cx);
                     }
-                    canvas.show(book, cards, window, cx);
+                    canvas_view.show(canvas, cards, window, cx);
                     if asks {
-                        canvas.start_answer(&root, cx);
+                        canvas_view.start_answer(&root, cx);
                     }
                 }
-                Err(error) => canvas.file_error(error, cx),
+                Err(error) => canvas_view.file_error(error, cx),
             });
         });
         self.library.loading = Some((loading, wanted));
         cx.notify();
     }
 
-    /// Read the saved book again without repeating an import or sending a second question.
+    /// Read the saved canvas again without repeating an import or sending a second question.
     fn reload(&mut self, id: String, from: Origin, window: &mut Window, cx: &mut Context<Self>) {
         self.load_now("Opening…", from, move |store, _| open_saved(store, &id), window, cx);
     }
 
     pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // A file that is open already is not read again, because the window may have newer changes.
-        if let Some(id) = self.store.book_at(&path)
-            && (self.has_book(&id) || window::showing(&id, cx).is_some())
+        if let Some(id) = self.store.canvas_at(&path)
+            && (self.has_canvas(&id) || window::showing(&id, cx).is_some())
         {
             if !self.has_entry_text(cx) {
                 self.close_entry(window, cx);
@@ -284,13 +284,13 @@ impl Canvas {
             if !self.store.is_changed_elsewhere(&id) {
                 return self.open_known(&id, window, cx);
             }
-            if self.has_book(&id) {
+            if self.has_canvas(&id) {
                 return self.offer_new_version(path, window, cx);
             }
             if let Some(other) = window::showing(&id, cx) {
-                let _ = other.update(cx, |canvas, window, cx| {
+                let _ = other.update(cx, |canvas_view, window, cx| {
                     window.activate_window();
-                    canvas.offer_new_version(path, window, cx);
+                    canvas_view.offer_new_version(path, window, cx);
                 });
             }
             return;
@@ -305,20 +305,20 @@ impl Canvas {
             return;
         }
         self.save();
-        let Some(seen) = self.book.clone() else { return };
+        let Some(seen) = self.canvas.clone() else { return };
         // The version here keeps its own id until it goes away, so that nothing of it gets into the changed file.
         let id = seen.id.clone();
         self.load("Opening the file…", Origin::Changed(Box::new(seen)), move |store, say| ingest::open(&store.keeping(vec![id]), &path, say), window, cx);
     }
 
-    /// Only the person can retry a book that ended the app while it was opening.
+    /// Only the person can retry a canvas that ended the app while it was opening.
     pub fn offer_reopen(&mut self, id: String, cx: &mut Context<Self>) {
-        self.show_toast_with("Commonplace quit while opening this book. It was skipped this time.", "Open Again", move |canvas, window, cx| canvas.open_known(&id, window, cx), cx);
+        self.show_toast_with("Commonplace quit while opening this canvas. It was skipped this time.", "Open Again", move |canvas_view, window, cx| canvas_view.open_known(&id, window, cx), cx);
     }
 
     pub(super) fn open_known(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // Two windows with one book would overwrite each other's changes.
-        if !self.has_book(id) && !window::activate_book(id, cx) {
+        // Two windows with one canvas would overwrite each other's changes.
+        if !self.has_canvas(id) && !window::activate_canvas(id, cx) {
             let id = id.to_string();
             self.load("Opening…", Origin::Known, move |store, _| open_saved(store, &id), window, cx);
         }
@@ -326,26 +326,26 @@ impl Canvas {
 
     pub fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
-        cx.spawn_in(window, async move |canvas, cx| {
+        cx.spawn_in(window, async move |canvas_view, cx| {
             let result = chosen.await.map_err(anyhow::Error::from).and_then(|result| result);
-            let _ = canvas.update_in(cx, |canvas, window, cx| match result {
+            let _ = canvas_view.update_in(cx, |canvas_view, window, cx| match result {
                 Ok(paths) => {
                     if let Some(path) = paths.and_then(|mut paths| paths.pop()) {
-                        canvas.open_path(path, window, cx);
+                        canvas_view.open_path(path, window, cx);
                     }
                 }
-                Err(error) => canvas.file_error(error, cx),
+                Err(error) => canvas_view.file_error(error, cx),
             });
         })
         .detach();
     }
 
-    /// Empties the canvas, for example after the open book was deleted.
+    /// Empties the canvas view, for example after the open canvas was deleted.
     pub(super) fn show_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.leave(window, cx) {
             return;
         }
-        self.release_book(cx);
+        self.release_canvas(cx);
         self.cards.clear();
         self.order.clear();
         self.pins.clear();
@@ -359,25 +359,25 @@ impl Canvas {
 
     pub(super) fn library_events(&self, view: Div, cx: &mut Context<Self>) -> Div {
         let mark = cx.global::<Theme>().accent;
-        view.drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(mark)).on_drop(cx.listener(|canvas, paths: &ExternalPaths, window, cx| {
+        view.drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(mark)).on_drop(cx.listener(|canvas_view, paths: &ExternalPaths, window, cx| {
             if let Some(path) = paths.paths().first() {
-                canvas.open_path(path.clone(), window, cx);
+                canvas_view.open_path(path.clone(), window, cx);
             }
         }))
-        .on_action(cx.listener(|canvas, _: &NewDocument, window, cx| canvas.new_document(window, cx)))
-        .on_action(cx.listener(|canvas, _: &OpenFile, window, cx| canvas.choose_file(window, cx)))
+        .on_action(cx.listener(|canvas_view, _: &NewCanvas, window, cx| canvas_view.new_canvas(window, cx)))
+        .on_action(cx.listener(|canvas_view, _: &OpenFile, window, cx| canvas_view.choose_file(window, cx)))
     }
 
     pub(super) fn new_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.global::<Theme>();
-        let new = button("new", "New Book · ⌘N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)));
+        let new = button("new", "New Canvas · ⌘N", &theme).child(icon("new", &theme)).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.new_canvas(window, cx)));
         new.into_any_element()
     }
 
     pub(super) fn library_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = *cx.global::<Theme>();
         let mut layers = vec![];
-        if self.book.is_none() && self.library.loading.is_none() && self.library.entry.is_none() {
+        if self.canvas.is_none() && self.library.loading.is_none() && self.library.entry.is_none() {
             if self.setup.is_ready.is_none() {
                 self.look_if_ready(cx);
             }
@@ -388,8 +388,8 @@ impl Canvas {
             && let Some(status) = self.library.status.clone()
         {
             let close = matches!(status, Status::Failed(_)).then(|| {
-                button("dismiss-status", "Dismiss", &theme).child(icon("close", &theme)).on_click(cx.listener(|canvas, _, _, cx| {
-                    canvas.library.status = None;
+                button("dismiss-status", "Dismiss", &theme).child(icon("close", &theme)).on_click(cx.listener(|canvas_view, _, _, cx| {
+                    canvas_view.library.status = None;
                     cx.notify();
                 }))
             });

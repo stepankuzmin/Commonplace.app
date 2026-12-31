@@ -1,26 +1,26 @@
 //! Puts all cards in order: answers about a passage beside their source, and follow-ups below it.
 
 use super::{
-    Canvas,
+    CanvasView,
     camera::Rect,
     card::Card,
 };
 use crate::book::{Update, fold::forget_stacks, layout::arrange};
 use gpui::Context;
 
-impl Canvas {
+impl CanvasView {
     pub(super) fn tidy(&mut self, is_instant: bool, cx: &mut Context<Self>) {
         let Some(root) = self.cards.iter().position(|card| card.is_root) else { return };
-        let Some(book) = &mut self.book else { return };
+        let Some(canvas) = &mut self.canvas else { return };
         // A stack that opens later must not take the cards back to where they were before.
-        forget_stacks(book);
+        forget_stacks(canvas);
         let mut frames: Vec<Rect> = self.cards.iter().map(Card::frame).collect();
         let is_followup: Vec<bool> = self.cards.iter().map(|card| card.is_followup).collect();
         let children: Vec<Vec<usize>> = self.children.iter().map(|children| children.iter().copied().filter(|child| !self.cards[*child].is_docked).collect()).collect();
         for card in arrange(root, &mut frames, &children, &is_followup) {
             let (x, y) = (frames[card].x, frames[card].y);
             (self.cards[card].x, self.cards[card].y) = (x, y);
-            book.update(&self.cards[card].id, Update { position: Some((x.into(), y.into())), ..Default::default() });
+            canvas.update(&self.cards[card].id, Update { position: Some((x.into(), y.into())), ..Default::default() });
         }
         self.save_soon(false, cx);
         self.show_all(is_instant, cx);

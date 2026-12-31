@@ -1,6 +1,6 @@
 //! What a person sees at a passage they reacted to: the sign, and a button that takes it away.
 
-use super::Canvas;
+use super::CanvasView;
 use crate::{controls, theme::Theme};
 use gpui::{Anchor, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Task, anchored, div, px};
 use std::time::Duration;
@@ -14,7 +14,7 @@ pub(super) struct ReactionTip {
     leaving: Option<Task<()>>,
 }
 
-impl Canvas {
+impl CanvasView {
     /// Shows the reaction under the pointer. Without one, what is shown goes away soon.
     pub(super) fn point_at_reaction(&mut self, reaction: Option<usize>, cx: &mut Context<Self>) {
         match reaction.map(|card| self.cards[card].id.clone()) {
@@ -29,10 +29,10 @@ impl Canvas {
 
     fn leave_reaction(&mut self, cx: &mut Context<Self>) {
         let Some(tip) = self.reaction_tip.as_mut().filter(|tip| !tip.is_over) else { return };
-        tip.leaving = Some(cx.spawn(async move |canvas, cx| {
+        tip.leaving = Some(cx.spawn(async move |canvas_view, cx| {
             cx.background_executor().timer(GRACE).await;
-            let _ = canvas.update(cx, |canvas, cx| {
-                canvas.reaction_tip = None;
+            let _ = canvas_view.update(cx, |canvas_view, cx| {
+                canvas_view.reaction_tip = None;
                 cx.notify();
             });
         }));
@@ -47,12 +47,12 @@ impl Canvas {
         let panel = div()
             .id("reaction")
             .occlude()
-            .on_hover(cx.listener(|canvas, is_over: &bool, _, cx| {
-                if let Some(tip) = &mut canvas.reaction_tip {
+            .on_hover(cx.listener(|canvas_view, is_over: &bool, _, cx| {
+                if let Some(tip) = &mut canvas_view.reaction_tip {
                     (tip.is_over, tip.leaving) = (*is_over, None);
                 }
-                if !is_over && canvas.pointed.is_none() {
-                    canvas.leave_reaction(cx);
+                if !is_over && canvas_view.pointed.is_none() {
+                    canvas_view.leave_reaction(cx);
                 }
             }))
             .py(px(5.))
@@ -66,10 +66,10 @@ impl Canvas {
                     .pl(px(7.))
                     .pr(px(3.))
                     .text_size(px(12.))
-                    .child(self.cards[card].document.text.clone())
-                    .child(remove.on_click(cx.listener(move |canvas, _, window, cx| {
-                        canvas.reaction_tip = None;
-                        canvas.remove_branch(card, window, cx);
+                    .child(self.cards[card].parsed.text.clone())
+                    .child(remove.on_click(cx.listener(move |canvas_view, _, window, cx| {
+                        canvas_view.reaction_tip = None;
+                        canvas_view.remove_branch(card, window, cx);
                     }))),
             );
         // Above the first line, or below it when there is no room.

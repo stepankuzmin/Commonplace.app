@@ -1,8 +1,8 @@
-A canvas in Commonplace is a set of documents, shown as cards on an endless surface. The tools call a canvas a book: it is not a PDF or an e-book. "Commonplace" in a request means this server.
+A canvas in Commonplace is a set of documents, shown as cards on an endless surface. "Commonplace" in a request means this server.
 
 You and the person work on the same canvases. library finds a canvas. read, search, change and compact work on every canvas at once, also on one that is not open, and never wait. Read the map first, then only the documents you need. Lay out alternatives beside each other, keep evidence next to its source, connect documents that belong together, and leave open questions as documents.
 
-To read a document together with the person, call open_book and then next_question. The person selects text and asks, and your answer becomes a document. Answer with answer, and call next_question again. Say that you are listening only while next_question runs. If the host moves the call to the background, end your turn with at most one short line and wait.
+To read a document together with the person, call open_canvas and then next_question. The person selects text and asks, and your answer becomes a document. Answer with answer, and call next_question again. Say that you are listening only while next_question runs. If the host moves the call to the background, end your turn with at most one short line and wait.
 
 Answer only with the text that the question is about in your context. If you do not have it word for word, call read with view ancestors first.
 

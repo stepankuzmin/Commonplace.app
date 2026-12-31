@@ -1,6 +1,6 @@
 //! The menu of a card.
 
-use super::{Canvas, card::HEAD, fold::{Scope, is_folded}, versions::Scope as Again};
+use super::{CanvasView, card::HEAD, fold::{Scope, is_collapsed}, versions::Scope as Again};
 use crate::{
     controls::{icon, line, popover, press, with_menu_keys},
     theme::{MEDIUM, Theme},
@@ -31,11 +31,11 @@ pub(super) enum Item {
     Again(Again),
     Versions,
     Pin,
-    Fold(Scope),
+    Collapse(Scope),
     Delete,
 }
 
-impl Canvas {
+impl CanvasView {
     /// Opens the menu of a card, or closes it when it is open.
     pub(super) fn toggle_card_menu(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.glide = None;
@@ -62,22 +62,22 @@ impl Canvas {
 
     /// What the menu offers, in groups: the icon and the words of each line.
     pub(super) fn menu_items(&self, card: usize) -> Vec<Vec<(Item, &'static str, &'static str)>> {
-        let Some(book) = &self.book else { return vec![] };
+        let Some(canvas) = &self.canvas else { return vec![] };
         let card = &self.cards[card];
         let mut texts = vec![(Item::Copy, "copy", "Copy as Markdown"), (Item::Rename, "rename", "Rename")];
-        if book.can_become_question(&card.id) {
+        if canvas.can_become_question(&card.id) {
             texts.push((Item::Ask, "question", "Ask"));
         }
         let pin = vec![(Item::Pin, "pin", if card.pin.is_some() { "Unpin window" } else { "Pin window" })];
-        let word = |scope, folds, opens| if is_folded(book, &card.id, scope) { opens } else { folds };
-        let mut folds = vec![(Item::Fold(Scope::Card), "fold-self", word(Scope::Card, "Collapse", "Expand"))];
-        if book.children(&card.id).any(|child| !child.is_docked()) {
-            folds.push((Item::Fold(Scope::Branch), "fold-branch", word(Scope::Branch, "Collapse branch", "Expand branch")));
-            folds.push((Item::Fold(Scope::Children), "fold-children", word(Scope::Children, "Collapse children", "Expand children")));
+        let word = |scope, collapses, opens| if is_collapsed(canvas, &card.id, scope) { opens } else { collapses };
+        let mut collapses = vec![(Item::Collapse(Scope::Card), "fold-self", word(Scope::Card, "Collapse", "Expand"))];
+        if canvas.children(&card.id).any(|child| !child.is_docked()) {
+            collapses.push((Item::Collapse(Scope::Branch), "fold-branch", word(Scope::Branch, "Collapse branch", "Expand branch")));
+            collapses.push((Item::Collapse(Scope::Children), "fold-children", word(Scope::Children, "Collapse children", "Expand children")));
         }
         let mut groups = vec![texts];
         groups.extend(Some(self.question_items(&card.id)).filter(|items| !items.is_empty()));
-        groups.extend([pin, folds]);
+        groups.extend([pin, collapses]);
         if !card.is_root {
             groups.push(vec![(Item::Delete, "delete", "Delete branch")]);
         }
@@ -86,12 +86,12 @@ impl Canvas {
 
     /// What the menu offers for questions. The whole tree can also be asked again from its first document.
     pub(super) fn question_items(&self, id: &str) -> Vec<(Item, &'static str, &'static str)> {
-        let Some((book, node)) = self.book.as_ref().and_then(|book| Some((book, book.node(id)?))) else { return vec![] };
+        let Some((canvas, document)) = self.canvas.as_ref().and_then(|canvas| Some((canvas, canvas.document(id)?))) else { return vec![] };
         let mut items = vec![];
         let tree = self.starts(id, Again::Tree);
-        if node.is_ask() {
+        if document.is_ask() {
             items.extend([(Item::EditQuestion, "question", "Edit question"), (Item::Again(Again::One), "regenerate", "Rewrite")]);
-            if book.below(id).iter().filter_map(|below| book.node(below)).any(|below| below.is_ask()) {
+            if canvas.below(id).iter().filter_map(|below| canvas.document(below)).any(|below| below.is_ask()) {
                 items.push((Item::Again(Again::Branch), "fold-branch", "Rewrite branch"));
             }
             if self.starts(id, Again::Siblings).len() > 1 {
@@ -99,10 +99,10 @@ impl Canvas {
             }
         }
         // From the only first question it is the same as its branch.
-        if (node.is_ask() || id == book.root_id) && !tree.is_empty() && tree != [id] {
+        if (document.is_ask() || id == canvas.root_id) && !tree.is_empty() && tree != [id] {
             items.push((Item::Again(Again::Tree), "tidy", "Rewrite tree"));
         }
-        if node.history.count() > 1 {
+        if document.history.count() > 1 {
             items.push((Item::Versions, "copy", "Versions"));
         }
         items
@@ -140,11 +140,11 @@ impl Canvas {
             Item::EditQuestion => self.edit_own_words(card, window, cx),
             Item::Again(scope) => {
                 let id = self.cards[card].id.clone();
-                self.regenerate(&id, scope, cx);
+                self.rewrite(&id, scope, cx);
             }
             Item::Versions => self.toggle_versions(card, window, cx),
             Item::Pin => self.set_pinned(card, self.cards[card].pin.is_none(), window, cx),
-            Item::Fold(scope) => self.fold(card, scope, cx),
+            Item::Collapse(scope) => self.collapse(card, scope, cx),
             _ => self.remove_branch(card, window, cx),
         }
     }
@@ -157,7 +157,7 @@ impl Canvas {
         let size = |item, id: &'static str, label: &'static str, text: SharedString, width: f32, cx: &mut Context<Self>| {
             let (wash, bold) = (theme.highlight, theme.heading);
             let button = press(id, label, &theme).role(gpui::Role::MenuItem).justify_center().h(px(24.)).min_w(px(width)).px(px(5.)).rounded(px(6.));
-            button.hover(move |row| row.bg(wash).text_color(bold)).child(text).on_click(cx.listener(move |canvas, _, window, cx| canvas.run_item(card, item, window, cx)))
+            button.hover(move |row| row.bg(wash).text_color(bold)).child(text).on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.run_item(card, item, window, cx)))
         };
         let percent = format!("{:.0}%", self.cards[card].live().text_scale * 100.);
         let sizes = div()
@@ -172,17 +172,17 @@ impl Canvas {
         let mut panel = with_menu_keys(popover(&theme).id("card-menu"), &menu.focus)
             .role(gpui::Role::Menu)
             .aria_label("Card actions")
-            .on_key_down(cx.listener(|canvas, event: &gpui::KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|canvas_view, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    canvas.close_card_menu(window, cx);
+                    canvas_view.close_card_menu(window, cx);
                     cx.stop_propagation();
                 }
             }))
             // The press may be on the button of this menu, which closes it too.
             .on_mouse_down_out(cx.listener(move |_, _, window, cx| {
-                cx.defer_in(window, move |canvas, window, cx| {
-                    if canvas.card_menu.as_ref().is_some_and(|menu| menu.opened_at == opened_at) {
-                        canvas.close_card_menu(window, cx);
+                cx.defer_in(window, move |canvas_view, window, cx| {
+                    if canvas_view.card_menu.as_ref().is_some_and(|menu| menu.opened_at == opened_at) {
+                        canvas_view.close_card_menu(window, cx);
                     }
                 })
             }))
@@ -195,7 +195,7 @@ impl Canvas {
             for (item, picture, label) in group {
                 let (wash, color) = if item == Item::Delete { (theme.warn.opacity(0.12), theme.warn) } else { (theme.highlight, theme.heading) };
                 let row = press(label, label, &theme).role(gpui::Role::MenuItem).gap(px(9.)).h(px(36.)).px(px(10.)).rounded(px(8.)).hover(move |row| row.bg(wash).text_color(color));
-                panel = panel.child(row.child(icon(picture, 16., theme.dim)).child(label).on_click(cx.listener(move |canvas, _, window, cx| canvas.run_item(card, item, window, cx))));
+                panel = panel.child(row.child(icon(picture, 16., theme.dim)).child(label).on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.run_item(card, item, window, cx))));
             }
         }
         let place = anchored().attach(menu.button, Anchor::BottomRight).anchor(Anchor::TopRight).offset(point(px(0.), px(8.))).snap_to_window_with_margin(px(12.));

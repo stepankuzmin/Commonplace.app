@@ -3,7 +3,7 @@
 use super::Sheet;
 use crate::{
     controls::{self, key_hint, press, quiet},
-    book::LENSES,
+    book::QUICK_QUESTIONS,
     settings::questions::{Question, Questions, THUMBS},
     theme::{MEDIUM, Theme},
 };
@@ -195,7 +195,7 @@ impl Sheet {
             .child(div().px(px(14.)).py(px(11.)).text_color(theme.dim).child("Ask or note…"))
             .when(has_actions, |field| field.child(actions))
             .children(editor.map(|editor| self.editor_fields(editor, theme, window, cx)));
-        let removed: Vec<_> = LENSES.into_iter().filter_map(|(key, ..)| questions.find(is_selection, key).filter(|question| question.removed).map(|question| (key, question.label.clone()))).collect();
+        let removed: Vec<_> = QUICK_QUESTIONS.into_iter().filter_map(|(key, ..)| questions.find(is_selection, key).filter(|question| question.removed).map(|question| (key, question.label.clone()))).collect();
         let restore = removed.into_iter().map(|(key, label)| {
             let (hover, bold) = (theme.highlight, theme.heading);
             press((key, side + 2), format!("Bring {label} back"), theme)

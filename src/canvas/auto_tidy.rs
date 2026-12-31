@@ -1,8 +1,8 @@
-//! Folds branches that the person has read and left behind, if the settings ask for it.
+//! Collapses branches that the person has read and left behind, if the settings ask for it.
 //!
-//! A branch folds only when nothing in it waits to be read or is in use, and when the person has been busy elsewhere on the canvas for a while.
+//! A branch collapses only when nothing in it waits to be read or is in use, and when the person has been busy elsewhere in the canvas view for a while.
 
-use super::{Canvas, Drag, card::Card, fold};
+use super::{CanvasView, Drag, card::Card, fold};
 use crate::settings;
 use gpui::{Context, Task, Window};
 use serde_json::json;
@@ -16,19 +16,19 @@ const SWEEP: Duration = Duration::from_secs(5);
 pub(super) const SLIDE: Duration = Duration::from_millis(320);
 
 #[derive(Default)]
-pub(super) struct AutoTidy {
-    /// How long a branch may be left alone before it folds. None folds nothing.
+pub(super) struct AutoCollapse {
+    /// How long a branch may be left alone before it collapses. None collapses nothing.
     grace: Option<Duration>,
     /// The card that the person touched last.
     warm: String,
     /// Since when each branch beside the way to that card is left alone, by its first card.
     cold_since: HashMap<String, Instant>,
-    /// Time away from the canvas does not count.
+    /// Time away from the canvas view does not count.
     paused_at: Option<Instant>,
     sweeping: Option<Task<()>>,
 }
 
-impl AutoTidy {
+impl AutoCollapse {
     fn now(&self) -> Instant {
         self.paused_at.unwrap_or_else(Instant::now)
     }
@@ -78,22 +78,22 @@ fn is_busy(first: usize, children: &[Vec<usize>], is_docked: impl Fn(usize) -> b
     false
 }
 
-impl Canvas {
-    /// Takes over the preference when a document opens and when the settings change.
-    pub(super) fn read_auto_tidy(&mut self, cx: &mut Context<Self>) {
-        let (is_on, seconds) = settings::auto_tidy(&self.store);
+impl CanvasView {
+    /// Takes over the preference when a canvas opens and when the settings change.
+    pub(super) fn read_auto_collapse(&mut self, cx: &mut Context<Self>) {
+        let (is_on, seconds) = settings::auto_collapse(&self.store);
         let grace = is_on.then(|| Duration::from_secs(seconds.into()));
-        let was_on = std::mem::replace(&mut self.auto_tidy.grace, grace).is_some();
+        let was_on = std::mem::replace(&mut self.auto_collapse.grace, grace).is_some();
         if grace.is_none() {
-            self.auto_tidy.sweeping = None;
+            self.auto_collapse.sweeping = None;
         } else if !was_on {
-            // Nothing folds before the person has had one whole wait to look around.
-            self.auto_tidy.cold_since.clear();
+            // Nothing collapses before the person has had one whole wait to look around.
+            self.auto_collapse.cold_since.clear();
             self.start_clocks(true);
-            self.auto_tidy.sweeping = Some(cx.spawn(async move |canvas, cx| {
+            self.auto_collapse.sweeping = Some(cx.spawn(async move |canvas_view, cx| {
                 loop {
                     cx.background_executor().timer(SWEEP).await;
-                    if canvas.update(cx, |canvas, cx| canvas.sweep(cx)).is_err() {
+                    if canvas_view.update(cx, |canvas_view, cx| canvas_view.sweep(cx)).is_err() {
                         return;
                     }
                 }
@@ -101,28 +101,28 @@ impl Canvas {
         }
     }
 
-    fn start_clocks(&mut self, counts_folded: bool) {
-        let warm = self.index_of(&self.auto_tidy.warm).or_else(|| self.cards.iter().position(|card| card.is_root));
+    fn start_clocks(&mut self, counts_collapsed: bool) {
+        let warm = self.index_of(&self.auto_collapse.warm).or_else(|| self.cards.iter().position(|card| card.is_root));
         let Some(warm) = warm else { return };
-        self.auto_tidy.warm = self.cards[warm].id.clone();
-        let known = &self.auto_tidy.cold_since;
-        // A branch that the person folded has no clock of its own until it is touched.
+        self.auto_collapse.warm = self.cards[warm].id.clone();
+        let known = &self.auto_collapse.cold_since;
+        // A branch that the person collapsed has no clock of its own until it is touched.
         let branches = side_branches(warm, &self.parents, &self.children, |card| self.cards[card].is_docked).into_iter();
-        let branches = branches.filter(|card| counts_folded || known.contains_key(&self.cards[*card].id) || !self.cards[*card].is_collapsed);
+        let branches = branches.filter(|card| counts_collapsed || known.contains_key(&self.cards[*card].id) || !self.cards[*card].is_collapsed);
         let branches: Vec<String> = branches.map(|card| self.cards[card].id.clone()).collect();
-        let now = self.auto_tidy.now();
-        self.auto_tidy.retime(&branches, now);
+        let now = self.auto_collapse.now();
+        self.auto_collapse.retime(&branches, now);
     }
 
     /// The person clicked a card, scrolled it, selected in it or opened it. Moving the pointer over it is not enough.
     pub(super) fn engage(&mut self, card: usize, cx: &mut Context<Self>) {
         self.cards[card].slide = None;
         let id = self.cards[card].id.clone();
-        if let Some(book) = &mut self.book
-            && book.node(&id).is_some_and(|node| node.needs_reading())
+        if let Some(canvas) = &mut self.canvas
+            && canvas.document(&id).is_some_and(|document| document.needs_reading())
         {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |time| time.as_millis() as u64);
-            book.set_extension(&id, "attention", json!({ "seen_at": now }));
+            canvas.set_extension(&id, "attention", json!({ "seen_at": now }));
             self.save_soon(false, cx);
         }
         self.warm(id);
@@ -130,45 +130,45 @@ impl Canvas {
 
     /// The branches beside the way to this card are the ones that are left alone from now on.
     pub(super) fn warm(&mut self, id: String) {
-        self.auto_tidy.warm = id;
+        self.auto_collapse.warm = id;
         self.start_clocks(true);
     }
 
     /// Stops the clocks while the person is in another app or in the reader.
-    pub(super) fn pause_auto_tidy(&mut self, window: &Window) {
+    pub(super) fn pause_auto_collapse(&mut self, window: &Window) {
         // Scripts play in a window behind the others.
         let is_away = !window.is_window_active() && cfg!(not(feature = "bench"));
-        self.auto_tidy.set_paused(self.reader.is_shown || is_away, Instant::now());
+        self.auto_collapse.set_paused(self.reader.is_shown || is_away, Instant::now());
     }
 
     fn sweep(&mut self, cx: &mut Context<Self>) {
-        let Some(grace) = self.auto_tidy.grace else { return };
-        if self.auto_tidy.paused_at.is_some() || !matches!(self.drag, Drag::None) || self.setup.is_open() {
+        let Some(grace) = self.auto_collapse.grace else { return };
+        if self.auto_collapse.paused_at.is_some() || !matches!(self.drag, Drag::None) || self.setup.is_open() {
             return;
         }
         self.start_clocks(false);
         let is_docked = |card: usize| self.cards[card].is_docked;
         let is_needed = |card: usize| {
             let shown = &self.cards[card];
-            let node = self.book.as_ref().and_then(|book| book.node(&shown.id));
-            node.is_none_or(|node| node.needs_reading() || node.is_pending) || shown.pin.is_some() || self.hovered == Some(card) || self.has_draft(&shown.id)
+            let document = self.canvas.as_ref().and_then(|canvas| canvas.document(&shown.id));
+            document.is_none_or(|document| document.needs_reading() || document.is_pending) || shown.pin.is_some() || self.hovered == Some(card) || self.has_draft(&shown.id)
         };
         let is_due = |card: &usize| {
-            let since = self.auto_tidy.cold_since.get(&self.cards[*card].id);
+            let since = self.auto_collapse.cold_since.get(&self.cards[*card].id);
             !self.cards[*card].is_collapsed && since.is_some_and(|since| since.elapsed() >= grace) && !is_busy(*card, &self.children, is_docked, is_needed)
         };
-        let ids: Vec<usize> = self.auto_tidy.cold_since.keys().filter_map(|id| self.index_of(id)).filter(is_due).collect();
+        let ids: Vec<usize> = self.auto_collapse.cold_since.keys().filter_map(|id| self.index_of(id)).filter(is_due).collect();
         for card in ids {
             self.fold_with_a_slide(card, cx);
-            self.auto_tidy.cold_since.remove(&self.cards[card].id);
+            self.auto_collapse.cold_since.remove(&self.cards[card].id);
         }
     }
 
     fn fold_with_a_slide(&mut self, card: usize, cx: &mut Context<Self>) {
         let before: Vec<(usize, f32, f32)> = self.branch(card).into_iter().map(|card| (card, self.cards[card].x, self.cards[card].y)).collect();
-        let Some(book) = &mut self.book else { return };
-        fold::set_folded(book, &self.cards[card].id, fold::Scope::Branch, true);
-        self.show_folds();
+        let Some(canvas) = &mut self.canvas else { return };
+        fold::set_collapsed(canvas, &self.cards[card].id, fold::Scope::Branch, true);
+        self.show_collapsed();
         if !cx.reduce_motion() {
             for (card, x, y) in before {
                 let Card { x: to_x, y: to_y, .. } = self.cards[card];
@@ -193,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn only_branches_beside_the_way_to_the_last_card_can_fold() {
+    fn only_branches_beside_the_way_to_the_last_card_can_collapse() {
         let (parents, children) = tree();
         let branches = |warm| side_branches(warm, &parents, &children, |card| card == 6);
         assert_eq!(branches(3), [2, 4]);
@@ -212,13 +212,13 @@ mod tests {
     #[test]
     fn a_branch_keeps_its_time_and_time_away_does_not_count() {
         let (start, second) = (Instant::now(), Duration::from_secs(1));
-        let mut tidy = AutoTidy::default();
-        tidy.retime(&["a".into(), "b".into()], start);
-        tidy.retime(&["b".into(), "c".into()], start + 10 * second);
-        assert_eq!((tidy.cold_since.len(), tidy.cold_since["b"], tidy.cold_since["c"]), (2, start, start + 10 * second));
-        tidy.set_paused(true, start + 20 * second);
-        tidy.set_paused(true, start + 30 * second);
-        tidy.set_paused(false, start + 60 * second);
-        assert_eq!(tidy.cold_since["b"], start + 40 * second);
+        let mut collapse = AutoCollapse::default();
+        collapse.retime(&["a".into(), "b".into()], start);
+        collapse.retime(&["b".into(), "c".into()], start + 10 * second);
+        assert_eq!((collapse.cold_since.len(), collapse.cold_since["b"], collapse.cold_since["c"]), (2, start, start + 10 * second));
+        collapse.set_paused(true, start + 20 * second);
+        collapse.set_paused(true, start + 30 * second);
+        collapse.set_paused(false, start + 60 * second);
+        assert_eq!(collapse.cold_since["b"], start + 40 * second);
     }
 }

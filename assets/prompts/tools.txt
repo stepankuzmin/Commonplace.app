@@ -1,7 +1,7 @@
 
 
-You can look at the person's canvases and work on them with tools while you answer. The tools call a canvas a book.
-- The question is document {card}, below document {parent}, in the canvas {book} at revision {revision}. Pass these ids as they are.
+You can look at the person's canvases and work on them with tools while you answer.
+- The question is document {card}, below document {parent}, in the canvas {canvas} at revision {revision}. Pass these ids as they are.
 - The person asks from card {parent}. "This branch" is card {parent} with everything below it, and {above}. Document {card} is only the place for your answer and no part of the branch.
 - What you write as text becomes the answer in document {card}. Do not say which tools you use or what you are about to do.
 - The parent document and its ancestors are in the question already. Use read and search only for something that is not there, such as another branch, an older version or a file.

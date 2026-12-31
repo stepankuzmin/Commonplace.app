@@ -1,18 +1,18 @@
 //! A short message at the bottom of the window, with one thing that can be done about it.
 
-use super::Canvas;
+use super::CanvasView;
 use crate::{controls, theme::Theme};
 use gpui::{AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px};
 use std::{rc::Rc, time::Duration};
 
-pub(super) type Action = Rc<dyn Fn(&mut Canvas, &mut Window, &mut Context<Canvas>)>;
+pub(super) type Action = Rc<dyn Fn(&mut CanvasView, &mut Window, &mut Context<CanvasView>)>;
 
 pub(super) struct Toast {
     message: SharedString,
     action: Option<(SharedString, Action)>,
     lasts: Duration,
     /// Runs when nobody took the action.
-    on_end: Option<fn(&mut Canvas, &mut Context<Canvas>)>,
+    on_end: Option<fn(&mut CanvasView, &mut Context<CanvasView>)>,
     /// Ends the toast. It waits while the pointer is on it.
     _end: Option<Task<()>>,
 }
@@ -28,23 +28,23 @@ impl Toast {
     }
 }
 
-impl Canvas {
+impl CanvasView {
     pub(super) fn show_toast(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.add_toast(message.into(), None, Duration::from_secs(4), None, cx);
     }
 
     /// Shows a message with a button, such as Retry, for ten seconds.
-    pub(super) fn show_toast_with(&mut self, message: impl Into<SharedString>, label: impl Into<SharedString>, action: impl Fn(&mut Canvas, &mut Window, &mut Context<Canvas>) + 'static, cx: &mut Context<Self>) {
+    pub(super) fn show_toast_with(&mut self, message: impl Into<SharedString>, label: impl Into<SharedString>, action: impl Fn(&mut CanvasView, &mut Window, &mut Context<CanvasView>) + 'static, cx: &mut Context<Self>) {
         self.add_toast(message.into(), Some((label.into(), Rc::new(action))), Duration::from_secs(10), None, cx);
     }
 
     /// Shows a message with a button. `on_end` runs when it goes away without a press of the button.
-    pub(super) fn show_toast_until(&mut self, message: &'static str, label: &'static str, lasts: Duration, action: fn(&mut Canvas, &mut Window, &mut Context<Canvas>), on_end: fn(&mut Canvas, &mut Context<Canvas>), cx: &mut Context<Self>) {
+    pub(super) fn show_toast_until(&mut self, message: &'static str, label: &'static str, lasts: Duration, action: fn(&mut CanvasView, &mut Window, &mut Context<CanvasView>), on_end: fn(&mut CanvasView, &mut Context<CanvasView>), cx: &mut Context<Self>) {
         self.add_toast(message.into(), Some((label.into(), Rc::new(action))), lasts, Some(on_end), cx);
     }
 
     /// A message without a button does not take away one that has a button, and the other way round.
-    fn add_toast(&mut self, message: SharedString, action: Option<(SharedString, Action)>, lasts: Duration, on_end: Option<fn(&mut Canvas, &mut Context<Canvas>)>, cx: &mut Context<Self>) {
+    fn add_toast(&mut self, message: SharedString, action: Option<(SharedString, Action)>, lasts: Duration, on_end: Option<fn(&mut CanvasView, &mut Context<CanvasView>)>, cx: &mut Context<Self>) {
         let has_action = action.is_some();
         self.end_toast(has_action, cx);
         self.toasts.push(Toast { message, action, lasts, on_end, _end: Some(end_after(has_action, lasts, cx)) });
@@ -99,8 +99,8 @@ impl Canvas {
             .py(px(9.))
             .font_family(".SystemUIFont")
             .text_size(px(13.))
-            .on_hover(cx.listener(move |canvas, is_over: &bool, _, cx| {
-                if let Some(toast) = canvas.toasts.iter_mut().find(|toast| toast.action.is_some() == has_action) {
+            .on_hover(cx.listener(move |canvas_view, is_over: &bool, _, cx| {
+                if let Some(toast) = canvas_view.toasts.iter_mut().find(|toast| toast.action.is_some() == has_action) {
                     toast._end = (!is_over).then(|| end_after(has_action, toast.lasts, cx));
                 }
             }))
@@ -115,9 +115,9 @@ impl Canvas {
                     .text_color(theme.on_accent)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label)
-                    .on_click(cx.listener(move |canvas, _, window, cx| {
-                        canvas.drop_toast(true);
-                        action(canvas, window, cx);
+                    .on_click(cx.listener(move |canvas_view, _, window, cx| {
+                        canvas_view.drop_toast(true);
+                        action(canvas_view, window, cx);
                         cx.notify();
                     }))
             }));
@@ -126,11 +126,11 @@ impl Canvas {
     }
 }
 
-fn end_after(has_action: bool, time: Duration, cx: &mut Context<Canvas>) -> Task<()> {
-    cx.spawn(async move |canvas, cx| {
+fn end_after(has_action: bool, time: Duration, cx: &mut Context<CanvasView>) -> Task<()> {
+    cx.spawn(async move |canvas_view, cx| {
         cx.background_executor().timer(time).await;
-        let _ = canvas.update(cx, |canvas, cx| {
-            canvas.end_toast(has_action, cx);
+        let _ = canvas_view.update(cx, |canvas_view, cx| {
+            canvas_view.end_toast(has_action, cx);
             cx.notify();
         });
     })

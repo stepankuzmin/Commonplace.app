@@ -365,7 +365,7 @@ impl Sheet {
             Look::Found(_) => Some(note(
                 match (choice, picker.used_for) {
                     _ if is_searching => "No matching models.",
-                    (_, Use::Answers) if !self.model.models().is_empty() => "None of these models is known to use tools, and one without them cannot work with your books. Type the name of a model to test it.",
+                    (_, Use::Answers) if !self.model.models().is_empty() => "None of these models is known to use tools, and one without them cannot work with your canvases. Type the name of a model to test it.",
                     (Choice::Ollama, Use::Answers) => "No models are installed yet.",
                     (Choice::Ollama, _) => "No installed vision models.",
                     (Choice::Custom, _) => "This endpoint listed no models.",

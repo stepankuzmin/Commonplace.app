@@ -2,7 +2,7 @@
 
 pub use crate::book::layout::{BETWEEN, Rect, is_above_or_below, place_child};
 
-/// A card that takes up space on the canvas.
+/// A card that takes up space in the canvas view.
 pub struct Block {
     pub frame: Rect,
     /// How tall it was when all cards had their places. None if it has just come back with a version.
@@ -110,6 +110,6 @@ mod tests {
     fn cards_that_come_back_with_a_version_find_room() {
         let back = [block(0., 100., Some(100.), None), block(500., 100., None, Some(0)), block(550., 100., Some(100.), None)];
         assert_eq!(make_room(&back), [0., 0., 80.]);
-        assert_eq!(make_room(&[block(0., 100., None, None), block(50., 100., None, None)]), [0., 0.], "a book that opens stays as it was");
+        assert_eq!(make_room(&[block(0., 100., None, None), block(50., 100., None, None)]), [0., 0.], "a canvas that opens stays as it was");
     }
 }

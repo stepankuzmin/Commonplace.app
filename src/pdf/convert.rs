@@ -1,9 +1,9 @@
 //! Lets a model write the text of a PDF from pictures of its pages, five at a time.
 
-use super::{Source, draw::Document, page::Page};
+use super::{Source, draw::PdfFile, page::Page};
 use crate::{
     ai::{self, Failure, Kind, Part, Provider, Stop, openai::{self, Model}, prompts},
-    book::Book,
+    book::Canvas,
     settings::{self, Choice},
     store::Store,
 };
@@ -37,21 +37,21 @@ pub enum Step {
 
 struct Job {
     provider: Provider,
-    document: Document,
+    pdf_file: PdfFile,
     source: Source,
     store: Store,
-    book: String,
+    canvas: String,
     stop: Stop,
 }
 
 /// Writes the text on a thread of its own. `provider` runs there too.
-pub fn start(store: Store, book: String, source: Source, provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static, receive: impl Fn(Step) + Send + 'static) -> Stop {
+pub fn start(store: Store, canvas: String, source: Source, provider: impl FnOnce() -> Result<Provider, Failure> + Send + 'static, receive: impl Fn(Step) + Send + 'static) -> Stop {
     let stop = Stop::default();
     let own = stop.clone();
     std::thread::Builder::new().name("pdf to text".into()).spawn(move || {
         let run = || {
-            let document = store.asset(&book, &source.asset).and_then(|path| Document::open(&path)).map_err(unreadable)?;
-            Job { provider: provider()?, document, source, store, book, stop: own }.run(&receive)
+            let pdf_file = store.asset(&canvas, &source.asset).and_then(|path| PdfFile::open(&path)).map_err(unreadable)?;
+            Job { provider: provider()?, pdf_file, source, store, canvas, stop: own }.run(&receive)
         };
         receive(Step::End(run()));
     }).expect("a thread can start");
@@ -77,7 +77,7 @@ impl Job {
             if let Some(next) = batches.get(index + 1) {
                 waiting = self.ask(next, &format!("{text}{part}"))?;
             }
-            let part = with_figures(&self.document, &self.source, &self.store, &self.book, &part, index, &mut spent);
+            let part = with_figures(&self.pdf_file, &self.source, &self.store, &self.canvas, &part, index, &mut spent);
             if !text.is_empty() && !part.is_empty() {
                 text += "\n\n";
             }
@@ -97,7 +97,7 @@ impl Job {
     }
 
     fn ask(&self, pages: &[Page], tail: &str) -> Result<(Stop, Receiver<Part>), Failure> {
-        let encode = |page: &Page| Ok((page.number, format!("data:image/png;base64,{}", BASE64.encode(picture(&self.document, page)?))));
+        let encode = |page: &Page| Ok((page.number, format!("data:image/png;base64,{}", BASE64.encode(picture(&self.pdf_file, page)?))));
         let pictures = pages.iter().map(encode).collect::<Result<Vec<_>>>().map_err(unreadable)?;
         let (messages, provider) = (prompts::transcribe(&pictures, tail), self.provider.clone());
         let (sender, parts) = channel();
@@ -123,7 +123,7 @@ impl Job {
 
 /// Cuts out the figures that the model points at. A figure that cannot be cut out leaves its caption.
 /// `batch` makes the names of the files different, and `spent` counts the bytes of all figures so far.
-pub fn with_figures(document: &Document, source: &Source, store: &Store, book: &str, text: &str, batch: usize, spent: &mut usize) -> String {
+pub fn with_figures(pdf_file: &PdfFile, source: &Source, store: &Store, canvas: &str, text: &str, batch: usize, spent: &mut usize) -> String {
     static FIGURE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[([^\]\n]*)\]\(figure:page-(\d{1,6}):([^\s)]+)\)").expect("the pattern is right"));
     let mut count = 0;
     let replaced = FIGURE.replace_all(text, |found: &regex::Captures| {
@@ -131,12 +131,12 @@ pub fn with_figures(document: &Document, source: &Source, store: &Store, book: &
         let mut cut = || {
             let page = source.pages.iter().find(|page| found[2].parse() == Ok(page.number)).context("There is no such page.")?;
             let share = share(&found[3]).context("There is no such place.")?;
-            ensure!(*spent < FIGURES && store.files(book)?.len() < FILES, "There are too many figures.");
+            ensure!(*spent < FIGURES && store.files(canvas)?.len() < FILES, "There are too many figures.");
             count += 1;
             let name = format!("fig-p{:03}-{}.png", page.number, batch * 20 + count);
-            let picture = document.crop(page, page.share(share), 0., FIGURE_EDGE)?;
+            let picture = pdf_file.crop(page, page.share(share), 0., FIGURE_EDGE)?;
             ensure!(*spent + picture.len() <= FIGURES, "The figures are too large.");
-            store.replace_asset(book, &name, &picture)?;
+            store.replace_asset(canvas, &name, &picture)?;
             *spent += picture.len();
             Ok(name)
         };
@@ -149,8 +149,8 @@ pub fn with_figures(document: &Document, source: &Source, store: &Store, book: &
 }
 
 /// A picture of a whole page.
-pub fn picture(document: &Document, page: &Page) -> Result<Vec<u8>> {
-    document.crop(page, page.view, 0., PAGE_EDGE)
+pub fn picture(pdf_file: &PdfFile, page: &Page) -> Result<Vec<u8>> {
+    pdf_file.crop(page, page.view, 0., PAGE_EDGE)
 }
 
 /// `x,y,w,h` as shares of the page. As in JavaScript, nothing between two commas is a zero.
@@ -160,33 +160,33 @@ fn share(text: &str) -> Option<[f64; 4]> {
 }
 
 /// Notes in the document that the model starts to write its text. The text of the PDF waits there in case it fails.
-pub fn begin(book: &mut Book, id: &str) -> Option<Source> {
-    let node = book.node(id)?;
-    let (source, original) = (Source::of(node)?, node.markdown.clone());
-    let mut pdf = node.extension("pdf").clone();
+pub fn begin(canvas: &mut Canvas, id: &str) -> Option<Source> {
+    let document = canvas.document(id)?;
+    let (source, original) = (Source::of(document)?, document.markdown.clone());
+    let mut pdf = document.extension("pdf").clone();
     (pdf["converting"], pdf["converted"], pdf["original_markdown"]) = (true.into(), false.into(), original.into());
-    book.set_extension(id, "pdf", pdf);
+    canvas.set_extension(id, "pdf", pdf);
     Some(source)
 }
 
 /// The text is complete, or the PDF gets its own text back.
-pub fn finish(book: &mut Book, id: &str, is_complete: bool) {
-    let Some(node) = book.node(id) else { return };
-    let (mut pdf, text) = (node.extension("pdf").clone(), node.markdown.clone());
+pub fn finish(canvas: &mut Canvas, id: &str, is_complete: bool) {
+    let Some(document) = canvas.document(id) else { return };
+    let (mut pdf, text) = (document.extension("pdf").clone(), document.markdown.clone());
     (pdf["converting"], pdf["converted"]) = (false.into(), is_complete.into());
     if is_complete {
-        book.answer(id, None, Some(&text), None);
+        canvas.answer(id, None, Some(&text), None);
     } else if let Some(original) = pdf["original_markdown"].as_str() {
-        book.progress(id, original, None);
+        canvas.progress(id, original, None);
     }
-    book.set_extension(id, "pdf", pdf);
+    canvas.set_extension(id, "pdf", pdf);
 }
 
 /// Gives PDFs their own text back when the app ended while a model was writing. An agent goes on with its work by itself.
-pub fn undo_unfinished(book: &mut Book) -> Vec<String> {
+pub fn undo_unfinished(canvas: &mut Canvas) -> Vec<String> {
     let is_unfinished = |pdf: &Value| pdf["version"] == 2 && pdf["converting"] == true && pdf["convert_request"] != true;
-    let unfinished: Vec<String> = book.nodes.values().filter(|node| is_unfinished(node.extension("pdf"))).map(|node| node.id.clone()).collect();
-    unfinished.iter().for_each(|id| finish(book, id, false));
+    let unfinished: Vec<String> = canvas.documents.values().filter(|document| is_unfinished(document.extension("pdf"))).map(|document| document.id.clone()).collect();
+    unfinished.iter().for_each(|id| finish(canvas, id, false));
     unfinished
 }
 

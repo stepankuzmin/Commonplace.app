@@ -34,7 +34,7 @@ pub fn sides(parent: &Rect, child: &Rect) -> (Side, Side) {
     }
 }
 
-/// `mark` is the middle of the highlighted text on the canvas, already kept inside the visible part of the card.
+/// `mark` is the middle of the highlighted text in the canvas view, already kept inside the visible part of the card.
 pub fn route(parent: &Rect, child: &Rect, mark: Option<(f32, f32)>, is_followup: bool) -> Edge {
     let (from, to) = sides(parent, child);
     let (cx, cy) = parent.center();

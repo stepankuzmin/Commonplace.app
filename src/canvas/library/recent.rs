@@ -1,6 +1,6 @@
-//! The files that were opened last, on a canvas without a book.
+//! The files that were opened last, in the empty canvas view.
 
-use super::Canvas;
+use super::CanvasView;
 use crate::{
     canvas::commands::Recent,
     controls::{self, press},
@@ -28,7 +28,7 @@ pub(in crate::canvas) fn ago(updated_at: &str, now: Timestamp) -> String {
 /// A few are enough here. The File menu has more.
 const SHOWN: usize = 5;
 
-impl Canvas {
+impl CanvasView {
     pub(super) fn recent_files(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let files = cx.try_global::<Recent>()?.0.clone();
         if files.is_empty() {
@@ -53,7 +53,7 @@ impl Canvas {
             .tooltip(controls::tip(file.display().to_string()))
             .child(div().min_w_0().truncate().font_weight(MEDIUM).text_color(theme.heading).child(name))
             .child(div().flex_none().text_size(px(11.)).text_color(theme.dim).child(changed))
-            .on_click(cx.listener(move |canvas, _, window, cx| canvas.open_path(file.clone(), window, cx)))
+            .on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.open_path(file.clone(), window, cx)))
     }
 }
 

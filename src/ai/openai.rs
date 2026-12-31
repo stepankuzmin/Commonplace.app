@@ -78,7 +78,7 @@ fn ask(server: &Server, messages: &Value, temperature: f64, tools: Option<(&Tool
         let status = response.status;
         let failure = refusal(status, &String::from_utf8_lossy(&response.all(1024 * 1024).unwrap_or_default()));
         let is_about_tools = tools.is_some() && matches!(status, 400 | 404 | 422) && failure.message.to_lowercase().contains("tool");
-        return Err(if is_about_tools { Failure::new(Kind::Model, "This model cannot use tools, so it cannot work with your books. Choose another model in Settings.") } else { failure });
+        return Err(if is_about_tools { Failure::new(Kind::Model, "This model cannot use tools, so it cannot work with your canvases. Choose another model in Settings.") } else { failure });
     }
     let mut events = Events::default();
     while let Some(data) = response.next_chunk().map_err(network)? {

@@ -23,7 +23,7 @@ $V launch NAME .agents/skills/verify-commonplace/seed/tour.md
 
 It builds the app with `make bench-app` (about 90 seconds the first time, seconds after that), starts it and returns when the window can be driven. The last line is `NAME is ready: process …`. Any other ending is a failure with its reason.
 
-- The file is optional. It can be Markdown, a PDF, a JSON Canvas file (`.canvas`) or a Commonplace HTML snapshot. Without it, the last document of that copy opens. The app changes a `.canvas` file in its place, so `launch` gives it a copy in `build/verify/NAME/files`.
+- The file is optional. It can be Markdown, a PDF, a JSON Canvas file (`.canvas`) or a Commonplace HTML snapshot. Without it, the last canvas of that copy opens. The app changes a `.canvas` file in its place, so `launch` gives it a copy in `build/verify/NAME/files`.
 - `launch NAME --new` starts without a provider, as at the first start.
 - `quit NAME` ends the app with Command-Q and keeps its data. The next `launch NAME` shows what was saved.
 
@@ -51,7 +51,7 @@ $V ui NAME COMMAND [ARGUMENT...]
 | `fill LABEL TEXT` | Sets a field, such as `Save As:` in a panel of macOS |
 | `read` | Reads the words in the window from a picture, with their middles |
 | `click-words WORDS [COUNT]` | Clicks the first place that shows the words. A count of 2 selects a word |
-| `select WORDS WORDS` | Drags from the first words to the second. On a card that is not active this moves the canvas, so click the card first |
+| `select WORDS WORDS` | Drags from the first words to the second. Select the card first. Otherwise the drag moves the canvas view |
 | `click X Y [COUNT]` | Clicks a place. `shift` instead of the count holds Shift |
 | `right-click X Y` | Clicks a place with the right button |
 | `drag X Y X Y [shift]` | Drags |
@@ -70,7 +70,7 @@ Rules that every recipe follows:
 - Prefer `press` and `key`. Use `click-words` for words in a document. Use places only for dragging and scrolling.
 - After an action, `wait` for the text it leads to. Animations take up to a second.
 - `press` clicks the middle of the element. Scroll an element into view first. A press on one that is scrolled out hits what is in front of it, and in a dialog that closes the dialog.
-- Letters open the search while no field has the keyboard. Check `tree` for the field before `type`. A field on the canvas needs a moment to open.
+- Letters open the search while no field has the keyboard. Check `tree` for the field before `type`. A field in the canvas view needs a moment to open.
 
 What the stand-in provider does depends on the question: `SLOW` writes for a minute, `FAIL` is refused with HTTP 500, `PICTURE` answers with a picture from the web, `ADD` puts a card and a connection on the canvas with a tool, `COMPACT` suggests to bring the branch back into the card above it, and everything else gets the title `Stand-in answer` at once.
 
@@ -88,7 +88,7 @@ $V ui NAME tree > build/verify/NAME/evidence/after.txt
 
 - Use the path of a person: buttons, keys and the menu bar. Do not write into the data folder to reach a state.
 - Capture the action and the state before and after it, not only the last screen.
-- Check the side effect too: the document in `build/verify/NAME/data/books/*.canvas`, or its file in `build/verify/NAME/files`, about a second after a change, the request in `provider.jsonl`, or the file from `Save As…`.
+- Check the side effect too: the working copy in `build/verify/NAME/data/books/*.canvas`, the canvas file in `build/verify/NAME/files`, about a second after a change, the request in `provider.jsonl`, or the file from `Save As…`.
 - For anything that is saved, run `quit`, then `launch NAME`, and look again.
 - The provider and the agents are stand-ins. A pass says nothing about a real provider.
 
@@ -114,7 +114,7 @@ It ends the processes that `launch` started, by their process ids, deletes the d
 
 - The terminal app needs Accessibility and Screen Recording in System Settings > Privacy & Security. The error says which one is missing.
 - Never start `build/CommonplaceBench.app` directly or with `open`. Without the environment that `launch` sets, it uses the person's real documents.
-- The window is never the active one. What happens when a field loses the keyboard does not happen, so finish with Enter. Items of the menu bar that act on the canvas do nothing. Report both as not verified, and test the same action through its button or key.
+- The window is never the active one. What happens when a field loses the keyboard does not happen, so finish with Enter. Items of the menu bar that act on the canvas view do nothing. Report both as not verified, and test the same action through its button or key.
 - macOS does not pass a pinch or a moving pointer to a window in the background. Pinching, and what appears or changes under the pointer, cannot be driven. Report both as not verified.
 - Links and `Get a key ↗` open the person's browser. Do not press them without permission.
 - Speed is not measured here. That is `make bench`.

@@ -2,11 +2,11 @@
 
 use crate::{
     canvas::{
-        Canvas,
+        CanvasView,
         card::{Card, read_cards},
         library,
     },
-    book::Book,
+    book::Canvas,
     settings::questions::Questions,
     store::{Saver, Store},
     text::layout::set_dark,
@@ -23,10 +23,10 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
 
-/// A book and its cards.
-type Contents = (Book, Vec<Card>);
+/// A canvas and its cards.
+type Contents = (Canvas, Vec<Card>);
 type Reading = Task<anyhow::Result<Contents>>;
-type Request = (Source, oneshot::Sender<Option<WindowHandle<Canvas>>>);
+type Request = (Source, oneshot::Sender<Option<WindowHandle<CanvasView>>>);
 
 /// How long the window may wait for its first document before it opens empty.
 const FIRST_FRAME: Duration = Duration::from_millis(100);
@@ -38,17 +38,17 @@ const STEP: Pixels = px(28.);
 
 /// What the window shows.
 pub enum Source {
-    /// The book that was open last.
+    /// The canvas that was open last.
     Last,
     /// A file from elsewhere. The app works on its own copy.
     File(PathBuf),
-    /// A book that the app has, by its id.
-    Book(String),
+    /// A canvas that the app has, by its id.
+    Canvas(String),
     /// An agent finished laying out the cards but now needs another window.
     Ready(Box<Contents>),
-    /// A new book that was still being typed at logout.
+    /// A new canvas that was still being typed at logout.
     Form(PathBuf),
-    /// Nothing. The person chooses or creates a book there.
+    /// Nothing. The person chooses or creates a canvas there.
     Empty,
 }
 
@@ -60,7 +60,7 @@ struct Desk {
     place: Rc<RefCell<Option<Value>>>,
     requests: mpsc::UnboundedSender<Request>,
     forms: Vec<PathBuf>,
-    /// Only a marker left by the last run is a reason to skip a book.
+    /// Only a marker left by the last run is a reason to skip a canvas.
     skipped: Option<String>,
 }
 
@@ -84,8 +84,8 @@ pub fn prepare(store: Store, cx: &mut App) {
             if result != last
                 && let Some(error) = &result
             {
-                eprintln!("The book could not be saved. {error}");
-                cx.update(|cx| front(cx).map(|window| window.update(cx, |canvas, _, cx| canvas.say_unsaved(error, cx))));
+                eprintln!("The canvas could not be saved. {error}");
+                cx.update(|cx| front(cx).map(|window| window.update(cx, |canvas_view, _, cx| canvas_view.say_unsaved(error, cx))));
             }
             last = result;
         }
@@ -94,7 +94,7 @@ pub fn prepare(store: Store, cx: &mut App) {
     cx.on_app_quit(|cx| {
         // Quitting from the Dock or a logout closes no window, so both ways save.
         for window in all(cx) {
-            let _ = window.update(cx, |canvas, window, cx| canvas.close(window, cx));
+            let _ = window.update(cx, |canvas_view, window, cx| canvas_view.close(window, cx));
         }
         crate::canvas::agent::leave(cx);
         cx.global::<Desk>().saver.flush();
@@ -119,7 +119,7 @@ pub(crate) fn prepare_windows(store: Store, saver: Saver, cx: &mut App) {
     .detach();
 }
 
-/// A successful retry lets agents open the book again too.
+/// A successful retry lets agents open the canvas again too.
 pub(crate) fn opened(id: &str, cx: &mut App) {
     if cx.has_global::<Desk>() && cx.global::<Desk>().skipped.as_deref() == Some(id) {
         cx.global_mut::<Desk>().skipped = None;
@@ -130,48 +130,48 @@ pub fn saver(cx: &App) -> Option<Saver> {
     cx.try_global::<Desk>().map(|desk| desk.saver.clone())
 }
 
-/// Saves a document that no window shows.
-pub fn save(book: Book, cx: &App) {
-    cx.global::<Desk>().saver.save(book, false);
+/// Saves a canvas that no window shows.
+pub fn save(canvas: Canvas, cx: &App) {
+    cx.global::<Desk>().saver.save(canvas, false);
 }
 
-pub fn all(cx: &App) -> Vec<WindowHandle<Canvas>> {
-    cx.windows().into_iter().filter_map(|window| window.downcast::<Canvas>()).collect()
+pub fn all(cx: &App) -> Vec<WindowHandle<CanvasView>> {
+    cx.windows().into_iter().filter_map(|window| window.downcast::<CanvasView>()).collect()
 }
 
 /// The window that the person works in, or else any one.
-pub fn front(cx: &App) -> Option<WindowHandle<Canvas>> {
+pub fn front(cx: &App) -> Option<WindowHandle<CanvasView>> {
     let windows = all(cx);
     let active = cx.active_window().filter(|active| windows.iter().any(|window| window.window_id() == active.window_id()));
-    active.and_then(|window| window.downcast::<Canvas>()).or_else(|| windows.first().copied())
+    active.and_then(|window| window.downcast::<CanvasView>()).or_else(|| windows.first().copied())
 }
 
-/// The window that shows a book. A window that is being changed now is not found.
-pub fn showing(book: &str, cx: &App) -> Option<WindowHandle<Canvas>> {
-    all(cx).into_iter().find(|window| window.read(cx).is_ok_and(|canvas| canvas.has_book(book)))
+/// The window that shows a canvas. A window that is being changed now is not found.
+pub fn showing(canvas: &str, cx: &App) -> Option<WindowHandle<CanvasView>> {
+    all(cx).into_iter().find(|window| window.read(cx).is_ok_and(|canvas_view| canvas_view.has_canvas(canvas)))
 }
 
-/// Another window may have finished opening this book while we were reading it.
-pub fn activate_book(id: &str, cx: &mut App) -> bool {
+/// Another window may have finished opening this canvas while we were reading it.
+pub fn activate_canvas(id: &str, cx: &mut App) -> bool {
     let Some(other) = showing(id, cx) else { return false };
     other.update(cx, |_, window, _| window.activate_window()).is_ok()
 }
 
 /// Does the same in every other window, such as after a setting has changed.
-pub fn in_others(window: &Window, cx: &mut App, act: impl Fn(&mut Canvas, &mut Window, &mut Context<Canvas>)) {
+pub fn in_others(window: &Window, cx: &mut App, act: impl Fn(&mut CanvasView, &mut Window, &mut Context<CanvasView>)) {
     for other in all(cx).into_iter().filter(|other| other.window_id() != window.window_handle().window_id()) {
         let _ = other.update(cx, &act);
     }
 }
 
-/// Ends the app after every window has said that its book may leave the screen.
+/// Ends the app after every window has said that its canvas may leave the screen.
 pub fn quit(cx: &mut App) {
     cx.spawn(async move |cx| {
         // While one window asks, another may open or have new words.
-        while let Some(window) = cx.update(|cx| all(cx).into_iter().find(|window| window.read(cx).is_ok_and(|canvas| canvas.needs_answer_to_leave(cx)))) {
-            let settled = window.update(cx, |canvas, window, cx| {
+        while let Some(window) = cx.update(|cx| all(cx).into_iter().find(|window| window.read(cx).is_ok_and(|canvas_view| canvas_view.needs_answer_to_leave(cx)))) {
+            let settled = window.update(cx, |canvas_view, window, cx| {
                 window.activate_window();
-                canvas.let_go(window, cx)
+                canvas_view.let_go(window, cx)
             });
             if let Ok(settled) = settled && !settled.await {
                 return;
@@ -182,24 +182,24 @@ pub fn quit(cx: &mut App) {
     .detach();
 }
 
-/// Opens a window for every book that no file has and no window shows, such as after the app was ended.
+/// Opens a window for every canvas that no file has and no window shows, such as after the app was ended.
 pub async fn open_drafts(store: &Store, cx: &mut AsyncApp) {
     for id in store.drafts() {
         // The window that is there can offer it. Another empty one would say the same.
         if cx.update(|cx| cx.global::<Desk>().skipped.as_ref() == Some(&id))
             && let Some(window) = cx.update(|cx| front(cx))
         {
-            let _ = window.update(cx, |canvas, _, cx| if !canvas.has_book(&id) { canvas.offer_reopen(id, cx) });
+            let _ = window.update(cx, |canvas_view, _, cx| if !canvas_view.has_canvas(&id) { canvas_view.offer_reopen(id, cx) });
         } else if cx.update(|cx| showing(&id, cx).is_none()) {
-            cx.update(|cx| open(Source::Book(id), cx)).await;
+            cx.update(|cx| open(Source::Canvas(id), cx)).await;
         }
     }
     // Bring unfinished forms to the front, once per start.
     let forms = cx.update(|cx| std::mem::take(&mut cx.global_mut::<Desk>().forms));
     for path in forms {
-        let empty = cx.update(|cx| front(cx).filter(|window| window.read(cx).is_ok_and(|canvas| canvas.is_empty_for_opening())));
+        let empty = cx.update(|cx| front(cx).filter(|window| window.read(cx).is_ok_and(|canvas_view| canvas_view.is_empty_for_opening())));
         match empty {
-            Some(window) => drop(window.update(cx, |canvas, window, cx| canvas.restore_entry(path, window, cx))),
+            Some(window) => drop(window.update(cx, |canvas_view, window, cx| canvas_view.restore_entry(path, window, cx))),
             None => drop(cx.update(|cx| open(Source::Form(path), cx)).await),
         }
     }
@@ -208,22 +208,22 @@ pub async fn open_drafts(store: &Store, cx: &mut AsyncApp) {
 /// Shows something in the window, or in a new one.
 pub fn show(source: Source, cx: &mut App) {
     let Some(window) = front(cx) else { return open(source, cx).detach() };
-    let _ = window.update(cx, |canvas, window, cx| {
+    let _ = window.update(cx, |canvas_view, window, cx| {
         window.activate_window();
         if let Source::File(file) = source {
-            canvas.open_path(file, window, cx);
+            canvas_view.open_path(file, window, cx);
         }
     });
 }
 
 /// Opens windows in the order they were requested. Each caller waits for its own window.
-pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> {
+pub fn open(source: Source, cx: &mut App) -> Task<Option<WindowHandle<CanvasView>>> {
     let (reply, result) = oneshot::channel();
     let _ = cx.global::<Desk>().requests.unbounded_send((source, reply));
     cx.spawn(async move |_| result.await.ok().flatten())
 }
 
-fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> {
+fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<CanvasView>>> {
     // These were for the case that there is no window. One may have opened since then.
     if matches!(source, Source::Last | Source::File(_))
         && let Some(window) = front(cx)
@@ -233,7 +233,7 @@ fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
     }
     let desk = cx.global::<Desk>();
     let id = match &source {
-        Source::Book(id) => Some(id.clone()),
+        Source::Canvas(id) => Some(id.clone()),
         Source::Ready(contents) => Some(contents.0.id.clone()),
         Source::Last | Source::File(_) | Source::Form(_) | Source::Empty => None,
     };
@@ -245,45 +245,45 @@ fn open_one(source: Source, cx: &mut App) -> Task<Option<WindowHandle<Canvas>>> 
     let saved = store.preferences().get(PLACE).and_then(|place| serde_json::from_str(place.as_str()?).ok());
     let options = options(saved.unwrap_or_default(), cx);
     let is_new = matches!(source, Source::File(_));
-    // Reading starts before the window opens, so that the first frame already shows the document.
+    // Reading starts before the window opens, so that the first frame already shows the canvas.
     let form = match &source {
         Source::Form(path) => Some(path.clone()),
         _ => None,
     };
     let reading = start_reading(source, &store, cx);
     let opening = cx.open_window(options, move |window, cx| {
-        let canvas = cx.new(|cx| Canvas::new(store, saver, cx));
-        window.focus(&canvas.focus_handle(cx), cx);
+        let canvas_view = cx.new(|cx| CanvasView::new(store, saver, cx));
+        window.focus(&canvas_view.focus_handle(cx), cx);
         // GPUI tells VoiceOver where the focus is only if the window gets the keyboard after it was made.
         window.activate_window();
         if let Some(path) = form {
-            canvas.update(cx, |canvas, cx| canvas.restore_entry(path, window, cx));
+            canvas_view.update(cx, |canvas_view, cx| canvas_view.restore_entry(path, window, cx));
         } else if let Some(Err(id)) = reading {
-            canvas.update(cx, |canvas, cx| canvas.offer_reopen(id, cx));
+            canvas_view.update(cx, |canvas_view, cx| canvas_view.offer_reopen(id, cx));
         } else if let Some(Ok(reading)) = reading {
             // A long document may take longer. Then it appears when it is ready.
             match cx.foreground_executor().block_with_timeout(FIRST_FRAME, reading) {
                 // The main thread never waits for an agent, because the agent may wait for the main thread.
                 Ok(result) => match cx.global::<Desk>().store.turn_now() {
-                    Some(_turn) => canvas.update(cx, |canvas, cx| show_contents(result, canvas, window, cx)),
-                    None => canvas.update(cx, |_, cx| show_later(Task::ready(result), is_new, window, cx)),
+                    Some(_turn) => canvas_view.update(cx, |canvas_view, cx| show_contents(result, canvas_view, window, cx)),
+                    None => canvas_view.update(cx, |_, cx| show_later(Task::ready(result), is_new, window, cx)),
                 },
-                Err(rest) => canvas.update(cx, |_, cx| show_later(rest, is_new, window, cx)),
+                Err(rest) => canvas_view.update(cx, |_, cx| show_later(rest, is_new, window, cx)),
             }
         }
-        canvas.update(cx, |canvas, cx| canvas.look_for_recent(cx));
-        canvas.update(cx, |_, cx| {
+        canvas_view.update(cx, |canvas_view, cx| canvas_view.look_for_recent(cx));
+        canvas_view.update(cx, |_, cx| {
             // The menu bar follows the window that the person works in, and a file may have another name after a visit to Finder.
-            cx.observe_window_activation(window, |canvas, _, cx| canvas.look_for_recent(cx)).detach();
+            cx.observe_window_activation(window, |canvas_view, _, cx| canvas_view.look_for_recent(cx)).detach();
             let own_place = place.clone();
             cx.observe_window_bounds(window, move |_, window, cx| note_place(&own_place, window, cx)).detach();
             note_place(&place, window, cx);
         });
-        let closing = canvas.downgrade();
+        let closing = canvas_view.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            closing.update(cx, |canvas, cx| canvas.may_close(window, cx)).unwrap_or(true)
+            closing.update(cx, |canvas_view, cx| canvas_view.may_close(window, cx)).unwrap_or(true)
         });
-        canvas
+        canvas_view
     });
     cx.spawn(async move |cx| {
         let opened = opening.await;
@@ -360,7 +360,7 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Result<Readi
     let last = match source {
         Source::Ready(contents) => return Some(Ok(Task::ready(Ok(*contents)))),
         Source::Last => Some(library::first(&store)?),
-        Source::Book(ref id) => Some(id.clone()),
+        Source::Canvas(ref id) => Some(id.clone()),
         Source::File(_) => None,
         Source::Form(_) | Source::Empty => return None,
     };
@@ -371,46 +371,46 @@ fn start_reading(source: Source, store: &Store, cx: &App) -> Option<Result<Readi
     Some(Ok(cx.background_executor().spawn(async move {
         // Another window may just have let go of it, and that must not happen after the reading.
         saver.flush();
-        let book = match (source, last) {
+        let canvas = match (source, last) {
             (Source::File(file), _) => crate::ingest::open(&store, &file, &|_| {})?,
             (_, last) => library::open_saved(&store, &last.unwrap_or_default())?,
         };
-        library::note_opening(&store, &book.id)?;
+        library::note_opening(&store, &canvas.id)?;
         // The cards show what the quick questions are called now.
         Questions::load(&store);
-        let cards = read_cards(&book, &text_system);
-        Ok((book, cards))
+        let cards = read_cards(&canvas, &text_system);
+        Ok((canvas, cards))
     })))
 }
 
-/// The caller holds the turn, because an agent that has heard that nobody has the book may still be writing.
-fn show_contents(result: anyhow::Result<Contents>, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<Canvas>) {
+/// The caller holds the turn, because an agent that has heard that nobody has the canvas may still be writing.
+fn show_contents(result: anyhow::Result<Contents>, canvas_view: &mut CanvasView, window: &mut Window, cx: &mut Context<CanvasView>) {
     match result {
-        Ok((book, cards)) => {
-            if activate_book(&book.id, cx) {
+        Ok((canvas, cards)) => {
+            if activate_canvas(&canvas.id, cx) {
                 return;
             }
             let store = &cx.global::<Desk>().store;
-            if store.is_current(&book) {
-                canvas.show(book, cards, window, cx);
-            } else if let Some(Ok(reading)) = start_reading(Source::Book(book.id), store, cx) {
+            if store.is_current(&canvas) {
+                canvas_view.show(canvas, cards, window, cx);
+            } else if let Some(Ok(reading)) = start_reading(Source::Canvas(canvas.id), store, cx) {
                 show_later(reading, false, window, cx);
             }
         }
-        Err(error) => canvas.file_error(error, cx),
+        Err(error) => canvas_view.file_error(error, cx),
     }
 }
 
-/// `is_new` says that the book was made from a file for this window.
-fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static, is_new: bool, window: &mut Window, cx: &mut Context<Canvas>) {
+/// `is_new` says that the canvas was made from a file for this window.
+fn show_later(reading: impl Future<Output = anyhow::Result<Contents>> + 'static, is_new: bool, window: &mut Window, cx: &mut Context<CanvasView>) {
     let store = cx.global::<Desk>().store.clone();
-    cx.spawn_in(window, async move |canvas, cx| {
+    cx.spawn_in(window, async move |canvas_view, cx| {
         let result = reading.await;
-        let made = result.as_ref().ok().filter(|_| is_new).map(|(book, _)| library::Made::new(&store, book));
+        let made = result.as_ref().ok().filter(|_| is_new).map(|(canvas, _)| library::Made::new(&store, canvas));
         let _turn = cx.background_spawn(async move { store.turn_soon() }).await;
-        let shown = canvas.update_in(cx, |canvas, window, cx| match result {
-            Ok(contents) if !canvas.is_empty_for_opening() => open(Source::Ready(Box::new(contents)), cx).detach(),
-            result => show_contents(result, canvas, window, cx),
+        let shown = canvas_view.update_in(cx, |canvas_view, window, cx| match result {
+            Ok(contents) if !canvas_view.is_empty_for_opening() => open(Source::Ready(Box::new(contents)), cx).detach(),
+            result => show_contents(result, canvas_view, window, cx),
         });
         // Otherwise the person has closed the window that waited for it.
         if shown.is_ok() {
@@ -456,7 +456,7 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn a_late_book_gets_its_own_window_when_another_book_is_open(cx: &mut gpui::TestAppContext) {
+    fn a_late_canvas_gets_its_own_window_when_another_canvas_is_open(cx: &mut gpui::TestAppContext) {
         let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
         cx.update(|cx| {
             cx.set_global(Theme::light());
@@ -465,18 +465,18 @@ mod tests {
             crate::canvas::agent::prepare(&store, cx);
             prepare_windows(store.clone(), Saver::new(store.clone(), |_| {}), cx);
         });
-        let window = cx.add_window(|_, cx| Canvas::new(store.clone(), Saver::new(store, |_| {}), cx));
-        let first = Book::new("First", "One", None);
-        let late = Book::new("Late", "Two", None);
+        let window = cx.add_window(|_, cx| CanvasView::new(store.clone(), Saver::new(store, |_| {}), cx));
+        let first = Canvas::new("First", "One", None);
+        let late = Canvas::new("Late", "Two", None);
         let id = late.id.clone();
-        window.update(cx, |canvas, window, cx| {
+        window.update(cx, |canvas_view, window, cx| {
             let cards = read_cards(&late, cx.text_system());
             show_later(Task::ready(Ok((late, cards))), true, window, cx);
-            canvas.show(first.clone(), read_cards(&first, cx.text_system()), window, cx);
+            canvas_view.show(first.clone(), read_cards(&first, cx.text_system()), window, cx);
         }).unwrap();
         cx.run_until_parked();
         cx.update(|cx| {
-            assert!(window.read(cx).unwrap().has_book(&first.id));
+            assert!(window.read(cx).unwrap().has_canvas(&first.id));
             assert!(showing(&id, cx).is_some());
         });
     }
@@ -491,8 +491,8 @@ mod tests {
             crate::canvas::agent::prepare(&store, cx);
             prepare_windows(store.clone(), Saver::new(store.clone(), |_| {}), cx);
         });
-        let window = cx.add_window(|_, cx| Canvas::new(store.clone(), Saver::new(store.clone(), |_| {}), cx));
-        let mut newer = crate::ingest::save(&store, Book::new("Older", "Text", None)).unwrap();
+        let window = cx.add_window(|_, cx| CanvasView::new(store.clone(), Saver::new(store.clone(), |_| {}), cx));
+        let mut newer = crate::ingest::save(&store, Canvas::new("Older", "Text", None)).unwrap();
         // The cards are ready, and the agent has its turn and saves a moment later.
         let read = store.load(&newer.id).unwrap().unwrap();
         let (turn, agent) = (store.wait_for_turn().unwrap(), store.clone());
@@ -508,13 +508,13 @@ mod tests {
         }).unwrap();
         cx.run_until_parked();
         saving.join().unwrap();
-        let title = window.read_with(cx, |canvas, _| canvas.shown_title()).unwrap();
+        let title = window.read_with(cx, |canvas_view, _| canvas_view.shown_title()).unwrap();
         assert_eq!(title.as_deref(), Some("Newer"));
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
 
     #[gpui::test]
-    fn a_new_book_does_not_come_back_after_its_window_was_closed(cx: &mut gpui::TestAppContext) {
+    fn a_new_canvas_does_not_come_back_after_its_window_was_closed(cx: &mut gpui::TestAppContext) {
         let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
         cx.update(|cx| {
             cx.set_global(Theme::light());
@@ -525,11 +525,11 @@ mod tests {
         });
         // The first one was made from a file for this window. The second one is a draft that the app had before.
         let left = [true, false].map(|is_new| {
-            let window = cx.add_window(|_, cx| Canvas::new(store.clone(), Saver::new(store.clone(), |_| {}), cx));
-            let book = crate::ingest::save(&store, Book::new("Late", "Text", None)).unwrap();
-            let id = book.id.clone();
+            let window = cx.add_window(|_, cx| CanvasView::new(store.clone(), Saver::new(store.clone(), |_| {}), cx));
+            let canvas = crate::ingest::save(&store, Canvas::new("Late", "Text", None)).unwrap();
+            let id = canvas.id.clone();
             window.update(cx, |_, window, cx| {
-                show_later(Task::ready(Ok((book, vec![]))), is_new, window, cx);
+                show_later(Task::ready(Ok((canvas, vec![]))), is_new, window, cx);
                 window.remove_window();
             }).unwrap();
             cx.run_until_parked();
@@ -543,17 +543,17 @@ mod tests {
     async fn the_app_starts_without_a_document_that_ended_it(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::light()));
         let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
-        let book = Book::new("Title", "Text", None);
-        store.save(&book, &book.updated_at).unwrap();
+        let canvas = Canvas::new("Title", "Text", None);
+        store.save(&canvas, &canvas.updated_at).unwrap();
         let start = |cx: &mut gpui::TestAppContext| cx.update(|cx| {
             prepare_windows(store.clone(), Saver::new(store.clone(), |_| {}), cx);
             start_reading(Source::Last, &store, cx)
         }).unwrap();
         assert!(start(cx).unwrap().await.is_ok(), "the first start opens it");
-        assert!(start(cx).err() == Some(book.id.clone()), "nothing said that it was shown");
+        assert!(start(cx).err() == Some(canvas.id.clone()), "nothing said that it was shown");
         library::note_opened(&store, "another");
         assert!(start(cx).is_err());
-        library::note_opened(&store, &book.id);
+        library::note_opened(&store, &canvas.id);
         assert!(start(cx).unwrap().await.is_ok());
         std::fs::remove_dir_all(store.folder()).unwrap();
     }
@@ -568,16 +568,16 @@ mod tests {
 }
 
 #[gpui::test]
-async fn opening_the_same_book_twice_in_one_run_is_not_a_crash(cx: &mut gpui::TestAppContext) {
+async fn opening_the_same_canvas_twice_in_one_run_is_not_a_crash(cx: &mut gpui::TestAppContext) {
     let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
     cx.update(|cx| {
         cx.set_global(Theme::light());
         prepare_windows(store.clone(), Saver::new(store.clone(), |_| {}), cx);
     });
-    let book = Book::new("Title", "Text", None);
-    store.save(&book, &book.updated_at).unwrap();
+    let canvas = Canvas::new("Title", "Text", None);
+    store.save(&canvas, &canvas.updated_at).unwrap();
     for _ in 0..2 {
-        let read = cx.update(|cx| start_reading(Source::Book(book.id.clone()), &store, cx)).unwrap().unwrap();
+        let read = cx.update(|cx| start_reading(Source::Canvas(canvas.id.clone()), &store, cx)).unwrap().unwrap();
         assert!(read.await.is_ok());
     }
 }

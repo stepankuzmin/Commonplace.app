@@ -1,6 +1,6 @@
-//! The settings over the canvas, and what the app does when nobody can answer.
+//! The settings over the canvas view, and what the app does when nobody can answer.
 
-use super::{Canvas, card};
+use super::{CanvasView, card};
 use crate::{
     ai::{Failure, Kind, agents},
     settings::{self, Choice, questions::Questions},
@@ -66,15 +66,15 @@ fn help_for(choice: Choice, failure: &Failure, was_retried: bool) -> Help {
     }
 }
 
-impl Canvas {
+impl CanvasView {
     /// Follows the theme that the person has chosen, or the one of the Mac.
     pub(super) fn sync_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.setup._appearance.is_none() {
             cx.set_global(Questions::load(&self.store));
             self.setup.window = Some(window.window_handle());
-            self.setup._appearance = Some(cx.observe_window_appearance(window, |canvas, window, cx| canvas.apply_theme(window, cx)));
+            self.setup._appearance = Some(cx.observe_window_appearance(window, |canvas_view, window, cx| canvas_view.apply_theme(window, cx)));
             self.apply_theme(window, cx);
-            self.read_auto_tidy(cx);
+            self.read_auto_collapse(cx);
             self.setup.shows_minimap = settings::shows_minimap(&self.store);
         }
     }
@@ -87,7 +87,7 @@ impl Canvas {
 
     fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = settings::is_dark(&self.store);
-        // The title bar tells GPUI about its change at once, so this waits until the canvas is free.
+        // The title bar tells GPUI about its change at once, so this waits until the canvas view is free.
         cx.foreground_executor().spawn(async move { crate::window::set_appearance(chosen) }).detach();
         let theme = match chosen {
             Some(true) => Theme::dark(),
@@ -125,8 +125,8 @@ impl Canvas {
 
     fn sync_minimap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = settings::shows_minimap(&self.store);
-        self.everywhere(|canvas, _, cx| {
-            canvas.setup.shows_minimap = shown;
+        self.everywhere(|canvas_view, _, cx| {
+            canvas_view.setup.shows_minimap = shown;
             cx.notify();
         }, window, cx);
     }
@@ -151,10 +151,10 @@ impl Canvas {
         self.reader.panes.iter_mut().for_each(|pane| pane.em = 0.);
         self.fit_panes(window);
         let system = self.system(cx);
-        if let Some(book) = &self.book {
+        if let Some(canvas) = &self.canvas {
             for card in &mut self.cards {
-                if let Some(node) = book.node(&card.id) {
-                    card.change(|card| card.fit_question(node, &system));
+                if let Some(document) = canvas.document(&card.id) {
+                    card.change(|card| card.fit_question(document, &system));
                 }
             }
         }
@@ -189,25 +189,25 @@ impl Canvas {
         let store = self.store.clone();
         let sheet = cx.new(|cx| Sheet::new(store, section, purpose, window, cx));
         window.focus(&sheet.focus_handle(cx), cx);
-        let events = cx.subscribe_in(&sheet, window, |canvas, _, event, window, cx| match event {
-            Event::Minimap => canvas.sync_minimap(window, cx),
-            Event::Theme => canvas.everywhere(Self::apply_theme, window, cx),
-            Event::AutoTidy => canvas.everywhere(|canvas, _, cx| canvas.read_auto_tidy(cx), window, cx),
-            Event::ReadingSize(scale) => canvas.everywhere(|canvas, window, cx| canvas.set_reading_scale(*scale, window, cx), window, cx),
+        let events = cx.subscribe_in(&sheet, window, |canvas_view, _, event, window, cx| match event {
+            Event::Minimap => canvas_view.sync_minimap(window, cx),
+            Event::Theme => canvas_view.everywhere(Self::apply_theme, window, cx),
+            Event::AutoCollapse => canvas_view.everywhere(|canvas_view, _, cx| canvas_view.read_auto_collapse(cx), window, cx),
+            Event::ReadingSize(scale) => canvas_view.everywhere(|canvas_view, window, cx| canvas_view.set_reading_scale(*scale, window, cx), window, cx),
             Event::Fonts => {
-                card::load_fonts(&canvas.store, cx.text_system());
-                canvas.everywhere(Self::show_fonts, window, cx);
+                card::load_fonts(&canvas_view.store, cx.text_system());
+                canvas_view.everywhere(Self::show_fonts, window, cx);
             }
-            Event::Provider => canvas.everywhere(|canvas, _, cx| canvas.look_if_ready(cx), window, cx),
-            Event::Close => canvas.close_settings(window, cx),
+            Event::Provider => canvas_view.everywhere(|canvas_view, _, cx| canvas_view.look_if_ready(cx), window, cx),
+            Event::Close => canvas_view.close_settings(window, cx),
             Event::Ready => {
-                let after = std::mem::take(&mut canvas.setup.after);
-                canvas.close_settings(window, cx);
-                canvas.setup.is_ready = Some(true);
+                let after = std::mem::take(&mut canvas_view.setup.after);
+                canvas_view.close_settings(window, cx);
+                canvas_view.setup.is_ready = Some(true);
                 for waiting in after {
                     match waiting {
-                        After::New => canvas.new_document(window, cx),
-                        After::Answer(id) => canvas.try_again(&id, cx),
+                        After::New => canvas_view.new_canvas(window, cx),
+                        After::Answer(id) => canvas_view.try_again(&id, cx),
                     }
                 }
             }
@@ -232,10 +232,10 @@ impl Canvas {
     pub(super) fn look_if_ready(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
         let look = cx.background_spawn(async move { settings::is_ready(&store) });
-        cx.spawn(async move |canvas, cx| {
+        cx.spawn(async move |canvas_view, cx| {
             let is_ready = look.await;
-            let _ = canvas.update(cx, |canvas, cx| {
-                canvas.setup.is_ready = Some(is_ready);
+            let _ = canvas_view.update(cx, |canvas_view, cx| {
+                canvas_view.setup.is_ready = Some(is_ready);
                 cx.notify();
             });
         })
@@ -243,7 +243,7 @@ impl Canvas {
     }
 
     fn try_again(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(title) = self.book.as_ref().and_then(|book| book.node(id)).filter(|_| self.can_try(id)).map(|node| node.title.clone()) {
+        if let Some(title) = self.canvas.as_ref().and_then(|canvas| canvas.document(id)).filter(|_| self.can_try(id)).map(|document| document.title.clone()) {
             self.show_toast(format!("Retrying “{}”.", if title.is_empty() { "ask" } else { &title }), cx);
             self.try_once_more(id, cx);
         }
@@ -262,7 +262,7 @@ impl Canvas {
             Help::None => {}
             Help::Settings => {
                 if matches!(failure.kind, Kind::Key | Kind::Refused) {
-                    // The next book must not start before the key works.
+                    // The next canvas must not start before the key works.
                     self.setup.is_ready = Some(false);
                     let store = self.store.clone();
                     cx.background_spawn(async move { drop(settings::set_ready(&store, false)) }).detach();
@@ -271,7 +271,7 @@ impl Canvas {
             }
             Help::Toast { message, action, opens_settings } => {
                 let reason = message.clone();
-                let again = move |canvas: &mut Canvas, _: &mut Window, cx: &mut Context<Canvas>| if opens_settings { canvas.recover(reason.clone(), id.clone(), cx) } else { canvas.try_again(&id, cx) };
+                let again = move |canvas_view: &mut CanvasView, _: &mut Window, cx: &mut Context<CanvasView>| if opens_settings { canvas_view.recover(reason.clone(), id.clone(), cx) } else { canvas_view.try_again(&id, cx) };
                 self.show_toast_with(message, action, again, cx);
             }
             Help::OtherModel => {
@@ -284,9 +284,9 @@ impl Canvas {
                     settings::set(&store, choice, "model", &other.id).ok()?;
                     settings::set(&store, choice, "reasoning", &other.default_reasoning).ok()
                 });
-                cx.spawn(async move |canvas, cx| {
+                cx.spawn(async move |canvas_view, cx| {
                     if work.await.is_some() {
-                        let _ = canvas.update(cx, |canvas, cx| canvas.try_again(&id, cx));
+                        let _ = canvas_view.update(cx, |canvas_view, cx| canvas_view.try_again(&id, cx));
                     }
                 })
                 .detach();
@@ -295,10 +295,10 @@ impl Canvas {
     }
 
     fn recover(&mut self, reason: String, id: String, cx: &mut Context<Self>) {
-        let (Some(window), canvas) = (self.setup.window, cx.entity().downgrade()) else { return };
+        let (Some(window), canvas_view) = (self.setup.window, cx.entity().downgrade()) else { return };
         // The answer ends outside of any window, so the settings open at the next turn.
         cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| canvas.update(cx, |canvas, cx| canvas.open_setup(Purpose::Recovery(reason), Some(After::Answer(id)), window, cx)));
+            let _ = window.update(cx, |_, window, cx| canvas_view.update(cx, |canvas_view, cx| canvas_view.open_setup(Purpose::Recovery(reason), Some(After::Answer(id)), window, cx)));
         });
     }
 }

@@ -82,7 +82,7 @@ impl TailPainter {
             Tail::Unanswered(reason) | Tail::Lost(reason) if has_words => {
                 let mut y = 0.;
                 for line in &reason.lines {
-                    self.words(reason.document.text[line.range.clone()].trim_end().to_string(), (0., y), (MEDIUM, 12., line.height), theme.dim, window, cx);
+                    self.words(reason.parsed.text[line.range.clone()].trim_end().to_string(), (0., y), (MEDIUM, 12., line.height), theme.dim, window, cx);
                     y += line.height;
                 }
                 let retry = tail.button().expect("a question without an answer can be asked again");
@@ -99,7 +99,7 @@ impl TailPainter {
                     self.words("Couldn't get an answer", (BOX, BOX), (FontWeight::BOLD, 13., 16.), theme.heading, window, cx);
                     let mut y = BOX + BOX_TITLE;
                     for line in &reason.lines {
-                        self.words(reason.document.text[line.range.clone()].trim_end().to_string(), (BOX, y), (MEDIUM, 13., line.height), theme.text, window, cx);
+                        self.words(reason.parsed.text[line.range.clone()].trim_end().to_string(), (BOX, y), (MEDIUM, 13., line.height), theme.text, window, cx);
                         y += line.height;
                     }
                     self.words("Retry", (retry.x + 12., retry.y), (FontWeight::BOLD, 13., retry.h), theme.text, window, cx);

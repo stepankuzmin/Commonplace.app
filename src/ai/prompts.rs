@@ -1,6 +1,6 @@
 //! What the model is told, and how context is packed when it is too long.
 
-use crate::book::{Book, LENSES, Node, shorten};
+use crate::book::{Canvas, QUICK_QUESTIONS, Document, shorten};
 use serde_json::{Value, json};
 
 const ANSWER: &str = include_str!("../../assets/prompts/answer.txt");
@@ -25,20 +25,20 @@ pub struct Question {
     pub notes: Vec<Note>,
     pub selected_text: String,
     pub question: String,
-    pub lens: Option<String>,
+    pub quick_question: Option<String>,
     pub instruction: Option<String>,
     /// The visual the selection is in.
     pub block: Option<String>,
     pub images: Vec<Image>,
     /// The title if the model gives none.
     pub fallback_title: String,
-    /// Where the question is, for a model with tools: the book, its revision and the card.
+    /// Where the question is, for a model with tools: the canvas, its revision and the card.
     pub place: Option<[String; 3]>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Note {
-    pub on_node: Option<String>,
+    pub on_document: Option<String>,
     pub on_text: Option<String>,
     pub text: String,
     pub is_by_agent: bool,
@@ -52,44 +52,44 @@ pub struct Image {
     pub page: Option<u64>,
 }
 
-fn note(node: &Node) -> Note {
-    let text = |name: &str| node.origin[name].as_str().filter(|text| !text.is_empty()).map(str::to_string);
+fn note(document: &Document) -> Note {
+    let text = |name: &str| document.origin[name].as_str().filter(|text| !text.is_empty()).map(str::to_string);
     Note {
-        on_node: node.parent_id.clone(),
+        on_document: document.parent_id.clone(),
         on_text: text("selected_text"),
-        text: if node.is_reaction() { text("instruction").unwrap_or_default().trim().to_string() } else { node.markdown.clone() },
-        is_by_agent: node.origin["author"] == "agent",
+        text: if document.is_reaction() { text("instruction").unwrap_or_default().trim().to_string() } else { document.markdown.clone() },
+        is_by_agent: document.origin["author"] == "agent",
     }
 }
 
 impl Question {
     /// Collects the context of a card that waits for its answer.
-    pub fn new(book: &Book, node: &Node) -> Question {
-        let text = |name: &str| node.origin[name].as_str().unwrap_or_default().to_string();
-        let parent_id = node.parent_id.as_deref().unwrap_or(&book.root_id);
-        let lineage = book.lineage(parent_id);
-        let parent = lineage.last().copied();
-        let is_in_lineage = |id: &str| lineage.iter().any(|node| node.id == id);
+    pub fn new(canvas: &Canvas, document: &Document) -> Question {
+        let text = |name: &str| document.origin[name].as_str().unwrap_or_default().to_string();
+        let parent_id = document.parent_id.as_deref().unwrap_or(&canvas.root_id);
+        let trail = canvas.trail(parent_id);
+        let parent = trail.last().copied();
+        let is_in_trail = |id: &str| trail.iter().any(|document| document.id == id);
         // Notes on the way to the question, and notes on the canvas itself, which come first.
-        let mut notes: Vec<&Node> = book.nodes.values().map(|node| &**node).filter(|node| node.is_note() && !is_in_lineage(&node.id) && node.parent_id.as_deref().is_none_or(is_in_lineage)).collect();
-        notes.sort_by_key(|node| (node.parent_id.is_some(), node.created_at.clone().unwrap_or_default()));
+        let mut notes: Vec<&Document> = canvas.documents.values().map(|document| &**document).filter(|document| document.is_note() && !is_in_trail(&document.id) && document.parent_id.as_deref().is_none_or(is_in_trail)).collect();
+        notes.sort_by_key(|document| (document.parent_id.is_some(), document.created_at.clone().unwrap_or_default()));
         let question = text("question");
-        let fallback = match node.origin["lens"].as_str() {
-            Some(lens) => lens.to_string(),
-            None => shorten(if question.is_empty() { &node.title } else { &question }, 72),
+        let fallback = match document.origin["lens"].as_str() {
+            Some(quick_question) => quick_question.to_string(),
+            None => shorten(if question.is_empty() { &document.title } else { &question }, 72),
         };
         Question {
-            root_title: book.node(&book.root_id).map_or(&book.title, |root| &root.title).clone(),
+            root_title: canvas.document(&canvas.root_id).map_or(&canvas.title, |root| &root.title).clone(),
             parent_id: parent_id.to_string(),
             parent_title: parent.map_or("Untitled", |parent| &parent.title).to_string(),
             parent_markdown: parent.map_or("", |parent| &parent.markdown).to_string(),
-            ancestors: lineage.iter().rev().skip(1).rev().map(|node| (node.id.clone(), node.title.clone(), node.markdown.clone())).collect(),
+            ancestors: trail.iter().rev().skip(1).rev().map(|document| (document.id.clone(), document.title.clone(), document.markdown.clone())).collect(),
             notes: notes.into_iter().map(note).collect(),
-            selected_text: if node.parent_id.is_none() { String::new() } else { text("selected_text") },
+            selected_text: if document.parent_id.is_none() { String::new() } else { text("selected_text") },
             question,
-            lens: node.origin["lens"].as_str().map(str::to_string),
-            instruction: node.origin["instruction"].as_str().map(str::to_string),
-            block: node.origin["anchor"]["block"]["block_id"].as_str().map(str::to_string),
+            quick_question: document.origin["lens"].as_str().map(str::to_string),
+            instruction: document.origin["instruction"].as_str().map(str::to_string),
+            block: document.origin["anchor"]["block"]["block_id"].as_str().map(str::to_string),
             images: vec![],
             fallback_title: if fallback.is_empty() { "Untitled".into() } else { fallback },
             place: None,
@@ -102,7 +102,7 @@ impl Question {
             [] => Value::from(text),
             images => {
                 let introduction = match (images[0].page, images.len()) {
-                    (Some(page), _) => format!("Selection region image: attached (page {page}). Trust the image over extracted text for math, tables, and figures.\n"),
+                    (Some(page), _) => format!("Selected area image: attached (page {page}). Trust the image over extracted text for math, tables, and figures.\n"),
                     (None, 1) => "Pasted image: attached. Use it as part of the human's question.\n".to_string(),
                     (None, _) => "Pasted images: attached. Use them as part of the human's question.\n".to_string(),
                 };
@@ -113,7 +113,7 @@ impl Question {
         };
         // The ancestors end with the card above the one that the question is about.
         let above = self.ancestors.last().map_or("there is no card above it".to_string(), |(id, ..)| format!("\"the card above\" is card {id}"));
-        let tools = self.place.as_ref().map(|[book, revision, card]| TOOLS.replace("{book}", book).replace("{revision}", revision).replace("{card}", card).replace("{parent}", &self.parent_id).replace("{above}", &above));
+        let tools = self.place.as_ref().map(|[canvas, revision, card]| TOOLS.replace("{canvas}", canvas).replace("{revision}", revision).replace("{card}", card).replace("{parent}", &self.parent_id).replace("{above}", &above));
         json!([{ "role": "system", "content": format!("{ANSWER}{}", tools.unwrap_or_default()) }, { "role": "user", "content": content }])
     }
 
@@ -121,7 +121,7 @@ impl Question {
     fn pack(&self) -> String {
         let or = |text: String, other: &str| if text.is_empty() { other.to_string() } else { text };
         let selected = clean(&self.selected_text);
-        let lens = self.lens.as_deref().map(clean).filter(|lens| !lens.is_empty()).map(|lens| format!("{lens} ({})", label(&lens)));
+        let quick_question = self.quick_question.as_deref().map(clean).filter(|quick_question| !quick_question.is_empty()).map(|quick_question| format!("{quick_question} ({})", label(&quick_question)));
         let place = match self.block.as_deref().map(clean).filter(|block| !block.is_empty()) {
             Some(block) => format!("Rendered visual block {block}; its fenced source is in the parent markdown."),
             None => "(document prose)".to_string(),
@@ -130,7 +130,7 @@ impl Question {
         let header = [
             format!("Root title: {}", or(clean(&self.root_title), "Untitled")),
             format!("Parent title: {}", or(clean(&self.parent_title), "Untitled")),
-            format!("Lens: {}", lens.unwrap_or("none".into())),
+            format!("Quick question: {}", quick_question.unwrap_or("none".into())),
             "Preset instruction:".into(),
             or(clean(self.instruction.as_deref().unwrap_or_default()), "(none)"),
             String::new(),
@@ -177,7 +177,7 @@ impl Question {
     fn note_lines(&self) -> String {
         let line = |note: &Note| {
             let on_text = shorten(&one_line(note.on_text.as_deref().unwrap_or_default()), 200);
-            let on_title = note.on_node.as_ref().map(|id| {
+            let on_title = note.on_document.as_ref().map(|id| {
                 let ancestor = self.ancestors.iter().find(|(ancestor, ..)| ancestor == id);
                 clean(if *id == self.parent_id { &self.parent_title } else { ancestor.map_or("", |(_, title, _)| title) })
             });
@@ -204,11 +204,11 @@ impl Question {
     }
 }
 
-/// Asks for a first document that answers a question.
+/// Asks for a starting document that answers a question.
 pub fn explain(question: &str) -> Value {
     let question = clean(question);
     let question = if question.is_empty() { "(empty)" } else { &question };
-    json!([{ "role": "system", "content": EXPLAIN }, { "role": "user", "content": format!("Question:\n{question}\n\nWrite the first document on the canvas.") }])
+    json!([{ "role": "system", "content": EXPLAIN }, { "role": "user", "content": format!("Question:\n{question}\n\nWrite the starting document on the canvas.") }])
 }
 
 /// Asks for the text of PDF pages. Each page is its number and its picture. `tail` is the text that is already there.
@@ -226,8 +226,8 @@ pub fn transcribe(pages: &[(u64, String)], tail: &str) -> Value {
     json!([{ "role": "user", "content": content }])
 }
 
-fn label(lens: &str) -> &str {
-    LENSES.iter().find(|(key, ..)| *key == lens).map_or(if lens == "custom" { "Custom question" } else { lens }, |(_, label, _)| label)
+fn label(quick_question: &str) -> &str {
+    QUICK_QUESTIONS.iter().find(|(key, ..)| *key == quick_question).map_or(if quick_question == "custom" { "Custom question" } else { quick_question }, |(_, label, _)| label)
 }
 
 fn clean(text: &str) -> String {
@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn the_model_is_told_how_an_answer_begins() {
         let messages = Question::default().messages();
-        assert!(messages[0]["content"].as_str().unwrap().contains("TITLE: <short node title>"));
+        assert!(messages[0]["content"].as_str().unwrap().contains("TITLE: <short document title>"));
         let question = Question { parent_id: "p".into(), place: Some(["b", "r", "c"].map(str::to_string)), ..Default::default() };
         let told = question.messages()[0]["content"].as_str().unwrap().to_string();
         assert!(told.contains("document c, below document p, in the canvas b at revision r"));
@@ -285,11 +285,11 @@ mod tests {
                 parent_markdown: text(&context["parent_markdown"]),
                 ancestors: context["ancestors"].as_array().unwrap().iter().map(|a| (text(&a["id"]), text(&a["title"]), text(&a["markdown"]))).collect(),
                 notes: (context["notes"].as_array().unwrap().iter())
-                    .map(|n| Note { on_node: optional(&n["on_node_id"]), on_text: optional(&n["on_selected_text"]), text: text(&n["content"]), is_by_agent: n["author"] == "agent" })
+                    .map(|n| Note { on_document: optional(&n["on_node_id"]), on_text: optional(&n["on_selected_text"]), text: text(&n["content"]), is_by_agent: n["author"] == "agent" })
                     .collect(),
                 selected_text: text(&context["selected_text"]),
                 question: text(&context["question"]),
-                lens: optional(&context["lens"]),
+                quick_question: optional(&context["lens"]),
                 instruction: optional(&context["instruction"]),
                 block: optional(&context["anchor"]["block"]["block_id"]),
                 ..Default::default()
@@ -309,18 +309,18 @@ mod tests {
     #[test]
     fn a_question_brings_its_ancestors_and_the_notes_around_them() {
         use crate::book::{Ask, New};
-        let mut book = Book::new("Root", "root text", None);
-        let root = book.root_id.clone();
-        let ask = |id: &str, parent: &str| Ask { node_id: id.into(), parent_id: Some(parent.into()), question: id.into(), is_followup: true, ..Default::default() };
-        book.ask(ask("a", &root), "1").unwrap();
-        book.answer("a", Some("A"), Some("a text"), None);
-        book.ask(ask("other", &root), "2").unwrap();
-        book.ask(ask("b", "a"), "3").unwrap();
+        let mut canvas = Canvas::new("Root", "root text", None);
+        let root = canvas.root_id.clone();
+        let ask = |id: &str, parent: &str| Ask { document_id: id.into(), parent_id: Some(parent.into()), question: id.into(), is_followup: true, ..Default::default() };
+        canvas.ask(ask("a", &root), "1").unwrap();
+        canvas.answer("a", Some("A"), Some("a text"), None);
+        canvas.ask(ask("other", &root), "2").unwrap();
+        canvas.ask(ask("b", "a"), "3").unwrap();
         let note = |id: &str, parent: Option<&str>| New { id: id.into(), parent_id: parent.map(str::to_string), markdown: id.into(), is_note: true, ..Default::default() };
         for (id, parent) in [("on a", Some("a")), ("on other", Some("other")), ("free", None)] {
-            book.create(note(id, parent), "4").unwrap();
+            canvas.create(note(id, parent), "4").unwrap();
         }
-        let question = Question::new(&book, book.node("b").unwrap());
+        let question = Question::new(&canvas, canvas.document("b").unwrap());
         assert_eq!((question.parent_title.as_str(), question.parent_markdown.as_str(), question.fallback_title.as_str()), ("A", "a text", "b"));
         assert_eq!(question.ancestors.iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), ["Root"]);
         assert_eq!(question.notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["free", "on a"]);

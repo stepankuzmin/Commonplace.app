@@ -1,8 +1,8 @@
-//! Changes that wait for the person. Only the app can apply one, and no tool can. They are saved in the book, so they are still
+//! Changes that wait for the person. Only the app can apply one, and no tool can. They are saved in the canvas, so they are still
 //! there after the app has quit.
 
 use super::{
-    Book, Node,
+    Canvas, Document,
     change::{Work, finish, in_the_way, prepare, text, touched},
     fold,
     log::digest,
@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
-/// The most changes that may wait in one book.
+/// The most changes that may wait in one canvas.
 const MOST: usize = 10;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,8 +48,8 @@ pub struct Step {
     pub after: String,
 }
 
-fn named(node: &Node) -> String {
-    format!("“{}”", if node.title.is_empty() { "Untitled" } else { &node.title })
+fn named(document: &Document) -> String {
+    format!("“{}”", if document.title.is_empty() { "Untitled" } else { &document.title })
 }
 
 /// What was chosen in each quiz of a card. Options count from 1.
@@ -59,7 +59,7 @@ fn quiz_words(state: &Value) -> String {
     words.collect::<Vec<_>>().join(", ")
 }
 
-impl Book {
+impl Canvas {
     pub fn proposals(&self) -> &IndexMap<String, Proposal> {
         &self.proposals
     }
@@ -68,7 +68,7 @@ impl Book {
     fn states_for(&self, args: &Value, waiting: &[String]) -> BTreeMap<String, String> {
         // The question that asked for a finding gets its answer while the finding waits. For every other change an answer matters.
         let is_finding = args["actions"].as_array().into_iter().flatten().all(|action| action["op"] == "compact");
-        self.nodes.values().filter(|node| touched(self, args, &node.id) && !(is_finding && waiting.contains(&node.id))).map(|node| (node.id.clone(), state(node))).collect()
+        self.documents.values().filter(|document| touched(self, args, &document.id) && !(is_finding && waiting.contains(&document.id))).map(|document| (document.id.clone(), state(document))).collect()
     }
 
     /// Keeps a change until the person decides.
@@ -76,7 +76,7 @@ impl Book {
         if self.proposals.len() >= MOST {
             return Err(Refusal::new("busy", format!("{MOST} changes already wait for the person in this canvas.")));
         }
-        let waiting: Vec<String> = self.nodes.values().filter(|node| node.is_pending).map(|node| node.id.clone()).collect();
+        let waiting: Vec<String> = self.documents.values().filter(|document| document.is_pending).map(|document| document.id.clone()).collect();
         let base = self.states_for(args, &waiting);
         self.proposals.insert(operation.to_string(), Proposal { args: args.clone(), by: by.to_string(), base, waiting, edited: None });
         Ok(told(operation))
@@ -99,12 +99,12 @@ impl Book {
         }
         let action = &args["action"];
         for name in ["id", "parent"] {
-            if let Some(id) = text(action, name).map(clean_id).filter(|id| self.node(id).is_none()) {
+            if let Some(id) = text(action, name).map(clean_id).filter(|id| self.document(id).is_none()) {
                 return Err(Refusal::new("missing_source", format!("The canvas has no card {id}.")));
             }
         }
         if let (Some(parent), Some(quote)) = (text(action, "parent"), text(action, "quote"))
-            && !self.nodes[&clean_id(parent)].markdown.contains(quote.trim())
+            && !self.documents[&clean_id(parent)].markdown.contains(quote.trim())
         {
             return Err(Refusal::new("missing_source", format!("Card {parent} does not have these words: {quote}")));
         }
@@ -121,22 +121,22 @@ impl Book {
 
     /// Says to the person what the app would do.
     fn describe_for_app(&self, action: &Value) -> Step {
-        let card = |name: &str| text(action, name).and_then(|id| self.node(&clean_id(id)));
+        let card = |name: &str| text(action, name).and_then(|id| self.document(&clean_id(id)));
         let name = card("id").or(card("parent")).map(named).unwrap_or_default();
         let (title, after) = match text(action, "op").unwrap_or_default() {
             "ask" => (format!("Ask the model about {name}"), [text(action, "quote").map(|quote| format!("“{quote}”")), text(action, "question").map(str::to_string)].into_iter().flatten().collect::<Vec<_>>().join("\n")),
-            "regenerate" => match text(action, "scope").unwrap_or("one") {
-                "one" => (format!("Ask {name} again"), String::new()),
-                "siblings" => (format!("Ask {name} and every question about the same document again"), String::new()),
-                "branch" => (format!("Ask {name} and every question below it again"), String::new()),
-                _ => ("Ask every question of this canvas again".into(), String::new()),
+            "rewrite" => match text(action, "scope").unwrap_or("one") {
+                "one" => (format!("Rewrite the answer {name}"), String::new()),
+                "siblings" => (format!("Rewrite the answer {name} and every other one about the same document"), String::new()),
+                "branch" => (format!("Rewrite the answer {name} and every one below it"), String::new()),
+                _ => ("Rewrite every answer of this canvas".into(), String::new()),
             },
             "stop" => (format!("Stop the answer to {name}"), String::new()),
-            "retry" if action["text_only"] == true => (format!("Try {name} again without its pictures"), String::new()),
-            "retry" => (format!("Try {name} again"), String::new()),
+            "retry" if action["text_only"] == true => (format!("Retry {name} without its pictures"), String::new()),
+            "retry" => (format!("Retry {name}"), String::new()),
             "convert_note" => (format!("Ask the note {name}"), text(action, "question").or(card("id").map(|note| note.markdown.as_str())).unwrap_or_default().to_string()),
-            "pdf" if action["do"] == "stop" => (format!("Stop writing the text of {name}"), String::new()),
-            "pdf" => (format!("Write the text of {name} with a model"), String::new()),
+            "pdf" if action["do"] == "stop" => (format!("Stop the transcription of {name}"), String::new()),
+            "pdf" => (format!("Write the transcription of {name} with a model"), String::new()),
             "allow_pictures" => (format!("Load web images in {name}"), String::new()),
             "reload" => ("Read the file of this canvas again".into(), String::new()),
             _ => ("Save this canvas to another file".into(), text(action, "path").unwrap_or_default().to_string()),
@@ -150,15 +150,15 @@ impl Book {
         if proposal.args["action"].is_object() {
             return Ok(vec![self.describe_for_app(&proposal.args["action"])]);
         }
-        let Work { book: after, .. } = prepare(self, &proposal.wanted(), &proposal.by, "", proposal.waiting.clone())?;
+        let Work { canvas: after, .. } = prepare(self, &proposal.wanted(), &proposal.by, "", proposal.waiting.clone())?;
         let mut steps = vec![];
         if self.title != after.title {
             steps.push(Step { title: "Rename the canvas".into(), before: self.title.clone(), after: after.title.clone() });
         }
         let mut arranged = 0;
-        for (id, node) in &self.nodes {
-            let Some(now) = after.nodes.get(id) else {
-                steps.push(Step { title: format!("Remove {}", named(node)), before: node.markdown.clone(), after: String::new() });
+        for (id, document) in &self.documents {
+            let Some(now) = after.documents.get(id) else {
+                steps.push(Step { title: format!("Remove {}", named(document)), before: document.markdown.clone(), after: String::new() });
                 continue;
             };
             let count = steps.len();
@@ -170,54 +170,54 @@ impl Book {
                 let changed = names.into_iter().filter(|name| value(fields, name) != value(new_fields, name));
                 steps.extend(changed.map(|name| Step { title: format!("Change the {} of {}", if name == "color" { name } else { "background" }, named(now)), before: value(fields, name), after: value(new_fields, name) }));
             }
-            if Arc::ptr_eq(node, now) {
+            if Arc::ptr_eq(document, now) {
                 continue;
             }
-            if node.title != now.title {
-                steps.push(Step { title: format!("Rename {}", named(node)), before: node.title.clone(), after: now.title.clone() });
+            if document.title != now.title {
+                steps.push(Step { title: format!("Rename {}", named(document)), before: document.title.clone(), after: now.title.clone() });
             }
-            if node.markdown != now.markdown {
-                steps.push(Step { title: format!("Rewrite {}", named(now)), before: node.markdown.clone(), after: now.markdown.clone() });
+            if document.markdown != now.markdown {
+                steps.push(Step { title: format!("Rewrite {}", named(now)), before: document.markdown.clone(), after: now.markdown.clone() });
             }
-            let part = |node: &Node, name: &str| match name {
-                "base address" => node.base_url.clone().unwrap_or_default(),
-                "quiz" => Some(node.extension("learn")).filter(|state| !state.is_null()).map(quiz_words).unwrap_or_default(),
-                name => node.origin[if name == "passage" { "selected_text" } else { name }].as_str().unwrap_or_default().to_string(),
+            let part = |document: &Document, name: &str| match name {
+                "base address" => document.base_url.clone().unwrap_or_default(),
+                "quiz" => Some(document.extension("learn")).filter(|state| !state.is_null()).map(quiz_words).unwrap_or_default(),
+                name => document.origin[if name == "passage" { "selected_text" } else { name }].as_str().unwrap_or_default().to_string(),
             };
-            let parts = ["question", "instruction", "passage", "base address", "quiz"].into_iter().filter(|name| part(node, name) != part(now, name));
-            steps.extend(parts.map(|name| Step { title: format!("Change the {name} of {}", named(now)), before: part(node, name), after: part(now, name) }));
-            if node.parent_id != now.parent_id {
-                let parent = |book: &Book, node: &Node| node.parent_id.as_deref().and_then(|parent| book.node(parent)).map(named).unwrap_or_default();
-                steps.push(Step { title: format!("Put {} below another card", named(now)), before: parent(self, node), after: parent(&after, now) });
+            let parts = ["question", "instruction", "passage", "base address", "quiz"].into_iter().filter(|name| part(document, name) != part(now, name));
+            steps.extend(parts.map(|name| Step { title: format!("Change the {name} of {}", named(now)), before: part(document, name), after: part(now, name) }));
+            if document.parent_id != now.parent_id {
+                let parent = |canvas: &Canvas, document: &Document| document.parent_id.as_deref().and_then(|parent| canvas.document(parent)).map(named).unwrap_or_default();
+                steps.push(Step { title: format!("Put {} below another card", named(now)), before: parent(self, document), after: parent(&after, now) });
             }
             arranged += usize::from(steps.len() == count);
         }
-        for node in after.nodes.values().filter(|node| !self.nodes.contains_key(&node.id)) {
+        for document in after.documents.values().filter(|document| !self.documents.contains_key(&document.id)) {
             let step = |title: String, after: String| Step { title, before: String::new(), after };
-            let Some(target) = node.parent_id.as_ref().and_then(|parent| after.node(parent)).filter(|_| node.is_finding()) else {
-                steps.push(step(format!("Add {}", named(node)), node.markdown.clone()));
+            let Some(target) = document.parent_id.as_ref().and_then(|parent| after.document(parent)).filter(|_| document.is_finding()) else {
+                steps.push(step(format!("Add {}", named(document)), document.markdown.clone()));
                 continue;
             };
-            let sources: Vec<String> = after.sources(&node.id).into_iter().map(|source| source.id).collect();
-            let names = |ids: &[String]| ids.iter().filter_map(|id| after.node(id)).map(named).collect::<Vec<_>>().join(", ");
-            steps.push(step(format!("Bring back into {}", named(target)), node.markdown.clone()));
+            let sources: Vec<String> = after.sources(&document.id).into_iter().map(|source| source.id).collect();
+            let names = |ids: &[String]| ids.iter().filter_map(|id| after.document(id)).map(named).collect::<Vec<_>>().join(", ");
+            steps.push(step(format!("Bring back into {}", named(target)), document.markdown.clone()));
             steps.push(step("Made from".into(), names(&sources)));
             // Whoever confirms this should know what it leaves out.
-            let left: Vec<String> = sources.iter().flat_map(|id| after.subtree(id)).filter(|id| !sources.contains(id) && !after.was_waiting(&node.id, id)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+            let left: Vec<String> = sources.iter().flat_map(|id| after.branch(id)).filter(|id| !sources.contains(id) && !after.was_waiting(&document.id, id)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
             if !left.is_empty() {
                 steps.push(step("Not included".into(), names(&left)));
             }
         }
-        let ends = |book: &Book, edge: &Value| ["fromNode", "toNode"].map(|end| edge[end].as_str().and_then(|id| book.node(id)).map(named).unwrap_or_default()).join(" to ");
-        let only_in = |these: &Book, those: &Book, verb: &str| {
+        let ends = |canvas: &Canvas, edge: &Value| ["fromNode", "toNode"].map(|end| edge[end].as_str().and_then(|id| canvas.document(id)).map(named).unwrap_or_default()).join(" to ");
+        let only_in = |these: &Canvas, those: &Canvas, verb: &str| {
             let edges = these.references().filter(|edge| !those.references().any(|other| other["id"] == edge["id"]));
             // A connection of a card that goes away goes with it.
-            let stay = edges.filter(|edge| ["fromNode", "toNode"].iter().all(|end| edge[end].as_str().is_some_and(|id| those.node(id).is_some())));
+            let stay = edges.filter(|edge| ["fromNode", "toNode"].iter().all(|end| edge[end].as_str().is_some_and(|id| those.document(id).is_some())));
             stay.map(|edge| Step { title: format!("{verb} the connection from {}", ends(these, edge)), before: String::new(), after: edge["label"].as_str().unwrap_or_default().to_string() }).collect::<Vec<_>>()
         };
-        let describe = |book: &Book, edge: &Value| {
+        let describe = |canvas: &Canvas, edge: &Value| {
             let style = ["color", "fromSide", "toSide", "fromEnd", "toEnd"].into_iter().filter_map(|name| Some(format!("{name} {}", text(edge, name)?)));
-            [Some(ends(book, edge)), text(edge, "label").map(str::to_string)].into_iter().flatten().chain(style).collect::<Vec<_>>().join(", ")
+            [Some(ends(canvas, edge)), text(edge, "label").map(str::to_string)].into_iter().flatten().chain(style).collect::<Vec<_>>().join(", ")
         };
         for edge in self.references() {
             if let Some(now) = after.references().find(|now| now["id"] == edge["id"]).filter(|now| describe(&after, now) != describe(self, edge)) {
@@ -238,10 +238,10 @@ impl Book {
         self.approve_with(operation, now, |_| {})
     }
 
-    /// The same, and folds the branches that a finding was made from.
-    pub fn approve_and_fold(&mut self, operation: &str, now: &str) -> Result<Vec<String>, Refusal> {
+    /// The same, and collapses the branches that a finding was made from.
+    pub fn approve_and_collapse(&mut self, operation: &str, now: &str) -> Result<Vec<String>, Refusal> {
         let branches = self.compacted(operation);
-        self.approve_with(operation, now, |book| branches.iter().for_each(|id| fold::set_folded(book, id, fold::Scope::Branch, true)))
+        self.approve_with(operation, now, |canvas| branches.iter().for_each(|id| fold::set_collapsed(canvas, id, fold::Scope::Branch, true)))
     }
 
     /// The words of a finding that waits. None for every other change.
@@ -262,10 +262,10 @@ impl Book {
         let actions = self.proposals.get(operation).and_then(|proposal| proposal.args["actions"].as_array());
         let compact = actions.into_iter().flatten().filter(|action| action["op"] == "compact");
         let sources = compact.flat_map(|action| action["sources"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |id| (clean_id(id), clean_id(text(action, "target").unwrap_or_default()))));
-        sources.filter(|(id, target)| self.node(id).is_some_and(|node| node.parent_id.as_ref() == Some(target))).map(|(id, _)| id).collect()
+        sources.filter(|(id, target)| self.document(id).is_some_and(|document| document.parent_id.as_ref() == Some(target))).map(|(id, _)| id).collect()
     }
 
-    fn approve_with(&mut self, operation: &str, now: &str, more: impl FnOnce(&mut Book)) -> Result<Vec<String>, Refusal> {
+    fn approve_with(&mut self, operation: &str, now: &str, more: impl FnOnce(&mut Canvas)) -> Result<Vec<String>, Refusal> {
         let proposal = self.proposals.get(operation).cloned().ok_or_else(|| Refusal::new("missing_source", "This change does not wait any more."))?;
         let states = self.states_for(&proposal.args, &proposal.waiting);
         if states != proposal.base {
@@ -273,11 +273,11 @@ impl Book {
             return Err(Refusal::new("conflict", "The canvas has changed since. Look at the change again."));
         }
         if let Some(id) = in_the_way(self, &proposal.args) {
-            return Err(Refusal::new("busy", format!("Wait for the answer of {}, or finish what you do with it.", self.node(id).map(named).unwrap_or_default())));
+            return Err(Refusal::new("busy", format!("Wait for the answer of {}, or finish what you do with it.", self.document(id).map(named).unwrap_or_default())));
         }
         let mut work = prepare(self, &proposal.wanted(), &proposal.by, now, proposal.waiting.clone())?;
-        work.book.proposals.shift_remove(operation);
-        more(&mut work.book);
+        work.canvas.proposals.shift_remove(operation);
+        more(&mut work.canvas);
         let result = finish(self, work, &proposal.args, now, true);
         Ok(result["changed"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())
     }
@@ -294,11 +294,26 @@ impl Book {
     }
 }
 
+/// What an agent sent, in the names that the tools have now. Files from before still have the old ones.
+fn renamed(args: &Value) -> Value {
+    let mut args = Value::from_iter(args.as_object().into_iter().flatten().map(|(name, value)| (if name == "book" { "canvas" } else { name }.to_string(), value.clone())));
+    let rename = |action: &mut Value| match action["op"].as_str() {
+        Some("rename_book") => action["op"] = "rename_canvas".into(),
+        Some("regenerate") => action["op"] = "rewrite".into(),
+        Some("fold") => action["op"] = "collapse".into(),
+        Some("pdf") if action["do"] == "convert" => action["do"] = "transcribe".into(),
+        _ => (),
+    };
+    args.get_mut("actions").and_then(Value::as_array_mut).into_iter().flatten().for_each(rename);
+    args.get_mut("action").into_iter().for_each(rename);
+    args
+}
+
 pub(super) fn read(value: &Value) -> IndexMap<String, Proposal> {
     let read = |raw: &Value| {
         let base = raw["base"].as_object()?.iter().map(|(id, state)| Some((id.clone(), state.as_str()?.to_string()))).collect::<Option<_>>()?;
         let edited = text(raw, "edited").map(str::to_string);
-        Some(Proposal { edited, args: Some(&raw["args"]).filter(|args| args["actions"].is_array() || args["action"].is_object())?.clone(), by: text(raw, "by")?.to_string(), base, waiting: raw["waiting"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() })
+        Some(Proposal { edited, args: Some(&raw["args"]).filter(|args| args["actions"].is_array() || args["action"].is_object()).map(renamed)?, by: text(raw, "by")?.to_string(), base, waiting: raw["waiting"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() })
     };
     value.as_object().into_iter().flatten().filter_map(|(operation, raw)| Some((operation.clone(), read(raw)?))).collect()
 }

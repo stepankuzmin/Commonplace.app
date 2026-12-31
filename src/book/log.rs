@@ -1,8 +1,8 @@
-//! The last changes that agents made to a book, each with what was there before. They are saved together with the change, so a
+//! The last changes that agents made to a canvas, each with what was there before. They are saved together with the change, so a
 //! call that is repeated after a crash changes nothing, and undo works after the app has quit.
 
 use super::{
-    Book, Node,
+    Canvas, Document,
     read::{arrangement, short_digest, state},
     tools::Refusal,
     versions::Field,
@@ -11,16 +11,16 @@ use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
 
 /// Names a card as a change left it. The words of an answer that is still arriving come later and do not belong to the change.
-fn left(node: &Node) -> String {
-    if node.is_pending { format!("arranged {}", arrangement(node)) } else { state(node) }
+fn left(document: &Document) -> String {
+    if document.is_pending { format!("arranged {}", arrangement(document)) } else { state(document) }
 }
 
 /// Whether a card is still as a change left it.
-fn is_as_left(node: &Node, left: &str) -> bool {
-    left.strip_prefix("arranged ").map_or_else(|| state(node) == left, |known| arrangement(node) == known)
+fn is_as_left(document: &Document, left: &str) -> bool {
+    left.strip_prefix("arranged ").map_or_else(|| state(document) == left, |known| arrangement(document) == known)
 }
 
-/// How many changes a book remembers.
+/// How many changes a canvas remembers.
 const MOST: usize = 20;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,8 +41,8 @@ pub struct Entry {
     /// The title of the canvas before and after, if the change renamed it.
     title: Option<String>,
     title_after: Option<String>,
-    /// The cards that were changed or removed, with their places in the book.
-    before: Vec<(usize, Arc<Node>)>,
+    /// The cards that were changed or removed, with their places in the canvas.
+    before: Vec<(usize, Arc<Document>)>,
     /// The cards that were changed or added, with the names of their new states.
     after: Vec<(String, String)>,
     /// The connections that were changed or removed, and those that were changed or added.
@@ -69,20 +69,20 @@ impl Log {
     /// The cards that undo of a change would touch. Some are named twice.
     pub(super) fn cards_of<'a>(&'a self, operation: &str) -> impl Iterator<Item = &'a String> + use<'a> {
         self.find(operation).into_iter().flat_map(|entry| {
-            let cards = entry.before.iter().map(|(_, node)| &node.id).chain(entry.after.iter().map(|(id, _)| id));
+            let cards = entry.before.iter().map(|(_, document)| &document.id).chain(entry.after.iter().map(|(id, _)| id));
             cards.chain(entry.fields.iter().map(|(id, ..)| id)).chain(entry.drafts.iter().map(|(_, id, _)| id))
         })
     }
 
-    /// The nodes that are only here.
-    pub(super) fn nodes(&self) -> impl Iterator<Item = &Arc<Node>> {
-        self.0.iter().flat_map(|entry| entry.before.iter().map(|(_, node)| node))
+    /// The documents that are only here.
+    pub(super) fn documents(&self) -> impl Iterator<Item = &Arc<Document>> {
+        self.0.iter().flat_map(|entry| entry.before.iter().map(|(_, document)| document))
     }
 
-    /// Writes the changes. `place` puts a node among the hidden ones of the file and says where.
-    pub(super) fn write(&self, mut place: impl FnMut(&Arc<Node>) -> usize) -> Vec<Value> {
+    /// Writes the changes. `place` puts a document among the hidden ones of the file and says where.
+    pub(super) fn write(&self, mut place: impl FnMut(&Arc<Document>) -> usize) -> Vec<Value> {
         let write = |entry: &Entry| {
-            let before: Vec<Value> = entry.before.iter().map(|(at, node)| json!([at, place(node)])).collect();
+            let before: Vec<Value> = entry.before.iter().map(|(at, document)| json!([at, place(document)])).collect();
             json!({ "operation": entry.operation, "request": entry.request, "by": entry.by, "at": entry.at, "words": entry.words, "result": entry.result, "is_approved": entry.is_approved, "title": entry.title, "title_after": entry.title_after,
                 "before": before, "after": entry.after, "links_before": entry.links_before, "links_after": entry.links_after,
                 "fields": entry.fields, "drafts": entry.drafts })
@@ -90,11 +90,11 @@ impl Log {
         self.0.iter().map(write).collect()
     }
 
-    /// Reads the changes. One that is broken is left out, because the book is whole without it.
-    pub(super) fn read(value: &Value, nodes: &[Arc<Node>]) -> Log {
+    /// Reads the changes. One that is broken is left out, because the canvas is whole without it.
+    pub(super) fn read(value: &Value, documents: &[Arc<Document>]) -> Log {
         let read = |raw: &Value| {
             let text = |name: &str| raw[name].as_str().map(str::to_string);
-            let before = raw["before"].as_array()?.iter().map(|pair| Some((pair[0].as_u64()? as usize, nodes.get(pair[1].as_u64()? as usize)?.clone())));
+            let before = raw["before"].as_array()?.iter().map(|pair| Some((pair[0].as_u64()? as usize, documents.get(pair[1].as_u64()? as usize)?.clone())));
             let after = raw["after"].as_array()?.iter().map(|pair| Some((pair[0].as_str()?.to_string(), pair[1].as_str()?.to_string())));
             Some(Entry {
                 operation: text("operation")?,
@@ -133,7 +133,7 @@ pub(super) struct Change<'a> {
     pub is_approved: bool,
 }
 
-impl Book {
+impl Canvas {
     /// Words at a card that were not sent: its changed question, or a new question below it.
     fn written(&self, is_question: bool, id: &str) -> Option<&str> {
         if is_question { self.draft(id) } else { Some(self.unsent(Field::Below(id))).filter(|words| !words.is_empty()) }
@@ -150,20 +150,20 @@ impl Book {
         Ok(Some(result))
     }
 
-    /// Takes over a changed copy of this book and writes down what is different. Returns the ids of the cards that are.
-    pub(super) fn take_over(&mut self, changed: Book, change: Change, result: impl FnOnce(&Book, &[String]) -> Value) -> Value {
-        let is_same = |node: &Arc<Node>, other: Option<&Arc<Node>>| other.is_some_and(|other| Arc::ptr_eq(node, other) || node == other);
-        let before: Vec<(usize, Arc<Node>)> = self.nodes.values().enumerate().filter(|(_, node)| !is_same(node, changed.nodes.get(&node.id))).map(|(at, node)| (at, node.clone())).collect();
-        let after: Vec<(String, String)> = changed.nodes.values().filter(|node| !is_same(node, self.nodes.get(&node.id))).map(|node| (node.id.clone(), left(node))).collect();
-        let only_in = |these: &Book, those: &Book| {
+    /// Takes over a changed copy of this canvas and writes down what is different. Returns the ids of the cards that are.
+    pub(super) fn take_over(&mut self, changed: Canvas, change: Change, result: impl FnOnce(&Canvas, &[String]) -> Value) -> Value {
+        let is_same = |document: &Arc<Document>, other: Option<&Arc<Document>>| other.is_some_and(|other| Arc::ptr_eq(document, other) || document == other);
+        let before: Vec<(usize, Arc<Document>)> = self.documents.values().enumerate().filter(|(_, document)| !is_same(document, changed.documents.get(&document.id))).map(|(at, document)| (at, document.clone())).collect();
+        let after: Vec<(String, String)> = changed.documents.values().filter(|document| !is_same(document, self.documents.get(&document.id))).map(|document| (document.id.clone(), left(document))).collect();
+        let only_in = |these: &Canvas, those: &Canvas| {
             let known: HashSet<String> = those.edges().map(Value::to_string).collect();
             these.edges().filter(|edge| !known.contains(&edge.to_string())).cloned().collect::<Vec<Value>>()
         };
-        let fields_of = |book: &Book, id: &str| book.json_fields().get(id).cloned().unwrap_or_default();
-        let fields: Vec<(String, Value, Value)> = changed.nodes.keys().map(|id| (id.clone(), fields_of(self, id), fields_of(&changed, id))).filter(|(_, before, after)| before != after).collect();
+        let fields_of = |canvas: &Canvas, id: &str| canvas.json_fields().get(id).cloned().unwrap_or_default();
+        let fields: Vec<(String, Value, Value)> = changed.documents.keys().map(|id| (id.clone(), fields_of(self, id), fields_of(&changed, id))).filter(|(_, before, after)| before != after).collect();
         let is_new = |(is_question, id): &(bool, String)| changed.written(*is_question, id) != self.written(*is_question, id);
-        let drafts = changed.nodes.keys().flat_map(|id| [(true, id.clone()), (false, id.clone())]).filter(is_new).filter_map(|(is_question, id)| Some((is_question, changed.written(is_question, &id)?.to_string(), id))).map(|(is_question, words, id)| (is_question, id, words)).collect();
-        let mut ids: Vec<String> = before.iter().map(|(_, node)| node.id.clone()).collect();
+        let drafts = changed.documents.keys().flat_map(|id| [(true, id.clone()), (false, id.clone())]).filter(is_new).filter_map(|(is_question, id)| Some((is_question, changed.written(is_question, &id)?.to_string(), id))).map(|(is_question, words, id)| (is_question, id, words)).collect();
+        let mut ids: Vec<String> = before.iter().map(|(_, document)| document.id.clone()).collect();
         ids.extend(after.iter().map(|(id, _)| id).chain(fields.iter().map(|(id, ..)| id)).filter(|id| !ids.contains(id)).cloned().collect::<std::collections::BTreeSet<_>>());
         let entry = Entry {
             operation: change.operation.to_string(),
@@ -193,7 +193,7 @@ impl Book {
         if self.log.0.len() > MOST {
             let oldest = self.log.0.remove(0);
             // Nothing brings these cards back any more.
-            let gone: Vec<String> = oldest.before.iter().map(|(_, node)| node.id.clone()).filter(|id| !self.knows(id) && !self.log.nodes().any(|node| node.id == *id)).collect();
+            let gone: Vec<String> = oldest.before.iter().map(|(_, document)| document.id.clone()).filter(|id| !self.knows(id) && !self.log.documents().any(|document| document.id == *id)).collect();
             self.forget_words(&gone);
         }
     }
@@ -223,10 +223,10 @@ impl Book {
     pub(super) fn put_back_change(&mut self, operation: &str) -> Result<(), Refusal> {
         let entry = self.log.find(operation).cloned().ok_or_else(|| Refusal::new("missing_source", format!("There is no change {operation} that can be undone.")))?;
         let conflict = |what: String| Err(Refusal::new("conflict", format!("{what} has changed since. Undo would lose that.")));
-        if let Some((id, _)) = entry.after.iter().find(|(id, after)| self.node(id).is_none_or(|node| !is_as_left(node, after))) {
+        if let Some((id, _)) = entry.after.iter().find(|(id, after)| self.document(id).is_none_or(|document| !is_as_left(document, after))) {
             return conflict(format!("Card {id}"));
         }
-        let added: Vec<&String> = entry.after.iter().map(|(id, _)| id).filter(|id| !entry.before.iter().any(|(_, node)| node.id == **id)).collect();
+        let added: Vec<&String> = entry.after.iter().map(|(id, _)| id).filter(|id| !entry.before.iter().any(|(_, document)| document.id == **id)).collect();
         for id in &added {
             let is_agents = |is_question: bool, words: &str| entry.drafts.iter().any(|(question, card, known)| *question == is_question && card == *id && known == words);
             let has_words = [true, false].into_iter().any(|is_question| self.written(is_question, id).is_some_and(|words| !is_agents(is_question, words)));
@@ -248,9 +248,9 @@ impl Book {
             return conflict(format!("What is written at card {id}"));
         }
         // Later changes may have taken away what the old state leans on, or begun to lean on a card that would go.
-        let will_be_here = |id: &str| entry.before.iter().any(|(_, node)| node.id == id) || self.node(id).is_some() && !added.iter().any(|added| *added == id);
-        if let Some((_, node)) = entry.before.iter().find(|(_, node)| node.parent_id.as_ref().is_some_and(|parent| !will_be_here(parent))) {
-            return conflict(format!("What is above card {}", node.id));
+        let will_be_here = |id: &str| entry.before.iter().any(|(_, document)| document.id == id) || self.document(id).is_some() && !added.iter().any(|added| *added == id);
+        if let Some((_, document)) = entry.before.iter().find(|(_, document)| document.parent_id.as_ref().is_some_and(|parent| !will_be_here(parent))) {
+            return conflict(format!("What is above card {}", document.id));
         }
         fn ends(link: &Value) -> impl Iterator<Item = &str> {
             ["fromNode", "toNode"].into_iter().filter_map(|end| link[end].as_str())
@@ -270,13 +270,13 @@ impl Book {
         for (id, before, _) in &entry.fields {
             self.set_json_fields(id, Some(before.clone()).filter(|before| !before.is_null()));
         }
-        self.nodes.retain(|id, _| !added.contains(&id));
-        for (at, node) in &entry.before {
-            match self.nodes.get_mut(&node.id) {
+        self.documents.retain(|id, _| !added.contains(&id));
+        for (at, document) in &entry.before {
+            match self.documents.get_mut(&document.id) {
                 // The answer that arrived in the meantime stays, and only its card goes back.
-                Some(now) if node.is_pending && !now.is_pending => Arc::make_mut(now).arrange_as(node),
-                Some(now) => *now = node.clone(),
-                None => drop(self.nodes.shift_insert((*at).min(self.nodes.len()), node.id.clone(), node.clone())),
+                Some(now) if document.is_pending && !now.is_pending => Arc::make_mut(now).arrange_as(document),
+                Some(now) => *now = document.clone(),
+                None => drop(self.documents.shift_insert((*at).min(self.documents.len()), document.id.clone(), document.clone())),
             }
         }
         if let Some(title) = entry.title {
@@ -303,8 +303,8 @@ impl Book {
     pub fn forget_agents(&mut self) {
         self.log = Log::default();
         self.proposals.clear();
-        for node in self.nodes.values_mut().filter(|node| node.extensions.contains_key(super::change::WROTE)) {
-            Arc::make_mut(node).extensions.shift_remove(super::change::WROTE);
+        for document in self.documents.values_mut().filter(|document| document.extensions.contains_key(super::change::WROTE)) {
+            Arc::make_mut(document).extensions.shift_remove(super::change::WROTE);
         }
     }
 }

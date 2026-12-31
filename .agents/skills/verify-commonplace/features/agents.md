@@ -28,7 +28,7 @@ Preconditions:
 - **Ask.** Click the text of the Card, then run `u key tab`, `u type "How cold?"` and `u key cmd-enter`. Then `u wait "agent answered"`. A Card `Agent answer` shows `“How cold?”`. `agent.txt` has `question: How cold?`, and `provider.jsonl` has no new Question.
 - **End.** Run `u press "End the session (the canvas stays saved)"`. `agent.txt` ends with `"status":"session_closed"` and `"reason":"done"`, and the script ends by itself. `u read` shows `Session ended`.
 
-- **Suggest from a script.** After **Ask**, take the short link to the data folder with `find /private/tmp -maxdepth 1 -lname "$PWD/build/verify/NAME/data"` and the id of the book from `build/verify/NAME/data/books`. Run `COMMONPLACE_APP_DIR=LINK build/CommonplaceBench.app/Contents/MacOS/Commonplace tool read --book ID`, and then `tool change` with its `revision`, an `operation_id` and an `edit` of the first Card. It prints `needs_confirmation`, and the window has `1 change to review`. Run `u press Apply`. The Card has the new words, and the same command again prints `"status":"saved"`.
+- **Suggest from a script.** After **Ask**, take the short link to the data folder with `find /private/tmp -maxdepth 1 -lname "$PWD/build/verify/NAME/data"` and the canvas ID from `build/verify/NAME/data/books`. Run `COMMONPLACE_APP_DIR=LINK build/CommonplaceBench.app/Contents/MacOS/Commonplace tool read --canvas ID`, and then `tool change` with its `revision`, an `operation_id` and an `edit` of the first Card. It prints `needs_confirmation`, and the window has `1 change to review`. Run `u press Apply`. The Card has the new words, and the same command again prints `"status":"saved"`.
 
 ## Gotchas
 
@@ -36,5 +36,5 @@ Preconditions:
 
 - The script is a stand-in with fixed answers. It proves the connection and the app, not a real Claude Code or Codex.
 - `agent.jsonl` has every message in both directions. Read it when nothing happens.
-- `tests/mcp_stdio.rs` and `tests/mcp_live.rs` cover the tools for saved documents and a lost connection without a window.
+- `tests/mcp_stdio.rs` and `tests/mcp_live.rs` cover the tools for saved canvases and a lost connection without a window.
 - Not driven yet: `agent-away`, pictures from Codex, the display of how full the agent's memory is, and a Transcription of a PDF by an agent.

@@ -1,9 +1,9 @@
 //! All shortcuts of the app on one panel. Command-Slash opens and closes it everywhere.
 
 use super::{
-    Canvas,
+    CanvasView,
     commands::{ActualSize, Alone, CopyDocument, EditAnswer, EditQuestion, Help, LastMark, NextMark, Rewrite, RewriteBranch, Save, SaveAs, Settings, Source, StopAnswer, Tidy, ToggleMinimap, ToggleTheme, ZoomIn, ZoomOut, ZoomToFit},
-    keys::{Back, Branch, Delete, End, Fold, LastStop, LeaveCard, Left, LineDown, LineUp, NextStop, OpenMark, PageDown, PageUp, Read, Right, SelectDown, SelectLeft, SelectRight, SelectUp, Top},
+    keys::{Back, Branch, Delete, End, Collapse, LastStop, LeaveCard, Left, LineDown, LineUp, NextStop, OpenMark, PageDown, PageUp, Read, Right, SelectDown, SelectLeft, SelectRight, SelectUp, Top},
     library, note, palette,
 };
 use crate::{
@@ -28,7 +28,7 @@ const GROUPS: [Group; 8] = [
         &[
             ("Command Palette", &[&palette::Commands]),
             ("Find", &[&palette::Find]),
-            ("New Book", &[&library::NewDocument]),
+            ("New Canvas", &[&library::NewCanvas]),
             ("Open File", &[&library::OpenFile]),
             ("Save", &[&Save]),
             ("Save As", &[&SaveAs]),
@@ -44,7 +44,7 @@ const GROUPS: [Group; 8] = [
             ("Open in Reader", &[&Read]),
             ("New Branch", &[&Branch]),
             ("Delete Branch", &[&Delete]),
-            ("Collapse or Expand", &[&Fold]),
+            ("Collapse or Expand", &[&Collapse]),
             ("Leave Card", &[&Back, &LeaveCard]),
             ("Tidy Up", &[&Tidy]),
             ("Zoom In or Out", &[&ZoomIn, &ZoomOut]),
@@ -66,7 +66,7 @@ const GROUPS: [Group; 8] = [
             ("Page Down", &[&PageDown]),
             ("Go to Top", &[&Top]),
             ("Go to End", &[&End]),
-            ("Back to Canvas", &[&Back]),
+            ("Back to Canvas View", &[&Back]),
         ],
     ),
     (
@@ -84,7 +84,7 @@ const GROUPS: [Group; 8] = [
         &[
             ("Ask or Rewrite", &[&Enter { secondary: true, shift: false }]),
             ("Keep Note or Answer", &[&Enter { secondary: false, shift: false }]),
-            ("Place Note on Canvas", &[&composer::PlaceNote]),
+            ("Place Note on Canvas View", &[&composer::PlaceNote]),
             ("New Line", &[&Enter { secondary: false, shift: true }]),
             ("Ask a Quick Question", &[&composer::First, &composer::Second, &composer::Third]),
             ("Thumbs Up or Down", &[&composer::ThumbsUp, &composer::ThumbsDown]),
@@ -94,7 +94,7 @@ const GROUPS: [Group; 8] = [
     ),
     (
         "Open Note",
-        &[("Ask", &[&note::Ask]), ("Edit", &[&note::Edit]), ("Place on Canvas", &[&note::Place]), ("Delete", &[&note::Delete]), ("Close Note", &[&note::Close])],
+        &[("Ask", &[&note::Ask]), ("Edit", &[&note::Edit]), ("Place on Canvas View", &[&note::Place]), ("Delete", &[&note::Delete]), ("Close Note", &[&note::Close])],
     ),
     (
         "Window",
@@ -194,7 +194,7 @@ pub(super) struct Shortcuts {
     _left: Subscription,
 }
 
-impl Canvas {
+impl CanvasView {
     pub(super) fn toggle_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shortcuts.is_some() {
             return self.close_shortcuts(window, cx);
@@ -204,8 +204,8 @@ impl Canvas {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         // Another command that takes the keyboard, such as the search, also takes the place of the panel.
-        let left = cx.on_focus_out(&focus, window, |canvas, _, window, cx| {
-            canvas.dismiss_panels(window, cx);
+        let left = cx.on_focus_out(&focus, window, |canvas_view, _, window, cx| {
+            canvas_view.dismiss_panels(window, cx);
         });
         self.shortcuts = Some(Shortcuts { focus, before, scroll: ScrollHandle::new(), _left: left });
         cx.notify();
@@ -237,7 +237,7 @@ impl Canvas {
             .rounded(px(6.))
             .hover(move |style| style.bg(hover))
             .child(controls::icon("close", 16., theme.dim))
-            .on_click(cx.listener(|canvas, _, window, cx| canvas.close_shortcuts(window, cx)));
+            .on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.close_shortcuts(window, cx)));
         let head = div()
             .flex_none()
             .flex()
@@ -256,12 +256,12 @@ impl Canvas {
             .aria_label("Keyboard Shortcuts")
             .key_context("Dialog")
             .track_focus(&shortcuts.focus)
-            .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_shortcuts(window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &controls::Close, window, cx| canvas_view.close_shortcuts(window, cx)))
             .on_action(move |_: &controls::Next, window, cx| controls::step_focus(&next, false, window, cx))
             .on_action(move |_: &controls::Last, window, cx| controls::step_focus(&last, true, window, cx))
-            .on_key_down(cx.listener(|canvas, event: &gpui::KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
-                "down" => canvas.scroll_shortcuts(40., cx),
-                "up" => canvas.scroll_shortcuts(-40., cx),
+            .on_key_down(cx.listener(|canvas_view, event: &gpui::KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
+                "down" => canvas_view.scroll_shortcuts(40., cx),
+                "up" => canvas_view.scroll_shortcuts(-40., cx),
                 _ => {}
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -282,7 +282,7 @@ impl Canvas {
             .child(body);
         // It opens and closes at once, because the keyboard does it.
         let backdrop = div().absolute().inset_0().occlude().flex().items_center().justify_center().p(px(MARGIN)).bg(theme.scrim);
-        Some(backdrop.on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| canvas.close_shortcuts(window, cx))).child(panel).into_any_element())
+        Some(backdrop.on_mouse_down(MouseButton::Left, cx.listener(|canvas_view, _, window, cx| canvas_view.close_shortcuts(window, cx))).child(panel).into_any_element())
     }
 }
 

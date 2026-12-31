@@ -67,7 +67,7 @@ fn main() {
             let _window = opening.await.expect("a window can be opened");
             #[cfg(feature = "bench")]
             cx.update(|cx| {
-                commonplace::bench::print_costs(_window, canvas::Canvas::bench_step, cx);
+                commonplace::bench::print_costs(_window, canvas::CanvasView::bench_step, cx);
                 commonplace::bench::play_script(_window.into(), window::draw_now, cx);
             });
             // Neither the menu bar nor agents are needed for the first frame.

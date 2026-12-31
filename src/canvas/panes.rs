@@ -1,7 +1,7 @@
 //! Draws the reader: each pane with its text, its bar, its tab and the field for questions.
 
 use super::{
-    Canvas, Drag,
+    CanvasView, Drag,
     attached::SIZE,
     paint::TextPainter,
     reader::{BAR, GUTTER, LEAVE, TOP, strip_place},
@@ -26,7 +26,7 @@ const ENTER: Duration = Duration::from_millis(220);
 #[derive(Default)]
 pub(super) struct TabTitles(HashMap<(String, u32, bool, bool), Option<Arc<RenderImage>>>);
 
-impl Canvas {
+impl CanvasView {
     /// The reader, and how much of it can be seen while it appears or goes away.
     pub(super) fn reader(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (scale, opacity) = self.flight();
@@ -46,7 +46,7 @@ impl Canvas {
         let mut leaving = vec![];
         for (index, (_, frame, since)) in self.reader.leaving.iter().enumerate() {
             let left = 1. - ease_out(since.elapsed().as_secs_f32() / LEAVE.as_secs_f32());
-            leaving.push(div().absolute().left(px(frame.x)).top_0().w(px(frame.width)).h_full().bg(theme.background).opacity(left).child(PaneText { canvas: cx.entity(), place: Place::Leaving(index) }));
+            leaving.push(div().absolute().left(px(frame.x)).top_0().w(px(frame.width)).h_full().bg(theme.background).opacity(left).child(PaneText { canvas_view: cx.entity(), place: Place::Leaving(index) }));
         }
         let (from, to) = (self.in_flight(self.area.origin), self.in_flight(self.area.bottom_right()));
         let reader = div().absolute().left(from.x).top(from.y).w(to.x - from.x).h(to.y - from.y).occlude().bg(theme.background).opacity(opacity);
@@ -73,7 +73,7 @@ impl Canvas {
             .absolute()
             .size_full()
             .opacity(opacity)
-            .child(PaneText { canvas: cx.entity(), place: Place::Open(index) })
+            .child(PaneText { canvas_view: cx.entity(), place: Place::Open(index) })
             .child(self.with_keys(div(), "Stop", cx).children(stops))
             // A PDF fills the whole pane.
             .children((!self.fills_pane(index)).then(|| self.bar(index, theme, cx)))
@@ -143,24 +143,24 @@ impl Canvas {
                     .child(div().flex_1().min_w_0().px(px(6.)).overflow_hidden().whitespace_nowrap().text_ellipsis().when(!pane.heading.is_gone(), |bar| bar.child(div().relative().top(px(3. * (1. - pane.heading.amount()))).opacity(pane.heading.amount()).overflow_hidden().text_ellipsis().child(title.clone()))))
                     .when(self.can_stop(&pane.id), |bar| {
                         let id = pane.id.clone();
-                        bar.child(button("stop", "stop", "Stop".into(), "Stop writing", true).on_click(cx.listener(move |canvas, _, _, cx| canvas.stop(&id, cx))))
+                        bar.child(button("stop", "stop", "Stop".into(), "Stop writing", true).on_click(cx.listener(move |canvas_view, _, _, cx| canvas_view.stop(&id, cx))))
                     })
                     .children(self.index_of(&pane.id).filter(|card| self.cards[*card].versions > 1).map(|card| {
                         let label = format!("{} versions", self.cards[card].versions);
-                        button("versions", "fold-children", label, "Show versions", false).on_click(cx.listener(move |canvas, event: &gpui::ClickEvent, window, cx| {
-                            canvas.toggle_versions_at(card, bounds(event.position(), size(px(0.), px(0.))), window, cx);
+                        button("versions", "fold-children", label, "Show versions", false).on_click(cx.listener(move |canvas_view, event: &gpui::ClickEvent, window, cx| {
+                            canvas_view.toggle_versions_at(card, bounds(event.position(), size(px(0.), px(0.))), window, cx);
                         }))
                     }))
                     .when(is_alone || self.reader.panes.len() > 1, |bar| {
                         let (icon, label, hint) = if is_alone { ("contract", "Show the whole trail".to_string(), "Show the trail · ⌘D") } else { ("expand", format!("Read {title} alone"), "Read alone · ⌘D") };
-                        bar.child(button("alone", icon, label, hint, is_alone).on_click(cx.listener(move |canvas, _, window, cx| canvas.toggle_alone(index, window, cx))))
+                        bar.child(button("alone", icon, label, hint, is_alone).on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.toggle_alone(index, window, cx))))
                     })
-                    .when(index > 0, |bar| bar.child(button("close", "close", format!("Close {title}"), "Close", false).on_click(cx.listener(move |canvas, _, window, cx| canvas.close_pane(index, window, cx))))),
+                    .when(index > 0, |bar| bar.child(button("close", "close", format!("Close {title}"), "Close", false).on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.close_pane(index, window, cx))))),
             )
     }
 
     pub(super) fn title_of(&self, id: &str) -> String {
-        let title = self.book.as_ref().and_then(|book| book.node(id)).map(|node| node.title.trim()).unwrap_or_default();
+        let title = self.canvas.as_ref().and_then(|canvas| canvas.document(id)).map(|document| document.title.trim()).unwrap_or_default();
         if title.is_empty() { "Untitled".into() } else { title.to_string() }
     }
 
@@ -191,7 +191,7 @@ impl Canvas {
         self.with_keys(tab, "Stop", cx)
             .focus_visible(move |style| style.border_2().border_color(accent))
             .when(fold > 0.5, |tab| tab.tab_index(0))
-            .on_scroll(cx.listener(move |canvas, event, window, cx| canvas.pane_scrolled(index, event, window, cx)))
+            .on_scroll(cx.listener(move |canvas_view, event, window, cx| canvas_view.pane_scrolled(index, event, window, cx)))
             .absolute()
             .top_0()
             .left_0()
@@ -202,13 +202,13 @@ impl Canvas {
             .bg(if is_hovered { theme.tab_active } else { theme.tab })
             .children(image.map(|image| img(image).absolute().top(px(22.)).left(px((frame.tab - 40.) / 2.)).w(px(40.)).h(px(height))))
             .when(fold > 0.5, |tab| tab.occlude().cursor_pointer())
-            .on_hover(cx.listener(move |canvas, is_over: &bool, _, cx| {
-                if canvas.reader.stage.point_at(is_over.then_some(index)) {
-                    canvas.reader.hovered = is_over.then_some(index);
+            .on_hover(cx.listener(move |canvas_view, is_over: &bool, _, cx| {
+                if canvas_view.reader.stage.point_at(is_over.then_some(index)) {
+                    canvas_view.reader.hovered = is_over.then_some(index);
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |canvas, _, window, cx| canvas.reveal_pane(index, window, cx)))
+            .on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.reveal_pane(index, window, cx)))
             .into_any_element()
     }
 
@@ -289,9 +289,9 @@ impl Canvas {
     }
 }
 
-/// The text of one pane. It takes the mouse as the canvas does for cards.
+/// The text of one pane. It takes the mouse as the canvas view does for cards.
 struct PaneText {
-    canvas: Entity<Canvas>,
+    canvas_view: Entity<CanvasView>,
     place: Place,
 }
 
@@ -326,40 +326,40 @@ impl Element for PaneText {
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, area: Bounds<Pixels>, _: &mut (), hitbox: &mut Hitbox, window: &mut Window, cx: &mut App) {
         let theme = *cx.global::<Theme>();
         let place = self.place;
-        self.canvas.update(cx, |canvas, cx| window.with_content_mask(Some(ContentMask { bounds: area }), |window| canvas.paint_pane(place, &theme, window, cx)));
+        self.canvas_view.update(cx, |canvas_view, cx| window.with_content_mask(Some(ContentMask { bounds: area }), |window| canvas_view.paint_pane(place, &theme, window, cx)));
         let Place::Open(index) = place else { return };
-        if hitbox.is_hovered(window) || matches!(self.canvas.read(cx).drag, Drag::Select) {
-            window.set_cursor_style(self.canvas.read(cx).pane_cursor(index, window.mouse_position()), hitbox);
+        if hitbox.is_hovered(window) || matches!(self.canvas_view.read(cx).drag, Drag::Select) {
+            window.set_cursor_style(self.canvas_view.read(cx).pane_cursor(index, window.mouse_position()), hitbox);
         }
-        let (canvas, own) = (self.canvas.clone(), hitbox.clone());
+        let (canvas_view, own) = (self.canvas_view.clone(), hitbox.clone());
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase.bubble() && event.button == MouseButton::Left && own.is_hovered(window) {
-                canvas.update(cx, |canvas, cx| canvas.pane_pressed(index, event, window, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.pane_pressed(index, event, window, cx));
             }
         });
-        let (canvas, own) = (self.canvas.clone(), hitbox.clone());
+        let (canvas_view, own) = (self.canvas_view.clone(), hitbox.clone());
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase.bubble() {
                 let is_over = own.is_hovered(window);
-                canvas.update(cx, |canvas, cx| canvas.pane_moved(index, is_over, event, window, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.pane_moved(index, is_over, event, window, cx));
             }
         });
-        let canvas = self.canvas.clone();
+        let canvas_view = self.canvas_view.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.bubble() && event.button == MouseButton::Left {
-                canvas.update(cx, |canvas, cx| canvas.mouse_up(event, window, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.mouse_up(event, window, cx));
             }
         });
-        let (canvas, own) = (self.canvas.clone(), hitbox.clone());
+        let (canvas_view, own) = (self.canvas_view.clone(), hitbox.clone());
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase.bubble() && own.should_handle_scroll(window) {
-                canvas.update(cx, |canvas, cx| canvas.pane_scrolled(index, event, window, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.pane_scrolled(index, event, window, cx));
             }
         });
-        let (canvas, own) = (self.canvas.clone(), hitbox.clone());
+        let (canvas_view, own) = (self.canvas_view.clone(), hitbox.clone());
         window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
             if phase.bubble() && own.is_hovered(window) {
-                canvas.update(cx, |canvas, cx| canvas.pane_pinched(index, event.position, 1. + event.delta, window, cx));
+                canvas_view.update(cx, |canvas_view, cx| canvas_view.pane_pinched(index, event.position, 1. + event.delta, window, cx));
             }
         });
     }

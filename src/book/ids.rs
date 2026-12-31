@@ -48,7 +48,7 @@ const NOUNS: [&str; 64] = [
     "thunder", "toast", "truffle", "tulip", "tunnel", "waffle", "walnut", "whisker", "willow", "wonder", "wren", "yarrow", "zeppelin",
 ];
 
-/// The id of a new book, such as `sunny-otter-4k2x9a`.
+/// The id of a new canvas, such as `sunny-otter-4k2x9a`.
 pub fn whimsical() -> String {
     let bytes = random::<8>();
     format!("{}-{}-{}", ADJECTIVES[bytes[0] as usize % 64], NOUNS[bytes[1] as usize % 64], spell(&bytes[2..]))

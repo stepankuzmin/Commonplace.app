@@ -1,8 +1,8 @@
-//! What the menu bar can do with the canvas, wherever the keyboard is in the window.
+//! What the menu bar can do with the canvas view, wherever the keyboard is in the window.
 
-use super::{Canvas, card::Card, library, versions::Scope};
+use super::{CanvasView, card::Card, library, versions::Scope};
 use crate::{
-    book::Node,
+    book::Document,
     menu_bar::{CloseWindow, Minimize, Zoom},
     theme::Theme,
     window::keep_place,
@@ -15,7 +15,7 @@ actions!(commands, [Settings, CopyDocument, CopyTrail, Save, SaveAs, ZoomIn, Zoo
 pub(super) fn keys() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("cmd-,", Settings, None),
-        KeyBinding::new("cmd-n", library::NewDocument, None),
+        KeyBinding::new("cmd-n", library::NewCanvas, None),
         KeyBinding::new("cmd-o", library::OpenFile, None),
         KeyBinding::new("cmd-s", Save, None),
         KeyBinding::new("cmd-shift-s", SaveAs, None),
@@ -58,7 +58,7 @@ pub struct Shown {
     pub recent: Rc<[PathBuf]>,
 }
 
-impl Canvas {
+impl CanvasView {
     pub fn shown(&self, cx: &App) -> Shown {
         Shown { has_reader: self.reader.is_shown, is_dark: cx.global::<Theme>().is_dark, recent: cx.try_global::<Recent>().cloned().unwrap_or_default().0 }
     }
@@ -67,9 +67,9 @@ impl Canvas {
     pub fn look_for_recent(&self, cx: &mut Context<Self>) {
         let store = self.store.clone();
         let look = cx.background_spawn(async move { store.recent() });
-        cx.spawn(async move |canvas, cx| {
+        cx.spawn(async move |canvas_view, cx| {
             let recent = look.await;
-            let _ = canvas.update(cx, |_, cx| {
+            let _ = canvas_view.update(cx, |_, cx| {
                 cx.set_global(Recent(recent.into()));
                 cx.notify();
             });
@@ -92,24 +92,24 @@ impl Canvas {
         }
     }
 
-    /// Whether a dialog covers the card and the canvas.
+    /// Whether a dialog covers the card and the canvas view.
     pub(super) fn is_behind(&self) -> bool {
         self.setup.sheet().is_some() || self.library.has_entry() || self.content.has_lightbox()
     }
 
     pub(super) fn is_ask(&self, card: usize) -> bool {
-        self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(Node::is_ask)
+        self.canvas.as_ref().and_then(|canvas| canvas.document(&self.cards[card].id)).is_some_and(Document::is_ask)
     }
 
     /// Commands that change or repeat a question. While words are written they wait, so that nothing that was typed gets lost.
     fn question_commands(&self, view: Div, cx: &mut Context<Self>) -> Div {
         let Some(card) = self.selected_card().filter(|_| self.writing.is_none()) else { return view };
         let is_ask = self.is_ask(card);
-        view.when(is_ask || self.can_edit_note(card), |view| view.on_action(cx.listener(|canvas, _: &EditQuestion, window, cx| canvas.on_selected(Self::edit_own_words, window, cx))))
-            .when(self.can_edit_text(card), |view| view.on_action(cx.listener(|canvas, _: &EditAnswer, window, cx| canvas.on_selected(Self::edit_whole_answer, window, cx))))
+        view.when(is_ask || self.can_edit_note(card), |view| view.on_action(cx.listener(|canvas_view, _: &EditQuestion, window, cx| canvas_view.on_selected(Self::edit_own_words, window, cx))))
+            .when(self.can_edit_text(card), |view| view.on_action(cx.listener(|canvas_view, _: &EditAnswer, window, cx| canvas_view.on_selected(Self::edit_whole_answer, window, cx))))
             .when(is_ask, |view| {
-                view.on_action(cx.listener(|canvas, _: &Rewrite, window, cx| canvas.on_selected(|canvas, card, _, cx| canvas.regenerate(&canvas.cards[card].id.clone(), Scope::One, cx), window, cx)))
-                    .on_action(cx.listener(|canvas, _: &RewriteBranch, window, cx| canvas.on_selected(|canvas, card, _, cx| canvas.regenerate(&canvas.cards[card].id.clone(), Scope::Branch, cx), window, cx)))
+                view.on_action(cx.listener(|canvas_view, _: &Rewrite, window, cx| canvas_view.on_selected(|canvas_view, card, _, cx| canvas_view.rewrite(&canvas_view.cards[card].id.clone(), Scope::One, cx), window, cx)))
+                    .on_action(cx.listener(|canvas_view, _: &RewriteBranch, window, cx| canvas_view.on_selected(|canvas_view, card, _, cx| canvas_view.rewrite(&canvas_view.cards[card].id.clone(), Scope::Branch, cx), window, cx)))
             })
     }
 
@@ -121,11 +121,11 @@ impl Canvas {
 
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settled = self.let_go(window, cx);
-        cx.spawn_in(window, async move |canvas, cx| {
+        cx.spawn_in(window, async move |canvas_view, cx| {
             if settled.await {
-                let _ = canvas.update_in(cx, |canvas, window, cx| {
+                let _ = canvas_view.update_in(cx, |canvas_view, window, cx| {
                     keep_place(cx);
-                    canvas.close(window, cx);
+                    canvas_view.close(window, cx);
                     window.remove_window();
                 });
             }
@@ -148,49 +148,49 @@ impl Canvas {
         true
     }
 
-    /// Commands that need a document are not there without one, so that their menu items are gray.
+    /// Commands that need a canvas are not there without one, so that their menu items are gray.
     pub(super) fn commands(&self, view: Div, cx: &mut Context<Self>) -> Div {
         let view = view
-            .on_action(cx.listener(|canvas, _: &Settings, window, cx| canvas.toggle_settings(window, cx)))
-            .on_action(cx.listener(|canvas, _: &Help, window, cx| canvas.toggle_shortcuts(window, cx)))
-            .on_action(cx.listener(|canvas, _: &ToggleTheme, window: &mut Window, cx| canvas.toggle_theme(window, cx)))
-            .on_action(cx.listener(|canvas, _: &CloseWindow, window, cx| canvas.close_window(window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &Settings, window, cx| canvas_view.toggle_settings(window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &Help, window, cx| canvas_view.toggle_shortcuts(window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &ToggleTheme, window: &mut Window, cx| canvas_view.toggle_theme(window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &CloseWindow, window, cx| canvas_view.close_window(window, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
-            .when(self.book.is_some(), |view| {
-                view.on_action(cx.listener(|canvas, _: &CopyDocument, _, cx| canvas.copy_at_hand(false, cx)))
-                    .on_action(cx.listener(|canvas, _: &CopyTrail, _, cx| canvas.copy_at_hand(true, cx)))
-                    .on_action(cx.listener(|canvas, _: &Save, window, cx| canvas.save_book(window, cx)))
-                    .on_action(cx.listener(|canvas, _: &SaveAs, window, cx| canvas.save_book_as(window, cx)))
+            .when(self.canvas.is_some(), |view| {
+                view.on_action(cx.listener(|canvas_view, _: &CopyDocument, _, cx| canvas_view.copy_at_hand(false, cx)))
+                    .on_action(cx.listener(|canvas_view, _: &CopyTrail, _, cx| canvas_view.copy_at_hand(true, cx)))
+                    .on_action(cx.listener(|canvas_view, _: &Save, window, cx| canvas_view.save_canvas(window, cx)))
+                    .on_action(cx.listener(|canvas_view, _: &SaveAs, window, cx| canvas_view.save_canvas_as(window, cx)))
             })
-            .when(self.cards.iter().any(|card| card.can_stop()), |view| view.on_action(cx.listener(|canvas, _: &StopAnswer, _, cx| canvas.stop_last_answer(cx))));
+            .when(self.cards.iter().any(|card| card.can_stop()), |view| view.on_action(cx.listener(|canvas_view, _: &StopAnswer, _, cx| canvas_view.stop_last_answer(cx))));
         if self.is_behind() {
             return view;
         }
         self.question_commands(view, cx)
-            .when(self.book.is_some(), |view| view.on_action(cx.listener(|canvas, _: &ReadOrReturn, window, cx| {
-                if canvas.reader.is_shown { canvas.close_reader(window, cx) } else { canvas.read_card_at_hand(window, cx) }
+            .when(self.canvas.is_some(), |view| view.on_action(cx.listener(|canvas_view, _: &ReadOrReturn, window, cx| {
+                if canvas_view.reader.is_shown { canvas_view.close_reader(window, cx) } else { canvas_view.read_card_at_hand(window, cx) }
             })))
             .when(self.reader.is_shown, |view| {
-                view.on_action(cx.listener(|canvas, _: &Alone, window, cx| canvas.toggle_alone(canvas.reader.index_of(&canvas.current).unwrap_or(0), window, cx)))
-                    .on_action(cx.listener(|canvas, _: &NextMark, _, cx| canvas.step_mark(1, cx)))
-                    .on_action(cx.listener(|canvas, _: &LastMark, _, cx| canvas.step_mark(-1, cx)))
-                    .on_action(cx.listener(|canvas, _: &Source, window, cx| {
-                        let id = canvas.current.clone();
-                        let has_source = canvas.index_of(&id).is_some_and(|card| canvas.cards[card].parent.is_some());
-                        if has_source { canvas.jump_to_source(&id, true, window, cx) } else { canvas.close_reader(window, cx) }
+                view.on_action(cx.listener(|canvas_view, _: &Alone, window, cx| canvas_view.toggle_alone(canvas_view.reader.index_of(&canvas_view.current).unwrap_or(0), window, cx)))
+                    .on_action(cx.listener(|canvas_view, _: &NextMark, _, cx| canvas_view.step_mark(1, cx)))
+                    .on_action(cx.listener(|canvas_view, _: &LastMark, _, cx| canvas_view.step_mark(-1, cx)))
+                    .on_action(cx.listener(|canvas_view, _: &Source, window, cx| {
+                        let id = canvas_view.current.clone();
+                        let has_source = canvas_view.index_of(&id).is_some_and(|card| canvas_view.cards[card].parent.is_some());
+                        if has_source { canvas_view.jump_to_source(&id, true, window, cx) } else { canvas_view.close_reader(window, cx) }
                     }))
             })
             .when(!self.reader.is_shown, |view| {
-                view.when(self.book.is_some(), |view| {
-                    view.on_action(cx.listener(|canvas, _: &NewNote, window, cx| canvas.start_note_in_the_middle(window, cx)))
-                        .on_action(cx.listener(|canvas, _: &ToggleMinimap, window, cx| canvas.toggle_minimap(window, cx)))
-                        .on_action(cx.listener(|canvas, _: &ZoomToFit, _, cx| canvas.show_all(true, cx)))
-                        .on_action(cx.listener(|canvas, _: &Tidy, _, cx| canvas.tidy(true, cx)))
+                view.when(self.canvas.is_some(), |view| {
+                    view.on_action(cx.listener(|canvas_view, _: &NewNote, window, cx| canvas_view.start_note_in_the_middle(window, cx)))
+                        .on_action(cx.listener(|canvas_view, _: &ToggleMinimap, window, cx| canvas_view.toggle_minimap(window, cx)))
+                        .on_action(cx.listener(|canvas_view, _: &ZoomToFit, _, cx| canvas_view.show_all(true, cx)))
+                        .on_action(cx.listener(|canvas_view, _: &Tidy, _, cx| canvas_view.tidy(true, cx)))
                 })
-                .on_action(cx.listener(|canvas, _: &ZoomIn, _, cx| canvas.zoom_middle(1.15, cx)))
-                    .on_action(cx.listener(|canvas, _: &ZoomOut, _, cx| canvas.zoom_middle(0.87, cx)))
-                    .on_action(cx.listener(|canvas, _: &ActualSize, _, cx| canvas.zoom_middle(1. / canvas.camera.scale, cx)))
+                .on_action(cx.listener(|canvas_view, _: &ZoomIn, _, cx| canvas_view.zoom_middle(1.15, cx)))
+                    .on_action(cx.listener(|canvas_view, _: &ZoomOut, _, cx| canvas_view.zoom_middle(0.87, cx)))
+                    .on_action(cx.listener(|canvas_view, _: &ActualSize, _, cx| canvas_view.zoom_middle(1. / canvas_view.camera.scale, cx)))
             })
     }
 }

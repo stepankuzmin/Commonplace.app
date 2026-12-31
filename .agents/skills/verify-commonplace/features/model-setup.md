@@ -7,14 +7,14 @@ Before the first question a person chooses who answers: OpenRouter, Claude Code,
 - `setup-first` shows the setup when nothing can answer yet.
 - `setup-custom` connects an endpoint by its address.
 - `setup-key` checks an OpenRouter key and saves it in the Keychain.
-- `setup-agent-tool` uses Claude Code or Codex, with a model and how hard it thinks.
+- `setup-provider-tool` uses Claude Code or Codex, with a model and how hard it thinks.
 - `setup-ollama` uses models on this Mac, or offers to download one.
 - `setup-model` picks a model from a list with a search field.
 - `setup-pages` picks the model that reads pages of a PDF.
 
 ## How to get to it (user POV)
 
-- Choose `Choose who answers` or `New Book` on the empty canvas.
+- Choose `Choose who answers` or `New Canvas` on the empty canvas.
 - Choose `Settings` at the top right, press Command-comma, or choose `Settings…` in the `Commonplace` menu. Then choose `Model`.
 - Choose `Open settings` in the search.
 - Ask a question that the provider refuses because of the key. The settings open by themselves.

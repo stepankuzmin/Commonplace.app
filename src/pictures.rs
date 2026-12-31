@@ -1,6 +1,6 @@
 //! Pictures that a person puts into a note or a question. They are made small enough for a model.
 
-use crate::{ai::prompts, book::{assets, ids}, pdf::Region, store::Store};
+use crate::{ai::prompts, book::{assets, ids}, pdf::Area, store::Store};
 use anyhow::{Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use gpui::{ClipboardEntry, ClipboardItem, ImageFormat, RenderImage};
@@ -102,13 +102,13 @@ pub fn thumbnail(path: &Path, (w, h): (f32, f32)) -> Result<Arc<RenderImage>> {
 }
 
 /// The pictures of a question, as models take them. Missing files are left out.
-pub fn for_model(store: &Store, book: &str, names: &[String], region: Option<Region>) -> Vec<prompts::Image> {
-    if let Some(region) = region {
-        let picture = region.picture(store, book).ok();
-        return picture.map(|bytes| prompts::Image { address: format!("data:image/png;base64,{}", BASE64.encode(bytes)), page: Some(region.page()) }).into_iter().collect();
+pub fn for_model(store: &Store, canvas: &str, names: &[String], area: Option<Area>) -> Vec<prompts::Image> {
+    if let Some(area) = area {
+        let picture = area.picture(store, canvas).ok();
+        return picture.map(|bytes| prompts::Image { address: format!("data:image/png;base64,{}", BASE64.encode(bytes)), page: Some(area.page()) }).into_iter().collect();
     }
     let read = |name: &String| {
-        let bytes = std::fs::read(store.asset(book, name).ok()?).ok()?;
+        let bytes = std::fs::read(store.asset(canvas, name).ok()?).ok()?;
         Some(prompts::Image { address: format!("data:{};base64,{}", assets::content_type(name), BASE64.encode(bytes)), page: None })
     };
     names.iter().filter_map(read).collect()

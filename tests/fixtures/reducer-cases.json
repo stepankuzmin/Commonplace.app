@@ -97,7 +97,7 @@
     }
    }
   ],
-  "expected_error": "Parent node missing not found"
+  "expected_error": "Parent document missing not found"
  },
  {
   "name": "branch_request missing node_id throws",
@@ -1331,6 +1331,6 @@
     }
    }
   ],
-  "expected_error": "Unsupported book event: future_event"
+  "expected_error": "Unsupported canvas event: future_event"
  }
 ]

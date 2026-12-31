@@ -1,4 +1,4 @@
-//! The same test books every time: a grid of answers, each branched from a passage in the card on its left.
+//! The same test canvases every time: a grid of answers, each branched from a passage in the card on its left.
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -37,20 +37,20 @@ impl Size {
     }
 }
 
-/// A folder like the app's own, in which one book was open last. `provider` is the address that answers questions.
+/// A folder like the app's own, in which one canvas was open last. `provider` is the address that answers questions.
 pub fn store(size: Size, camera: Option<(f64, f64, f64)>, provider: &str, folder: &Path) -> Result<PathBuf> {
     let store = folder.join(format!("store-{}", size.name()));
     let _ = std::fs::remove_dir_all(&store);
     ["books/homes", "books/views"].iter().try_for_each(|part| std::fs::create_dir_all(store.join(part)))?;
-    let book = book(size, camera);
-    let id = book["commonplace"]["id"].as_str().expect("the book has an id");
-    // A closed book is only a file of the person. The app knows where it is, how it was, and where the person was in it.
+    let canvas = canvas(size, camera);
+    let id = canvas["commonplace"]["id"].as_str().expect("the canvas has an id");
+    // A closed canvas is only a file of the person. The app knows where it is, how it was, and where the person was in it.
     let file = store.canonicalize()?.join("own.canvas");
-    std::fs::write(&file, book.to_string())?;
+    std::fs::write(&file, canvas.to_string())?;
     let known = file.metadata()?;
     let stamp = format!("{}-{}", known.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos(), known.len());
     std::fs::write(store.join(format!("books/homes/{id}.json")), json!({ "path": file, "stamp": stamp, "is_behind": false, "opened_at": 1 }).to_string())?;
-    std::fs::write(store.join(format!("books/views/{id}.json")), json!({ "book_id": id, "view_state": book["commonplace"]["view_state"] }).to_string())?;
+    std::fs::write(store.join(format!("books/views/{id}.json")), json!({ "book_id": id, "view_state": canvas["commonplace"]["view_state"] }).to_string())?;
     std::fs::write(store.join("preferences.json"), json!({ "version": 1, "values": { "last-book": id, "provider": "custom", "custom-address": provider, "custom-model": "bench" } }).to_string())?;
     Ok(store)
 }
@@ -58,14 +58,14 @@ pub fn store(size: Size, camera: Option<(f64, f64, f64)>, provider: &str, folder
 /// Writes a file to open in the app.
 pub fn file(size: Size, folder: &Path) -> Result<PathBuf> {
     let file = folder.join(format!("{}.canvas", size.name()));
-    std::fs::write(&file, book(size, None).to_string())?;
+    std::fs::write(&file, canvas(size, None).to_string())?;
     Ok(file)
 }
 
 /// `camera` is where the canvas opens: x, y and scale. Without it, the app shows all cards.
-fn book(size: Size, camera: Option<(f64, f64, f64)>) -> Value {
+fn canvas(size: Size, camera: Option<(f64, f64, f64)>) -> Value {
     let (columns, rows) = size.grid();
-    let mut nodes = vec![];
+    let mut documents = vec![];
     let mut edges = vec![];
     for column in 0..columns {
         for row in 0..rows {
@@ -79,20 +79,20 @@ fn book(size: Size, camera: Option<(f64, f64, f64)>) -> Value {
                     (json!(parent), json!({"selected_text": quote, "question": "Why?", "lens": null, "anchor": anchor, "branch_type": "selection"}))
                 }
             };
-            let node = id(column, row);
+            let document = id(column, row);
             if !parent.is_null() {
-                edges.push(json!({"id":format!("edge-{node}"), "fromNode":parent, "toNode":node}));
+                edges.push(json!({"id":format!("edge-{document}"), "fromNode":parent, "toNode":document}));
             }
-            nodes.push(json!({
-                "id": node, "type":"text", "text":answer(&node),
+            documents.push(json!({
+                "id": document, "type":"text", "text":answer(&document),
                 "x": (column as f64 * STEP.0) as i64, "y": (row as f64 * STEP.1) as i64,
                 "width": CARD.0 as i64, "height": CARD.1 as i64,
-                "commonplace":{"title":format!("Answer {node}"), "origin":origin}
+                "commonplace":{"title":format!("Answer {document}"), "origin":origin}
             }));
         }
     }
     let view = camera.map(|(x, y, scale)| json!({"mode": "canvas", "node_id": id(0, 0), "view": {"x": x, "y": y, "scale": scale}}));
-    json!({"nodes":nodes, "edges":edges, "commonplace":{"id": format!("bench-{}", size.name()), "title": "Benchmark", "root": id(0, 0),
+    json!({"nodes":documents, "edges":edges, "commonplace":{"id": format!("bench-{}", size.name()), "title": "Benchmark", "root": id(0, 0),
         "created_at": "2026-01-01T00:00:00.000Z", "updated_at": "2026-01-01T00:00:00.000Z", "view_state": view}})
 }
 

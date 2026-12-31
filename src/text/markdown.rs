@@ -125,7 +125,7 @@ pub enum Titled {
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Document {
+pub struct ParsedText {
     pub text: String,
     pub runs: Vec<(Range<usize>, Style)>,
     pub blocks: Vec<Block>,
@@ -142,7 +142,7 @@ pub struct Document {
     pub is_rough: bool,
 }
 
-impl Document {
+impl ParsedText {
     /// The pictures from the web that wait for a click.
     pub fn blocked(&self) -> impl Iterator<Item = String> {
         self.figures.iter().filter(|figure| figure.web == Web::Blocked).filter_map(Figure::remote)
@@ -203,8 +203,8 @@ impl Document {
 }
 
 /// Stretches a passage over the formulas it starts or ends in.
-pub fn whole(document: &Document, range: Range<usize>) -> Range<usize> {
-    let around = |at: usize| document.figures.iter().map(|figure| &figure.range).find(|figure| figure.start < at && at < figure.end);
+pub fn whole(parsed: &ParsedText, range: Range<usize>) -> Range<usize> {
+    let around = |at: usize| parsed.figures.iter().map(|figure| &figure.range).find(|figure| figure.start < at && at < figure.end);
     if range.is_empty() {
         return range;
     }
@@ -255,7 +255,7 @@ struct Builder<'a> {
     /// The line breaks inside paragraphs.
     line_breaks: Vec<usize>,
     block_id: Option<String>,
-    document: Document,
+    parsed: ParsedText,
     styles: Vec<Style>,
     lists: Vec<List>,
     left: f32,
@@ -281,7 +281,7 @@ pub struct Context<'a> {
     /// The address that relative links and images start from.
     pub base: Option<&'a str>,
     /// The saved picture of the place in a PDF that it is about.
-    pub region: Option<&'a str>,
+    pub area: Option<&'a str>,
     pub web: Allowed<'a>,
 }
 
@@ -296,26 +296,26 @@ pub enum Allowed<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub fn of(node: &'a crate::book::Node) -> Context<'a> {
-        // Only old books have such a picture.
-        let region = node.origin["crop_asset"].as_str().filter(|name| !node.is_note() && crate::book::assets::is_image(name));
-        let web = if waits_for_click(node) { Allowed::Chosen(&node.loads) } else { Allowed::All };
-        Context { learn: Some(node.extension("learn")), base: node.base_url.as_deref(), region, web }
+    pub fn of(document: &'a crate::book::Document) -> Context<'a> {
+        // Only old canvases have such a picture.
+        let area = document.origin["crop_asset"].as_str().filter(|name| !document.is_note() && crate::book::assets::is_image(name));
+        let web = if waits_for_click(document) { Allowed::Chosen(&document.loads) } else { Allowed::All };
+        Context { learn: Some(document.extension("learn")), base: document.base_url.as_deref(), area, web }
     }
 }
 
 /// The parts of Markdown that are read.
 pub(super) const OPTIONS: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_TASKLISTS);
 
-pub fn parse(source: &str) -> Document {
+pub fn parse(source: &str) -> ParsedText {
     parse_in(source, Context::default())
 }
 
-pub fn parse_node(node: &crate::book::Node) -> Document {
-    parse_in(&node.markdown, Context::of(node))
+pub fn parse_document(document: &crate::book::Document) -> ParsedText {
+    parse_in(&document.markdown, Context::of(document))
 }
 
-pub fn parse_in(source: &str, context: Context) -> Document {
+pub fn parse_in(source: &str, context: Context) -> ParsedText {
     let lifted = math::lift(source, OPTIONS);
     let has_formulas = lifted.is_some();
     let (source, formulas) = lifted.unwrap_or_else(|| (source.to_string(), vec![]));
@@ -326,7 +326,7 @@ pub fn parse_in(source: &str, context: Context) -> Document {
         is_hidden: false,
         line_breaks: vec![],
         block_id: None,
-        document: Document::default(),
+        parsed: ParsedText::default(),
         styles: vec![BODY],
         lists: vec![],
         left: 0.,
@@ -340,21 +340,21 @@ pub fn parse_in(source: &str, context: Context) -> Document {
         tables: 0,
         strikes: vec![],
     };
-    if let Some(region) = context.region {
-        builder.region(region);
+    if let Some(area) = context.area {
+        builder.area(area);
     }
     for (event, range) in Parser::new_ext(&source, OPTIONS).into_offset_iter() {
         builder.event(event, range);
     }
     builder.close();
-    let (mut document, line_breaks) = (builder.document, builder.line_breaks);
-    if let Some(first) = document.blocks.get_mut(1).filter(|_| context.region.is_some()) {
+    let (mut parsed, line_breaks) = (builder.parsed, builder.line_breaks);
+    if let Some(first) = parsed.blocks.get_mut(1).filter(|_| context.area.is_some()) {
         // The text begins as if nothing stood above it.
         first.above = 0.3;
     }
-    add_bare_links(&mut document);
-    document.find_uncounted(&line_breaks);
-    for figure in &mut document.figures {
+    add_bare_links(&mut parsed);
+    parsed.find_uncounted(&line_breaks);
+    for figure in &mut parsed.figures {
         let is_allowed = |picture: &str| match context.web {
             Allowed::Nothing => false,
             Allowed::Chosen(loads) => loads.allows(picture),
@@ -362,9 +362,9 @@ pub fn parse_in(source: &str, context: Context) -> Document {
         };
         figure.web = figure.remote().map_or(Web::None, |picture| if is_allowed(&picture) { Web::Open } else { Web::Blocked });
     }
-    let has_code = document.blocks.iter().any(|block| matches!(&block.kind, Kind::Code { language } if !language.is_empty()));
-    document.is_rough = !super::script::is_allowed() && (has_formulas || has_code);
-    document
+    let has_code = parsed.blocks.iter().any(|block| matches!(&block.kind, Kind::Code { language } if !language.is_empty()));
+    parsed.is_rough = !super::script::is_allowed() && (has_formulas || has_code);
+    parsed
 }
 
 impl Builder<'_> {
@@ -380,20 +380,20 @@ impl Builder<'_> {
 
     fn open(&mut self, kind: Kind, line: f32) {
         self.close();
-        let start = self.document.text.len();
+        let start = self.parsed.text.len();
         // A heading that starts the document has no space above it, and every other block has nothing to keep away from.
-        let above = if self.document.blocks.is_empty() { self.padding } else { self.margin + self.padding };
+        let above = if self.parsed.blocks.is_empty() { self.padding } else { self.margin + self.padding };
         let marker = self.marker.take();
-        self.document.blocks.push(Block { range: start..start, figures: self.document.figures.len()..self.document.figures.len(), kind, above, left: self.left, line, marker, is_upper: false });
+        self.parsed.blocks.push(Block { range: start..start, figures: self.parsed.figures.len()..self.parsed.figures.len(), kind, above, left: self.left, line, marker, is_upper: false });
         (self.margin, self.padding) = (0., 0.);
         self.is_open = true;
     }
 
     fn close(&mut self) {
         if std::mem::take(&mut self.is_open) {
-            let end = self.document.text.len();
-            let block = self.document.blocks.last_mut().expect("a block is open");
-            (block.range.end, block.figures.end) = (end, self.document.figures.len());
+            let end = self.parsed.text.len();
+            let block = self.parsed.blocks.last_mut().expect("a block is open");
+            (block.range.end, block.figures.end) = (end, self.parsed.figures.len());
         }
     }
 
@@ -406,16 +406,16 @@ impl Builder<'_> {
 
     fn figure(&mut self, kind: figure::Kind, source: &str, id: Option<String>, start: usize) {
         let style = self.style();
-        let range = start..self.document.text.len();
-        self.document.figures.push(Figure { range, kind, source: source.into(), id, size: style.size, ink: if style.link.is_some() { Ink::Link } else { style.ink }, web: Web::None });
+        let range = start..self.parsed.text.len();
+        self.parsed.figures.push(Figure { range, kind, source: source.into(), id, size: style.size, ink: if style.link.is_some() { Ink::Link } else { style.ink }, web: Web::None });
     }
 
     /// The picture of the place that the text is about, in a block of its own.
-    fn region(&mut self, name: &str) {
+    fn area(&mut self, name: &str) {
         self.open(Kind::Text, BODY_LINE);
-        let kind = figure::Kind::Image { address: format!("asset:{name}"), alt: "Selected PDF region".into(), origin: figure::Origin::Region };
+        let kind = figure::Kind::Image { address: format!("asset:{name}"), alt: "Selected PDF area".into(), origin: figure::Origin::Area };
         self.figure(kind, "", None, 0);
-        self.document.titles.push((Titled::Image(0), "Open selected PDF region".into()));
+        self.parsed.titles.push((Titled::Image(0), "Open selected PDF area".into()));
         self.close();
     }
 
@@ -438,7 +438,7 @@ impl Builder<'_> {
     fn formula(&mut self, formula: &Formula) {
         self.ensure_open();
         let Some(text) = math::text(formula) else { return self.code(&formula.tex) };
-        let start = self.document.text.len();
+        let start = self.parsed.text.len();
         self.with(|style| style.is_hidden = true);
         self.push(&text);
         self.styles.pop();
@@ -447,21 +447,21 @@ impl Builder<'_> {
 
     /// Ends the paragraph around a formula of its own.
     fn display(&mut self, formula: Formula) {
-        let text = &mut self.document.text;
+        let text = &mut self.parsed.text;
         if self.is_open {
-            let block = self.document.blocks.last().expect("a block is open");
+            let block = self.parsed.blocks.last().expect("a block is open");
             if text.len() > block.range.start && text.ends_with('\n') {
                 text.pop();
                 let end = text.len();
-                let (run, _) = self.document.runs.last_mut().expect("the line break is in a run");
+                let (run, _) = self.parsed.runs.last_mut().expect("the line break is in a run");
                 run.end = end;
                 if run.start == run.end {
-                    self.document.runs.pop();
+                    self.parsed.runs.pop();
                 }
             }
-            let block = self.document.blocks.last_mut().expect("a block is open");
-            if block.range.start == self.document.text.len() && block.figures.start == self.document.figures.len() {
-                let block = self.document.blocks.pop().expect("a block is open");
+            let block = self.parsed.blocks.last_mut().expect("a block is open");
+            if block.range.start == self.parsed.text.len() && block.figures.start == self.parsed.figures.len() {
+                let block = self.parsed.blocks.pop().expect("a block is open");
                 (self.is_open, self.marker) = (false, block.marker);
                 self.margin(block.above);
             } else {
@@ -511,13 +511,13 @@ impl Builder<'_> {
             return;
         }
         self.ensure_open();
-        let start = self.document.text.len();
-        self.document.text.push_str(text);
-        let (range, style) = (start..self.document.text.len(), self.style());
-        match self.document.runs.last_mut() {
+        let start = self.parsed.text.len();
+        self.parsed.text.push_str(text);
+        let (range, style) = (start..self.parsed.text.len(), self.style());
+        match self.parsed.runs.last_mut() {
             Some((last, look)) if *look == style && last.end == start => last.end = range.end,
             _ if range.is_empty() => {}
-            _ => self.document.runs.push((range, style)),
+            _ => self.parsed.runs.push((range, style)),
         }
     }
 
@@ -529,7 +529,7 @@ impl Builder<'_> {
         match event {
             Event::Start(tag) => self.start(tag, range),
             Event::End(tag) => self.end(tag, range),
-            Event::Text(text) if self.formulas.is_empty() || self.document.blocks.last().is_some_and(|block| self.is_open && matches!(block.kind, Kind::Code { .. })) => self.push(&text),
+            Event::Text(text) if self.formulas.is_empty() || self.parsed.blocks.last().is_some_and(|block| self.is_open && matches!(block.kind, Kind::Code { .. })) => self.push(&text),
             Event::Text(text) => self.write(&text),
             Event::Code(text) => self.code(&text),
             Event::InlineHtml(html) => match html.to_ascii_lowercase().as_str() {
@@ -543,13 +543,13 @@ impl Builder<'_> {
             Event::Html(html) => self.push(&html),
             // After a formula on its own line no line is open, and a paragraph starts anew.
             Event::SoftBreak if self.is_open || !self.is_in_paragraph => {
-                self.line_breaks.push(self.document.text.len());
+                self.line_breaks.push(self.parsed.text.len());
                 self.push("\n");
             }
             Event::SoftBreak => {}
             Event::HardBreak => {
                 self.ensure_open();
-                self.document.breaks.push((self.document.text.len(), self.document.figures.len()));
+                self.parsed.breaks.push((self.parsed.text.len(), self.parsed.figures.len()));
             }
             Event::Rule => {
                 self.margin(1.8);
@@ -559,7 +559,7 @@ impl Builder<'_> {
             }
             Event::TaskListMarker(is_done) => {
                 // The marker comes after the start of a paragraph in a loose list.
-                match self.document.blocks.last_mut().filter(|_| self.is_open) {
+                match self.parsed.blocks.last_mut().filter(|_| self.is_open) {
                     Some(block) => block.marker = Some(Marker::Task(is_done)),
                     None => self.marker = Some(Marker::Task(is_done)),
                 }
@@ -588,7 +588,7 @@ impl Builder<'_> {
                 self.margin(above * size);
                 self.open(Kind::Text, 1.3 * size);
                 let is_small = level > HeadingLevel::H3;
-                self.document.blocks.last_mut().expect("a block is open").is_upper = is_small;
+                self.parsed.blocks.last_mut().expect("a block is open").is_upper = is_small;
                 self.with(|style| {
                     (style.face, style.size, style.tracking, style.weight) = (Face::Ui, size, tracking, Weight::Semibold);
                     style.ink = if is_small { Ink::Dim } else { Ink::Heading };
@@ -599,9 +599,9 @@ impl Builder<'_> {
                 self.margin(0.2);
                 self.padding += self.margin + 0.05;
                 self.margin = 0.;
-                let first = self.document.blocks.len();
-                self.document.quotes.push(Quote { blocks: first..first, left: self.left, below: 0. });
-                self.quotes.push(self.document.quotes.len() - 1);
+                let first = self.parsed.blocks.len();
+                self.parsed.quotes.push(Quote { blocks: first..first, left: self.left, below: 0. });
+                self.quotes.push(self.parsed.quotes.len() - 1);
                 self.left += QUOTE_INDENT;
                 self.with(|style| (style.italic, style.ink) = (true, Ink::Dim));
             }
@@ -671,10 +671,10 @@ impl Builder<'_> {
             Tag::Link { dest_url, link_type, title, .. } => {
                 let address = if link_type == pulldown_cmark::LinkType::Email { format!("mailto:{dest_url}") } else { resolve(&dest_url, self.context.base) };
                 let link = is_safe_link(&address).then(|| {
-                    self.document.links.push(address);
-                    self.document.links.len() as u32 - 1
+                    self.parsed.links.push(address);
+                    self.parsed.links.len() as u32 - 1
                 });
-                self.document.titles.extend(link.filter(|_| !title.is_empty()).map(|link| (Titled::Link(link), title.to_string())));
+                self.parsed.titles.extend(link.filter(|_| !title.is_empty()).map(|link| (Titled::Link(link), title.to_string())));
                 self.with(|style| style.link = link.or(style.link));
             }
             Tag::Image { dest_url, title, .. } => {
@@ -683,9 +683,9 @@ impl Builder<'_> {
                     Some(address) => {
                         self.ensure_open();
                         let origin = if dest_url.starts_with("asset:paste-") { figure::Origin::Pasted } else { figure::Origin::Text };
-                        self.figure(figure::Kind::Image { address, alt, origin }, "", None, self.document.text.len());
-                        let image = self.document.figures.len() - 1;
-                        self.document.titles.extend((!title.is_empty()).then(|| (Titled::Image(image), title.to_string())));
+                        self.figure(figure::Kind::Image { address, alt, origin }, "", None, self.parsed.text.len());
+                        let image = self.parsed.figures.len() - 1;
+                        self.parsed.titles.extend((!title.is_empty()).then(|| (Titled::Image(image), title.to_string())));
                     }
                     None => self.push(&alt),
                 }
@@ -697,11 +697,11 @@ impl Builder<'_> {
 
     /// Shows the code block that has just ended as a block of its kind.
     fn block(&mut self, kind: &str, range: Range<usize>) {
-        let source = self.document.text[range.clone()].to_string();
-        let Block { above, left, marker, .. } = self.document.blocks.pop().expect("the code is a block");
-        self.document.text.truncate(range.start);
+        let source = self.parsed.text[range.clone()].to_string();
+        let Block { above, left, marker, .. } = self.parsed.blocks.pop().expect("the code is a block");
+        self.parsed.text.truncate(range.start);
         // Only the code itself is written in the style of code.
-        self.document.runs.retain(|(run, _)| run.start < range.start);
+        self.parsed.runs.retain(|(run, _)| run.start < range.start);
         (self.marker, self.margin) = (marker, above);
         let id = self.block_id.take();
         let kind = match kind {
@@ -717,7 +717,7 @@ impl Builder<'_> {
             },
             kind => {
                 self.open(Kind::Figure, BODY_LINE);
-                self.document.blocks.last_mut().expect("a block is open").left = left;
+                self.parsed.blocks.last_mut().expect("a block is open").left = left;
                 self.figure(if kind == "show" { figure::Kind::Show } else { figure::Kind::Mermaid }, &source, id, range.start);
                 return self.close();
             }
@@ -755,34 +755,34 @@ impl Builder<'_> {
                 self.left -= QUOTE_INDENT;
                 let quote = self.quotes.pop().expect("a quote was started");
                 self.padding += self.margin + 0.05;
-                self.document.quotes[quote].blocks.end = self.document.blocks.len();
-                self.document.quotes[quote].below = self.padding;
+                self.parsed.quotes[quote].blocks.end = self.parsed.blocks.len();
+                self.parsed.quotes[quote].below = self.padding;
                 self.margin = 1.;
             }
-            TagEnd::CodeBlock if self.document.blocks.last().is_some_and(|block| matches!(block.kind, Kind::Pending)) => self.is_hidden = false,
+            TagEnd::CodeBlock if self.parsed.blocks.last().is_some_and(|block| matches!(block.kind, Kind::Pending)) => self.is_hidden = false,
             TagEnd::CodeBlock => {
                 self.styles.pop();
                 // The last line break and one empty line before it are left out.
-                let start = self.document.blocks.last().map_or(0, |block| block.range.start);
-                let code = &self.document.text[start..];
+                let start = self.parsed.blocks.last().map_or(0, |block| block.range.start);
+                let code = &self.parsed.text[start..];
                 let end = start + code.strip_suffix('\n').map_or(code, |code| code.strip_suffix('\n').unwrap_or(code)).len();
-                self.document.text.truncate(end);
-                if let Some((run, _)) = self.document.runs.last_mut() {
+                self.parsed.text.truncate(end);
+                if let Some((run, _)) = self.parsed.runs.last_mut() {
                     run.end = run.end.min(end);
                 }
-                if self.document.runs.last().is_some_and(|(run, _)| run.start >= run.end) {
-                    self.document.runs.pop();
+                if self.parsed.runs.last().is_some_and(|(run, _)| run.start >= run.end) {
+                    self.parsed.runs.pop();
                 }
                 self.close();
-                let Some(Block { kind: Kind::Code { language }, range, .. }) = self.document.blocks.last() else { return };
+                let Some(Block { kind: Kind::Code { language }, range, .. }) = self.parsed.blocks.last() else { return };
                 let (language, range) = (language.clone(), range.clone());
                 if blocks::KINDS.contains(&language.as_str()) {
                     self.block(&language, range);
-                    if !matches!(self.document.blocks.last(), Some(Block { kind: Kind::Broken { .. }, .. })) {
+                    if !matches!(self.parsed.blocks.last(), Some(Block { kind: Kind::Broken { .. }, .. })) {
                         return;
                     }
                 } else {
-                    super::highlight::highlight(&mut self.document, &language, range);
+                    super::highlight::highlight(&mut self.parsed, &language, range);
                 }
                 self.margin(1.);
             }
@@ -901,17 +901,17 @@ pub fn is_safe_link(address: &str) -> bool {
 }
 
 /// Turns addresses that were written without any markup into links.
-fn add_bare_links(document: &mut Document) {
-    let mut runs = Vec::with_capacity(document.runs.len());
-    for (run, style) in std::mem::take(&mut document.runs) {
+fn add_bare_links(parsed: &mut ParsedText) {
+    let mut runs = Vec::with_capacity(parsed.runs.len());
+    for (run, style) in std::mem::take(&mut parsed.runs) {
         let is_plain = style.link.is_none() && !style.code && !style.is_hidden && style.face != Face::Mono;
         let (mut start, mut at) = (run.start, run.start);
         while is_plain && at < run.end {
             // Nothing stands between two blocks in the text, so the search must stop at the end of each.
-            let next = document.blocks.partition_point(|block| block.range.end <= at);
-            let block = document.blocks.get(next).map_or(at..run.end, |block| if block.range.start <= at { block.range.clone() } else { at..block.range.start });
+            let next = parsed.blocks.partition_point(|block| block.range.end <= at);
+            let block = parsed.blocks.get(next).map_or(at..run.end, |block| if block.range.start <= at { block.range.clone() } else { at..block.range.start });
             let end = block.end.min(run.end);
-            let Some((found, address)) = next_bare_link(&document.text[block.start..end], at - block.start) else {
+            let Some((found, address)) = next_bare_link(&parsed.text[block.start..end], at - block.start) else {
                 at = end;
                 continue;
             };
@@ -919,15 +919,15 @@ fn add_bare_links(document: &mut Document) {
             if found.start > start {
                 runs.push((start..found.start, style));
             }
-            document.links.push(address);
-            runs.push((found.clone(), Style { link: Some(document.links.len() as u32 - 1), ..style }));
+            parsed.links.push(address);
+            runs.push((found.clone(), Style { link: Some(parsed.links.len() as u32 - 1), ..style }));
             (start, at) = (found.end, found.end);
         }
         if start < run.end {
             runs.push((start..run.end, style));
         }
     }
-    document.runs = runs;
+    parsed.runs = runs;
 }
 
 /// The first address in `text` after `from`, and where it leads.
@@ -969,8 +969,8 @@ mod tests {
         let mut wrong = vec![];
         for sample in &samples {
             let (markdown, expected) = (sample["markdown"].as_str().unwrap(), sample["text"].as_str().unwrap());
-            let document = parse_in(markdown, Context { base: sample["base"].as_str(), ..Default::default() });
-            let text: String = document.text.char_indices().filter(|(at, _)| !document.uncounted.contains(at)).map(|(_, c)| c).collect();
+            let parsed = parse_in(markdown, Context { base: sample["base"].as_str(), ..Default::default() });
+            let text: String = parsed.text.char_indices().filter(|(at, _)| !parsed.uncounted.contains(at)).map(|(_, c)| c).collect();
             if text.trim_end_matches('\n') != expected.trim_end_matches('\n') {
                 let at = text.bytes().zip(expected.bytes()).take_while(|(a, b)| a == b).count();
                 let near = |s: &str| s.char_indices().filter(|(i, _)| *i + 30 > at && *i < at + 40).map(|(_, c)| c).collect::<String>();
@@ -992,48 +992,48 @@ mod tests {
 
     #[test]
     fn places_in_a_file_count_utf16_units_and_leave_out_lost_line_breaks() {
-        let document = Document { text: "a👩b漢c".into(), ..Default::default() };
-        assert_eq!(&document.text[document.passage_from_file(3..5)], "b漢");
-        assert_eq!((document.passage_from_file(5..99), document.passage_from_file(1..99)), (9..10, 1..10));
-        assert_eq!((document.place_in_file(5), document.place_in_file(9)), (3, 5));
-        let document = parse("**ab**\n*cd* e\nf");
-        assert_eq!((document.text.as_str(), document.uncounted.as_slice()), ("ab\ncd e\nf", [2].as_slice()));
-        assert_eq!((document.passage_from_file(0..2), document.passage_from_file(2..4)), (0..2, 3..5));
-        assert_eq!((document.place_in_file(2), document.place_in_file(3), document.place_in_file(5)), (2, 2, 4));
+        let parsed = ParsedText { text: "a👩b漢c".into(), ..Default::default() };
+        assert_eq!(&parsed.text[parsed.passage_from_file(3..5)], "b漢");
+        assert_eq!((parsed.passage_from_file(5..99), parsed.passage_from_file(1..99)), (9..10, 1..10));
+        assert_eq!((parsed.place_in_file(5), parsed.place_in_file(9)), (3, 5));
+        let parsed = parse("**ab**\n*cd* e\nf");
+        assert_eq!((parsed.text.as_str(), parsed.uncounted.as_slice()), ("ab\ncd e\nf", [2].as_slice()));
+        assert_eq!((parsed.passage_from_file(0..2), parsed.passage_from_file(2..4)), (0..2, 3..5));
+        assert_eq!((parsed.place_in_file(2), parsed.place_in_file(3), parsed.place_in_file(5)), (2, 2, 4));
     }
 
     #[test]
     fn copied_formulas_are_written_in_tex() {
-        let document = parse("so $x^2$ is\n\n$$y$$");
-        let from = document.text.find("is").unwrap();
-        assert_eq!((document.words(&(0..from)), document.words(&(4..5)), document.words(&(from + 1..document.text.len()))), ("so $x^2$ ".into(), "$x^2$".into(), "s$$y$$".into()));
+        let parsed = parse("so $x^2$ is\n\n$$y$$");
+        let from = parsed.text.find("is").unwrap();
+        assert_eq!((parsed.words(&(0..from)), parsed.words(&(4..5)), parsed.words(&(from + 1..parsed.text.len()))), ("so $x^2$ ".into(), "$x^2$".into(), "s$$y$$".into()));
     }
 
     #[test]
     fn only_two_tildes_delete_text() {
-        let document = parse("~one~ and ~~two~~");
-        let struck: Vec<_> = document.runs.iter().filter(|(_, style)| style.strike).map(|(range, _)| &document.text[range.clone()]).collect();
-        assert_eq!((document.text.as_str(), struck), ("~one~ and two", vec!["two"]));
+        let parsed = parse("~one~ and ~~two~~");
+        let struck: Vec<_> = parsed.runs.iter().filter(|(_, style)| style.strike).map(|(range, _)| &parsed.text[range.clone()]).collect();
+        assert_eq!((parsed.text.as_str(), struck), ("~one~ and two", vec!["two"]));
     }
 
     #[test]
     fn links_and_images_keep_their_titles() {
-        let document = parse("[a](https://a.example) [b](https://b.example \"More \\\"here\\\"\") ![c](https://c.example/c.png 'A picture')");
-        assert_eq!(document.titles, [(Titled::Link(1), "More \"here\"".to_string()), (Titled::Image(0), "A picture".to_string())]);
-        assert_eq!((document.title_of(Titled::Link(0)), document.title_of(Titled::Image(0))), (None, Some("A picture")));
+        let parsed = parse("[a](https://a.example) [b](https://b.example \"More \\\"here\\\"\") ![c](https://c.example/c.png 'A picture')");
+        assert_eq!(parsed.titles, [(Titled::Link(1), "More \"here\"".to_string()), (Titled::Image(0), "A picture".to_string())]);
+        assert_eq!((parsed.title_of(Titled::Link(0)), parsed.title_of(Titled::Image(0))), (None, Some("A picture")));
     }
 
     #[test]
     fn bare_addresses_become_links_without_their_punctuation() {
-        let document = parse("See https://example.com/a(b), or (www.example.org).");
-        assert_eq!(document.links, ["https://example.com/a(b)", "http://www.example.org"]);
+        let parsed = parse("See https://example.com/a(b), or (www.example.org).");
+        assert_eq!(parsed.links, ["https://example.com/a(b)", "http://www.example.org"]);
     }
 
     #[test]
     fn a_bare_address_ends_with_its_block() {
-        let document = parse("see https://b.example\n\n1. three\n2. four\n\nwww.c.example");
-        assert_eq!(document.links, ["https://b.example", "http://www.c.example"]);
-        let linked: Vec<_> = document.runs.iter().filter(|(_, style)| style.link.is_some()).map(|(run, _)| &document.text[run.clone()]).collect();
+        let parsed = parse("see https://b.example\n\n1. three\n2. four\n\nwww.c.example");
+        assert_eq!(parsed.links, ["https://b.example", "http://www.c.example"]);
+        let linked: Vec<_> = parsed.runs.iter().filter(|(_, style)| style.link.is_some()).map(|(run, _)| &parsed.text[run.clone()]).collect();
         assert_eq!(linked, ["https://b.example", "www.c.example"]);
     }
 
@@ -1046,18 +1046,18 @@ mod tests {
     #[test]
     fn blocks_have_no_space_of_their_own_around_them() {
         let quiz = "```check\n{\"question\":\"?\",\"options\":[\"a\",\"b\"],\"answer\":0}\n```";
-        let document = parse(&format!("a\n\n```show\n<p>x</p>\n```\n\n{quiz}\n\nb\n\n```check\nbroken\n```\n\nc"));
-        assert_eq!(document.blocks.iter().map(|block| block.above).collect::<Vec<_>>(), [0., 0.85, 0., 0., 0.85, 1.]);
+        let parsed = parse(&format!("a\n\n```show\n<p>x</p>\n```\n\n{quiz}\n\nb\n\n```check\nbroken\n```\n\nc"));
+        assert_eq!(parsed.blocks.iter().map(|block| block.above).collect::<Vec<_>>(), [0., 0.85, 0., 0., 0.85, 1.]);
     }
 
     #[test]
     fn bullets_know_how_deep_they_are_and_quotes_reach_below_their_text() {
         let markers: Vec<_> = parse("- a\n  - b\n    - c").blocks.into_iter().map(|block| block.marker).collect();
         assert_eq!(markers, [1, 2, 3].map(|depth| Some(Marker::Bullet(depth))));
-        let document = parse("> a\n>\n> > b\n\nc");
-        let below: Vec<f32> = document.quotes.iter().map(|quote| (quote.below * 100.).round() / 100.).collect();
+        let parsed = parse("> a\n>\n> > b\n\nc");
+        let below: Vec<f32> = parsed.quotes.iter().map(|quote| (quote.below * 100.).round() / 100.).collect();
         assert_eq!(below, [1.95, 0.9], "the outer bar goes on below the inner one");
-        assert!((document.blocks[2].above - 2.95).abs() < 0.001);
+        assert!((parsed.blocks[2].above - 2.95).abs() < 0.001);
     }
 
     #[test]

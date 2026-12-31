@@ -1,7 +1,7 @@
 //! Removes a branch, and brings it back until its message goes away.
 
-use super::{Canvas, Drag, answers::Running, card::Card};
-use crate::{ai::Part, book::{Book, Node}};
+use super::{CanvasView, Drag, answers::Running, card::Card};
+use crate::{ai::Part, book::{Canvas, Document}};
 use gpui::{Context, Window};
 use std::{collections::{HashMap, HashSet}, sync::Arc, time::Duration};
 
@@ -10,11 +10,11 @@ const UNDO: Duration = Duration::from_secs(6);
 /// A branch that was removed a moment ago, with the places it was at.
 pub(super) struct Removal {
     cards: Vec<(usize, Card)>,
-    nodes: Vec<(usize, Arc<Node>)>,
+    documents: Vec<(usize, Arc<Document>)>,
     current: String,
-    /// The first document of the branch.
+    /// The starting document of the branch.
     root: String,
-    /// Answers of a provider keep arriving, and wait here. An agent writes its answers into `nodes`.
+    /// Answers of a provider keep arriving, and wait here. An agent writes its answers into `documents`.
     running: HashMap<String, Running>,
     parts: Vec<(String, Part)>,
 }
@@ -34,9 +34,9 @@ fn closed_up(count: usize, gone: &[usize]) -> Vec<Option<usize>> {
     (0..count).map(|at| if gone.contains(&at) { None } else { next.next() }).collect()
 }
 
-impl Canvas {
+impl CanvasView {
     pub(super) fn remove_branch(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.book.as_ref().map(|book| book.root_id.clone()).filter(|root| *root != self.cards[card].id) else { return };
+        let Some(root) = self.canvas.as_ref().map(|canvas| canvas.root_id.clone()).filter(|root| *root != self.cards[card].id) else { return };
         // Undo brings back what was still being written too.
         self.keep_note(window, cx);
         self.drop_toast(true);
@@ -45,11 +45,11 @@ impl Canvas {
         let mut gone = self.branch(card);
         gone.sort();
         let ids: Vec<String> = gone.iter().map(|card| self.cards[*card].id.clone()).collect();
-        let Some(Ok(nodes)) = self.book.as_mut().map(|book| book.take(&ids)) else { return };
+        let Some(Ok(documents)) = self.canvas.as_mut().map(|canvas| canvas.take(&ids)) else { return };
         let current = self.current.clone();
         let removal = Removal {
             root: id,
-            nodes,
+            documents,
             running: ids.iter().filter_map(|id| self.running.remove_entry(id)).collect(),
             cards: self.take_cards(&gone),
             parts: vec![],
@@ -68,7 +68,7 @@ impl Canvas {
         self.save_soon(false, cx);
     }
 
-    /// Takes cards off the canvas. `gone` is in ascending order.
+    /// Takes cards off the canvas view. `gone` is in ascending order.
     pub(super) fn take_cards(&mut self, gone: &[usize]) -> Vec<(usize, Card)> {
         self.move_indices(&closed_up(self.cards.len(), gone));
         let mut cards: Vec<(usize, Card)> = gone.iter().rev().map(|at| (*at, self.cards.remove(*at))).collect();
@@ -111,9 +111,9 @@ impl Canvas {
     }
 
     pub(super) fn undo_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(removal), Some(book)) = (self.removal.take(), &mut self.book) else { return };
-        let ids: Vec<String> = removal.nodes.iter().map(|(_, node)| node.id.clone()).collect();
-        book.put_back(removal.nodes);
+        let (Some(removal), Some(canvas)) = (self.removal.take(), &mut self.canvas) else { return };
+        let ids: Vec<String> = removal.documents.iter().map(|(_, document)| document.id.clone()).collect();
+        canvas.put_back(removal.documents);
         let places: Vec<usize> = removal.cards.iter().map(|(at, _)| *at).collect();
         let stay: Vec<Option<usize>> = (0..self.cards.len() + places.len()).filter(|at| !places.contains(at)).map(Some).collect();
         self.move_indices(&stay);
@@ -146,29 +146,29 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Works on the whole document, with a branch that can still come back.
-    pub(super) fn with_removed(&mut self, work: impl FnOnce(&mut Book)) {
-        if let Some(mut book) = self.lend_book() {
-            work(&mut book);
-            self.take_book_back(book);
+    /// Works on the whole canvas, with a branch that can still come back.
+    pub(super) fn with_removed(&mut self, work: impl FnOnce(&mut Canvas)) {
+        if let Some(mut canvas) = self.lend_canvas() {
+            work(&mut canvas);
+            self.take_canvas_back(canvas);
         }
     }
 
-    /// Gives the whole document to an agent for a moment. A branch that can still come back is in it, because its answers must not get lost.
-    pub(super) fn lend_book(&mut self) -> Option<Book> {
+    /// Gives the whole canvas to an agent for a moment. A branch that can still come back is in it, because its answers must not get lost.
+    pub(super) fn lend_canvas(&mut self) -> Option<Canvas> {
         self.note_live();
-        if let (Some(removal), Some(book)) = (&mut self.removal, &mut self.book) {
-            book.put_back(std::mem::take(&mut removal.nodes));
+        if let (Some(removal), Some(canvas)) = (&mut self.removal, &mut self.canvas) {
+            canvas.put_back(std::mem::take(&mut removal.documents));
         }
-        self.book.take()
+        self.canvas.take()
     }
 
-    /// Writes into the document what only the window knows.
+    /// Writes into the canvas what only the window knows.
     pub(super) fn note_live(&mut self) {
         let (heights, busy) = (self.cards.iter().map(|card| (card.id.clone(), card.open_height())).collect(), self.busy_cards());
         let answering = self.running.keys().cloned().collect();
-        if let Some(book) = &mut self.book {
-            (book.live.heights, book.live.busy, book.live.answering) = (heights, busy, answering);
+        if let Some(canvas) = &mut self.canvas {
+            (canvas.live.heights, canvas.live.busy, canvas.live.answering) = (heights, busy, answering);
         }
     }
 
@@ -180,29 +180,29 @@ impl Canvas {
         held.chain(self.card_in_writing()).chain(self.renaming.as_ref().map(|renaming| renaming.card().to_string())).collect()
     }
 
-    pub(super) fn take_book_back(&mut self, mut book: Book) {
+    pub(super) fn take_canvas_back(&mut self, mut canvas: Canvas) {
         if let Some(removal) = &mut self.removal {
             // What the agent added below the branch goes with it.
             let mut gone = vec![removal.root.clone()];
             let mut next = 0;
             while let Some(id) = gone.get(next) {
-                gone.extend(book.children(id).map(|child| child.id.clone()).collect::<Vec<_>>());
+                gone.extend(canvas.children(id).map(|child| child.id.clone()).collect::<Vec<_>>());
                 next += 1;
             }
-            removal.nodes = book.take(&gone).expect("the first document cannot be removed");
+            removal.documents = canvas.take(&gone).expect("the starting document cannot be removed");
         }
-        self.book = Some(book);
+        self.canvas = Some(canvas);
     }
 
     /// The branch is gone for good, and so are the files that only it needed.
     pub(super) fn finish_removal(&mut self, cx: &mut Context<Self>) {
-        let (Some(removal), Some(book)) = (self.removal.take(), &self.book) else { return };
+        let (Some(removal), Some(canvas)) = (self.removal.take(), &self.canvas) else { return };
         removal.running.values().for_each(Running::stop);
-        self.delete_assets(&book.orphaned_assets(&removal.nodes));
-        let ids: Vec<String> = removal.nodes.into_iter().map(|(_, node)| node.id.clone()).collect();
-        if let Some(book) = &mut self.book {
-            book.forget_gone(&ids);
-            book.forget_words(&ids);
+        self.delete_assets(&canvas.orphaned_assets(&removal.documents));
+        let ids: Vec<String> = removal.documents.into_iter().map(|(_, document)| document.id.clone()).collect();
+        if let Some(canvas) = &mut self.canvas {
+            canvas.forget_gone(&ids);
+            canvas.forget_words(&ids);
         }
         self.tell_agent_removed(&ids, cx);
         self.save_soon(false, cx);
@@ -210,9 +210,9 @@ impl Canvas {
 
     /// A file that cannot be deleted only takes up space.
     pub(super) fn delete_assets(&self, names: &[String]) {
-        let Some(book) = &self.book else { return };
+        let Some(canvas) = &self.canvas else { return };
         for name in names {
-            let _ = self.store.delete_asset(&book.id, name);
+            let _ = self.store.delete_asset(&canvas.id, name);
         }
     }
 }

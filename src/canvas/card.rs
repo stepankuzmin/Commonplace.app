@@ -1,8 +1,8 @@
-//! One card: a document at a place on the canvas.
+//! One card: a document at a place in the canvas view.
 
 use super::{Part, attached::ROW, camera::Rect, pdf::Marks, pins::Pin};
 use crate::{
-    book::{Book, Node, assets, versions::{Asking, State}},
+    book::{Canvas, Document, assets, versions::{Asking, State}},
     pdf::Source,
     composer::QUESTION,
     settings::{self, questions::asked},
@@ -10,7 +10,7 @@ use crate::{
     text::{
         figure::Sizes,
         layout::{Room, TextLayout, lay_out},
-        markdown::{self, BODY, PLAIN_LINE, Block, Document, Face, Ink, Kind, Style, Weight},
+        markdown::{self, BODY, PLAIN_LINE, Block, ParsedText, Face, Ink, Kind, Style, Weight},
     },
 };
 use gpui::WindowTextSystem;
@@ -24,7 +24,7 @@ use std::{
     time::Instant,
 };
 
-/// The size of a document's text on the canvas.
+/// The size of a document's text in the canvas view.
 pub const EM: f32 = 14.;
 pub const HEAD: f32 = 35.;
 /// How round the corners of a card are.
@@ -86,7 +86,7 @@ impl Tail {
     /// Lays out the reason again, for a card of another width.
     pub fn fit(&mut self, card_width: f32, system: &WindowTextSystem) {
         let (Tail::Unanswered(reason) | Tail::Lost(reason) | Tail::Failed { reason, .. }) = self else { return };
-        let text = reason.document.text.clone();
+        let text = reason.parsed.text.clone();
         *self = match self {
             Tail::Failed { can_retry, .. } => failed(&text, *can_retry, card_width, system),
             Tail::Lost(_) => Tail::Lost(plain_reason(&text, card_width, system)),
@@ -132,7 +132,7 @@ pub(super) fn retry_place(reason: &TextLayout) -> Rect {
 pub struct Card {
     pub id: String,
     pub parent: Option<String>,
-    pub document: Arc<Document>,
+    pub parsed: Arc<ParsedText>,
     pub layout: Arc<TextLayout>,
     pub title: Arc<TextLayout>,
     /// The question, which stands above the answer.
@@ -167,7 +167,7 @@ pub struct Card {
     /// Whether the card shows the pages of a PDF and not its text.
     pub is_pdf: bool,
     /// Whether a model writes the text of the PDF now.
-    pub is_converting: bool,
+    pub is_transcribing: bool,
     /// How far the text is scrolled down.
     pub scroll: f32,
     /// How far each code block or table is scrolled sideways.
@@ -178,14 +178,14 @@ pub struct Card {
     pub resized: HashMap<usize, f32>,
     /// Whether the last frame showed letters and not bars.
     pub has_letters: bool,
-    /// The window that shows the card while it is pinned. The card itself then only marks its place on the canvas.
+    /// The window that shows the card while it is pinned. The card itself then only marks its place in the canvas view.
     pub pin: Option<Box<Pin>>,
     /// Whether this is such a window.
     pub is_window: bool,
     /// How tall it was when the cards below it got their places. None until then.
     pub settled: Option<f32>,
-    /// The node as the book had it when it opened, for a card whose pictures or formulas come later. They add nothing that the person has not seen.
-    pub opened_with: Option<Arc<Node>>,
+    /// The document as the canvas had it when it opened, for a card whose pictures or formulas come later. They add nothing that the person has not seen.
+    pub opened_with: Option<Arc<Document>>,
     /// How far from its place the card started to slide there, and when.
     pub slide: Option<(f32, f32, Instant)>,
     /// When the card appeared, if it is new.
@@ -193,34 +193,34 @@ pub struct Card {
 }
 
 /// Words of the app itself, in one paragraph.
-pub fn plain(document: Document, em: f32, width: f32, system: &WindowTextSystem) -> TextLayout {
-    let block = Block { range: 0..document.text.len(), figures: 0..0, kind: Kind::Text, above: 0., left: 0., line: PLAIN_LINE, marker: None, is_upper: false };
-    lay_out(Arc::new(Document { blocks: vec![block], ..document }), Room::plain(width, em), system)
+pub fn plain(parsed: ParsedText, em: f32, width: f32, system: &WindowTextSystem) -> TextLayout {
+    let block = Block { range: 0..parsed.text.len(), figures: 0..0, kind: Kind::Text, above: 0., left: 0., line: PLAIN_LINE, marker: None, is_upper: false };
+    lay_out(Arc::new(ParsedText { blocks: vec![block], ..parsed }), Room::plain(width, em), system)
 }
 
-fn in_style(text: String, style: Style) -> Document {
+fn in_style(text: String, style: Style) -> ParsedText {
     let runs = if text.is_empty() { vec![] } else { vec![(0..text.len(), style)] };
-    Document { text, runs, ..Default::default() }
+    ParsedText { text, runs, ..Default::default() }
 }
 
 /// The pictures the question was asked with.
-pub fn attached(node: &Node) -> Vec<String> {
-    if node.is_note() {
+pub fn attached(document: &Document) -> Vec<String> {
+    if document.is_note() {
         return vec![];
     }
-    assets::attachments(&node.origin["attachment_assets"])
+    assets::attachments(&document.origin["attachment_assets"])
 }
 
 /// What stands for the question when there are only pictures.
-pub fn words_for_pictures(node: &Node) -> Option<&'static str> {
-    (!attached(node).is_empty()).then_some("Pasted image")
+pub fn words_for_pictures(document: &Document) -> Option<&'static str> {
+    (!attached(document).is_empty()).then_some("Pasted image")
 }
 
 /// The question above an answer whose letters are `em` large. It is laid out in the same width.
-pub(super) fn question_layout(node: &Node, width: f32, em: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
-    let question = match asked(node).filter(|_| !node.is_note()) {
+pub(super) fn question_layout(document: &Document, width: f32, em: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
+    let question = match asked(document).filter(|_| !document.is_note()) {
         Some(question) => format!("“{question}”"),
-        None => words_for_pictures(node)?.to_string(),
+        None => words_for_pictures(document)?.to_string(),
     };
     Some(Arc::new(plain(in_style(question, Style { italic: true, ink: Ink::Dim, ..BODY }), QUESTION * em / EM, width - BAR, system)))
 }
@@ -239,63 +239,63 @@ pub fn title_layout(title: &str, width: f32, system: &WindowTextSystem) -> Arc<T
 
 impl Card {
     /// Lays out a document. It is slow, so many cards are made on background threads.
-    pub fn new(book: &Book, node: &Node, system: &WindowTextSystem) -> Card {
-        let is_root = node.id == book.root_id;
+    pub fn new(canvas: &Canvas, document: &Document, system: &WindowTextSystem) -> Card {
+        let is_root = document.id == canvas.root_id;
         let (default_w, default_h) = if is_root { ROOT_SIZE } else { CHILD_SIZE };
-        let (w, max_h) = node.size.map_or((default_w, default_h), |(w, h)| (w as f32, h as f32));
+        let (w, max_h) = document.size.map_or((default_w, default_h), |(w, h)| (w as f32, h as f32));
         // A PDF shows its pages. Its text is for the questions about it.
-        let is_pdf = Source::shown(node).is_some();
-        let document = if is_pdf { Arc::default() } else { Arc::new(markdown::parse_node(node)) };
-        let mut card = Card::sized(node, document, (w, max_h), node.font_scale, system);
+        let is_pdf = Source::shown(document).is_some();
+        let parsed = if is_pdf { Arc::default() } else { Arc::new(markdown::parse_document(document)) };
+        let mut card = Card::sized(document, parsed, (w, max_h), document.font_scale, system);
         (card.is_root, card.is_pdf) = (is_root, is_pdf);
-        if book.asking(&node.id).is_some() {
-            card.show_asking(book.asking(&node.id), system);
+        if canvas.asking(&document.id).is_some() {
+            card.show_asking(canvas.asking(&document.id), system);
         }
-        let source = node.extension("answer");
+        let source = document.extension("answer");
         if let Some(choice) = crate::settings::CHOICES.into_iter().find(|choice| source["provider"] == choice.key())
             && let Some(model) = source["model"].as_str().filter(|name| !name.is_empty())
         {
             card.title_mark = Some((choice.key(), model.to_owned()));
         } else if is_root {
-            card.title_mark = Some(("mark", "Where this book begins".into()));
+            card.title_mark = Some(("mark", "Where this canvas begins".into()));
         }
-        card.set_title(&node.title, system);
-        card.pin = Pin::read(node, &card, system).map(Box::new);
+        card.set_title(&document.title, system);
+        card.pin = Pin::read(document, &card, system).map(Box::new);
         card
     }
 
-    pub fn sized(node: &Node, document: Arc<Document>, (w, max_h): (f32, f32), text_scale: f64, system: &WindowTextSystem) -> Card {
-        let layout = Arc::new(lay_out(document.clone(), Room::plain(text_width(w), em_for(EM, text_scale)), system));
+    pub fn sized(document: &Document, parsed: Arc<ParsedText>, (w, max_h): (f32, f32), text_scale: f64, system: &WindowTextSystem) -> Card {
+        let layout = Arc::new(lay_out(parsed.clone(), Room::plain(text_width(w), em_for(EM, text_scale)), system));
         Card {
-            id: node.id.clone(),
-            parent: node.parent_id.clone(),
+            id: document.id.clone(),
+            parent: document.parent_id.clone(),
             title: Arc::default(),
-            question: question_layout(node, text_width(w), em_for(EM, text_scale), system),
+            question: question_layout(document, text_width(w), em_for(EM, text_scale), system),
             writing: None,
-            attached: attached(node),
-            tail: if node.is_pending { unanswered("This question has no answer yet.", w, system) } else { Tail::None },
+            attached: attached(document),
+            tail: if document.is_pending { unanswered("This question has no answer yet.", w, system) } else { Tail::None },
             shifts: vec![0.; layout.wides.len()],
             sizes: Sizes::default(),
             resized: HashMap::new(),
-            x: node.position.0 as f32,
-            y: node.position.1 as f32,
+            x: document.position.0 as f32,
+            y: document.position.1 as f32,
             w,
             max_h,
-            is_fixed: node.has_fixed_height(),
+            is_fixed: document.has_fixed_height(),
             text_scale,
             is_root: false,
             title_mark: None,
-            is_note: node.is_note(),
-            is_docked: node.is_docked(),
-            is_collapsed: node.collapsed,
-            is_pending: node.is_pending,
+            is_note: document.is_note(),
+            is_docked: document.is_docked(),
+            is_collapsed: document.collapsed,
+            is_pending: document.is_pending,
             asking: None,
-            versions: node.history.count(),
-            is_followup: node.is_followup(),
+            versions: document.history.count(),
+            is_followup: document.is_followup(),
             anchor: None,
-            marks: Marks::read(&node.origin["anchor"]["pdf"]),
+            marks: Marks::read(&document.origin["anchor"]["pdf"]),
             is_pdf: false,
-            is_converting: false,
+            is_transcribing: false,
             scroll: 0.,
             has_letters: false,
             pin: None,
@@ -304,7 +304,7 @@ impl Card {
             opened_with: None,
             slide: None,
             entered_at: None,
-            document,
+            parsed,
             layout,
         }
     }
@@ -340,13 +340,13 @@ impl Card {
     pub fn buttons(&self) -> impl Iterator<Item = (Part, &'static str, f32)> + use<> {
         let stop = self.can_stop().then_some((Part::Stop, "stop"));
         let locate = self.is_window.then_some((Part::Locate, "locate"));
-        let fold = (Part::Fold, if self.is_collapsed { "restore" } else { "collapse" });
+        let fold = (Part::Collapse, if self.is_collapsed { "restore" } else { "collapse" });
         // A line stands between the menu and the others.
         let others = locate.into_iter().chain([(Part::Open, "expand"), fold]).chain(stop).enumerate().map(|(at, (part, icon))| (part, icon, 62. + 24. * at as f32));
         std::iter::once((Part::Menu, "more", 31.)).chain(others)
     }
 
-    /// The part of the card at a point of the canvas, if the point is on the card.
+    /// The part of the card at a point of the canvas view, if the point is on the card.
     pub fn part_at(&self, x: f32, y: f32, has_buttons: bool) -> Option<Part> {
         let frame = self.frame();
         if has_buttons && self.stack().is_some_and(|stack| stack.contains(x, y)) {
@@ -376,7 +376,7 @@ impl Card {
         (self.versions - 1).min(2)
     }
 
-    /// The edges of the other versions, on the canvas. They stand above the card, which stays as large as it is.
+    /// The edges of the other versions, in the canvas view. They stand above the card, which stays as large as it is.
     pub fn stack(&self) -> Option<Rect> {
         let height = EDGE * self.edges() as f32;
         let frame = self.frame();
@@ -396,10 +396,10 @@ impl Card {
     }
 
     /// Shows an empty text that a model or an agent will write, instead of the pages of a PDF.
-    pub fn show_converting(&mut self) {
-        (self.is_pdf, self.is_converting) = (false, true);
+    pub fn show_transcribing(&mut self) {
+        (self.is_pdf, self.is_transcribing) = (false, true);
         self.set_text(Arc::default(), Arc::default());
-        self.tail = Tail::Agent { words: "Creating text version", since: Instant::now(), is_away: false };
+        self.tail = Tail::Agent { words: "Creating transcription", since: Instant::now(), is_away: false };
     }
 
     /// Changes the card and its window in the same way.
@@ -410,7 +410,7 @@ impl Card {
         }
     }
 
-    /// Lets the card use the sizes of figures that the canvas knows.
+    /// Lets the card use the sizes of figures that the canvas view knows.
     pub fn share_sizes(&mut self, sizes: &Sizes) {
         self.change(|card| card.sizes = sizes.clone());
     }
@@ -421,7 +421,7 @@ impl Card {
     }
 
     /// Replaces the text. The line at the top of a card that is scrolled down stays there, whatever changed above it.
-    pub fn set_text(&mut self, document: Arc<Document>, layout: Arc<TextLayout>) {
+    pub fn set_text(&mut self, parsed: Arc<ParsedText>, layout: Arc<TextLayout>) {
         let above = self.above() + INSET.2;
         if self.scroll > above && !self.layout.lines.is_empty() && !layout.lines.is_empty() {
             self.scroll = above + layout.height_of(self.layout.place_at(self.scroll - above));
@@ -429,17 +429,17 @@ impl Card {
         if layout.wides.len() != self.shifts.len() {
             self.shifts.resize(layout.wides.len(), 0.);
         }
-        (self.document, self.layout) = (document, layout);
+        (self.parsed, self.layout) = (parsed, layout);
         self.scroll_by(0.);
     }
 
     /// Shows another document in the same card.
-    pub fn set_document(&mut self, document: Arc<Document>, system: &WindowTextSystem) {
-        let layout = lay_out(document.clone(), self.room(), system);
-        self.set_text(document, Arc::new(layout));
+    pub fn set_parsed(&mut self, parsed: Arc<ParsedText>, system: &WindowTextSystem) {
+        let layout = lay_out(parsed.clone(), self.room(), system);
+        self.set_text(parsed, Arc::new(layout));
     }
 
-    /// The part of the tail that can be clicked, on the canvas.
+    /// The part of the tail that can be clicked, in the canvas view.
     pub fn tail_button(&self) -> Option<Rect> {
         let (x, y) = self.tail_origin();
         self.tail.button().map(|button| Rect { x: x + button.x, y: y + button.y, ..button })
@@ -451,22 +451,22 @@ impl Card {
     }
 
     /// Gives the card the size that the person wants and lays out everything in it again.
-    pub fn resize(&mut self, node: &Node, (w, h): (f32, f32), system: &WindowTextSystem) {
+    pub fn resize(&mut self, document: &Document, (w, h): (f32, f32), system: &WindowTextSystem) {
         (self.max_h, self.is_fixed) = (h, true);
         if self.w != w {
             self.w = w;
-            self.set_title(&node.title, system);
-            self.fit_question(node, system);
+            self.set_title(&document.title, system);
+            self.fit_question(document, system);
             self.tail.fit(w, system);
-            let layout = lay_out(self.document.clone(), self.room(), system);
-            self.set_text(self.document.clone(), Arc::new(layout));
+            let layout = lay_out(self.parsed.clone(), self.room(), system);
+            self.set_text(self.parsed.clone(), Arc::new(layout));
         }
         self.scroll_by(0.);
     }
 
     /// Lays out the question again, in another font or another width.
-    pub fn fit_question(&mut self, node: &Node, system: &WindowTextSystem) {
-        self.set_question(question_layout(node, text_width(self.w), em_for(EM, self.text_scale), system));
+    pub fn fit_question(&mut self, document: &Document, system: &WindowTextSystem) {
+        self.set_question(question_layout(document, text_width(self.w), em_for(EM, self.text_scale), system));
     }
 
     /// Replaces the question. The text below it stays where it is on a card that is scrolled down.
@@ -479,8 +479,8 @@ impl Card {
     }
 
     /// Finds the highlighted text in the parent. Positions in a saved document count UTF-16 units, and here they count bytes.
-    pub fn find_anchor(&mut self, node: &Node, parent: Option<&Document>) {
-        let offset = |name: &str| node.origin["anchor"][name].as_f64().map(|n| n as usize);
+    pub fn find_anchor(&mut self, document: &Document, parent: Option<&ParsedText>) {
+        let offset = |name: &str| document.origin["anchor"][name].as_f64().map(|n| n as usize);
         let range = offset("offset_start").zip(offset("offset_end")).zip(parent).map(|((start, end), parent)| parent.passage_from_file(start..end));
         self.anchor = range.filter(|range| !range.is_empty()).map(|range| Anchor { range });
     }
@@ -489,7 +489,7 @@ impl Card {
         Rect { x: self.x, y: self.y, w: self.w, h: self.height() }
     }
 
-    /// The space that it needs when it is not folded.
+    /// The space that it needs when it is not collapsed.
     pub fn open_frame(&self) -> Rect {
         Rect { h: self.open_height(), ..self.frame() }
     }
@@ -498,7 +498,7 @@ impl Card {
         if self.is_collapsed { COLLAPSED } else { self.open_height() }
     }
 
-    /// How tall it is when it is not folded.
+    /// How tall it is when it is not collapsed.
     pub fn open_height(&self) -> f32 {
         if self.is_fixed || self.is_root || self.is_window || self.is_pdf || (self.is_note && self.parent.is_none()) {
             // A question that is changed is in sight with its buttons, however low the card is.
@@ -528,12 +528,12 @@ impl Card {
     }
 
     /// The words of the document for the search. A card that shows the pages of a PDF does not have them.
-    pub fn words<'a>(&'a self, node: &'a Node) -> &'a str {
-        if self.is_pdf { &node.markdown } else { &self.document.text }
+    pub fn words<'a>(&'a self, document: &'a Document) -> &'a str {
+        if self.is_pdf { &document.markdown } else { &self.parsed.text }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.document.text.is_empty()
+        self.parsed.text.is_empty()
     }
 
     /// Whether the card is about a passage or a place on a page, and not about the whole document.
@@ -550,22 +550,22 @@ impl Card {
 
     /// The height of the bar above the pages of a PDF.
     pub fn bar(&self) -> f32 {
-        if self.is_pdf || self.is_converting { 35. } else { 0. }
+        if self.is_pdf || self.is_transcribing { 35. } else { 0. }
     }
 
     /// Whether nothing can be asked about it yet.
     pub fn is_busy(&self) -> bool {
-        self.is_pending || self.is_converting || self.asking.is_some_and(Asking::is_waiting)
+        self.is_pending || self.is_transcribing || self.asking.is_some_and(Asking::is_waiting)
     }
 
-    /// Whether a point of the canvas is on the question above the answer.
+    /// Whether a point of the canvas view is on the question above the answer.
     pub fn is_on_question(&self, x: f32, y: f32) -> bool {
         let Some(question) = &self.question else { return false };
         let (left, top) = self.question_origin();
         Rect { x: left - BAR, y: top, w: text_width(self.w), h: question.height }.contains(x, y)
     }
 
-    /// The part of the card that shows its text, on the canvas.
+    /// The part of the card that shows its text, in the canvas view.
     pub fn body(&self) -> Rect {
         let frame = self.frame();
         let top = HEAD + self.bar();
@@ -585,20 +585,20 @@ impl Card {
         self.scroll != before
     }
 
-    /// Where the question starts on the canvas, after its bar.
+    /// Where the question starts in the canvas view, after its bar.
     pub fn question_origin(&self) -> (f32, f32) {
         let (x, y) = self.text_origin();
         (x + BAR, y - self.above())
     }
 
-    /// Where the text starts on the canvas.
+    /// Where the text starts in the canvas view.
     pub fn text_origin(&self) -> (f32, f32) {
         (self.x + INSET.0, self.y + HEAD + self.bar() + INSET.2 - self.scroll + self.above())
     }
 
-    /// The middle of a stretch of text on the canvas, kept inside the visible part of the card.
+    /// The middle of a stretch of text in the canvas view, kept inside the visible part of the card.
     pub fn mark(&self, range: &Range<usize>) -> Option<(f32, f32)> {
-        if self.is_collapsed || range.end > self.document.text.len() {
+        if self.is_collapsed || range.end > self.parsed.text.len() {
             return None;
         }
         let (left, top) = self.text_origin();
@@ -650,19 +650,19 @@ pub fn text_width(card_width: f32) -> f32 {
     card_width - INSET.0 - INSET.1
 }
 
-/// Makes the cards of a book on every core.
-pub fn read_cards(book: &Book, text_system: &Arc<gpui::TextSystem>) -> Vec<Card> {
-    let nodes: Vec<&Node> = book.nodes.values().map(|node| &**node).collect();
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(nodes.len().max(1));
+/// Makes the cards of a canvas on every core.
+pub fn read_cards(canvas: &Canvas, text_system: &Arc<gpui::TextSystem>) -> Vec<Card> {
+    let documents: Vec<&Document> = canvas.documents.values().map(|document| &**document).collect();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(documents.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut cards: Vec<(usize, Card)> = std::thread::scope(|scope| {
         let work = || {
             let system = WindowTextSystem::new(text_system.clone());
             let mut done = vec![];
             while let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                && let Some(node) = nodes.get(index)
+                && let Some(document) = documents.get(index)
             {
-                done.push((index, Card::new(book, node, &system)));
+                done.push((index, Card::new(canvas, document, &system)));
             }
             done
         };
@@ -671,10 +671,10 @@ pub fn read_cards(book: &Book, text_system: &Arc<gpui::TextSystem>) -> Vec<Card>
     });
     cards.sort_by_key(|(index, _)| *index);
     let mut cards: Vec<Card> = cards.into_iter().map(|(_, card)| card).collect();
-    let texts: HashMap<String, Arc<Document>> = cards.iter().map(|card| (card.id.clone(), card.document.clone())).collect();
-    for (card, node) in cards.iter_mut().zip(&nodes) {
-        card.find_anchor(node, node.parent_id.as_ref().and_then(|parent| texts.get(parent)).map(|text| &**text));
-        let scroll = book.view_state["cards"][&card.id].as_f64().unwrap_or(0.) as f32;
+    let texts: HashMap<String, Arc<ParsedText>> = cards.iter().map(|card| (card.id.clone(), card.parsed.clone())).collect();
+    for (card, document) in cards.iter_mut().zip(&documents) {
+        card.find_anchor(document, document.parent_id.as_ref().and_then(|parent| texts.get(parent)).map(|text| &**text));
+        let scroll = canvas.view_state["cards"][&card.id].as_f64().unwrap_or(0.) as f32;
         card.live_mut().scroll_by(scroll);
     }
     cards

@@ -213,7 +213,7 @@ pub fn numbers(text: &mut String, numbers: &[f32]) {
     }
 }
 
-/// Moves the canvas without real input and prints how long the main thread takes for each frame.
+/// Moves the canvas view without real input and prints how long the main thread takes for each frame.
 /// It says nothing about the display. It finds slow code without taking over the pointer.
 pub fn print_costs<V: gpui::Render>(window: gpui::WindowHandle<V>, advance: fn(&mut V, &str, usize, &mut gpui::Context<V>), cx: &mut gpui::App) {
     if std::env::var_os("COMMONPLACE_BENCH_COSTS").is_none() {

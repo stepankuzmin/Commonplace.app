@@ -1,6 +1,6 @@
 //! A note that stays with its text: reading and changing it beside its dot, and giving it a place of its own.
 
-use super::{Canvas, Flight, camera::Camera, card::{EM, em_for}, paint::TextPainter};
+use super::{CanvasView, Flight, camera::Camera, card::{EM, em_for}, paint::TextPainter};
 use crate::{
     composer::{self, Composer, Pictures, Purpose},
     controls::{self, popover, press},
@@ -46,7 +46,7 @@ pub(super) struct NotePanel {
     field: Option<(Entity<Composer>, Subscription)>,
     focus: FocusHandle,
     opened_at: Instant,
-    /// It goes away when the canvas moves, or when the person goes to the reader or back.
+    /// It goes away when the canvas view moves, or when the person goes to the reader or back.
     camera: Camera,
     is_in_reader: bool,
 }
@@ -70,7 +70,7 @@ impl NotePanel {
     }
 }
 
-impl Canvas {
+impl CanvasView {
     /// Opens a note that stays with its text.
     pub(super) fn open_note(&mut self, note: usize, is_at_dot: bool, edits: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_note(window, cx);
@@ -80,7 +80,7 @@ impl Canvas {
         self.note = Some(NotePanel {
             note: self.cards[note].id.clone(),
             is_at_dot,
-            layout: Arc::new(lay_out(self.cards[note].document.clone(), self.note_room(note), window.text_system())),
+            layout: Arc::new(lay_out(self.cards[note].parsed.clone(), self.note_room(note), window.text_system())),
             scroll: ScrollHandle::new(),
             field: None,
             focus,
@@ -120,12 +120,12 @@ impl Canvas {
         if let Some((field, _)) = &open.field {
             return window.focus(&field.focus_handle(cx), cx);
         }
-        let Some((text, can_ask)) = self.book.as_ref().and_then(|book| Some((book.node(&open.note)?.markdown.clone(), book.can_become_question(&open.note)))) else { return };
+        let Some((text, can_ask)) = self.canvas.as_ref().and_then(|canvas| Some((canvas.document(&open.note)?.markdown.clone(), canvas.can_become_question(&open.note)))) else { return };
         let Some(note) = self.index_of(&open.note) else { return };
         let letters = em_for(EM, self.cards[note].text_scale) / EM;
         let field = cx.new(|cx| Composer::with_words(&text, 10, Purpose::Note { can_ask }, Pictures::Ignored, window, cx));
         field.update(cx, |field, cx| field.set_size(1., letters, cx));
-        let events = cx.subscribe_in(&field, window, |canvas, _, event, window, cx| canvas.note_event(event, window, cx));
+        let events = cx.subscribe_in(&field, window, |canvas_view, _, event, window, cx| canvas_view.note_event(event, window, cx));
         window.focus(&field.focus_handle(cx), cx);
         self.note.as_mut().expect("it is open").field = Some((field, events));
         cx.notify();
@@ -170,16 +170,16 @@ impl Canvas {
     /// Changes the words of a note. An empty note keeps the words it had.
     pub(super) fn write_note(&mut self, note: usize, text: &str, cx: &mut Context<Self>) {
         let (id, text) = (self.cards[note].id.clone(), text.trim());
-        let Some(book) = &mut self.book else { return };
-        if text.is_empty() || book.node(&id).is_none_or(|node| node.markdown == text) {
+        let Some(canvas) = &mut self.canvas else { return };
+        if text.is_empty() || canvas.document(&id).is_none_or(|document| document.markdown == text) {
             return;
         }
-        book.update(&id, Update { markdown: Some(text.to_string()), ..Default::default() });
+        canvas.update(&id, Update { markdown: Some(text.to_string()), ..Default::default() });
         let system = self.system(cx);
         // Notes are short, so the new words can be shown in the next frame.
-        let document = Arc::new(markdown::parse_node(self.book.as_ref().and_then(|book| book.node(&id)).expect("the note was just written")));
-        let is_rough = document.is_rough;
-        self.cards[note].change(|card| card.set_document(document.clone(), &system));
+        let parsed = Arc::new(markdown::parse_document(self.canvas.as_ref().and_then(|canvas| canvas.document(&id)).expect("the note was just written")));
+        let is_rough = parsed.is_rough;
+        self.cards[note].change(|card| card.set_parsed(parsed.clone(), &system));
         if self.note.as_ref().is_some_and(|open| open.note == id) {
             self.fit_open_note(cx);
         }
@@ -198,7 +198,7 @@ impl Canvas {
     /// Lays out the open note again after its words or the sizes of its figures have changed.
     pub(super) fn fit_open_note(&mut self, cx: &mut Context<Self>) {
         let Some(card) = self.note.as_ref().and_then(|open| self.index_of(&open.note)) else { return };
-        let layout = Arc::new(lay_out(self.cards[card].document.clone(), self.note_room(card), &self.system(cx)));
+        let layout = Arc::new(lay_out(self.cards[card].parsed.clone(), self.note_room(card), &self.system(cx)));
         self.note.as_mut().expect("it is open").layout = layout;
     }
 
@@ -212,9 +212,9 @@ impl Canvas {
         let from = self.place_of_note(note, true);
         let id = self.cards[note].id.clone();
         let place = self.place_child(parent, !self.cards[note].is_about_a_part());
-        let Some(book) = &mut self.book else { return };
-        book.set_extension(&id, "note", json!({}));
-        book.update(&id, Update { position: Some(place), ..Default::default() });
+        let Some(canvas) = &mut self.canvas else { return };
+        canvas.set_extension(&id, "note", json!({}));
+        canvas.update(&id, Update { position: Some(place), ..Default::default() });
         self.close_note(window, cx);
         self.show_again(&id, cx);
         self.fly(note, from, cx);
@@ -244,27 +244,27 @@ impl Canvas {
         let opened_at = open.opened_at;
         let place = self.place_of_note(note, open.is_at_dot);
         let is_shown = place.is_some();
-        let can_ask = self.book.as_ref().is_some_and(|book| book.can_become_question(&open.note));
+        let can_ask = self.canvas.as_ref().is_some_and(|canvas| canvas.can_become_question(&open.note));
         let panel = popover(&theme)
             .id("note")
             .role(gpui::Role::Dialog)
             .aria_label("Note")
             .key_context(if open.field.is_some() { "NoteField" } else { "Note" })
             .track_focus(&open.focus)
-            .on_action(cx.listener(|canvas, _: &Close, window, cx| canvas.close_note(window, cx)))
-            .on_action(cx.listener(|canvas, _: &Edit, window, cx| canvas.edit_note(window, cx)))
-            .when(can_ask, |panel| panel.on_action(cx.listener(move |canvas, _: &Ask, window, cx| canvas.ask_note(note, window, cx))))
-            .on_action(cx.listener(move |canvas, _: &Place, window, cx| canvas.place_note(note, window, cx)))
-            .on_action(cx.listener(move |canvas, _: &Delete, window, cx| canvas.delete_note(note, window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &Close, window, cx| canvas_view.close_note(window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &Edit, window, cx| canvas_view.edit_note(window, cx)))
+            .when(can_ask, |panel| panel.on_action(cx.listener(move |canvas_view, _: &Ask, window, cx| canvas_view.ask_note(note, window, cx))))
+            .on_action(cx.listener(move |canvas_view, _: &Place, window, cx| canvas_view.place_note(note, window, cx)))
+            .on_action(cx.listener(move |canvas_view, _: &Delete, window, cx| canvas_view.delete_note(note, window, cx)))
             // The press may be on the dot of this note, which opens it again.
-            .on_mouse_down_out(cx.listener(move |canvas, _, window, cx| {
+            .on_mouse_down_out(cx.listener(move |canvas_view, _, window, cx| {
                 // A panel over the window can still have a command for this note.
-                if canvas.palette.is_some() || canvas.shortcuts.is_some() {
+                if canvas_view.palette.is_some() || canvas_view.shortcuts.is_some() {
                     return;
                 }
-                cx.defer_in(window, move |canvas, window, cx| {
-                    if canvas.note.as_ref().is_some_and(|open| open.opened_at == opened_at) {
-                        canvas.close_note(window, cx);
+                cx.defer_in(window, move |canvas_view, window, cx| {
+                    if canvas_view.note.as_ref().is_some_and(|open| open.opened_at == opened_at) {
+                        canvas_view.close_note(window, cx);
                     }
                 })
             }))
@@ -288,8 +288,8 @@ impl Canvas {
         let canvas_view = cx.entity();
         let text = canvas(|_, _, _| {}, move |area, _, window, cx: &mut App| {
             let theme = *cx.global::<Theme>();
-            let canvas = canvas_view.read(cx);
-            let painter = TextPainter { layout: &painted, origin: area.origin, scale: 1., letters: Some(1.), shifts: &[], pictures: Some(&canvas.content.pictures), theme: &theme };
+            let canvas_view = canvas_view.read(cx);
+            let painter = TextPainter { layout: &painted, origin: area.origin, scale: 1., letters: Some(1.), shifts: &[], pictures: Some(&canvas_view.content.pictures), theme: &theme };
             painter.paint_shapes(area, window);
             painter.paint(area, window);
         });
@@ -302,21 +302,21 @@ impl Canvas {
             .px(px(16.))
             .py(px(14.))
             .child(div().h(px(layout.height)).w(px(TEXT_WIDTH)).child(text.size_full()))
-            .on_click(cx.listener(move |canvas, event: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |canvas_view, event: &ClickEvent, window, cx| {
                 let at = event.position() - scroll.bounds().origin - scroll.offset() - point(px(16.), px(14.));
                 if event.click_count() == 2 {
-                    canvas.edit_note(window, cx);
-                    let open = canvas.note.as_ref().and_then(|open| Some((open.field.as_ref()?.0.clone(), canvas.book.as_ref()?.node(&open.note)?)));
-                    if let Some((field, node)) = open {
-                        let place = source::place_of(&node.markdown, &pressed.document.text, pressed.index_at(at.x.into(), at.y.into(), &[]));
+                    canvas_view.edit_note(window, cx);
+                    let open = canvas_view.note.as_ref().and_then(|open| Some((open.field.as_ref()?.0.clone(), canvas_view.canvas.as_ref()?.document(&open.note)?)));
+                    if let Some((field, document)) = open {
+                        let place = source::place_of(&document.markdown, &pressed.parsed.text, pressed.index_at(at.x.into(), at.y.into(), &[]));
                         field.update(cx, |field, cx| field.set_caret(place, cx));
                     }
                     return;
                 }
                 if pressed.is_load(at.x.into(), at.y.into())
-                    && let Some(card) = canvas.note.as_ref().and_then(|open| canvas.index_of(&open.note))
+                    && let Some(card) = canvas_view.note.as_ref().and_then(|open| canvas_view.index_of(&open.note))
                 {
-                    return canvas.load_pictures(card, cx);
+                    return canvas_view.load_pictures(card, cx);
                 }
                 if let Some(link) = pressed.link_at(at.x.into(), at.y.into(), &[]).filter(|link| link.contains(':')) {
                     cx.open_url(link);
@@ -327,7 +327,7 @@ impl Canvas {
 
     /// The cards that a finding was made from. Each one leads to its card and says whether it has changed since.
     fn note_sources(&self, id: &str, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sources = self.book.as_ref()?.sources(id);
+        let sources = self.canvas.as_ref()?.sources(id);
         let is_outdated = sources.iter().any(|source| source.is_outdated);
         let links = sources.iter().enumerate().map(|(at, source)| {
             let words = if source.is_outdated { format!("{} (changed since)", source.title) } else { source.title.clone() };
@@ -337,7 +337,7 @@ impl Canvas {
                 .text_color(if source.is_outdated { theme.warn } else { theme.note_ink })
                 .hover(move |style| style.text_color(bold))
                 .child(words)
-                .on_click(cx.listener(move |canvas, event: &ClickEvent, window, cx| canvas.open_source(&id, event.is_keyboard(), window, cx)))
+                .on_click(cx.listener(move |canvas_view, event: &ClickEvent, window, cx| canvas_view.open_source(&id, event.is_keyboard(), window, cx)))
         });
         let words = if is_outdated { "This finding is outdated. Made from" } else { "Made from" };
         let row = div().flex().flex_wrap().gap(px(8.)).px(px(16.)).pb(px(12.)).text_size(px(11.)).text_color(theme.dim).child(words).children(links);
@@ -354,7 +354,7 @@ impl Canvas {
         let (wash, bold, warn) = (theme.highlight, theme.heading, theme.warn);
         let button = |id: &'static str, label: &'static str| press(id, label, theme).justify_center().gap(px(5.)).h(px(28.)).px(px(9.)).rounded(px(8.));
         let verb = |id, label| button(id, label).text_color(theme.note_ink).hover(move |style| style.bg(wash).text_color(bold)).child(label);
-        let can_ask = self.book.as_ref().is_some_and(|book| book.can_become_question(&self.cards[note].id));
+        let can_ask = self.canvas.as_ref().is_some_and(|canvas| canvas.can_become_question(&self.cards[note].id));
         div()
             .flex()
             .items_center()
@@ -371,13 +371,13 @@ impl Canvas {
                     .hover(move |style| style.text_color(warn))
                     .tooltip(controls::tip("Delete note"))
                     .child(controls::icon("delete", 16., theme.dim))
-                    .on_click(cx.listener(move |canvas, _, window, cx| canvas.delete_note(note, window, cx))),
+                    .on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.delete_note(note, window, cx))),
             )
             .child(div().flex_1())
             .when(can_ask, |row| {
-                row.child(verb("ask-note", "Ask").child(controls::key_hint("⌘↵", 1., theme)).on_click(cx.listener(move |canvas, _, window, cx| canvas.ask_note(note, window, cx)))).child(div().w(px(1.)).h(px(16.)).bg(theme.border))
+                row.child(verb("ask-note", "Ask").child(controls::key_hint("⌘↵", 1., theme)).on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.ask_note(note, window, cx)))).child(div().w(px(1.)).h(px(16.)).bg(theme.border))
             })
-            .child(verb("place-note", "Place on canvas").child(controls::key_hint("⇧⌘↵", 1., theme)).on_click(cx.listener(move |canvas, _, window, cx| canvas.place_note(note, window, cx))))
+            .child(verb("place-note", "Place on canvas view").child(controls::key_hint("⇧⌘↵", 1., theme)).on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.place_note(note, window, cx))))
             .into_any_element()
     }
 
@@ -389,15 +389,15 @@ impl Canvas {
 
 #[gpui::test]
 fn an_open_note_has_the_text_size_of_its_card(cx: &mut gpui::TestAppContext) {
-    let (canvas, cx) = super::tests::open(cx);
+    let (canvas_view, cx) = super::tests::open(cx);
     let em = em_for(EM, 1.5);
-    canvas.update_in(cx, |canvas, window, cx| {
-        let note = canvas.index_of("docked").unwrap();
-        canvas.cards[note].text_scale = 1.5;
-        canvas.open_note(note, true, true, window, cx);
+    canvas_view.update_in(cx, |canvas_view, window, cx| {
+        let note = canvas_view.index_of("docked").unwrap();
+        canvas_view.cards[note].text_scale = 1.5;
+        canvas_view.open_note(note, true, true, window, cx);
     });
-    canvas.read_with(cx, |canvas, cx| {
-        let open = canvas.note.as_ref().unwrap();
+    canvas_view.read_with(cx, |canvas_view, cx| {
+        let open = canvas_view.note.as_ref().unwrap();
         assert_eq!(open.layout.spans[0].size, em);
         assert_eq!(open.field.as_ref().unwrap().0.read(cx).letters, em / EM);
     });

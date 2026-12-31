@@ -1,6 +1,6 @@
 # Search
 
-Command-F searches titles and texts of the open book. Shift-Command-P opens the same field as a command palette, which starts with every command that works at the moment.
+Command-F searches titles and texts of the open canvas. Shift-Command-P opens the same field as a command palette, which starts with every command that works at the moment.
 
 ## Sub-features
 
@@ -23,7 +23,7 @@ Preconditions:
 
 - The baseline launch, and the answer to `Why there?` from [ask.md](./ask.md).
 
-- **Open.** Run `u key cmd-f`. A window `Search this book` has a field and a list `Search results`.
+- **Open.** Run `u key cmd-f`. A window `Search this canvas` has a field and a list `Search results`.
 - **Match.** Run `u type harbour`. The only result is `Stand-in answer`. Without `u key cmd-f` before it, the same letters open the search by themselves.
 - **Go.** Run `u key enter`. The search closes and the card is in the middle of the window.
 - **Click.** Run `u key cmd-f`, `u type harbour` and `u click X Y` with the place of the result. The search closes and the card is in the middle.
@@ -34,7 +34,7 @@ Preconditions:
 
 ## Gotchas
 
-- Without an open book the search does not open.
-- In the reader the commands of the canvas are not offered, and a result opens there.
+- Without an open canvas the search does not open.
+- In the reader the commands of the canvas view are not offered, and a result opens there.
 - Command-F closes an open search.
 - Not driven yet: the item in the `Edit` menu.

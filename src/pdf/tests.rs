@@ -1,6 +1,6 @@
 //! The PDFs in `tests/fixtures/pdfs`.
 
-use super::{draw::Document, page::around, script::Script, *};
+use super::{draw::PdfFile, page::around, script::Script, *};
 use crate::{
     ai::tests::{STREAM, event, serve, server},
     book::ids,
@@ -12,29 +12,29 @@ fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pdfs").join(name)
 }
 
-fn import(name: &str) -> (Store, Book) {
+fn import(name: &str) -> (Store, Canvas) {
     let store = Store::at(std::env::temp_dir().join(ids::uuid()));
-    let book = ingest::open(&store, &fixture(name), &|_| {}).unwrap();
-    (store, book)
+    let canvas = ingest::open(&store, &fixture(name), &|_| {}).unwrap();
+    (store, canvas)
 }
 
 #[test]
 fn an_imported_pdf_has_its_text_its_pages_and_its_file() {
-    let (store, book) = import("mixed.pdf");
-    let node = book.node(&book.root_id).unwrap();
-    let source = Source::shown(node).unwrap();
-    assert_eq!((book.title.as_str(), node.title.as_str()), ("Mixed pages of a test", "Mixed pages of a test"));
+    let (store, canvas) = import("mixed.pdf");
+    let document = canvas.document(&canvas.root_id).unwrap();
+    let source = Source::shown(document).unwrap();
+    assert_eq!((canvas.title.as_str(), document.title.as_str()), ("Mixed pages of a test", "Mixed pages of a test"));
     assert_eq!(source.pages.iter().map(|page| (page.number, page.turn)).collect::<Vec<_>>(), [(1, 0), (2, 90), (3, 0), (4, 0)]);
     assert_eq!(source.pages[2].view, [50., 100., 450., 480.], "the visible part of the page");
-    let pdf = node.extension("pdf");
-    let units: Vec<u16> = node.markdown.encode_utf16().collect();
+    let pdf = document.extension("pdf");
+    let units: Vec<u16> = document.markdown.encode_utf16().collect();
     let text = |line: &Value| String::from_utf16(&units[line["s"].as_u64().unwrap() as usize..line["e"].as_u64().unwrap() as usize]).unwrap();
     let lines: Vec<String> = pdf["lines"].as_array().unwrap().iter().map(text).collect();
     assert_eq!(lines[..3], ["Two columns & a # title", "Left column line 1 of the text", "Left column line 2 of the text"]);
     assert_eq!(lines[13], "Right column line 1 goes on", "one column comes after the other");
-    assert!(node.markdown.contains("*(page 4: no extractable text)*"));
-    assert_eq!(std::fs::read(store.asset(&book.id, &source.asset).unwrap()).unwrap(), std::fs::read(fixture("mixed.pdf")).unwrap());
-    let mut broken = node.clone();
+    assert!(document.markdown.contains("*(page 4: no extractable text)*"));
+    assert_eq!(std::fs::read(store.asset(&canvas.id, &source.asset).unwrap()).unwrap(), std::fs::read(fixture("mixed.pdf")).unwrap());
+    let mut broken = document.clone();
     broken.markdown.truncate(40);
     assert_eq!(Source::of(&broken), None, "lines outside the text mean that the text is not from the PDF");
     std::fs::remove_dir_all(store.folder()).unwrap();
@@ -42,11 +42,11 @@ fn an_imported_pdf_has_its_text_its_pages_and_its_file() {
 
 #[test]
 fn a_long_pdf_is_read_up_to_a_limit_and_named_after_its_file() {
-    let (store, book) = import("my_long-list.pdf");
-    let node = book.node(&book.root_id).unwrap();
-    assert_eq!(book.title, "my long list");
-    assert_eq!(node.extension("pdf")["pages"].as_array().unwrap().len(), 40);
-    assert!(node.markdown.trim_end().ends_with("Processed the first 40 of 42 pages by default; pass pages: \"1-42\" to ingest all pages."));
+    let (store, canvas) = import("my_long-list.pdf");
+    let document = canvas.document(&canvas.root_id).unwrap();
+    assert_eq!(canvas.title, "my long list");
+    assert_eq!(document.extension("pdf")["pages"].as_array().unwrap().len(), 40);
+    assert!(document.markdown.trim_end().ends_with("Processed the first 40 of 42 pages by default; pass pages: \"1-42\" to ingest all pages."));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
@@ -88,10 +88,10 @@ fn selected_text_has_the_corners_of_its_letters() {
 
 #[test]
 fn pictures_of_pages_are_turned_and_cut_as_the_page_is_seen() {
-    let (store, book) = import("mixed.pdf");
-    let source = Source::shown(book.node(&book.root_id).unwrap()).unwrap();
-    let document = Document::open(&store.asset(&book.id, &source.asset).unwrap()).unwrap();
-    let crop = |page: usize, bounds, longest| image::load_from_memory(&document.crop(&source.pages[page], bounds, 0., longest).unwrap()).unwrap().to_rgb8();
+    let (store, canvas) = import("mixed.pdf");
+    let source = Source::shown(canvas.document(&canvas.root_id).unwrap()).unwrap();
+    let pdf_file = PdfFile::open(&store.asset(&canvas.id, &source.asset).unwrap()).unwrap();
+    let crop = |page: usize, bounds, longest| image::load_from_memory(&pdf_file.crop(&source.pages[page], bounds, 0., longest).unwrap()).unwrap().to_rgb8();
     let is_close = |pixel: &image::Rgb<u8>, color: [u8; 3]| pixel.0.iter().zip(color).all(|(a, b)| a.abs_diff(b) < 12);
     // The red box of the first page, and the white space above it.
     let red = crop(0, [190., 200., 420., 350.], 460.);
@@ -112,24 +112,24 @@ fn pictures_of_pages_are_turned_and_cut_as_the_page_is_seen() {
 
 #[test]
 fn a_question_brings_the_place_on_the_page_that_it_is_about() {
-    let (store, mut book) = import("mixed.pdf");
-    let sha256 = Source::of(book.node(&book.root_id).unwrap()).unwrap().sha256;
-    let ask = |book: &mut Book, id: &str, parent: &str, anchor: Value| {
-        book.ask(crate::book::Ask { node_id: id.into(), parent_id: Some(parent.into()), question: "What?".into(), anchor, ..Default::default() }, "now").unwrap();
+    let (store, mut canvas) = import("mixed.pdf");
+    let sha256 = Source::of(canvas.document(&canvas.root_id).unwrap()).unwrap().sha256;
+    let ask = |canvas: &mut Canvas, id: &str, parent: &str, anchor: Value| {
+        canvas.ask(crate::book::Ask { document_id: id.into(), parent_id: Some(parent.into()), question: "What?".into(), anchor, ..Default::default() }, "now").unwrap();
     };
     let quad = [[200., 340.], [420., 340.], [420., 200.], [200., 200.]];
     let anchor = json!({ "offset_start": 0, "offset_end": 0, "pdf": { "version": 2, "source_sha256": sha256, "kind": "region", "fragments": [{ "page": 1, "quads": [quad] }] } });
-    let root = book.root_id.clone();
-    ask(&mut book, "a", &root, anchor);
-    ask(&mut book, "b", "a", Value::Null);
-    ask(&mut book, "c", "b", Value::Null);
-    ask(&mut book, "d", &root, Value::Null);
-    let region = |id: &str| Region::of(&book, book.node(id).unwrap());
+    let root = canvas.root_id.clone();
+    ask(&mut canvas, "a", &root, anchor);
+    ask(&mut canvas, "b", "a", Value::Null);
+    ask(&mut canvas, "c", "b", Value::Null);
+    ask(&mut canvas, "d", &root, Value::Null);
+    let area = |id: &str| Area::of(&canvas, canvas.document(id).unwrap());
     // With 12 points around it, at 300 pixels per inch.
-    let picture = image::load_from_memory(&region("a").unwrap().picture(&store, &book.id).unwrap()).unwrap();
-    assert_eq!((region("a").unwrap().page(), picture.width(), picture.height()), (1, 1017, 684));
-    assert!(region("b").is_some(), "the next question is about the same place");
-    assert!(region("c").is_none() && region("d").is_none());
+    let picture = image::load_from_memory(&area("a").unwrap().picture(&store, &canvas.id).unwrap()).unwrap();
+    assert_eq!((area("a").unwrap().page(), picture.width(), picture.height()), (1, 1017, 684));
+    assert!(area("b").is_some(), "the next question is about the same place");
+    assert!(area("c").is_none() && area("d").is_none());
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
@@ -145,7 +145,7 @@ fn a_thread_reads_the_text_and_the_links_of_pages() {
 }
 
 /// Writes the text of the first six pages of the long PDF and returns every step, and the page numbers and the end of the text in each request.
-fn write_text(store: &Store, book: &mut Book, reply: impl Fn(&[u64]) -> Option<String> + Send + 'static) -> (Vec<convert::Step>, Vec<(Vec<u64>, String)>) {
+fn write_text(store: &Store, canvas: &mut Canvas, reply: impl Fn(&[u64]) -> Option<String> + Send + 'static) -> (Vec<convert::Step>, Vec<(Vec<u64>, String)>) {
     let (sender, requests) = mpsc::channel();
     let address = serve(move |_, body, stream| {
         let body: Value = serde_json::from_str(body).unwrap();
@@ -159,19 +159,19 @@ fn write_text(store: &Store, book: &mut Book, reply: impl Fn(&[u64]) -> Option<S
         .unwrap();
         sender.send((pages, tail.to_string())).unwrap();
     });
-    let root = book.root_id.clone();
-    let mut source = convert::begin(book, &root).unwrap();
+    let root = canvas.root_id.clone();
+    let mut source = convert::begin(canvas, &root).unwrap();
     source.pages.truncate(6);
     let (sender, steps) = mpsc::channel();
-    convert::start(store.clone(), book.id.clone(), source, move || Ok(server(&address)), move |step| drop(sender.send(step)));
+    convert::start(store.clone(), canvas.id.clone(), source, move || Ok(server(&address)), move |step| drop(sender.send(step)));
     (steps.into_iter().collect(), requests.try_iter().collect())
 }
 
 #[test]
 fn a_model_writes_the_text_of_a_pdf_with_its_figures() {
-    let (store, mut book) = import("my_long-list.pdf");
-    let root = book.root_id.clone();
-    let (steps, requests) = write_text(&store, &mut book, |pages| match pages {
+    let (store, mut canvas) = import("my_long-list.pdf");
+    let root = canvas.root_id.clone();
+    let (steps, requests) = write_text(&store, &mut canvas, |pages| match pages {
         [1, 2, 3, 4, 5] => None,
         [1, 2, 3] => Some("One ![Rows](figure:page-2:0,0,0.5,0.5)".into()),
         [4, 5] => Some("two ![](figure:page-99:0,0,1,1) ![Bad](figure:page-4:0,0,1)".into()),
@@ -184,28 +184,28 @@ fn a_model_writes_the_text_of_a_pdf_with_its_figures() {
     assert_eq!(pages, [&[1, 2, 3, 4, 5][..], &[1, 2, 3], &[4, 5], &[6]], "half of the pages after a refusal of all of them");
     assert_eq!((requests[1].1.as_str(), requests[2].1.as_str()), ("", "One ![Rows](figure:page-2:0,0,0.5,0.5)"));
     assert!(requests[3].1.ends_with("![Bad](figure:page-4:0,0,1)"));
-    let figure = image::open(store.asset(&book.id, "fig-p002-1.png").unwrap()).unwrap();
+    let figure = image::open(store.asset(&canvas.id, "fig-p002-1.png").unwrap()).unwrap();
     assert_eq!((figure.width(), figure.height()), (625, 417));
 
-    let pdf = book.node(&root).unwrap().extension("pdf").clone();
-    assert!(pdf["converting"] == true && Source::shown(book.node(&root).unwrap()).is_none());
-    book.progress(&root, &whole, None);
-    convert::finish(&mut book, &root, true);
-    let node = book.node(&root).unwrap();
-    assert_eq!((node.markdown.as_str(), &node.extension("pdf")["converted"], &node.extension("pdf")["converting"]), (whole.as_str(), &json!(true), &json!(false)));
+    let pdf = canvas.document(&root).unwrap().extension("pdf").clone();
+    assert!(pdf["converting"] == true && Source::shown(canvas.document(&root).unwrap()).is_none());
+    canvas.progress(&root, &whole, None);
+    convert::finish(&mut canvas, &root, true);
+    let document = canvas.document(&root).unwrap();
+    assert_eq!((document.markdown.as_str(), &document.extension("pdf")["converted"], &document.extension("pdf")["converting"]), (whole.as_str(), &json!(true), &json!(false)));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
 #[test]
 fn a_pdf_gets_its_own_text_back_when_the_model_fails() {
-    let (store, mut book) = import("my_long-list.pdf");
-    let (root, before) = (book.root_id.clone(), book.node(&book.root_id).unwrap().clone());
-    let (steps, _) = write_text(&store, &mut book, |pages| (pages == [1, 2, 3, 4, 5]).then(|| "Some".into()));
+    let (store, mut canvas) = import("my_long-list.pdf");
+    let (root, before) = (canvas.root_id.clone(), canvas.document(&canvas.root_id).unwrap().clone());
+    let (steps, _) = write_text(&store, &mut canvas, |pages| (pages == [1, 2, 3, 4, 5]).then(|| "Some".into()));
     assert!(matches!(&steps[..], [convert::Step::Text { .. }, convert::Step::End(Err(failure))] if failure.message == "Provider returned HTTP 413"), "{steps:?}");
-    book.progress(&root, "Some", None);
+    canvas.progress(&root, "Some", None);
     // The app may also end at this moment.
-    assert_eq!(convert::undo_unfinished(&mut book), std::slice::from_ref(&root));
-    let after = book.node(&root).unwrap();
+    assert_eq!(convert::undo_unfinished(&mut canvas), std::slice::from_ref(&root));
+    let after = canvas.document(&root).unwrap();
     assert_eq!((after.markdown.as_str(), Source::shown(after)), (before.markdown.as_str(), Source::shown(&before)));
     std::fs::remove_dir_all(store.folder()).unwrap();
 }

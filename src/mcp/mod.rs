@@ -1,6 +1,6 @@
 //! The MCP server that an agent starts: `Commonplace mcp`. It speaks JSON-RPC, one message on each line.
 //!
-//! This process has no window. Tools for saved documents work on the files, and everything about an open book goes to the
+//! This process has no window. Tools for saved canvases work on the files, and everything about an open canvas goes to the
 //! running app through a socket.
 
 mod context;
@@ -57,7 +57,7 @@ struct Server {
     running: Mutex<HashMap<String, Stop>>,
     has_images: AtomicBool,
     pictures: Pictures,
-    /// Lets each book get one picture after the other, by the ids of the sessions.
+    /// Lets each canvas get one picture after the other, by the ids of the sessions.
     drawing: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
@@ -121,7 +121,7 @@ impl Call {
     /// Sends the call to the app. It ends when the app has a result. The number is the one that the app knows it by.
     fn forward(self, app: &Arc<App>, name: &str, args: &Value) -> u64 {
         let (stop, canceller) = (self.stop.clone(), app.clone());
-        let book = stored::id(args, "book");
+        let canvas = stored::id(args, "canvas");
         let lost = app.clone();
         let call = app.call(name, args, move |result| {
             // Drawing takes a while, and other results must not wait for it.
@@ -134,8 +134,8 @@ impl Call {
                 });
                 return;
             }
-            // The app went away with this book.
-            let session = lost.sessions().into_iter().find(|(_, open)| Some(open) == book.as_ref()).map(|(session, _)| session);
+            // The app went away with this canvas.
+            let session = lost.sessions().into_iter().find(|(_, open)| Some(open) == canvas.as_ref()).map(|(session, _)| session);
             self.end(match (result, session) {
                 (Err(error), Some(session)) if error.is::<Lost>() => Ok(json!({ "status": "session_closed", "session_id": session, "reason": "server_error" })),
                 (result, _) => result,
@@ -241,10 +241,10 @@ impl Server {
                 Some(app) => {
                     call.forward(&app, "app", &json!({ "sent": args, "by": *self.agent.lock().unwrap() }));
                 }
-                None => call.end(Ok(Refusal::new("session_closed", "Commonplace does not run. Call open_book first.").write())),
+                None => call.end(Ok(Refusal::new("session_closed", "Commonplace does not run. Call open_canvas first.").write())),
             },
             "answer" => open::answer(call, args, &self.agent.lock().unwrap().clone()),
-            "open_book" => open::open(call, args),
+            "open_canvas" => open::open(call, args),
             "next_question" => self.next(call, args),
             _ => draw::draw(call, args.clone()),
         }
@@ -301,8 +301,8 @@ impl Server {
         app.clone()
     }
 
-    /// Lets the app do something with a document that it has open, or else does it with the file.
-    /// First comes the turn, and then the question who has the book. Otherwise the app could open it in between.
+    /// Lets the app do something with a canvas that it has open, or else does it with the file.
+    /// First comes the turn, and then the question who has the canvas. Otherwise the app could open it in between.
     fn open_or_saved(self: &Arc<Self>, call: Call, name: &str, args: &Value, saved: impl FnOnce(&Store, &Value) -> Result<Value> + Send + 'static) {
         let turn = match self.store.wait_for_turn() {
             Ok(turn) => turn,
@@ -339,7 +339,7 @@ impl Server {
 
     /// Waits for the next question, or as long as the agent wants.
     fn next(&self, call: Call, args: &Value) {
-        let Some(app) = self.app() else { return call.end(Ok(Refusal::new("session_closed", "Commonplace does not run. Call open_book first.").write())) };
+        let Some(app) = self.app() else { return call.end(Ok(Refusal::new("session_closed", "Commonplace does not run. Call open_canvas first.").write())) };
         let number = call.forward(&app, "next", args);
         if let Some(seconds) = args["seconds"].as_u64() {
             std::thread::spawn(move || {
@@ -349,7 +349,7 @@ impl Server {
         }
     }
 
-    /// Changes a book. The agent cannot say who it is, because that decides what it may change.
+    /// Changes a canvas. The agent cannot say who it is, because that decides what it may change.
     fn change(self: &Arc<Self>, call: Call, args: &Value) {
         let files = match open::new_files(&self.store, args) {
             Ok(files) => files,
@@ -401,8 +401,8 @@ fn a_repeated_change_finishes_the_save_before_reporting_success() {
     let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
     let path = store.folder().join("river.canvas");
     crate::store::write(&path, include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
-    let book = store.open_file(&path).unwrap();
-    let args = add(&book.id, &book.revision(), "learn", "A rocky planet.");
+    let canvas = store.open_file(&path).unwrap();
+    let args = add(&canvas.id, &canvas.revision(), "learn", "A rocky planet.");
     let away = store.folder().join(".Trash/river.canvas");
     std::fs::create_dir(away.parent().unwrap()).unwrap();
     std::fs::rename(&path, &away).unwrap();
@@ -410,7 +410,7 @@ fn a_repeated_change_finishes_the_save_before_reporting_success() {
     assert!(stored::change(&store, &args).is_err());
     std::fs::rename(&away, &path).unwrap();
     assert_eq!(stored::change(&store, &args).unwrap()["duplicate"], true);
-    assert!(store.is_safe(&book.id));
+    assert!(store.is_safe(&canvas.id));
     assert_eq!(std::fs::read_to_string(path).unwrap().matches("A rocky planet.").count(), 1);
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
@@ -424,7 +424,7 @@ fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
         include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas"),
     )
     .unwrap();
-    let book = store.open_file(&path).unwrap();
+    let canvas = store.open_file(&path).unwrap();
     store.tidy();
     std::fs::write(
         &path,
@@ -436,23 +436,23 @@ fn searching_by_title_finds_the_replacement_and_forgets_the_old_title() {
         0
     );
     assert_eq!(
-        stored::list(&store, &json!({"query":"Deep lineage"}), &[], None)["rows"][0]["book"],
-        book.id
+        stored::list(&store, &json!({"query":"Deep lineage"}), &[], None)["rows"][0]["canvas"],
+        canvas.id
     );
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
 
 #[cfg(test)]
-fn add(book: &str, revision: &str, operation: &str, text: &str) -> Value {
-    json!({ "sent": { "book": book, "revision": revision, "operation_id": operation, "actions": [{ "op": "add", "text": text }] }, "by": "Claude Code" })
+fn add(canvas: &str, revision: &str, operation: &str, text: &str) -> Value {
+    json!({ "sent": { "canvas": canvas, "revision": revision, "operation_id": operation, "actions": [{ "op": "add", "text": text }] }, "by": "Claude Code" })
 }
 
-/// Reads and changes a book as one step, as an agent does that reads again after a conflict.
+/// Reads and changes a canvas as one step, as an agent does that reads again after a conflict.
 #[cfg(test)]
-fn change_in_turn(store: &Store, book: &str, agent: usize) -> Value {
+fn change_in_turn(store: &Store, canvas: &str, agent: usize) -> Value {
     let _turn = store.wait_for_turn().unwrap();
-    let revision = stored::look(store, "read", &json!({ "book": book }))["revision"].as_str().unwrap().to_string();
-    stored::change(store, &add(book, &revision, &format!("o{agent}"), &format!("Card {agent}"))).unwrap()
+    let revision = stored::look(store, "read", &json!({ "canvas": canvas }))["revision"].as_str().unwrap().to_string();
+    stored::change(store, &add(canvas, &revision, &format!("o{agent}"), &format!("Card {agent}"))).unwrap()
 }
 
 #[test]
@@ -460,11 +460,11 @@ fn agents_that_add_at_the_same_time_keep_the_cards_of_each_other() {
     let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
     let path = store.folder().join("river.canvas");
     crate::store::write(&path, include_bytes!("../../tests/fixtures/corpus/01-empty-root.canvas")).unwrap();
-    let book = store.open_file(&path).unwrap();
+    let canvas = store.open_file(&path).unwrap();
     std::thread::scope(|scope| {
         for agent in 0..8 {
             // Each agent has a process of its own.
-            let (store, id) = (Store::at(store.folder().to_owned()), book.id.clone());
+            let (store, id) = (Store::at(store.folder().to_owned()), canvas.id.clone());
             scope.spawn(move || change_in_turn(&store, &id, agent));
         }
     });

@@ -22,17 +22,17 @@ function answer(question, title) {
 
 // The next tool that the stand-in uses for a question, or nothing when it has everything.
 function nextCall(question, messages) {
-  const [, card, parent, book, revision] = /document (\S+), below document (\S+), in the canvas (\S+) at revision (\S+)\./.exec(words(messages[0].content)) ?? [];
+  const [, document, sourceId, canvas, revision] = /document (\S+), below document (\S+), in the canvas (\S+) at revision (\S+)\./.exec(words(messages[0].content)) ?? [];
   const results = messages.filter((message) => message.role === "tool").map((message) => JSON.parse(message.content));
-  if (!card) return null;
+  if (!document) return null;
   if (question.includes("ADD") && results.length === 0) {
-    const actions = [{ op: "add", title: "From the model", text: "The model put this card here.", alias: "new" }, { op: "link", source: "new", target: parent, label: "about" }];
-    return { name: "change", arguments: { book, revision, operation_id: `add-${card}`, actions } };
+    const actions = [{ op: "add", title: "From the model", text: "The model put this card here.", alias: "new" }, { op: "link", source: "new", target: sourceId, label: "about" }];
+    return { name: "change", arguments: { canvas, revision, operation_id: `add-${document}`, actions } };
   }
   if (!question.includes("COMPACT") || results.length > 1) return null;
-  if (results.length === 0) return { name: "read", arguments: { book, view: "ancestors", ids: [parent] } };
+  if (results.length === 0) return { name: "read", arguments: { canvas, view: "ancestors", ids: [sourceId] } };
   const [target, source] = results[0].rows.slice(-2);
-  return { name: "compact", arguments: { book, revision: results[0].revision, operation_id: `compact-${card}`, target: target.id, sources: [source.id], scope: "branch", text: "The harbour lies where the river **slows down**." } };
+  return { name: "compact", arguments: { canvas, revision: results[0].revision, operation_id: `compact-${document}`, target: target.id, sources: [source.id], scope: "branch", text: "The harbour lies where the river **slows down**." } };
 }
 
 const server = createServer(async (request, response) => {

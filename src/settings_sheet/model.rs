@@ -183,7 +183,7 @@ struct Picks {
     reader: String,
 }
 
-/// The models that can answer. One that cannot use tools could not work with the books.
+/// The models that can answer. One that cannot use tools could not work with the canvases.
 pub(super) fn acting(models: &[Model]) -> impl Iterator<Item = &Model> {
     models.iter().filter(|model| model.acts == Some(true))
 }
@@ -366,7 +366,7 @@ impl Sheet {
                         sheet.take_model(Use::Answers, &id, cx);
                         None
                     }
-                    Ok(false) => Some((format!("{id} cannot use tools, so it cannot work with your books. Choose another model."), Tone::Bad)),
+                    Ok(false) => Some((format!("{id} cannot use tools, so it cannot work with your canvases. Choose another model."), Tone::Bad)),
                     Err(failure) => Some((format!("{id} could not be tested. {}", failure.message), Tone::Bad)),
                 };
                 sheet.model.trial = trial;

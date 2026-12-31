@@ -261,12 +261,12 @@ pub fn draw(call: Call, args: Value) {
         return call.end(Ok(problem("invalid_action", "Give either edit_of or reference.")));
     }
     std::thread::spawn(move || {
-        let book = id(&args, "book").unwrap_or_default();
-        let Some(app) = call.server.app() else { return call.end(Ok(problem("session_closed", "You did not open this book, or somebody closed it."))) };
-        // A book gets one picture after the other.
-        let turn = call.server.drawing.lock().unwrap().entry(book.clone()).or_default().clone();
+        let canvas = id(&args, "canvas").unwrap_or_default();
+        let Some(app) = call.server.app() else { return call.end(Ok(problem("session_closed", "You did not open this canvas, or somebody closed it."))) };
+        // A canvas gets one picture after the other.
+        let turn = call.server.drawing.lock().unwrap().entry(canvas.clone()).or_default().clone();
         let _turn = turn.lock();
-        match plan_and_draw(&call, &app, &book, &args) {
+        match plan_and_draw(&call, &app, &canvas, &args) {
             Ok(result) => call.send(result),
             Err(error) => call.end(Err(error)),
         }
@@ -280,7 +280,7 @@ fn ask(app: &App, name: &str, args: &Value) -> Result<Value> {
     }
 }
 
-fn plan_and_draw(call: &Call, app: &Arc<App>, book: &str, args: &Value) -> Result<Value> {
+fn plan_and_draw(call: &Call, app: &Arc<App>, canvas: &str, args: &Value) -> Result<Value> {
     // A part of a page is a file of this process, which the app does not know.
     let page = args["reference"].as_str().and_then(|path| call.server.pictures.find(path));
     let mut asked = args.clone();
@@ -294,10 +294,10 @@ fn plan_and_draw(call: &Call, app: &Arc<App>, book: &str, args: &Value) -> Resul
     if plan["error"].is_string() {
         return Ok(failed(plan.to_string()));
     }
-    let is_open = || app.sessions().iter().any(|(_, open)| open == book);
+    let is_open = || app.sessions().iter().any(|(_, open)| open == canvas);
     let stopped = || (call.stop.is_stopped() || !is_open()).then(|| Failure::new("session_closed", "The agent session closed during image generation."));
     let store = &call.server.store;
-    let mut end = json!({ "book": args["book"], "request": args["request"] });
+    let mut end = json!({ "canvas": args["canvas"], "request": args["request"] });
     let result = (|| {
         // Codex may have been removed or signed out since the tool was offered.
         let (codex, home) = ready(store)?;
@@ -308,7 +308,7 @@ fn plan_and_draw(call: &Call, app: &Arc<App>, book: &str, args: &Value) -> Resul
             return Err(failure);
         }
         let name = format!("gen-{}.png", ids::letters(8));
-        store.put_asset(book, &name, &bytes).map_err(|error| Failure::new("generation_failed", error))?;
+        store.put_asset(canvas, &name, &bytes).map_err(|error| Failure::new("generation_failed", error))?;
         Ok((name, bytes, size, picture))
     })();
     let (name, bytes, (width, height), picture) = match result {
@@ -328,7 +328,7 @@ fn plan_and_draw(call: &Call, app: &Arc<App>, book: &str, args: &Value) -> Resul
     end["record"] = json!({ "thread_id": picture.thread, "prompt": prompt, "revised_prompt": picture.revised, "aspect": args["aspect"], "edit_of": args["edit_of"], "created_at": now });
     let kept = ask(app, "drawn", &end)?;
     if kept["error"].is_string() {
-        store.delete_asset(book, &name)?;
+        store.delete_asset(canvas, &name)?;
         return Ok(failed(kept.to_string()));
     }
     let caption = args["caption"].as_str().map_or_else(|| default_caption(prompt), str::to_string);

@@ -5,7 +5,7 @@ mod tests;
 mod text;
 
 use super::{
-    Canvas, Drag, ZOOM_REST,
+    CanvasView, Drag, ZOOM_REST,
     asking::Passage,
     paint::{Look, Wash, paint_icon},
     tail::TailPainter,
@@ -95,7 +95,7 @@ struct PageText {
     links: Vec<script::Link>,
 }
 
-/// Every PDF of the open document.
+/// Every PDF of the open canvas.
 #[derive(Default)]
 pub(super) struct Pdfs {
     open: HashMap<String, Pdf>,
@@ -103,8 +103,8 @@ pub(super) struct Pdfs {
     places: HashMap<String, Place>,
     /// The widths of the words on the bar, long and short.
     widths: Option<[[f32; 2]; 2]>,
-    converting: HashMap<String, text::Converting>,
-    /// Whether an agent has this book, and then whether it is away. The agent writes texts instead of the model.
+    transcribing: HashMap<String, text::Transcribing>,
+    /// Whether an agent has this canvas, and then whether it is away. The agent writes texts instead of the model.
     pub agent: Option<bool>,
     reader: text::Reader,
     /// The space between the other bars at the top of the window.
@@ -174,7 +174,7 @@ impl Press {
     }
 }
 
-const WORDS: [[&str; 2]; 2] = [["Ask about an area", "Area"], ["Create text version", "Text version"]];
+const WORDS: [[&str; 2]; 2] = [["Ask about an area", "Area"], ["Create transcription", "Transcription"]];
 
 /// Places given in the unscaled units of a surface, in the window.
 #[derive(Clone, Copy)]
@@ -227,8 +227,8 @@ impl Pdf {
     }
 }
 
-impl Canvas {
-    /// Which card or window shows a card on the canvas.
+impl CanvasView {
+    /// Which card or window shows a card in the canvas view.
     pub(super) fn pdf_surface(&self, card: usize) -> Surface {
         if self.reader.is_shown {
             Surface::Reader
@@ -273,13 +273,13 @@ impl Canvas {
         let cards: Vec<usize> = (0..self.cards.len()).filter(|card| self.cards[*card].is_pdf).collect();
         self.pdfs.open.retain(|id, _| cards.iter().any(|card| self.cards[*card].id == *id));
         self.measure_words(window);
-        if cards.iter().any(|card| self.can_convert(*card)) {
+        if cards.iter().any(|card| self.can_transcribe(*card)) {
             self.check_page_reader(cx);
         }
         for card in cards {
             let id = self.cards[card].id.clone();
             if !self.pdfs.open.contains_key(&id) {
-                let Some(source) = self.book.as_ref().and_then(|book| book.node(&id)).and_then(Source::shown) else { continue };
+                let Some(source) = self.canvas.as_ref().and_then(|canvas| canvas.document(&id)).and_then(Source::shown) else { continue };
                 self.pdfs.open.insert(id.clone(), Pdf { source, shown: HashMap::new(), pieces: HashMap::new(), reading: None, selected: None, draws_area: None, has_failed: false });
             }
             for surface in [Surface::Card, Surface::Window, Surface::Reader] {
@@ -295,18 +295,18 @@ impl Canvas {
 
     fn prepare_pages(&mut self, id: &str, surface: Surface, ground: Ground, window: &mut Window, cx: &mut Context<Self>) {
         let place = self.pdfs.places.get(&place_key(id, surface)).copied();
-        let Some(book) = &self.book else { return };
-        let path = self.store.asset(&book.id, &self.pdfs.open[id].source.asset);
+        let Some(canvas) = &self.canvas else { return };
+        let path = self.store.asset(&canvas.id, &self.pdfs.open[id].source.asset);
         let pdf = self.pdfs.open.get_mut(id).expect("it is open");
         let Ok(path) = path else { return pdf.has_failed = true };
         let shown = pdf.shown.entry(surface).or_insert_with(|| {
             let (sender, mut drawn) = futures::channel::mpsc::unbounded();
             let drawer = Drawer::start(path.clone(), move |picture| drop(sender.unbounded_send(picture)));
             let id = id.to_string();
-            let drawn = cx.spawn(async move |canvas, cx| {
+            let drawn = cx.spawn(async move |canvas_view, cx| {
                 while let Some(picture) = drawn.next().await {
-                    let put = canvas.update(cx, |canvas: &mut Canvas, cx| {
-                        let Some(pdf) = canvas.pdfs.open.get_mut(&id) else { return };
+                    let put = canvas_view.update(cx, |canvas_view: &mut CanvasView, cx| {
+                        let Some(pdf) = canvas_view.pdfs.open.get_mut(&id) else { return };
                         match (picture, pdf.shown.get_mut(&surface)) {
                             (Some((name, picture)), Some(shown)) => drop(shown.pictures.insert(name, picture)),
                             _ => pdf.has_failed = true,
@@ -353,10 +353,10 @@ impl Canvas {
                 let (sender, mut read) = futures::channel::mpsc::unbounded();
                 let ask = script::read_pages(path.clone(), move |page, items, links| drop(sender.unbounded_send((page, select::read(&items), links))));
                 let id = id.to_string();
-                let reading = cx.spawn(async move |canvas, cx| {
+                let reading = cx.spawn(async move |canvas_view, cx| {
                     while let Some((number, pieces, links)) = read.next().await {
-                        let put = canvas.update(cx, |canvas: &mut Canvas, cx| {
-                            if let Some(pdf) = canvas.pdfs.open.get_mut(&id)
+                        let put = canvas_view.update(cx, |canvas_view: &mut CanvasView, cx| {
+                            if let Some(pdf) = canvas_view.pdfs.open.get_mut(&id)
                                 && let Some(page) = pdf.source.pages.iter().position(|page| page.number == number as u64)
                             {
                                 pdf.pieces.insert(page, Some(Rc::new(PageText { pieces, links })));
@@ -530,7 +530,7 @@ impl Canvas {
         true
     }
 
-    /// The same on the canvas, where the zoom belongs to the canvas everywhere but on the pages of an active card.
+    /// The same in the canvas view, where the zoom belongs to the canvas view everywhere but on the pages of a selected card.
     pub(super) fn pdf_zoomed(&mut self, at: Point<Pixels>, factor: f32, cx: &mut Context<Self>) -> bool {
         matches!(self.hit(at), Some((card, super::Part::Body)) if self.cards[card].is_pdf && self.is_active(card) && self.pdf_pinched(card, at, factor, cx))
     }
@@ -680,7 +680,7 @@ impl Canvas {
         let width = self.cards[card].live().body().w;
         let Some(widths) = self.pdfs.widths else { return vec![] };
         let has_failed = self.pdfs.open.get(&self.cards[card].id).is_some_and(|pdf| pdf.has_failed);
-        if self.cards[card].is_converting {
+        if self.cards[card].is_transcribing {
             return vec![(Press::Cancel, crate::canvas::camera::Rect { x: width - 8. - 56., y: 6., w: 56., h: 22. }, true)];
         }
         let zoom = 26. + 1. + 44. + 1. + 26.;
@@ -694,7 +694,7 @@ impl Canvas {
         if !has_failed {
             buttons.extend([(Press::Smaller, rect(left, 26.), false), (Press::Whole, rect(left + 27., 44.), true), (Press::Larger, rect(left + 72., 26.), false)]);
         }
-        if self.can_convert(card) {
+        if self.can_transcribe(card) {
             let (text, text_words) = wide(widths[1][0]);
             buttons.push((Press::Text, rect(width - 8. - text, text), text_words));
         }
@@ -705,7 +705,7 @@ impl Canvas {
         if surface == Surface::Reader || self.cards[card].bar() == 0. || self.cards[card].live().is_collapsed {
             return None;
         }
-        let (body, (x, y)) = (self.cards[card].live().body(), self.camera_of(card).to_canvas(at.x.into(), at.y.into()));
+        let (body, (x, y)) = (self.cards[card].live().body(), self.camera_of(card).to_canvas_view(at.x.into(), at.y.into()));
         let top = body.y - self.cards[card].bar();
         self.pdf_buttons(card).into_iter().find(|(_, rect, _)| rect.contains(x - body.x, y - top)).map(|(press, ..)| press)
     }
@@ -719,7 +719,7 @@ impl Canvas {
         if matches!(press, Press::Area | Press::Text) {
             self.popup = None;
         }
-        self.active = Some(self.cards[card].id.clone());
+        self.selected_card = Some(self.cards[card].id.clone());
         self.raise(card);
         self.press_pdf(card, surface, press, cx);
         true
@@ -736,8 +736,8 @@ impl Canvas {
                     pdf.draws_area = if pdf.draws_area == Some(surface) { None } else { Some(surface) };
                 }
             }
-            Press::Text => self.start_text_version(card, cx),
-            Press::Cancel => self.stop_text_version(card, cx),
+            Press::Text => self.start_transcription(card, cx),
+            Press::Cancel => self.stop_transcription(card, cx),
         }
         cx.notify();
     }
@@ -751,31 +751,31 @@ impl Canvas {
         let frames = self.reader.stage.frames();
         let index = (0..self.reader.panes.len()).find(|index| self.index_of(&self.reader.panes[*index].id).is_some_and(|card| self.cards[card].bar() > 0.) && frames[*index].fold() < 0.5)?;
         let card = self.index_of(&self.reader.panes[index].id)?;
-        if let Some(words) = self.text_version_words(card) {
-            let cancel = taskbar::button("cancel-text-version", "Cancel", &theme).h(px(22.)).border_1().border_color(theme.border).child("Cancel").on_click(cx.listener(move |canvas, _, _, cx| canvas.stop_text_version(card, cx)));
+        if let Some(words) = self.transcription_words(card) {
+            let cancel = taskbar::button("cancel-text-version", "Cancel", &theme).h(px(22.)).border_1().border_color(theme.border).child("Cancel").on_click(cx.listener(move |canvas_view, _, _, cx| canvas_view.stop_transcription(card, cx)));
             let bar = taskbar::pill(&theme).text_size(px(11.)).gap(px(12.)).child(words).child(cancel);
             return Some(div().absolute().top_0().left_0().right_0().flex().justify_center().child(bar).into_any_element());
         }
         let pdf = self.pdfs.open.get(&self.cards[card].id)?;
         let widths = self.pdfs.widths?;
         let zoom = self.pdf_view(card, Surface::Reader).map_or(1., |view| view.zoom);
-        let can_convert = self.can_convert(card);
+        let can_transcribe = self.can_transcribe(card);
         let button = |press: Press, label: &'static str, words: Option<SharedString>, color: Hsla| {
             taskbar::button(label, label, &theme)
                 .text_color(color)
                 .h(px(26.))
                 .when(press != Press::Whole, |button| button.child(svg().path(press.icon()).size(px(13.)).text_color(color)))
                 .children(words)
-                .on_click(cx.listener(move |canvas, _, _, cx| {
-                    if let Some(card) = canvas.reader.panes.get(index).and_then(|pane| canvas.index_of(&pane.id)) {
-                        canvas.press_pdf(card, Surface::Reader, press, cx);
+                .on_click(cx.listener(move |canvas_view, _, _, cx| {
+                    if let Some(card) = canvas_view.reader.panes.get(index).and_then(|pane| canvas_view.index_of(&pane.id)) {
+                        canvas_view.press_pdf(card, Surface::Reader, press, cx);
                     }
                 }))
         };
         let is_drawing = pdf.draws_area == Some(Surface::Reader);
         let words = |long: f32| 18. + 13. + 5. + long;
         let zoom_width = if pdf.has_failed { 100. } else { 98. };
-        let width = 22. + words(widths[0][1]) + 12. + zoom_width + if can_convert { words(widths[1][1]) } else { 0. };
+        let width = 22. + words(widths[0][1]) + 12. + zoom_width + if can_transcribe { words(widths[1][1]) } else { 0. };
         let has_room = f32::from(self.pdfs.room.size.width) >= width;
         let labels = [0, 1].map(|which| has_room.then(|| SharedString::from(WORDS[which][1])));
         let [area_words, text_words] = labels;
@@ -795,7 +795,7 @@ impl Canvas {
             .gap(px(6.))
             .child(button(Press::Area, "Ask about an area of the PDF", area_words, if is_drawing { theme.accent } else { theme.dim }).when(is_drawing, |button| button.bg(theme.accent.opacity(0.09))))
             .child(zooms)
-            .children(can_convert.then(|| {
+            .children(can_transcribe.then(|| {
                 let color = if !self.has_page_reader() { theme.faint } else if pdf.source.is_scan { theme.accent } else { theme.text };
                 button(Press::Text, "Turn every page into clean, searchable text while preserving figures", text_words, color).bg(color.opacity(0.06))
             }));
@@ -806,9 +806,9 @@ impl Canvas {
 
     /// Notes how much space there is between the other bars.
     pub(super) fn pdf_bar_room(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let canvas = cx.entity();
-        div().relative().flex_1().mx(px(8.)).child(gpui::canvas(move |room, _, cx| canvas.update(cx, |canvas, cx| {
-            if std::mem::replace(&mut canvas.pdfs.room, room) != room {
+        let canvas_view = cx.entity();
+        div().relative().flex_1().mx(px(8.)).child(gpui::canvas(move |room, _, cx| canvas_view.update(cx, |canvas_view, cx| {
+            if std::mem::replace(&mut canvas_view.pdfs.room, room) != room {
                 cx.notify();
             }
         }), |_, _, _, _| {}).absolute().size_full()).children(self.pdf_bar(cx))
@@ -839,7 +839,7 @@ impl Canvas {
                 if press == Press::Cancel {
                     window.paint_quad(quad(place, px(6. * scale), theme.text.opacity(if under == Some(press) { 0.04 } else { 0. }), px(scale.max(0.5)), theme.border, BorderStyle::Solid));
                     painter.words("Cancel", (rect.x + (rect.w - text_width("Cancel", window)) / 2., rect.y), (MEDIUM, 11., rect.h), theme.dim, window, cx);
-                    painter.words(self.text_version_words(look.index).unwrap_or_default(), (12., 4.), (MEDIUM, 11., 26.), theme.dim, window, cx);
+                    painter.words(self.transcription_words(look.index).unwrap_or_default(), (12., 4.), (MEDIUM, 11., 26.), theme.dim, window, cx);
                     continue;
                 }
                 let is_on = press == Press::Area && pdf.is_some_and(|pdf| pdf.draws_area == Some(surface));

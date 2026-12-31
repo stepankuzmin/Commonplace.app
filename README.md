@@ -5,11 +5,11 @@ A Mac app for reading something hard with an AI beside you. Open a document, sel
 - **Your choice of AI.** Use the Claude Code or Codex plan you already have, OpenRouter with your key, Ollama on your Mac, or any server with an OpenAI-compatible API.
 - **PDFs, Markdown, and web pages.** In a PDF, you can also draw a box around a figure or a formula and ask about it.
 - **More than text.** Answers can have formulas, highlighted code, tables, diagrams, and quizzes.
-- **Files you own.** A canvas is saved as a `.canvas` file in the open [JSON Canvas](https://jsoncanvas.org/spec/1.0/) format. You can also save it as a web page that opens in any browser.
+- **Files you own.** A canvas is saved as a `.canvas` file in the open [JSON Canvas](https://jsoncanvas.org/spec/1.0/) format. You can also save an HTML snapshot that opens in any browser.
 - **Private.** No account and no telemetry. You choose the AI provider and which additional canvases and files it can read. When you enable web access, search terms can reach other sites.
 - **Native.** Written in Rust with [GPUI](https://www.gpui.rs). The app is 52 MB.
 
-![A document about river deltas on the canvas, with two answers beside the passages they explain and a follow-up below one of them](.github/screenshots/canvas.png)
+![A document about river deltas in the canvas view, with two answers beside the passages they explain and a follow-up below one of them](.github/screenshots/canvas.png)
 
 Commonplace is inspired by [Rabbithole](https://github.com/shlokkhemani/rabbithole), which runs in the browser.
 
@@ -50,12 +50,12 @@ The agent can also read, search and change every canvas that the app remembers, 
 Scripts use the same tools on one named canvas:
 
 ```sh
-/Applications/Commonplace.app/Contents/MacOS/Commonplace tool read --book plan.canvas '{"view": "map"}'
+/Applications/Commonplace.app/Contents/MacOS/Commonplace tool read --canvas plan.canvas '{"view": "map"}'
 ```
 
 ## Development
 
-`make test` runs the tests. Read [CONSTRAINTS.md](CONSTRAINTS.md) before you change the code.
+`make test` runs the tests. Read [CONSTRAINTS.md](CONSTRAINTS.md) before you change the code. Use the [glossary](GLOSSARY.md) for Commonplace terms.
 
 ## License
 

@@ -1,7 +1,7 @@
 //! The connection between the MCP server that an agent starts and the running app: a Unix socket in the app's folder, for
 //! this user only. Both sides send one JSON object on each line.
 //!
-//! An agent has one connection for all its books. When the connection ends, the agent is gone.
+//! An agent has one connection for all its canvases. When the connection ends, the agent is gone.
 
 use crate::store::Store;
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -203,7 +203,7 @@ pub struct App {
     stream: Mutex<UnixStream>,
     calls: Mutex<Option<HashMap<u64, Done>>>,
     next: AtomicU64,
-    /// The open books of this agent: the ids of the session and of the document.
+    /// The open canvases of this agent: the ids of the session and of the canvas.
     sessions: Mutex<Vec<(String, String)>>,
 }
 
@@ -232,8 +232,8 @@ impl App {
                 if let Some(done) = done {
                     done(result);
                 }
-            } else if let (Some(session), Some(book)) = (line["opened"].as_str(), line["book_id"].as_str()) {
-                self.sessions.lock().unwrap().push((session.to_string(), book.to_string()));
+            } else if let (Some(session), Some(canvas)) = (line["opened"].as_str(), line["canvas_id"].as_str()) {
+                self.sessions.lock().unwrap().push((session.to_string(), canvas.to_string()));
             } else if let Some(closed) = line["closed"].as_str() {
                 self.sessions.lock().unwrap().retain(|(session, _)| session != closed);
             }

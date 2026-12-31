@@ -1,4 +1,4 @@
-//! The settings: one window in the window for every choice that belongs to the person and not to a document.
+//! The settings: one window in the window for every choice that belongs to the person and not to a canvas.
 
 mod fonts;
 mod model;
@@ -30,7 +30,7 @@ pub enum Event {
     Theme,
     ReadingSize(f32),
     Fonts,
-    AutoTidy,
+    AutoCollapse,
     Minimap,
     /// Another provider, model or key answers from now on.
     Provider,
@@ -139,9 +139,9 @@ impl Sheet {
 
     fn side(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (hover, bold) = (theme.highlight, theme.heading);
-        let step = |canvas: &mut Self, by: isize, window: &mut Window, cx: &mut Context<Self>| {
-            let at = SECTIONS.iter().position(|(section, _)| *section == canvas.section).unwrap_or(0) as isize;
-            canvas.show(SECTIONS[(at + by).rem_euclid(SECTIONS.len() as isize) as usize].0, window, cx);
+        let step = |sheet: &mut Self, by: isize, window: &mut Window, cx: &mut Context<Self>| {
+            let at = SECTIONS.iter().position(|(section, _)| *section == sheet.section).unwrap_or(0) as isize;
+            sheet.show(SECTIONS[(at + by).rem_euclid(SECTIONS.len() as isize) as usize].0, window, cx);
         };
         let items = SECTIONS.iter().map(|(section, name)| {
             let (section, is_selected) = (*section, *section == self.section);

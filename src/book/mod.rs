@@ -1,4 +1,4 @@
-//! A book: a tree of documents that lies on the canvas and is saved as JSON Canvas, and every change that can be made to it.
+//! A canvas: a tree of documents that is saved as JSON Canvas, and every change that can be made to it.
 
 pub mod anchor;
 pub mod assets;
@@ -28,15 +28,15 @@ pub const ROOT_SIZE: (f32, f32) = (480., 580.);
 pub const CHILD_SIZE: (f32, f32) = (420., 460.);
 /// The smallest a card can be. Its title and its buttons still have room.
 pub const SMALLEST: (f32, f32) = (200., 80.);
-/// Its name in what a node says about its card.
+/// Its name in what a document says about its card.
 const FIXED_HEIGHT: &str = "fixed_height";
 
 /// The quick questions the app comes with, and what they ask for.
-pub const LENSES: [(&str, &str, &str); 3] = [("explain", "Explain", "Explain this further."), ("eli5", "ELI5", "Explain like I'm five."), ("deeper", "Go deeper", "Go one level deeper.")];
+pub const QUICK_QUESTIONS: [(&str, &str, &str); 3] = [("explain", "Explain", "Explain this further."), ("eli5", "ELI5", "Explain like I'm five."), ("deeper", "Go deeper", "Go one level deeper.")];
 
-/// One document on the canvas: the first document, an answer or a note.
+/// One document of the canvas: a starting document, an answer or a note.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Node {
+pub struct Document {
     pub id: String,
     pub parent_id: Option<String>,
     pub title: String,
@@ -54,13 +54,13 @@ pub struct Node {
     pub created_at: Option<String>,
     /// Everything else, by name: `pdf`, `canvas`, `note`, `learn`, `attention` and names this app does not know.
     pub extensions: Map<String, Value>,
-    /// The pictures from the web that this text may load. No part of the document.
+    /// The pictures from the web that this text may load. No part of the canvas.
     pub loads: loads::Loads,
     /// The other versions of a question and its answer.
     pub history: versions::History,
 }
 
-impl Node {
+impl Document {
     pub fn is_note(&self) -> bool {
         self.origin["kind"] == "note"
     }
@@ -84,7 +84,7 @@ impl Node {
     /// What was asked: the person's own words, or the name of a quick question.
     pub fn question(&self) -> Option<&str> {
         let text = |name: &str| self.origin[name].as_str().map(str::trim).filter(|text| !text.is_empty());
-        text("question").or_else(|| text("lens").map(|lens| LENSES.iter().find(|(key, ..)| *key == lens).map_or(lens, |(_, label, _)| label)))
+        text("question").or_else(|| text("lens").map(|quick_question| QUICK_QUESTIONS.iter().find(|(key, ..)| *key == quick_question).map_or(quick_question, |(_, label, _)| label)))
     }
 
     pub fn extension(&self, name: &str) -> &Value {
@@ -105,12 +105,12 @@ impl Node {
 /// What a person asks.
 #[derive(Clone, Debug, Default)]
 pub struct Ask {
-    pub node_id: String,
-    /// None asks about the whole book.
+    pub document_id: String,
+    /// None asks about the whole canvas.
     pub parent_id: Option<String>,
     pub selected_text: String,
     pub question: String,
-    pub lens: Option<String>,
+    pub quick_question: Option<String>,
     pub instruction: Option<String>,
     pub anchor: Value,
     pub is_followup: bool,
@@ -157,7 +157,7 @@ pub struct Run {
     pub step: u64,
 }
 
-/// What only the window knows about a book that is open. No part of the document.
+/// What only the window knows about a canvas that is open. No part of the canvas.
 #[derive(Clone, Debug, Default)]
 pub struct Live {
     /// How tall each card is with its text, by its id.
@@ -166,25 +166,25 @@ pub struct Live {
     pub busy: HashSet<String>,
     /// The cards with an answer that is arriving.
     pub answering: HashSet<String>,
-    /// The states that agents were told about lately, by their revisions. They share the nodes with the book.
-    pub seen: Vec<(String, IndexMap<String, Arc<Node>>)>,
+    /// The states that agents were told about lately, by their revisions. They share the documents with the canvas.
+    pub seen: Vec<(String, IndexMap<String, Arc<Document>>)>,
 }
 
 #[derive(Clone, Debug)]
-pub struct Book {
+pub struct Canvas {
     pub id: String,
     pub title: String,
     pub root_id: String,
     pub created_at: Value,
     pub updated_at: Value,
-    /// The id that the file has in it. The app may know the book by another one.
+    /// The id that the file has in it. The app may know the canvas by another one.
     pub(crate) file_id: Option<String>,
-    /// The working copy this book was read from. Never written into the document.
+    /// The working copy this canvas was read from. Never written into the file.
     pub(crate) copy_stamp: Option<String>,
     /// Where the person was: the camera, the open document and how far each text is scrolled.
     pub view_state: Value,
-    /// Nodes are shared with copies of the book, so that saving a copy costs little.
-    pub nodes: IndexMap<String, Arc<Node>>,
+    /// Documents are shared with copies of the canvas, so that saving a copy costs little.
+    pub documents: IndexMap<String, Arc<Document>>,
     json_canvas: Arc<json_canvas::JsonCanvas>,
     /// The questions that are asked again, and how far each is.
     asking: IndexMap<String, versions::Asking>,
@@ -203,9 +203,9 @@ pub struct Book {
     proposals: IndexMap<String, proposals::Proposal>,
 }
 
-impl PartialEq for Book {
-    fn eq(&self, other: &Book) -> bool {
-        let is_same_text = self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.nodes == other.nodes;
+impl PartialEq for Canvas {
+    fn eq(&self, other: &Canvas) -> bool {
+        let is_same_text = self.id == other.id && self.title == other.title && self.root_id == other.root_id && self.created_at == other.created_at && self.documents == other.documents;
         is_same_text && self.view_state == other.view_state && self.asking == other.asking && self.drafts == other.drafts && self.unsent == other.unsent && self.unsettled == other.unsettled && self.log == other.log && self.proposals == other.proposals
     }
 }
@@ -223,12 +223,12 @@ fn instruction(text: Option<&str>) -> Option<String> {
     text.map(|text| text.trim().chars().take(4000).collect::<String>()).filter(|text| !text.is_empty())
 }
 
-impl Book {
-    /// A new book with its first document.
-    pub fn new(title: &str, markdown: &str, base_url: Option<&str>) -> Book {
+impl Canvas {
+    /// A new canvas with its starting document.
+    pub fn new(title: &str, markdown: &str, base_url: Option<&str>) -> Canvas {
         let now = ids::now();
         let base = base_url.and_then(anchor::web_address);
-        let mut root = Node {
+        let mut root = Document {
             id: ids::short(),
             parent_id: None,
             title: title.to_string(),
@@ -248,7 +248,7 @@ impl Book {
             history: Default::default(),
         };
         apply_frontmatter(&mut root);
-        Book {
+        Canvas {
             id: ids::whimsical(),
             title: title.to_string(),
             root_id: root.id.clone(),
@@ -257,7 +257,7 @@ impl Book {
             file_id: None,
             copy_stamp: None,
             view_state: Value::Null,
-            nodes: IndexMap::from([(root.id.clone(), Arc::new(root))]),
+            documents: IndexMap::from([(root.id.clone(), Arc::new(root))]),
             json_canvas: Default::default(),
             asking: IndexMap::new(),
             drafts: IndexMap::new(),
@@ -270,27 +270,27 @@ impl Book {
         }
     }
 
-    pub fn node(&self, id: &str) -> Option<&Node> {
-        self.nodes.get(id).map(|node| &**node)
+    pub fn document(&self, id: &str) -> Option<&Document> {
+        self.documents.get(id).map(|document| &**document)
     }
 
-    fn node_mut(&mut self, id: &str) -> Option<&mut Node> {
-        self.nodes.get_mut(id).map(Arc::make_mut)
+    fn document_mut(&mut self, id: &str) -> Option<&mut Document> {
+        self.documents.get_mut(id).map(Arc::make_mut)
     }
 
-    fn insert(&mut self, node: Node) {
-        if self.nodes.is_empty() {
-            self.root_id = node.id.clone();
+    fn insert(&mut self, document: Document) {
+        if self.documents.is_empty() {
+            self.root_id = document.id.clone();
         }
-        self.nodes.insert(node.id.clone(), Arc::new(node));
+        self.documents.insert(document.id.clone(), Arc::new(document));
     }
 
-    pub fn children<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Node> {
-        self.nodes.values().map(|node| &**node).filter(move |node| node.parent_id.as_deref() == Some(id))
+    pub fn children<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Document> {
+        self.documents.values().map(|document| &**document).filter(move |document| document.parent_id.as_deref() == Some(id))
     }
 
-    /// A node and everything below it.
-    pub fn subtree(&self, id: &str) -> Vec<String> {
+    /// A document and everything below it.
+    pub fn branch(&self, id: &str) -> Vec<String> {
         let mut found = vec![id.to_string()];
         let mut next = 0;
         while let Some(id) = found.get(next).cloned() {
@@ -304,13 +304,13 @@ impl Book {
         found
     }
 
-    /// The nodes from the start of the tree to this one.
-    pub fn lineage(&self, id: &str) -> Vec<&Node> {
-        let mut path: Vec<&Node> = vec![];
-        let mut next = self.node(id);
-        while let Some(node) = next.filter(|node| !path.iter().any(|known| known.id == node.id)) {
-            path.push(node);
-            next = node.parent_id.as_deref().and_then(|parent| self.node(parent));
+    /// The documents from the start of the tree to this one.
+    pub fn trail(&self, id: &str) -> Vec<&Document> {
+        let mut path: Vec<&Document> = vec![];
+        let mut next = self.document(id);
+        while let Some(document) = next.filter(|document| !path.iter().any(|known| known.id == document.id)) {
+            path.push(document);
+            next = document.parent_id.as_deref().and_then(|parent| self.document(parent));
         }
         path.reverse();
         path
@@ -319,21 +319,21 @@ impl Book {
     /// Adds an empty card that waits for its answer.
     pub fn ask(&mut self, ask: Ask, now: &str) -> Result<()> {
         let context = ask.parent_id.as_deref().unwrap_or(&self.root_id);
-        let parent = self.node(context);
-        let starts_book = self.nodes.is_empty() && ask.parent_id.is_none();
-        if parent.is_none() && !starts_book {
-            bail!("Parent node {context} not found");
+        let parent = self.document(context);
+        let starts_canvas = self.documents.is_empty() && ask.parent_id.is_none();
+        if parent.is_none() && !starts_canvas {
+            bail!("Parent document {context} not found");
         }
-        if ask.node_id.is_empty() {
+        if ask.document_id.is_empty() {
             bail!("Branch request node_id is required");
         }
         let base_url = parent.and_then(|parent| parent.base_url.as_deref()).and_then(anchor::web_address);
         let is_on_canvas = ask.parent_id.is_none();
         let selected_text = if is_on_canvas { "" } else { ask.selected_text.trim() };
         let question = ask.question.trim();
-        let lens = ask.lens.as_deref().map(str::trim).filter(|lens| *lens == "custom" || LENSES.iter().any(|(key, ..)| key == lens));
-        let title = match lens {
-            Some(lens) => LENSES.iter().find(|(key, ..)| *key == lens).map_or("Custom question", |(_, label, _)| label).to_string(),
+        let quick_question = ask.quick_question.as_deref().map(str::trim).filter(|quick_question| *quick_question == "custom" || QUICK_QUESTIONS.iter().any(|(key, ..)| key == quick_question));
+        let title = match quick_question {
+            Some(quick_question) => QUICK_QUESTIONS.iter().find(|(key, ..)| *key == quick_question).map_or("Custom question", |(_, label, _)| label).to_string(),
             None if !question.is_empty() => shorten(question, 48),
             None if !ask.attachments.is_empty() => "Pasted image".to_string(),
             None => "…".to_string(),
@@ -342,11 +342,11 @@ impl Book {
         origin.insert("selected_text".into(), selected_text.into());
         origin.insert("question".into(), question.into());
         // The request for a first document has no place for pictures.
-        if starts_book && ask.attachments.is_empty() {
+        if starts_canvas && ask.attachments.is_empty() {
             origin.insert("web_root_question".into(), question.into());
         }
-        origin.insert("lens".into(), lens.into());
-        if let Some(text) = instruction(ask.instruction.as_deref()).filter(|_| lens.is_some()) {
+        origin.insert("lens".into(), quick_question.into());
+        if let Some(text) = instruction(ask.instruction.as_deref()).filter(|_| quick_question.is_some()) {
             origin.insert("instruction".into(), text.into());
         }
         origin.insert("anchor".into(), if is_on_canvas { Value::Null } else { anchor::normalize(&ask.anchor).unwrap_or_default() });
@@ -357,8 +357,8 @@ impl Book {
         if let Some(crop) = ask.crop.filter(|name| assets::check_name(name, "").is_ok()) {
             origin.insert("crop_asset".into(), crop.into());
         }
-        self.insert(Node {
-            id: ask.node_id,
+        self.insert(Document {
+            id: ask.document_id,
             parent_id: ask.parent_id,
             title,
             markdown: String::new(),
@@ -381,14 +381,14 @@ impl Book {
 
     /// Whether a note can become a question. A note that something branched from has to stay.
     pub fn can_become_question(&self, id: &str) -> bool {
-        self.node(id).is_some_and(|node| node.is_note() && !node.is_reaction() && !node.markdown.trim().is_empty()) && self.children(id).next().is_none()
+        self.document(id).is_some_and(|document| document.is_note() && !document.is_reaction() && !document.markdown.trim().is_empty()) && self.children(id).next().is_none()
     }
 
     /// Makes a note the question it asks. A docked note needs a place of its own for the answer.
     pub fn turn_into_question(&mut self, id: &str, question: &str, place: Option<(f64, f64)>, now: &str) {
-        let Some(note) = self.nodes.get(id).cloned() else { return };
+        let Some(note) = self.documents.get(id).cloned() else { return };
         let ask = Ask {
-            node_id: id.to_string(),
+            document_id: id.to_string(),
             parent_id: note.parent_id.clone(),
             selected_text: note.origin["selected_text"].as_str().unwrap_or_default().to_string(),
             question: question.to_string(),
@@ -399,7 +399,7 @@ impl Book {
             size: note.size,
             ..Default::default()
         };
-        self.ask(ask, now).expect("the parent is in the document");
+        self.ask(ask, now).expect("the parent is in the canvas");
         if let Some(size) = note.size.filter(|_| note.has_fixed_height()) {
             self.resize(id, size);
         }
@@ -411,14 +411,14 @@ impl Book {
         if new.id.is_empty() {
             bail!("Node create id is required");
         }
-        if self.nodes.contains_key(&new.id) {
+        if self.documents.contains_key(&new.id) {
             bail!("Node {} already exists", new.id);
         }
         if new.markdown.trim().is_empty() {
             bail!("{what} markdown is required");
         }
-        if let Some(parent) = new.parent_id.as_ref().filter(|parent| !self.nodes.contains_key(*parent)) {
-            bail!("Parent node {parent} not found");
+        if let Some(parent) = new.parent_id.as_ref().filter(|parent| !self.documents.contains_key(*parent)) {
+            bail!("Parent document {parent} not found");
         }
         let mut origin = Map::new();
         if new.is_note {
@@ -439,7 +439,7 @@ impl Book {
         if new.is_note && new.is_docked && new.parent_id.is_some() {
             extensions.insert("note".into(), json!({ "docked": true }));
         }
-        self.insert(Node {
+        self.insert(Document {
             id: new.id,
             parent_id: new.parent_id,
             title: new.title.map(|title| title.trim().to_string()).filter(|title| !title.is_empty()).unwrap_or(what.to_string()),
@@ -463,7 +463,7 @@ impl Book {
 
     /// Shows the part of an answer that has arrived. Returns whether it was newer than what was there.
     pub fn progress(&mut self, id: &str, markdown: &str, run: Option<Run>) -> bool {
-        if !self.nodes.contains_key(id) {
+        if !self.documents.contains_key(id) {
             return false;
         }
         if let Some(run) = run {
@@ -482,14 +482,14 @@ impl Book {
             };
             self.runs.insert(id.to_string(), (run, replaced));
         }
-        self.node_mut(id).expect("the node exists").markdown = markdown.to_string();
+        self.document_mut(id).expect("the document exists").markdown = markdown.to_string();
         true
     }
 
     /// Sets the address that relative links and images of a text start from.
     pub fn set_base(&mut self, id: &str, address: &str) {
-        if let (Some(node), Some(address)) = (self.node_mut(id), anchor::web_address(address)) {
-            (node.base_url, node.base_url_source) = (Some(address), Some("explicit".to_string()));
+        if let (Some(document), Some(address)) = (self.document_mut(id), anchor::web_address(address)) {
+            (document.base_url, document.base_url_source) = (Some(address), Some("explicit".to_string()));
         }
     }
 
@@ -498,119 +498,119 @@ impl Book {
         self.runs.remove(id);
         self.asking.shift_remove(id);
         if let Some(draft) = self.draft(id)
-            && self.node(id).is_some_and(|node| node.is_pending && node.whole_question() == draft)
+            && self.document(id).is_some_and(|document| document.is_pending && document.whole_question() == draft)
         {
             self.drafts.shift_remove(id);
         }
-        let Some(node) = self.node_mut(id) else { return };
-        let was_pending = node.is_pending;
-        let title = title.unwrap_or(&node.title).trim();
-        node.title = if title.is_empty() { "Untitled" } else { title }.to_string();
-        node.markdown = blocks::with_ids(markdown.unwrap_or(&node.markdown));
+        let Some(document) = self.document_mut(id) else { return };
+        let was_pending = document.is_pending;
+        let title = title.unwrap_or(&document.title).trim();
+        document.title = if title.is_empty() { "Untitled" } else { title }.to_string();
+        document.markdown = blocks::with_ids(markdown.unwrap_or(&document.markdown));
         if let Some(base_url) = base_url {
-            (node.base_url, node.base_url_source) = (Some(base_url.to_string()), Some("explicit".to_string()));
+            (document.base_url, document.base_url_source) = (Some(base_url.to_string()), Some("explicit".to_string()));
         }
-        (node.is_pending, node.read) = (false, false);
+        (document.is_pending, document.read) = (false, false);
         // Nobody has seen the new text yet.
-        node.extensions.shift_remove("attention");
-        json_canvas::normalize_base(node);
-        apply_frontmatter(node);
+        document.extensions.shift_remove("attention");
+        json_canvas::normalize_base(document);
+        apply_frontmatter(document);
         if was_pending {
             self.unsettle(id);
         }
     }
 
-    /// Removes nodes and returns them with the places they had.
-    pub fn take(&mut self, ids: &[String]) -> Result<Vec<(usize, Arc<Node>)>> {
+    /// Removes documents and returns them with the places they had.
+    pub fn take(&mut self, ids: &[String]) -> Result<Vec<(usize, Arc<Document>)>> {
         if ids.contains(&self.root_id) {
             bail!("The starting document can't be removed");
         }
         ids.iter().for_each(|id| drop(self.runs.remove(id)));
-        let mut places: Vec<usize> = ids.iter().filter_map(|id| self.nodes.get_index_of(id)).collect();
+        let mut places: Vec<usize> = ids.iter().filter_map(|id| self.documents.get_index_of(id)).collect();
         places.sort();
-        let mut taken: Vec<_> = places.into_iter().rev().filter_map(|at| Some((at, self.nodes.shift_remove_index(at)?.1))).collect();
+        let mut taken: Vec<_> = places.into_iter().rev().filter_map(|at| Some((at, self.documents.shift_remove_index(at)?.1))).collect();
         taken.reverse();
         Ok(taken)
     }
 
     /// Brings back what was taken, at the same places.
-    pub fn put_back(&mut self, taken: Vec<(usize, Arc<Node>)>) {
-        for (at, node) in taken {
-            self.nodes.shift_insert(at.min(self.nodes.len()), node.id.clone(), node);
+    pub fn put_back(&mut self, taken: Vec<(usize, Arc<Document>)>) {
+        for (at, document) in taken {
+            self.documents.shift_insert(at.min(self.documents.len()), document.id.clone(), document);
         }
     }
 
     pub fn update(&mut self, id: &str, update: Update) {
-        let Some(node) = self.node_mut(id) else { return };
+        let Some(document) = self.document_mut(id) else { return };
         if let Some(title) = update.title.map(|title| title.trim().to_string()).filter(|title| !title.is_empty()) {
-            node.title = title;
+            document.title = title;
         }
-        if let Some(markdown) = update.markdown.filter(|markdown| node.is_note() && !markdown.trim().is_empty()) {
-            node.markdown = blocks::with_ids(&markdown);
+        if let Some(markdown) = update.markdown.filter(|markdown| document.is_note() && !markdown.trim().is_empty()) {
+            document.markdown = blocks::with_ids(&markdown);
         }
-        node.position = update.position.unwrap_or(node.position);
-        node.size = update.size.or(node.size);
-        node.collapsed = update.collapsed.unwrap_or(node.collapsed);
-        node.font_scale = update.font_scale.unwrap_or(node.font_scale);
-        node.read = update.read.unwrap_or(node.read);
+        document.position = update.position.unwrap_or(document.position);
+        document.size = update.size.or(document.size);
+        document.collapsed = update.collapsed.unwrap_or(document.collapsed);
+        document.font_scale = update.font_scale.unwrap_or(document.font_scale);
+        document.read = update.read.unwrap_or(document.read);
     }
 
     /// Whether a person can change the text: an answer, or a document that is no PDF, link, file or group. A note has its own field.
     pub fn can_edit_text(&self, id: &str) -> bool {
-        self.node(id).is_some_and(|node| ["answer", "document"].contains(&self.kind(node)))
+        self.document(id).is_some_and(|document| ["answer", "document"].contains(&self.kind(document)))
     }
 
     /// Changes the text of an answer, which keeps the old one as a version, or of a document. Returns whether it is another text.
     pub fn edit_text(&mut self, id: &str, markdown: &str, now: &str) -> bool {
         let words = markdown.trim();
-        let Some(node) = self.nodes.get(id).filter(|node| !node.is_pending && !words.is_empty() && node.markdown.trim() != words) else { return false };
-        if node.is_ask() {
+        let Some(document) = self.documents.get(id).filter(|document| !document.is_pending && !words.is_empty() && document.markdown.trim() != words) else { return false };
+        if document.is_ask() {
             return self.edit_answer(id, words, now);
         }
-        self.node_mut(id).expect("it was just there").markdown = blocks::with_ids(words);
+        self.document_mut(id).expect("it was just there").markdown = blocks::with_ids(words);
         self.unsettle_by_words(id);
         true
     }
 
     /// Gives a card a size that no longer depends on what is in it.
     pub fn resize(&mut self, id: &str, size: (f64, f64)) {
-        let Some(node) = self.node_mut(id) else { return };
-        node.size = Some(size);
-        let mut view = node.extension("canvas").as_object().cloned().unwrap_or_default();
+        let Some(document) = self.document_mut(id) else { return };
+        document.size = Some(size);
+        let mut view = document.extension("canvas").as_object().cloned().unwrap_or_default();
         view.insert(FIXED_HEIGHT.into(), true.into());
-        node.extensions.insert("canvas".into(), view.into());
+        document.extensions.insert("canvas".into(), view.into());
     }
 
     /// Lets what is in a card decide its height again, up to the one of `size`.
     pub fn fit_to_text(&mut self, id: &str, size: (f64, f64)) {
-        let Some(node) = self.node_mut(id) else { return };
-        node.size = Some(size);
-        let mut view = node.extension("canvas").as_object().cloned().unwrap_or_default();
+        let Some(document) = self.document_mut(id) else { return };
+        document.size = Some(size);
+        let mut view = document.extension("canvas").as_object().cloned().unwrap_or_default();
         view.shift_remove(FIXED_HEIGHT);
-        node.extensions.shift_remove("canvas");
+        document.extensions.shift_remove("canvas");
         if !view.is_empty() {
-            node.extensions.insert("canvas".into(), view.into());
+            document.extensions.insert("canvas".into(), view.into());
         }
     }
 
     pub fn set_origin(&mut self, id: &str, origin: Value) {
-        if let Some(node) = self.node_mut(id) {
-            node.origin = origin;
+        if let Some(document) = self.document_mut(id) {
+            document.origin = origin;
         }
     }
 
     /// Replaces everything stored under one name.
     pub fn set_extension(&mut self, id: &str, name: &str, value: Value) {
         let is_name = name.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
-        if let Some(node) = self.node_mut(id).filter(|_| is_name) {
-            node.extensions.insert(name.to_string(), value);
+        if let Some(document) = self.document_mut(id).filter(|_| is_name) {
+            document.extensions.insert(name.to_string(), value);
         }
     }
 
     /// Remembers what the person did with a block, such as the option they chose.
     pub fn set_block_state(&mut self, id: &str, block: &str, state: &Map<String, Value>) {
-        let Some(node) = self.node_mut(id).filter(|_| !block.is_empty()) else { return };
-        let learn = node.extensions.entry("learn").or_insert_with(|| json!({}));
+        let Some(document) = self.document_mut(id).filter(|_| !block.is_empty()) else { return };
+        let learn = document.extensions.entry("learn").or_insert_with(|| json!({}));
         if !learn.is_object() {
             *learn = json!({});
         }
@@ -624,8 +624,8 @@ impl Book {
 
     /// Chooses an option of a quiz, or starts the quiz again. The first answer counts until then.
     pub fn choose(&mut self, id: &str, quiz: &str, option: Option<usize>, answer: usize) {
-        let Some(node) = self.node(id) else { return };
-        let state = &node.extension("learn")[quiz];
+        let Some(document) = self.document(id) else { return };
+        let state = &document.extension("learn")[quiz];
         if option.is_some() && state["revealed"] == true {
             return;
         }
@@ -639,7 +639,7 @@ impl Book {
 
     /// The same for a quiz whose answer the caller does not know. None if there is no such quiz or option.
     pub(crate) fn answer_quiz(&mut self, id: &str, quiz: &str, option: Option<usize>) -> Option<()> {
-        let (_, source) = blocks::sources(&self.node(id)?.markdown).into_iter().find(|(known, _)| known == quiz)?;
+        let (_, source) = blocks::sources(&self.document(id)?.markdown).into_iter().find(|(known, _)| known == quiz)?;
         let check = blocks::Check::parse(source.strip_prefix("check\n")?).ok().filter(|check| option.is_none_or(|option| option < check.options.len()))?;
         self.choose(id, quiz, option, check.answer);
         Some(())
@@ -649,12 +649,12 @@ impl Book {
         self.view_state = json_canvas::view_state(state);
     }
 
-    /// Files that only the removed nodes and their versions needed.
-    pub fn orphaned_assets(&self, removed: &[(usize, Arc<Node>)]) -> Vec<String> {
-        let gone = removed.iter().map(|(_, node)| node).chain(versions::hidden_in(removed.iter().map(|(_, node)| node)));
-        let mut names: std::collections::BTreeSet<String> = gone.flat_map(|node| assets::references(node)).collect();
+    /// Files that only the removed documents and their versions needed.
+    pub fn orphaned_assets(&self, removed: &[(usize, Arc<Document>)]) -> Vec<String> {
+        let gone = removed.iter().map(|(_, document)| document).chain(versions::hidden_in(removed.iter().map(|(_, document)| document)));
+        let mut names: std::collections::BTreeSet<String> = gone.flat_map(|document| assets::references(document)).collect();
         if !names.is_empty() {
-            for name in self.nodes.values().flat_map(|node| assets::references(node)).chain(self.hidden_assets()) {
+            for name in self.documents.values().flat_map(|document| assets::references(document)).chain(self.hidden_assets()) {
                 names.remove(&name);
             }
         }
@@ -663,11 +663,11 @@ impl Book {
 }
 
 /// A document can say which address it came from.
-fn apply_frontmatter(node: &mut Node) {
-    if matches!(node.base_url_source.as_deref(), None | Some("inherited"))
-        && let Some(address) = anchor::address_in_frontmatter(&node.markdown)
+fn apply_frontmatter(document: &mut Document) {
+    if matches!(document.base_url_source.as_deref(), None | Some("inherited"))
+        && let Some(address) = anchor::address_in_frontmatter(&document.markdown)
     {
-        (node.base_url, node.base_url_source) = (Some(address), Some("frontmatter".to_string()));
+        (document.base_url, document.base_url_source) = (Some(address), Some("frontmatter".to_string()));
     }
 }
 

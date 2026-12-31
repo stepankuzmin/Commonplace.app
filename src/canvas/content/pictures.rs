@@ -1,6 +1,6 @@
 //! Makes the pictures of figures on other threads and keeps them. A frame only paints what is ready.
 
-use super::{super::{Canvas, ZOOM_REST}, images::{self, Image}};
+use super::{super::{CanvasView, ZOOM_REST}, images::{self, Image}};
 use crate::{
     drawing::{self, Drawing, Job, edge, raster, web::Web},
     text::{
@@ -65,7 +65,7 @@ pub struct Pictures {
     /// Pictures that the graphics processor no longer needs.
     old: Vec<Arc<RenderImage>>,
     started: Instant,
-    /// Wakes the canvas for the next picture of an image that moves.
+    /// Wakes the canvas view for the next picture of an image that moves.
     tick: Option<Task<()>>,
     uncovered: Option<Subscription>,
 }
@@ -211,7 +211,7 @@ impl Pictures {
     }
 
     /// An SVG as large as the lightbox shows it.
-    pub fn large(&mut self, key: Key, tree: &Arc<resvg::usvg::Tree>, scale: f32, cx: &mut Context<Canvas>) -> Option<Arc<RenderImage>> {
+    pub fn large(&mut self, key: Key, tree: &Arc<resvg::usvg::Tree>, scale: f32, cx: &mut Context<CanvasView>) -> Option<Arc<RenderImage>> {
         const LARGE: usize = 1;
         let small = self.pictures.get(&((key, 0), 0)).and_then(|picture| picture.image.clone());
         let picture = self.pictures.entry(((key, 0), LARGE)).or_insert(Picture { image: None, scale: 0., next: None, painted: Cell::new(Instant::now()) });
@@ -220,10 +220,10 @@ impl Pictures {
             picture.next = Some(scale);
             let tree = tree.clone();
             let work = cx.background_spawn(async move { images::draw(&tree, scale).ok() });
-            cx.spawn(async move |canvas, cx| {
+            cx.spawn(async move |canvas_view, cx| {
                 let image = work.await;
-                let _ = canvas.update(cx, |canvas, cx| {
-                    let pictures = &mut canvas.content.pictures;
+                let _ = canvas_view.update(cx, |canvas_view, cx| {
+                    let pictures = &mut canvas_view.content.pictures;
                     if let Some(picture) = pictures.pictures.get_mut(&((key, 0), LARGE)) {
                         (picture.next, picture.scale) = (None, scale);
                         let last = std::mem::replace(&mut picture.image, image);
@@ -291,7 +291,7 @@ impl Pictures {
     }
 }
 
-impl Canvas {
+impl CanvasView {
     /// The cards whose text a person can see now.
     fn shown_cards(&self) -> Vec<usize> {
         let visible = self.visible();
@@ -315,7 +315,7 @@ impl Canvas {
         let mut shown = vec![];
         let mut add = |layout: &TextLayout, scale: f32, top: f32, bottom: f32| {
             for placed in &layout.figures {
-                let figure = &layout.document.figures[placed.figure];
+                let figure = &layout.parsed.figures[placed.figure];
                 let is_visible = placed.y < bottom && placed.y + placed.h > top;
                 shown.push(Shown { name: (placed.key, look(figure, &theme)), figure: figure.clone(), placed: *placed, scale: scale * device, is_visible });
             }
@@ -349,16 +349,16 @@ impl Canvas {
         let is_covered = !window.is_visible();
         self.content.pictures.uncovered = (is_covered && wait.is_some()).then(|| cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()));
         self.content.pictures.tick = wait.filter(|_| !is_covered).map(|wait| {
-            cx.spawn(async move |canvas, cx| {
+            cx.spawn(async move |canvas_view, cx| {
                 cx.background_executor().timer(wait).await;
-                let _ = canvas.update(cx, |_, cx| cx.notify());
+                let _ = canvas_view.update(cx, |_, cx| cx.notify());
             })
         });
     }
 
     /// Starts to load an image, or puts a drawing into the queue of the web view.
     fn fetch(&mut self, shown: &Shown, cx: &mut Context<Self>) {
-        let Some(book) = &self.book else { return };
+        let Some(canvas) = &self.canvas else { return };
         let pictures = &mut self.content.pictures;
         // The layout has no place for an image that waits for a click. This makes sure that none is ever asked for.
         if shown.figure.web == figure::Web::Blocked && matches!(shown.figure.kind, Kind::Image { .. }) {
@@ -381,16 +381,16 @@ impl Canvas {
         }
         pictures.loading += 1;
         pictures.sources.insert(name, None);
-        let (store, id, address) = (self.store.clone(), book.id.clone(), address.clone());
+        let (store, id, address) = (self.store.clone(), canvas.id.clone(), address.clone());
         let own_id = id.clone();
         let work = cx.background_spawn(async move { images::load(&store, &id, &address).ok() });
-        cx.spawn(async move |canvas, cx| {
+        cx.spawn(async move |canvas_view, cx| {
             let image = work.await;
-            let _ = canvas.update(cx, |canvas, cx| {
-                if canvas.book.as_ref().is_some_and(|book| book.id == own_id) {
-                    canvas.content.pictures.loading = canvas.content.pictures.loading.saturating_sub(1);
+            let _ = canvas_view.update(cx, |canvas_view, cx| {
+                if canvas_view.canvas.as_ref().is_some_and(|canvas| canvas.id == own_id) {
+                    canvas_view.content.pictures.loading = canvas_view.content.pictures.loading.saturating_sub(1);
                     let measure = image.as_ref().map(|image| Measure { pieces: vec![Piece { width: image.size().0, above: image.size().1, below: 0. }], has_tag: false });
-                    canvas.arrived(vec![(name, image.map(Source::Image), measure)], cx);
+                    canvas_view.arrived(vec![(name, image.map(Source::Image), measure)], cx);
                 }
             });
         })
@@ -421,7 +421,7 @@ impl Canvas {
     /// Brings a drawing that a test made, or none for one that failed.
     #[cfg(test)]
     pub(super) fn bring_drawing(&mut self, card: usize, figure: usize, key: Key, drawing: Option<Drawing>, cx: &mut Context<Self>) {
-        let name = (key, look(&self.cards[card].document.figures[figure], cx.global::<Theme>()));
+        let name = (key, look(&self.cards[card].parsed.figures[figure], cx.global::<Theme>()));
         let measure = drawing.as_ref().map(|drawing| drawing.measure.clone());
         self.arrived(vec![(name, drawing.map(|drawing| Source::Page(Arc::new(drawing))), measure)], cx);
     }
@@ -436,22 +436,22 @@ impl Canvas {
         if std::mem::replace(&mut self.content.pictures.is_drawing, true) {
             return;
         }
-        let Some(book) = self.book.as_ref().map(|book| book.id.clone()) else { return };
-        cx.spawn(async move |canvas, cx| {
+        let Some(canvas) = self.canvas.as_ref().map(|canvas| canvas.id.clone()) else { return };
+        cx.spawn(async move |canvas_view, cx| {
             // The first web view takes a moment of the main thread, so it waits until the person rests.
             for _ in 0..10 {
-                let is_busy = canvas.update(cx, |canvas, _| canvas.content.pictures.web.is_none() && canvas.active_at.elapsed() < Duration::from_millis(150));
+                let is_busy = canvas_view.update(cx, |canvas_view, _| canvas_view.content.pictures.web.is_none() && canvas_view.active_at.elapsed() < Duration::from_millis(150));
                 if !is_busy.unwrap_or(false) {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(50)).await;
             }
             loop {
-                let next = canvas.update(cx, |canvas, _| {
-                    if canvas.book.as_ref().is_none_or(|now| now.id != book) {
+                let next = canvas_view.update(cx, |canvas_view, _| {
+                    if canvas_view.canvas.as_ref().is_none_or(|now| now.id != canvas) {
                         return None;
                     }
-                    let pictures = &mut canvas.content.pictures;
+                    let pictures = &mut canvas_view.content.pictures;
                     let job = pictures.next_job();
                     pictures.is_drawing = job.is_some();
                     job.and_then(|(wants, job)| Some((pictures.web(job.is_open())?, wants, job)))
@@ -462,19 +462,19 @@ impl Canvas {
                     Either::Left((drawings, _)) => drawings,
                     Either::Right(_) => Err(anyhow::anyhow!("The drawing took too long.")),
                 };
-                let is_alive = canvas.update(cx, |canvas, cx| {
-                    if canvas.book.as_ref().is_some_and(|now| now.id == book) {
-                        canvas.drawn(wants, drawings, job.is_open(), cx);
+                let is_alive = canvas_view.update(cx, |canvas_view, cx| {
+                    if canvas_view.canvas.as_ref().is_some_and(|now| now.id == canvas) {
+                        canvas_view.drawn(wants, drawings, job.is_open(), cx);
                     }
                 });
                 if is_alive.is_err() {
                     return;
                 }
             }
-            let mark = canvas.update(cx, |canvas, _| canvas.content.pictures.web.as_ref().map(Rc::as_ptr));
+            let mark = canvas_view.update(cx, |canvas_view, _| canvas_view.content.pictures.web.as_ref().map(Rc::as_ptr));
             cx.background_executor().timer(REST).await;
-            let _ = canvas.update(cx, |canvas, _| {
-                let pictures = &mut canvas.content.pictures;
+            let _ = canvas_view.update(cx, |canvas_view, _| {
+                let pictures = &mut canvas_view.content.pictures;
                 if !pictures.is_drawing && mark.is_ok_and(|mark| pictures.web.as_ref().map(Rc::as_ptr) == mark) {
                     (pictures.web, pictures.open_web) = (None, None);
                 }
@@ -485,13 +485,13 @@ impl Canvas {
 
     /// Draws a page again when its pictures from the web are there.
     fn draw_again(&mut self, want: Want, cx: &mut Context<Self>) {
-        let (Some(web), Some(book)) = (self.content.pictures.open_web.clone(), self.book.as_ref().map(|book| book.id.clone())) else { return };
-        cx.spawn(async move |canvas, cx| {
+        let (Some(web), Some(canvas)) = (self.content.pictures.open_web.clone(), self.canvas.as_ref().map(|canvas| canvas.id.clone())) else { return };
+        cx.spawn(async move |canvas_view, cx| {
             let is_loaded = drawing::loaded(&web).await.is_ok();
-            let _ = canvas.update(cx, |canvas, cx| {
-                if is_loaded && canvas.book.as_ref().is_some_and(|now| now.id == book) {
-                    canvas.content.pictures.wanted.push(want);
-                    canvas.draw_wanted(cx);
+            let _ = canvas_view.update(cx, |canvas_view, cx| {
+                if is_loaded && canvas_view.canvas.as_ref().is_some_and(|now| now.id == canvas) {
+                    canvas_view.content.pictures.wanted.push(want);
+                    canvas_view.draw_wanted(cx);
                 }
             });
         })
@@ -553,10 +553,10 @@ impl Canvas {
                 Source::Image(Image::Pixels(image, size)) => images::shrink(&image, scale * size.0 / edge::size_without(&image).0),
             }
         });
-        cx.spawn(async move |canvas, cx| {
+        cx.spawn(async move |canvas_view, cx| {
             let image = work.await;
-            let _ = canvas.update(cx, |canvas, cx| {
-                let pictures = &mut canvas.content.pictures;
+            let _ = canvas_view.update(cx, |canvas_view, cx| {
+                let pictures = &mut canvas_view.content.pictures;
                 let Some(picture) = pictures.pictures.get_mut(&id).filter(|picture| picture.next == Some(scale)) else { return };
                 // A picture that cannot be drawn at this size is not tried again at the same size.
                 (picture.next, picture.scale) = (None, scale);

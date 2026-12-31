@@ -1,15 +1,15 @@
 //! Measures the running app against the limits in CONSTRAINTS.md.
 //! Usage: commonplace-bench APP [TEST...]
-//!        commonplace-bench books FOLDER     only writes the test books
+//!        commonplace-bench canvases FOLDER     only writes the test canvases
 
 mod app;
-mod books;
+mod canvases;
 mod score;
 mod server;
 
 use anyhow::{Result, bail};
 use app::{App, ONE, now, pause, wait_until};
-use books::{CARD, STEP, Size};
+use canvases::{CARD, STEP, Size};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGEvent, CGEventType, CGMainDisplayID, CGPreflightPostEventAccess, CGWarpMouseCursorPosition};
 use score::Motion;
@@ -24,7 +24,7 @@ const SCALE: f64 = 0.9;
 /// Twice as many inputs as refreshes, as a fast trackpad sends.
 const INPUTS_PER_REFRESH: f64 = 2.;
 
-/// One measurement of all runs: the test, the book and what was measured.
+/// One measurement of all runs: the test, the canvas and what was measured.
 type Key = (usize, &'static str, &'static str);
 
 struct Limit {
@@ -61,7 +61,7 @@ fn run() -> Result<bool> {
     let selected: Vec<String> = arguments.collect();
     if bundle == "books" {
         let folder = PathBuf::from(selected.first().map_or(".", String::as_str));
-        return Size::ALL.iter().try_for_each(|size| books::file(*size, &folder).map(drop)).map(|()| true);
+        return Size::ALL.iter().try_for_each(|size| canvases::file(*size, &folder).map(drop)).map(|()| true);
     }
     if let Some(unknown) = selected.iter().find(|test| !TESTS.contains(&test.as_str())) {
         bail!("There is no test called {unknown}. Tests: {}", TESTS.join(" "));
@@ -75,7 +75,7 @@ fn run() -> Result<bool> {
     }
     let is_selected = |test: &str| selected.is_empty() || selected.iter().any(|name| name == test);
     let rate = refresh_rate();
-    // The books and logs of the last benchmark stay here, so a surprising number can be looked into.
+    // The canvases and logs of the last benchmark stay here, so a surprising number can be looked into.
     let folder = PathBuf::from("build/bench-logs");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder)?;
@@ -99,20 +99,20 @@ fn refresh_rate() -> f64 {
 }
 
 impl Bench {
-    fn add(&mut self, test: &str, book: &'static str, measure: &'static str, values: impl IntoIterator<Item = f64>) {
+    fn add(&mut self, test: &str, canvas: &'static str, measure: &'static str, values: impl IntoIterator<Item = f64>) {
         let at = TESTS.iter().position(|name| *name == test).expect("a known test");
-        self.results.entry((at, book, measure)).or_default().extend(values);
+        self.results.entry((at, canvas, measure)).or_default().extend(values);
     }
 
     fn run(&mut self, is_selected: &impl Fn(&str) -> bool) -> Result<()> {
         if is_selected("launch") || is_selected("open") {
-            let small = books::store(Size::Small, None, &self.server.address, &self.folder)?;
+            let small = canvases::store(Size::Small, None, &self.server.address, &self.folder)?;
             let (app, requested) = App::launch(&self.bundle, &small, &self.folder, false)?;
             app.settle()?;
             app.check_focus()?;
             self.ready("launch", Size::Small, &app, requested)?;
             if is_selected("open") {
-                let large = books::file(Size::Large, &self.folder)?;
+                let large = canvases::file(Size::Large, &self.folder)?;
                 let requested = app.open(&large)?;
                 app.settle()?;
                 self.ready("open", Size::Large, &app, requested)?;
@@ -131,7 +131,7 @@ impl Bench {
                 if tests.is_empty() {
                     continue;
                 }
-                let store = books::store(size, camera, &self.server.address, &self.folder)?;
+                let store = canvases::store(size, camera, &self.server.address, &self.folder)?;
                 let (mut app, _) = App::launch(&self.bundle, &store, &self.folder, is_full)?;
                 for test in tests {
                     app.settle()?;
@@ -278,19 +278,19 @@ impl Bench {
         }
         let Some(motion) = score::motion(&log, start, end, self.interval, test == "select") else { bail!("Nothing moved during {test}.") };
         if motion.frames < 20 {
-            bail!("Only {} frames moved during {test} on the {} book, so the input did not reach what it should move.", motion.frames, size.name());
+            bail!("Only {} frames moved during {test} on the {} canvas, so the input did not reach what it should move.", motion.frames, size.name());
         }
         let Motion { missed, nothing_due, late, worst_gap, delays, delays_from_sent, .. } = motion;
-        let book = size.name();
+        let canvas = size.name();
         let refreshes: Vec<f64> = delays.iter().map(|delay| (delay / 1000. / self.interval).round()).collect();
-        self.add(test, book, "missed refreshes", [missed as f64]);
-        self.add(test, book, "worst gap, refreshes", [worst_gap]);
-        self.add(test, book, "late, ms per s", [late]);
-        self.add(test, book, "delay, refreshes", refreshes);
-        self.add(test, book, "delay, ms", delays);
-        self.add(test, book, "delay from sending, ms", delays_from_sent);
-        self.add(test, book, "refreshes without input", [nothing_due as f64]);
-        self.add(test, book, "longest block, ms", [score::longest_block(&log, start, end)]);
+        self.add(test, canvas, "missed refreshes", [missed as f64]);
+        self.add(test, canvas, "worst gap, refreshes", [worst_gap]);
+        self.add(test, canvas, "late, ms per s", [late]);
+        self.add(test, canvas, "delay, refreshes", refreshes);
+        self.add(test, canvas, "delay, ms", delays);
+        self.add(test, canvas, "delay from sending, ms", delays_from_sent);
+        self.add(test, canvas, "refreshes without input", [nothing_due as f64]);
+        self.add(test, canvas, "longest block, ms", [score::longest_block(&log, start, end)]);
         Ok(())
     }
 
@@ -308,10 +308,10 @@ impl Bench {
 
     /// Prints every measurement. Returns whether all limits hold.
     fn report(&self, rate: f64) -> bool {
-        println!("Display at {rate:.0} Hz. {RUNS} runs. Books of {} and {} cards, {} bytes of Markdown per card.", Size::Small.cards(), Size::Large.cards(), books::answer("1-1").len());
-        println!("{:<10} {:<6} {:<24} {:>8} {:>8} {:>8} {:>14}", "TEST", "BOOK", "MEASURE", "MEDIAN", "P99", "WORST", "LIMIT");
+        println!("Display at {rate:.0} Hz. {RUNS} runs. Canvases of {} and {} cards, {} bytes of Markdown per card.", Size::Small.cards(), Size::Large.cards(), canvases::answer("1-1").len());
+        println!("{:<10} {:<6} {:<24} {:>8} {:>8} {:>8} {:>14}", "TEST", "CANVAS", "MEASURE", "MEDIAN", "P99", "WORST", "LIMIT");
         let mut is_good = true;
-        for ((test, book, measure), values) in &self.results {
+        for ((test, canvas, measure), values) in &self.results {
             let mut values = values.clone();
             values.sort_by(f64::total_cmp);
             let (median, worst) = (values[values.len() / 2], values[values.len() - 1]);
@@ -325,7 +325,7 @@ impl Bench {
                 is_good &= holds;
                 format!("{by} {:>5} {}", limit.value, if holds { "ok" } else { "MISS" })
             });
-            println!("{:<10} {:<6} {:<24} {:>8.1} {:>8.1} {:>8.1} {:>14}", TESTS[*test], book, measure, median, p99, worst, verdict.unwrap_or_default());
+            println!("{:<10} {:<6} {:<24} {:>8.1} {:>8.1} {:>8.1} {:>14}", TESTS[*test], canvas, measure, median, p99, worst, verdict.unwrap_or_default());
         }
         is_good
     }

@@ -1,4 +1,4 @@
-//! Reads images: files of the document, data in the text, and the web.
+//! Reads images: files of the canvas, data in the text, and the web.
 
 use crate::{drawing::edge, book::assets, ingest::link, store::Store};
 use anyhow::{Context as _, Result, bail, ensure};
@@ -37,11 +37,11 @@ impl Image {
     }
 }
 
-pub fn load(store: &Store, book: &str, address: &str) -> Result<Image> {
+pub fn load(store: &Store, canvas: &str, address: &str) -> Result<Image> {
     let limit = assets::size_limit("image.png");
     let bytes = if let Some(name) = address.strip_prefix("asset:") {
         ensure!(assets::is_image(name), "Not an image.");
-        let path = store.asset(book, name)?;
+        let path = store.asset(canvas, name)?;
         ensure!(path.metadata()?.len() <= limit as u64, "Image exceeds 20 MB.");
         std::fs::read(path)?
     } else if address.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("data:")) {
@@ -194,7 +194,7 @@ mod tests {
     use crate::book::ids;
 
     #[test]
-    fn only_images_of_this_book_and_image_data_are_decoded() {
+    fn only_images_of_this_canvas_and_image_data_are_decoded() {
         let store = Store::at(std::env::temp_dir().join(ids::uuid()));
         let mut bytes = std::io::Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(2, 1, image::Rgba([1, 2, 3, 255])).write_to(&mut bytes, image::ImageFormat::Png).unwrap();

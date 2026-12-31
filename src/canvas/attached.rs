@@ -1,6 +1,6 @@
 //! The small pictures below a question that was asked with pictures.
 
-use super::Canvas;
+use super::CanvasView;
 use crate::pictures;
 use gpui::{AppContext, Context, Corners, Pixels, Point, RenderImage, Window, bounds, point, px, size};
 use std::{collections::HashMap, sync::Arc};
@@ -12,21 +12,21 @@ pub(super) const ROW: f32 = SIZE.1 + 8.;
 /// The pictures by the names of their files. None is still being read, or cannot be read.
 pub(super) type Attached = HashMap<String, Option<Arc<RenderImage>>>;
 
-impl Canvas {
+impl CanvasView {
     pub(super) fn load_attached(&mut self, cx: &mut Context<Self>) {
-        let Some(book) = &self.book else { return };
+        let Some(canvas) = &self.canvas else { return };
         for name in self.cards.iter().flat_map(|card| &card.attached) {
             if self.attached.contains_key(name) {
                 continue;
             }
             self.attached.insert(name.clone(), None);
-            let Ok(path) = self.store.asset(&book.id, name) else { continue };
+            let Ok(path) = self.store.asset(&canvas.id, name) else { continue };
             let work = cx.background_spawn(async move { pictures::thumbnail(&path, SIZE) });
             let name = name.clone();
-            cx.spawn(async move |canvas, cx| {
+            cx.spawn(async move |canvas_view, cx| {
                 let picture = work.await.ok();
-                let _ = canvas.update(cx, |canvas, cx| {
-                    canvas.attached.insert(name, picture);
+                let _ = canvas_view.update(cx, |canvas_view, cx| {
+                    canvas_view.attached.insert(name, picture);
                     cx.notify();
                 });
             })

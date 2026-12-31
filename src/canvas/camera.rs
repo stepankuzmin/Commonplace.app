@@ -1,4 +1,4 @@
-//! Where the canvas is on the screen. A point of the canvas is shown at `point * scale + (x, y)`.
+//! Where the canvas view is on the screen. A point of the canvas view is shown at `point * scale + (x, y)`.
 
 pub use crate::book::layout::Rect;
 use gpui::{Bounds, Pixels, Point, bounds, point, px, size};
@@ -14,11 +14,11 @@ pub struct Camera {
 }
 
 impl Camera {
-    pub fn to_canvas(self, x: f32, y: f32) -> (f32, f32) {
+    pub fn to_canvas_view(self, x: f32, y: f32) -> (f32, f32) {
         ((x - self.x) / self.scale, (y - self.y) / self.scale)
     }
 
-    /// Where a point of the canvas is in the window.
+    /// Where a point of the canvas view is in the window.
     pub fn place(self, x: f32, y: f32) -> Point<Pixels> {
         point(px(x * self.scale + self.x), px(y * self.scale + self.y))
     }
@@ -27,9 +27,9 @@ impl Camera {
         bounds(self.place(rect.x, rect.y), size(px(rect.w * self.scale), px(rect.h * self.scale)))
     }
 
-    /// Changes the scale and keeps the canvas point under (`x`, `y`) where it is.
+    /// Changes the scale and keeps the canvas view point under (`x`, `y`) where it is.
     pub fn zoom_at(&mut self, x: f32, y: f32, factor: f32) {
-        let under = self.to_canvas(x, y);
+        let under = self.to_canvas_view(x, y);
         self.scale = (self.scale * factor).clamp(MIN_SCALE, MAX_SCALE);
         (self.x, self.y) = (x - under.0 * self.scale, y - under.1 * self.scale);
     }
@@ -58,15 +58,15 @@ mod tests {
     #[test]
     fn zoom_keeps_the_point_under_the_pointer() {
         let mut camera = Camera { x: 12., y: -8., scale: 0.7 };
-        let before = camera.to_canvas(300., 200.);
+        let before = camera.to_canvas_view(300., 200.);
         camera.zoom_at(300., 200., 1.8);
-        let after = camera.to_canvas(300., 200.);
+        let after = camera.to_canvas_view(300., 200.);
         assert!((before.0 - after.0).abs() < 0.001 && (before.1 - after.1).abs() < 0.001);
         assert!((camera.scale - 1.26).abs() < 0.001);
     }
 
     #[test]
-    fn zoom_stops_at_the_limits_without_moving_the_canvas() {
+    fn zoom_stops_at_the_limits_without_moving_the_canvas_view() {
         let mut camera = Camera { x: 40., y: 30., scale: MAX_SCALE };
         camera.zoom_at(300., 200., 2.);
         assert_eq!((camera.scale, (camera.x * 10.).round(), (camera.y * 10.).round()), (MAX_SCALE, 400., 300.));

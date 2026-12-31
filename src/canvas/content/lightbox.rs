@@ -1,6 +1,6 @@
 //! Shows an image, a diagram or a page of HTML large. Diagrams and pages are alive there, in a web view of their own.
 
-use super::super::{Canvas, asking::Passage};
+use super::super::{CanvasView, asking::Passage};
 use super::images::Image;
 use crate::{
     drawing::{edge, raster, web::{News, Web}},
@@ -52,9 +52,9 @@ impl Zoom {
     }
 }
 
-impl Canvas {
+impl CanvasView {
     pub(super) fn open_figure(&mut self, card: usize, figure: usize, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        let figure = self.text_view(card).layout.document.figures[figure].clone();
+        let figure = self.text_view(card).layout.parsed.figures[figure].clone();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.popup = None;
@@ -78,8 +78,8 @@ impl Canvas {
 
     /// The words of an image and the request it was made from. Only images made by AI have a caption.
     fn words_for_image(&self, card: usize, address: &str, alt: &str) -> Vec<String> {
-        let node = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id));
-        let Some(made) = node.zip(address.strip_prefix("asset:")).map(|(node, name)| &node.extension("generated_images")[name]).filter(|made| made.is_object()) else { return vec![] };
+        let document = self.canvas.as_ref().and_then(|canvas| canvas.document(&self.cards[card].id));
+        let Some(made) = document.zip(address.strip_prefix("asset:")).map(|(document, name)| &document.extension("generated_images")[name]).filter(|made| made.is_object()) else { return vec![] };
         let request = [&made["revised_prompt"], &made["prompt"]].into_iter().find_map(Value::as_str);
         [Some(alt).filter(|alt| !alt.is_empty()), request].into_iter().map(|words| words.unwrap_or_default().to_string()).collect()
     }
@@ -92,12 +92,12 @@ impl Canvas {
         let kind = if figure.kind == Kind::Mermaid { "mermaid" } else { "show" };
         let job = json!({ "kind": kind, "source": &*figure.source, "dark": cx.global::<Theme>().is_dark, "asks": block.is_some(), "open": is_open });
         let own = web.clone();
-        let task = cx.spawn_in(window, async move |canvas: WeakEntity<Canvas>, cx| {
+        let task = cx.spawn_in(window, async move |canvas_view: WeakEntity<CanvasView>, cx| {
             let opened: Result<Value> = own.call("lightbox", &job).await;
-            let is_open = canvas.update_in(cx, |canvas, window, cx| {
+            let is_open = canvas_view.update_in(cx, |canvas_view, window, cx| {
                 match opened {
                     Ok(_) => own.cover(window, true),
-                    Err(_) => canvas.close_lightbox(window, cx),
+                    Err(_) => canvas_view.close_lightbox(window, cx),
                 }
             });
             if is_open.is_err() {
@@ -109,16 +109,16 @@ impl Canvas {
                         let _ = cx.update(|_, cx| cx.open_url(&address));
                     }
                     News::Message(news) if news["close"] == true => {
-                        let _ = canvas.update_in(cx, |canvas, window, cx| canvas.close_lightbox(window, cx));
+                        let _ = canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.close_lightbox(window, cx));
                     }
                     News::Message(news) => {
                         let Ok((w, h, device)) = cx.update(|window, _| (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height), window.scale_factor())) else { return };
                         // The field for the question cannot stand above a web view, so a picture takes the place of the view.
                         let Ok(pdf) = own.print(w.into(), h.into()).await else { continue };
-                        let _ = canvas.update_in(cx, |canvas, window, cx| {
+                        let _ = canvas_view.update_in(cx, |canvas_view, window, cx| {
                             let paper = cx.global::<Theme>().card.into();
                             if let Ok(still) = raster::draw(&pdf, [0., 0., w, h], device, paper, true) {
-                                canvas.ask_in_lightbox(&news, still, window, cx);
+                                canvas_view.ask_in_lightbox(&news, still, window, cx);
                             }
                         });
                     }
@@ -177,9 +177,9 @@ impl Canvas {
     pub(in crate::canvas) fn lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = *cx.global::<Theme>();
         let lightbox = self.content.lightbox.as_ref()?;
-        let overlay = div().id("lightbox").role(gpui::Role::Dialog).absolute().size_full().occlude().track_focus(&lightbox.focus).on_key_down(cx.listener(|canvas, event: &gpui::KeyDownEvent, window, cx| {
+        let overlay = div().id("lightbox").role(gpui::Role::Dialog).absolute().size_full().occlude().track_focus(&lightbox.focus).on_key_down(cx.listener(|canvas_view, event: &gpui::KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
-                canvas.close_lightbox(window, cx);
+                canvas_view.close_lightbox(window, cx);
             }
         }));
         let (figure, key, caption, zoom) = match &lightbox.what {
@@ -234,27 +234,27 @@ impl Canvas {
             .hover(move |style| style.bg(theme.bar))
             .child(svg().path("close").size(px(16.)).text_color(theme.heading))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|canvas, _, window, cx| canvas.close_lightbox(window, cx)));
+            .on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.close_lightbox(window, cx)));
         let overlay = overlay
             .aria_label(label)
             .bg(rgba(0x000000d1))
             .map(|overlay| if zoom.scale > 1. { overlay.cursor_grab() } else { overlay.cursor_pointer() })
-            .on_scroll(cx.listener(|canvas, event: &gpui::ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|canvas_view, event: &gpui::ScrollEvent, _, cx| {
                 let delta = match event.delta {
                     ScrollDelta::Pixels(delta) => f32::from(delta.y),
                     ScrollDelta::Lines(lines) => lines.y * 16.,
                 };
                 let rate = if event.modifiers.control { 0.01 } else { 0.0015 };
-                canvas.zoom_image((delta * rate).exp().clamp(0.8, 1.25), event.position, cx);
+                canvas_view.zoom_image((delta * rate).exp().clamp(0.8, 1.25), event.position, cx);
             }))
-            .on_pinch(cx.listener(|canvas, event: &gpui::PinchEvent, _, cx| canvas.zoom_image(1. + event.delta, event.position, cx)))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |canvas, event: &gpui::MouseDownEvent, _, _| {
-                if let Some(Lightbox { what: What::Image { zoom, grab, .. }, .. }) = &mut canvas.content.lightbox {
+            .on_pinch(cx.listener(|canvas_view, event: &gpui::PinchEvent, _, cx| canvas_view.zoom_image(1. + event.delta, event.position, cx)))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |canvas_view, event: &gpui::MouseDownEvent, _, _| {
+                if let Some(Lightbox { what: What::Image { zoom, grab, .. }, .. }) = &mut canvas_view.content.lightbox {
                     *grab = Some((event.position, *zoom, shown.contains(&event.position)));
                 }
             }))
-            .on_mouse_move(cx.listener(|canvas, event: &gpui::MouseMoveEvent, _, cx| {
-                if let Some(Lightbox { what: What::Image { zoom, grab: Some((from, start, true)), .. }, .. }) = &mut canvas.content.lightbox
+            .on_mouse_move(cx.listener(|canvas_view, event: &gpui::MouseMoveEvent, _, cx| {
+                if let Some(Lightbox { what: What::Image { zoom, grab: Some((from, start, true)), .. }, .. }) = &mut canvas_view.content.lightbox
                     && event.dragging()
                     && start.scale > 1.
                 {
@@ -262,10 +262,10 @@ impl Canvas {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(|canvas, event: &gpui::ClickEvent, window, cx| {
-                let Some(Lightbox { what: What::Image { zoom, grab, .. }, .. }) = &mut canvas.content.lightbox else { return };
+            .on_click(cx.listener(|canvas_view, event: &gpui::ClickEvent, window, cx| {
+                let Some(Lightbox { what: What::Image { zoom, grab, .. }, .. }) = &mut canvas_view.content.lightbox else { return };
                 match grab.take() {
-                    Some((_, _, false)) => canvas.close_lightbox(window, cx),
+                    Some((_, _, false)) => canvas_view.close_lightbox(window, cx),
                     Some((_, _, true)) if event.click_count() == 2 => {
                         *zoom = Zoom { scale: if zoom.scale == 1. { 2. } else { 1. }, ..WHOLE };
                         cx.notify();

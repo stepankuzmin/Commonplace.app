@@ -2,9 +2,9 @@
 
 use crate::{
     canvas::{
-        Canvas,
+        CanvasView,
         commands::{ActualSize, CopyDocument, CopyTrail, ReadOrReturn, Save, SaveAs, Settings, Shown, Help, Tidy, ToggleTheme, ZoomIn, ZoomOut},
-        library::{NewDocument, OpenFile},
+        library::{NewCanvas, OpenFile},
         palette,
     },
     window::{self, Source},
@@ -56,29 +56,29 @@ pub fn install(cx: &mut App) {
         cx.defer(|cx| window::show(Source::File(file), cx));
     });
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    // Without a window, these open one first. With a window, the canvas gets them.
-    reopen::<NewDocument>(cx, |canvas, window, cx| canvas.new_document(window, cx));
-    reopen::<OpenFile>(cx, |canvas, window, cx| canvas.choose_file(window, cx));
-    reopen::<Settings>(cx, |canvas, window, cx| canvas.toggle_settings(window, cx));
+    // Without a window, these open one first. With a window, the canvas view gets them.
+    reopen::<NewCanvas>(cx, |canvas_view, window, cx| canvas_view.new_canvas(window, cx));
+    reopen::<OpenFile>(cx, |canvas_view, window, cx| canvas_view.choose_file(window, cx));
+    reopen::<Settings>(cx, |canvas_view, window, cx| canvas_view.toggle_settings(window, cx));
     // Some items say what they will do, so their words follow the window.
-    let shown = front(cx).map_or(Shown::default(), |canvas| canvas.read(cx).shown(cx));
+    let shown = front(cx).map_or(Shown::default(), |canvas_view| canvas_view.read(cx).shown(cx));
     cx.set_menus(menus(&shown));
     let last = Rc::new(RefCell::new(shown));
-    for canvas in window::all(cx).into_iter().filter_map(|window| window.entity(cx).ok()).collect::<Vec<_>>() {
-        follow(&canvas, last.clone(), cx);
+    for canvas_view in window::all(cx).into_iter().filter_map(|window| window.entity(cx).ok()).collect::<Vec<_>>() {
+        follow(&canvas_view, last.clone(), cx);
     }
-    cx.observe_new(move |_: &mut Canvas, _, cx| follow(&cx.entity(), last.clone(), cx)).detach();
+    cx.observe_new(move |_: &mut CanvasView, _, cx| follow(&cx.entity(), last.clone(), cx)).detach();
 }
 
-fn front(cx: &App) -> Option<Entity<Canvas>> {
+fn front(cx: &App) -> Option<Entity<CanvasView>> {
     window::front(cx)?.entity(cx).ok()
 }
 
 /// `last` is what the menu bar says now, for all windows.
-fn follow(canvas: &Entity<Canvas>, last: Rc<RefCell<Shown>>, cx: &mut App) {
-    cx.observe(canvas, move |canvas, cx| {
-        let shown = canvas.read(cx).shown(cx);
-        if front(cx) == Some(canvas) && *last.borrow() != shown {
+fn follow(canvas_view: &Entity<CanvasView>, last: Rc<RefCell<Shown>>, cx: &mut App) {
+    cx.observe(canvas_view, move |canvas_view, cx| {
+        let shown = canvas_view.read(cx).shown(cx);
+        if front(cx) == Some(canvas_view) && *last.borrow() != shown {
             cx.set_menus(menus(&shown));
             last.replace(shown);
         }
@@ -102,7 +102,7 @@ pub fn menus(shown: &Shown) -> [Menu; 6] {
             MenuItem::action("Quit Commonplace", Quit),
         ]),
         Menu::new("File").items([
-            MenuItem::action("New Book…", NewDocument),
+            MenuItem::action("New Canvas…", NewCanvas),
             MenuItem::action("New Window", NewWindow),
             MenuItem::action("Open…", OpenFile),
             MenuItem::submenu(Menu::new("Open Recent").items(recent(&shown.recent))),
@@ -128,7 +128,7 @@ pub fn menus(shown: &Shown) -> [Menu; 6] {
         Menu::new("View").items([
             MenuItem::action("Command Palette…", palette::Commands),
             MenuItem::separator(),
-            MenuItem::action(if shown.has_reader { "Back to Canvas" } else { "Open in Reader" }, ReadOrReturn),
+            MenuItem::action(if shown.has_reader { "Back to Canvas View" } else { "Open in Reader" }, ReadOrReturn),
             MenuItem::separator(),
             MenuItem::action("Actual Size", ActualSize),
             MenuItem::action("Zoom In", ZoomIn),
@@ -163,15 +163,15 @@ fn recent_files_with_one_name_say_where_they_are() {
     assert_eq!(names(&["/a/river.canvas", "/b/river.canvas", "/b/sea.canvas"]), ["river.canvas — a", "river.canvas — b", "sea.canvas"]);
 }
 
-fn reopen<A: Action>(cx: &mut App, act: fn(&mut Canvas, &mut Window, &mut Context<Canvas>)) {
+fn reopen<A: Action>(cx: &mut App, act: fn(&mut CanvasView, &mut Window, &mut Context<CanvasView>)) {
     cx.on_action(move |_: &A, cx| {
         let opening = match window::front(cx) {
-            Some(canvas) => gpui::Task::ready(Some(canvas)),
+            Some(canvas_view) => gpui::Task::ready(Some(canvas_view)),
             None => window::open(Source::Last, cx),
         };
         cx.spawn(async move |cx| {
-            if let Some(canvas) = opening.await {
-                let _ = canvas.update(cx, act);
+            if let Some(canvas_view) = opening.await {
+                let _ = canvas_view.update(cx, act);
             }
         })
         .detach();

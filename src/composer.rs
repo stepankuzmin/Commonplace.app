@@ -107,7 +107,7 @@ pub struct Composer {
     text: Entity<TextareaState>,
     /// Whether the text was styled for the dark theme. None after the text has changed.
     styled: Option<bool>,
-    /// Everything is this much larger, to match the zoom of the canvas. `set_size` changes it.
+    /// Everything is this much larger, to match the zoom of the canvas view. `set_size` changes it.
     pub scale: f32,
     /// Whether the document is complete, so that questions about it make sense.
     can_ask: bool,
@@ -119,7 +119,7 @@ pub struct Composer {
     /// Words in a diagram or a page can only be asked about.
     pub can_note: bool,
     purpose: Purpose,
-    /// The least height, in the units of the canvas. A note that is written on its card covers the card and has its paper.
+    /// The least height, in the units of the canvas view. A note that is written on its card covers the card and has its paper.
     pub least: f32,
     pub place: Place,
     /// How much larger the text of a note, an answer or a question is than usual.
@@ -242,7 +242,7 @@ impl Composer {
         !self.pictures.is_empty() || !self.draft(cx).is_empty()
     }
 
-    /// Follows the zoom of the canvas and the text size of the card. A field that grows with its text keeps its scroll in pixels, so it is scaled too.
+    /// Follows the zoom of the canvas view and the text size of the card. A field that grows with its text keeps its scroll in pixels, so it is scaled too.
     pub fn set_size(&mut self, scale: f32, letters: f32, cx: &mut Context<Self>) {
         let ratio = scale * letters / (self.scale * self.letters);
         (self.scale, self.letters) = (scale, letters);

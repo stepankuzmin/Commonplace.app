@@ -1,6 +1,6 @@
-//! Images and PDFs that belong to a document. Text refers to them as `asset:name.png`.
+//! Images and PDFs that belong to a canvas. Text refers to them as `asset:name.png`.
 
-use super::Node;
+use super::Document;
 use anyhow::{Result, bail};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -70,12 +70,12 @@ pub fn images_in(markdown: &str) -> BTreeSet<String> {
 }
 
 /// Every file a card needs.
-pub fn references(node: &Node) -> BTreeSet<String> {
-    let mut names = images_in(&node.markdown);
-    let pdf = &node.extensions.get("pdf").unwrap_or(&Value::Null);
+pub fn references(document: &Document) -> BTreeSet<String> {
+    let mut names = images_in(&document.markdown);
+    let pdf = &document.extensions.get("pdf").unwrap_or(&Value::Null);
     let pages = pdf["pages"].as_array().into_iter().flatten().map(|page| &page["asset"]);
-    let named = pages.chain([&node.origin["crop_asset"], &pdf["source"]["asset"]]);
+    let named = pages.chain([&document.origin["crop_asset"], &pdf["source"]["asset"]]);
     names.extend(named.filter_map(Value::as_str).filter(|name| extension(name).is_some()).map(str::to_string));
-    names.extend(attachments(&node.origin["attachment_assets"]));
+    names.extend(attachments(&document.origin["attachment_assets"]));
     names
 }

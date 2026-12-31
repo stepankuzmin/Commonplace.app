@@ -19,13 +19,13 @@ pub const SPACE: f64 = 12.;
 pub const LONGEST: f64 = 3072.;
 
 /// An open PDF. It stays on the thread that opened it.
-pub struct Document(Retained<PDFDocument>);
+pub struct PdfFile(Retained<PDFDocument>);
 
-impl Document {
-    pub fn open(path: &Path) -> Result<Document> {
+impl PdfFile {
+    pub fn open(path: &Path) -> Result<PdfFile> {
         let data = NSData::from_vec(std::fs::read(path)?);
         // SAFETY: the document is new, and only this thread uses it.
-        unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &data) }.map(Document).context("The PDF cannot be opened.")
+        unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &data) }.map(PdfFile).context("The PDF cannot be opened.")
     }
 
     /// Draws a part of a page. `area` is left, top, width and height in pixels of the whole page, as it is seen at this scale.
@@ -88,7 +88,7 @@ impl<Name: Clone + PartialEq + Send + 'static> Drawer<Name> {
         let shared = Arc::new((Mutex::new(Wanted { tiles: vec![], is_over: false }), Condvar::new()));
         let own = shared.clone();
         std::thread::Builder::new().name("pdf".into()).spawn(move || {
-            let Ok(document) = Document::open(&path) else { return done(None) };
+            let Ok(pdf_file) = PdfFile::open(&path) else { return done(None) };
             loop {
                 let (lock, changed) = &*own;
                 let waiting = lock.lock().expect("no thread panics with it");
@@ -99,7 +99,7 @@ impl<Name: Clone + PartialEq + Send + 'static> Drawer<Name> {
                 let tile = wanted.tiles[0].clone();
                 drop(wanted);
                 // A page that cannot be drawn stays white.
-                let picture = document.draw(&tile.page, tile.scale, tile.area, false).unwrap_or_else(|_| image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
+                let picture = pdf_file.draw(&tile.page, tile.scale, tile.area, false).unwrap_or_else(|_| image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])));
                 lock.lock().expect("no thread panics with it").tiles.retain(|other| other.name != tile.name);
                 done(Some((tile.name, Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))));
             }

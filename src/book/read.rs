@@ -1,7 +1,7 @@
-//! What an agent sees of a book: where the cards are, what is in them, and how they are connected. It gets one page at a time.
+//! What an agent sees of a canvas: where the cards are, what is in them, and how they are connected. It gets one page at a time.
 
 use super::{
-    Book, Node,
+    Canvas, Document,
     json_canvas::is_reference,
     layout::Rect,
     tools::{Refusal, clean_id},
@@ -21,7 +21,7 @@ const ABOUT: usize = PAGE / 4;
 const NEAR: usize = 8;
 
 /// The names of the values in each row of a map.
-const COLUMNS: [&str; 9] = ["id", "parent", "title", "kind", "x", "y", "width", "height", "folded"];
+const COLUMNS: [&str; 9] = ["id", "parent", "title", "kind", "x", "y", "width", "height", "collapsed"];
 
 pub(super) fn short_digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
     let mut digest = Sha256::new();
@@ -33,75 +33,75 @@ pub(super) fn short_digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) ->
     digest.finalize()[..6].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Names the words of a node as they are now. Another text, title or question gets another name.
-pub fn version(node: &Node) -> String {
+/// Names the words of a document as they are now. Another text, title or question gets another name.
+pub fn version(document: &Document) -> String {
     // The text of an answer that is still being written is no version yet.
-    let text = if node.is_pending { "" } else { &node.markdown };
+    let text = if document.is_pending { "" } else { &document.markdown };
     // Where the selected words are in the text above follows from the words. The app finds that by itself, also a moment later.
-    let mut origin = node.origin.clone();
+    let mut origin = document.origin.clone();
     if let Some(origin) = origin.as_object_mut().filter(|origin| origin.get("anchor").is_some_and(|anchor| anchor["pdf"].is_null() && anchor["block"].is_null())) {
         origin.shift_remove("anchor");
     }
-    short_digest([node.title.as_str(), text, &origin.to_string()])
+    short_digest([document.title.as_str(), text, &origin.to_string()])
 }
 
-/// Names the words of a node together with everything about its place and how it is shown.
-pub(super) fn state(node: &Node) -> String {
-    short_digest([version(node), arrangement(node), format!("{} {} {}", node.is_pending, node.history.count(), node.extension("learn"))])
+/// Names the words of a document together with everything about its place and how it is shown.
+pub(super) fn state(document: &Document) -> String {
+    short_digest([version(document), arrangement(document), format!("{} {} {}", document.is_pending, document.history.count(), document.extension("learn"))])
 }
 
-/// Names where a node is and how it is shown, without its words.
-pub(super) fn arrangement(node: &Node) -> String {
+/// Names where a document is and how it is shown, without its words.
+pub(super) fn arrangement(document: &Document) -> String {
     // A file has only whole numbers, and a docked note has no place of its own.
     let rounded = |(a, b): (f64, f64)| (a.round() as i64, b.round() as i64);
-    let place = (!node.is_docked()).then(|| (rounded(node.position), node.size.map(rounded)));
-    let mut shown = ["pin", "collapse_stack"].map(|name| node.extension("canvas")[name].to_string()).to_vec();
-    // Only then, so that the books from before keep their names.
-    shown.extend(node.has_fixed_height().then(|| "fixed height".to_string()));
-    short_digest([format!("{place:?} {} {} {} {:?} {} {shown:?}", node.collapsed, node.is_docked(), node.is_reaction(), node.parent_id, node.font_scale)])
+    let place = (!document.is_docked()).then(|| (rounded(document.position), document.size.map(rounded)));
+    let mut shown = ["pin", "collapse_stack"].map(|name| document.extension("canvas")[name].to_string()).to_vec();
+    // Only then, so that the canvases from before keep their names.
+    shown.extend(document.has_fixed_height().then(|| "fixed height".to_string()));
+    short_digest([format!("{place:?} {} {} {} {:?} {} {shown:?}", document.collapsed, document.is_docked(), document.is_reaction(), document.parent_id, document.font_scale)])
 }
 
-fn title(node: &Node) -> &str {
-    if node.title.is_empty() { "Untitled" } else { &node.title }
+fn title(document: &Document) -> &str {
+    if document.title.is_empty() { "Untitled" } else { &document.title }
 }
 
-impl Book {
-    /// Names everything that a book says and where it is. The same book has the same name in every process.
+impl Canvas {
+    /// Names everything that a canvas says and where it is. The same canvas has the same name in every process.
     pub fn revision(&self) -> String {
-        let nodes = self.nodes.values().map(|node| node.id.clone() + &state(node));
+        let documents = self.documents.values().map(|document| document.id.clone() + &state(document));
         let links = self.references().map(Value::to_string);
-        short_digest([self.title.clone()].into_iter().chain(nodes).chain(links))
+        short_digest([self.title.clone()].into_iter().chain(documents).chain(links))
     }
 
-    /// The connections between cards on the canvas that say nothing about parents.
+    /// The connections between cards in the canvas that say nothing about parents.
     pub fn references(&self) -> impl Iterator<Item = &Value> {
         let mut seen = HashSet::new();
         self.edges().filter(move |edge| {
             let (from, to) = (edge["fromNode"].as_str().unwrap_or_default(), edge["toNode"].as_str().unwrap_or_default());
-            let (Some(_), Some(child)) = (self.node(from), self.node(to)) else { return false };
+            let (Some(_), Some(child)) = (self.document(from), self.document(to)) else { return false };
             // The first connection to a card from its parent is what makes it the parent.
             is_reference(edge) || child.parent_id.as_deref() != Some(from) || !seen.insert(to)
         })
     }
 
-    /// Every node, a branch at a time and older ones first.
-    pub fn in_order(&self) -> Vec<&Node> {
-        let mut by_age: Vec<&Node> = self.nodes.values().map(|node| &**node).collect();
-        by_age.sort_by_key(|node| (&node.created_at, &node.id));
-        let mut children: HashMap<&str, Vec<&Node>> = HashMap::new();
-        for node in &by_age {
-            if let Some(parent) = &node.parent_id {
-                children.entry(parent).or_default().push(node);
+    /// Every document, a branch at a time and older ones first.
+    pub fn in_order(&self) -> Vec<&Document> {
+        let mut by_age: Vec<&Document> = self.documents.values().map(|document| &**document).collect();
+        by_age.sort_by_key(|document| (&document.created_at, &document.id));
+        let mut children: HashMap<&str, Vec<&Document>> = HashMap::new();
+        for document in &by_age {
+            if let Some(parent) = &document.parent_id {
+                children.entry(parent).or_default().push(document);
             }
         }
         let (mut found, mut seen) = (vec![], HashSet::new());
-        let starts = self.node(&self.root_id).into_iter().chain(by_age.iter().copied().filter(|node| node.parent_id.is_none())).chain(by_age.iter().copied());
+        let starts = self.document(&self.root_id).into_iter().chain(by_age.iter().copied().filter(|document| document.parent_id.is_none())).chain(by_age.iter().copied());
         for start in starts {
             let mut next = vec![start];
-            while let Some(node) = next.pop() {
-                if seen.insert(&node.id) {
-                    found.push(node);
-                    next.extend(children.get(node.id.as_str()).into_iter().flatten().rev());
+            while let Some(document) = next.pop() {
+                if seen.insert(&document.id) {
+                    found.push(document);
+                    next.extend(children.get(document.id.as_str()).into_iter().flatten().rev());
                 }
             }
         }
@@ -109,29 +109,29 @@ impl Book {
     }
 
     /// The cards closest to one, which comes first. A docked note has no place of its own.
-    fn near<'a>(&'a self, card: &'a Node) -> Vec<&'a Node> {
+    fn near<'a>(&'a self, card: &'a Document) -> Vec<&'a Document> {
         let own = self.frame(card);
-        let gap = |node: &Node| {
-            let other = self.frame(node);
+        let gap = |document: &Document| {
+            let other = self.frame(document);
             let (across, down) = ((other.x - own.right()).max(own.x - other.right()), (other.y - own.bottom()).max(own.y - other.bottom()));
             across.max(0.).hypot(down.max(0.))
         };
-        let mut others: Vec<&Node> = self.placed().filter(|node| node.id != card.id).collect();
+        let mut others: Vec<&Document> = self.placed().filter(|document| document.id != card.id).collect();
         others.sort_by(|a, b| gap(a).total_cmp(&gap(b)));
         others.truncate(NEAR);
         [card].into_iter().chain(others).collect()
     }
 
     /// What a card is, in one word.
-    pub(super) fn kind(&self, node: &Node) -> &'static str {
-        match self.json_type(&node.id) {
-            _ if node.is_reaction() => "reaction",
-            _ if node.is_finding() => "finding",
-            _ if node.is_docked() => "margin note",
-            _ if node.is_note() => "note",
-            _ if !node.extension("pdf").is_null() => "pdf",
-            _ if node.is_pending => "waiting question",
-            _ if node.is_ask() => "answer",
+    pub(super) fn kind(&self, document: &Document) -> &'static str {
+        match self.json_type(&document.id) {
+            _ if document.is_reaction() => "reaction",
+            _ if document.is_finding() => "finding",
+            _ if document.is_docked() => "margin note",
+            _ if document.is_note() => "note",
+            _ if !document.extension("pdf").is_null() => "pdf",
+            _ if document.is_pending => "waiting question",
+            _ if document.is_ask() => "answer",
             "link" => "link",
             "file" => "file",
             "group" => "group",
@@ -152,7 +152,7 @@ struct Start {
     link: usize,
 }
 
-/// A cursor belongs to one state of a book and one question about it.
+/// A cursor belongs to one state of a canvas and one question about it.
 fn write_cursor(revision: &str, query: &str, start: Start) -> String {
     let Start { row, byte, gone, first, end, link } = start;
     format!("{revision}.{query}.{row}.{byte}.{gone}.{first}.{end}.{link}")
@@ -225,9 +225,9 @@ fn part(text: &str, from: usize, room: usize) -> (&str, Option<usize>) {
 }
 
 /// A card with its words, from one byte on. Long words about it count as the start of its text.
-fn body(book: &Book, node: &Node, from: usize, room: usize) -> (Value, Option<usize>) {
-    let mut row = json!({ "id": node.id, "parent": node.parent_id, "title": title(node), "kind": book.kind(node), "version": version(node) });
-    let origin = &node.origin;
+fn body(canvas: &Canvas, document: &Document, from: usize, room: usize) -> (Value, Option<usize>) {
+    let mut row = json!({ "id": document.id, "parent": document.parent_id, "title": title(document), "kind": canvas.kind(document), "version": version(document) });
+    let origin = &document.origin;
     let mut about: Vec<(&str, &str)> = [("on_words", "selected_text"), ("question", "question"), ("instruction", "instruction")]
         .into_iter()
         .filter_map(|(name, key)| Some((name, origin[key].as_str().filter(|text| !text.is_empty())?)))
@@ -237,14 +237,14 @@ fn body(book: &Book, node: &Node, from: usize, room: usize) -> (Value, Option<us
             row[name] = text.into();
         }
     }
-    if node.is_finding() {
-        row["sources"] = book.sources(&node.id).into_iter().map(|source| json!({ "id": source.id, "title": source.title, "is_outdated": source.is_outdated })).collect();
+    if document.is_finding() {
+        row["sources"] = canvas.sources(&document.id).into_iter().map(|source| json!({ "id": source.id, "title": source.title, "is_outdated": source.is_outdated })).collect();
     }
-    let files: Vec<String> = super::assets::references(node).into_iter().collect();
+    let files: Vec<String> = super::assets::references(document).into_iter().collect();
     if !files.is_empty() {
         row["files"] = files.into();
     }
-    if !book.nodes.get(&node.id).is_some_and(|shown| std::ptr::eq(&**shown, node)) {
+    if !canvas.documents.get(&document.id).is_some_and(|shown| std::ptr::eq(&**shown, document)) {
         row["shown"] = false.into();
     }
     // Where the words that are next start, counted from the first of the long words about the card.
@@ -276,7 +276,7 @@ fn body(book: &Book, node: &Node, from: usize, room: usize) -> (Value, Option<us
     if from > 0 {
         row["from"] = from.into();
     }
-    let (text, rest) = part(&node.markdown, from, left.max(256));
+    let (text, rest) = part(&document.markdown, from, left.max(256));
     row["text"] = text.into();
     (row, rest.map(|rest| base + rest))
 }
@@ -285,47 +285,47 @@ fn limit(args: &Value) -> usize {
     args["limit"].as_u64().map_or(ROWS, |limit| limit as usize)
 }
 
-impl Book {
-    /// Every node with this id: the one on the canvas first, then the ones in older versions.
-    fn all_versions(&self, id: &str) -> Vec<&Node> {
-        let hidden = versions::hidden_in(self.nodes.values()).into_iter().filter(|node| node.id == id);
-        self.nodes.get(id).into_iter().chain(hidden).map(|node| &**node).collect()
+impl Canvas {
+    /// Every document with this id: the one in the canvas first, then the ones in older versions.
+    fn all_versions(&self, id: &str) -> Vec<&Document> {
+        let hidden = versions::hidden_in(self.documents.values()).into_iter().filter(|document| document.id == id);
+        self.documents.get(id).into_iter().chain(hidden).map(|document| &**document).collect()
     }
 }
 
-/// Reads a part of a book. The arguments fit the schema of the tool.
-pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
-    let find = |id: &str| book.all_versions(&clean_id(id)).into_iter().next().ok_or_else(|| Refusal::new("missing_source", format!("The canvas has no card {id}.")));
-    let ids: Vec<&Node> = args["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(find).collect::<Result<_, _>>()?;
+/// Reads a part of a canvas. The arguments fit the schema of the tool.
+pub fn read(canvas: &Canvas, args: &Value) -> Result<Value, Refusal> {
+    let find = |id: &str| canvas.all_versions(&clean_id(id)).into_iter().next().ok_or_else(|| Refusal::new("missing_source", format!("The canvas has no card {id}.")));
+    let ids: Vec<&Document> = args["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(find).collect::<Result<_, _>>()?;
     let view = args["view"].as_str().unwrap_or(if ids.is_empty() { "map" } else { "body" });
     let one = || match ids[..] {
-        [node] => Ok(node),
+        [document] => Ok(document),
         _ => Err(Refusal::new("invalid_action", format!("View {view} takes one id."))),
     };
     let is_map = matches!(view, "map" | "near" | "changes");
     if is_map && args["version"].is_string() {
         return Err(Refusal::new("invalid_action", format!("View {view} takes no version. Read it with view body.")));
     }
-    let revision = book.revision();
+    let revision = canvas.revision();
     let query = query_of(args);
     let start = read_cursor(args["cursor"].as_str(), &revision, &query)?;
     let mut gone: Vec<String> = vec![];
-    let nodes: Vec<&Node> = match view {
+    let documents: Vec<&Document> = match view {
         "map" => {
             let [x, y, w, h] = ["x", "y", "width", "height"].map(|name| args["area"][name].as_f64().unwrap_or_default() as f32);
-            let touches = |node: &Node| args["area"].is_null() || !node.is_docked() && book.frame(node).intersects(&Rect { x, y, w, h });
-            let is_named = |node: &Node| ids.is_empty() || ids.iter().any(|wanted| wanted.id == node.id);
-            book.in_order().into_iter().filter(|node| is_named(node) && touches(node)).collect()
+            let touches = |document: &Document| args["area"].is_null() || !document.is_docked() && canvas.frame(document).intersects(&Rect { x, y, w, h });
+            let is_named = |document: &Document| ids.is_empty() || ids.iter().any(|wanted| wanted.id == document.id);
+            canvas.in_order().into_iter().filter(|document| is_named(document) && touches(document)).collect()
         }
-        "near" => book.near(one()?),
-        "ancestors" => book.lineage(&one()?.id),
-        "branch" => book.subtree(&one()?.id).iter().filter_map(|id| book.node(id)).collect(),
+        "near" => canvas.near(one()?),
+        "ancestors" => canvas.trail(&one()?.id),
+        "branch" => canvas.branch(&one()?.id).iter().filter_map(|id| canvas.document(id)).collect(),
         "versions" => vec![],
         "changes" => {
             let since = args["since"].as_str().ok_or_else(|| Refusal::new("invalid_action", "View changes needs since, the revision that you know."))?;
-            let changed = book.changed_since(&clean_id(since)).ok_or_else(|| Refusal::new("stale_cursor", "That state is not known any more. Read the map again."))?;
-            gone = changed.iter().filter(|id| book.node(id).is_none()).cloned().collect();
-            book.in_order().into_iter().filter(|node| changed.contains(&node.id)).collect()
+            let changed = canvas.changed_since(&clean_id(since)).ok_or_else(|| Refusal::new("stale_cursor", "That state is not known any more. Read the map again."))?;
+            gone = changed.iter().filter(|id| canvas.document(id).is_none()).cloned().collect();
+            canvas.in_order().into_iter().filter(|document| changed.contains(&document.id)).collect()
         }
         _ if ids.is_empty() => return Err(Refusal::new("invalid_action", format!("View {view} needs ids."))),
         _ => ids.clone(),
@@ -336,29 +336,29 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
         if ids.is_empty() {
             return Err(Refusal::new("invalid_action", "View versions needs ids."));
         }
-        let versions: Vec<&Node> = ids.iter().flat_map(|node| book.versions(&node.id)).collect();
-        let (rows, next) = page(&versions, start, count, |node, from, room| {
-            let (mut row, rest) = body(book, node, from, room);
-            row["created_at"] = node.created_at.clone().into();
+        let versions: Vec<&Document> = ids.iter().flat_map(|document| canvas.versions(&document.id)).collect();
+        let (rows, next) = page(&versions, start, count, |document, from, room| {
+            let (mut row, rest) = body(canvas, document, from, room);
+            row["created_at"] = document.created_at.clone().into();
             (row, rest)
         });
-        (rows, next, versions.iter().map(|node| node.id.as_str()).collect::<Vec<_>>())
+        (rows, next, versions.iter().map(|document| document.id.as_str()).collect::<Vec<_>>())
     } else if let Some(wanted) = args["version"].as_str() {
         let card = one()?;
-        let found = book.all_versions(&card.id).into_iter().find(|node| version(node) == clean_id(wanted));
+        let found = canvas.all_versions(&card.id).into_iter().find(|document| version(document) == clean_id(wanted));
         let found = found.ok_or_else(|| Refusal::new("missing_source", format!("Card {} has no version {wanted}.", card.id)))?;
-        let (rows, next) = page(&[found], start, count.min(1), |node, from, room| body(book, node, from, room));
+        let (rows, next) = page(&[found], start, count.min(1), |document, from, room| body(canvas, document, from, room));
         (rows, next, vec![found.id.as_str()])
     } else {
-        let (rows, next) = page(&nodes, start, count, |node, from, room| {
+        let (rows, next) = page(&documents, start, count, |document, from, room| {
             if is_map {
-                let frame = book.frame(node);
+                let frame = canvas.frame(document);
                 let [x, y, width, height] = [frame.x, frame.y, frame.w, frame.h].map(|number| number.round() as i64);
-                return (json!([node.id, node.parent_id, title(node), book.kind(node), x, y, width, height, node.collapsed]), None);
+                return (json!([document.id, document.parent_id, title(document), canvas.kind(document), x, y, width, height, document.collapsed]), None);
             }
-            body(book, node, from, room)
+            body(canvas, document, from, room)
         });
-        (rows, next, nodes.iter().map(|node| node.id.as_str()).collect())
+        (rows, next, documents.iter().map(|document| document.id.as_str()).collect())
     };
     let total = listed.len();
     // Where the next rows start. A page that had only connections stays where it is.
@@ -370,7 +370,7 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
     let (first, end) = if start.link > 0 { (start.first, start.end) } else { (start.row, start.row + rows.len()) };
     let shown: HashSet<&str> = listed.iter().take(end).skip(first).copied().collect();
     let touches = |edge: &&Value| ["fromNode", "toNode"].iter().any(|end| edge[end].as_str().is_some_and(|id| shown.contains(id)));
-    let links: Vec<Value> = book.references().filter(touches).map(|edge| json!([edge["id"], edge["fromNode"], edge["toNode"], edge["label"]])).collect();
+    let links: Vec<Value> = canvas.references().filter(touches).map(|edge| json!([edge["id"], edge["fromNode"], edge["toNode"], edge["label"]])).collect();
     let (links, more_links) = chunk(&links, start.link);
     if let Some(link) = more_links {
         (after.first, after.end, after.link) = (first, end, link);
@@ -379,7 +379,7 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
     let gone: Vec<Value> = gone.into_iter().map(Value::from).collect();
     let (gone, more_gone) = chunk(&gone, start.gone);
     after.gone = more_gone.unwrap_or(if start.gone > 0 { usize::MAX } else { 0 });
-    let mut result = json!({ "book": book.id, "title": book.title, "revision": revision, "total": total });
+    let mut result = json!({ "canvas": canvas.id, "title": canvas.title, "revision": revision, "total": total });
     if is_map {
         result["columns"] = json!(COLUMNS);
     }
@@ -398,13 +398,13 @@ pub fn read(book: &Book, args: &Value) -> Result<Value, Refusal> {
 
 /// What there is to know about a file of a card without the file itself: what it is, and for a PDF the words of one page. Only a file
 /// that the card itself shows counts, so no name in a text leads anywhere else.
-pub fn asset(book: &Book, args: &Value) -> Result<Value, Refusal> {
+pub fn asset(canvas: &Canvas, args: &Value) -> Result<Value, Refusal> {
     let text = |name: &str| args[name].as_str().map(clean_id).unwrap_or_default();
     let (id, name) = (text("id"), text("name"));
-    let versions = book.all_versions(&id);
-    let node = versions.iter().find(|node| super::assets::references(node).contains(&name)).ok_or_else(|| Refusal::new("missing_source", format!("Card {id} has no file {name}.")))?;
-    let mut found = json!({ "book": book.id, "id": node.id, "name": name, "media_type": super::assets::content_type(&name) });
-    let pdf = node.extension("pdf");
+    let versions = canvas.all_versions(&id);
+    let document = versions.iter().find(|document| super::assets::references(document).contains(&name)).ok_or_else(|| Refusal::new("missing_source", format!("Card {id} has no file {name}.")))?;
+    let mut found = json!({ "canvas": canvas.id, "id": document.id, "name": name, "media_type": super::assets::content_type(&name) });
+    let pdf = document.extension("pdf");
     if pdf["source"]["asset"] == name.as_str() {
         let number = args["page"].as_u64().unwrap_or(1);
         let pages = pdf["pages"].as_array().map_or(&[][..], Vec::as_slice);
@@ -412,7 +412,7 @@ pub fn asset(book: &Book, args: &Value) -> Result<Value, Refusal> {
         (found["page"], found["pages"], found["draw"]) = (number.into(), pages.len().into(), page.clone());
         // The lines belong to the text that came with the PDF. A model may have written another one since.
         if pdf["converted"] != true && pdf["converting"] != true {
-            let units: Vec<u16> = node.markdown.encode_utf16().collect();
+            let units: Vec<u16> = document.markdown.encode_utf16().collect();
             let place = |line: &Value, name: &str| line[name].as_u64().unwrap_or_default() as usize;
             let lines = pdf["lines"].as_array().into_iter().flatten().filter(|line| line["p"].as_u64() == Some(number));
             let lines = lines.filter_map(|line| units.get(place(line, "s")..place(line, "e"))).map(String::from_utf16_lossy);
@@ -422,7 +422,7 @@ pub fn asset(book: &Book, args: &Value) -> Result<Value, Refusal> {
     Ok(found)
 }
 
-/// One page of a list that is not part of a book, such as the list of all books.
+/// One page of a list that is not part of a canvas, such as the list of all canvases.
 pub fn list(rows: Vec<Value>, args: &Value) -> Result<Value, Refusal> {
     let (revision, query) = (short_digest(rows.iter().map(Value::to_string)), query_of(args));
     let start = read_cursor(args["cursor"].as_str(), &revision, &query)?;

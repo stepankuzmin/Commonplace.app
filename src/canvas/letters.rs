@@ -3,7 +3,7 @@
 //! Drawing a letter for the first time takes far longer than showing it again. So the sizes of letters come in small
 //! steps, and letters stand only on whole and half pixels of the screen, because each other place is one more picture.
 //! That makes it fast enough to draw all letters in their right size in every frame of a zoom. What a frame shows
-//! depends only on the place and the zoom of the canvas, so nothing moves or changes when a zoom ends.
+//! depends only on the place and the zoom of the canvas view, so nothing moves or changes when a zoom ends.
 
 use super::card::EM;
 

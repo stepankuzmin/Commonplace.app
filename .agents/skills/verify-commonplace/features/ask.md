@@ -1,6 +1,6 @@
 # Ask
 
-A person selects a passage or presses Tab on a card, and the answer becomes a new card while it arrives. The passage stays marked and leads to the answer.
+A person selects a passage or presses Tab on a card, and the answer becomes a new card while it arrives. The passage stays highlighted and leads to the answer.
 
 ## Sub-features
 
@@ -9,25 +9,25 @@ A person selects a passage or presses Tab on a card, and the answer becomes a ne
 - `ask-quick` asks a quick question with one key.
 - `ask-stop` ends an answer that is arriving.
 - `ask-retry` offers to try again after a failure.
-- `ask-canvas` asks from a new note on the canvas.
+- `ask-canvas` asks from a new note in the canvas view.
 - `ask-edit-question` changes a question where it stands and asks it again.
 - `ask-edit-answer` changes an answer by hand and saves it as a new version.
-- `ask-regenerate` asks one question, its branch, its siblings or the whole tree again.
+- `ask-rewrite` asks one question, its branch, its siblings or the whole tree again.
 - `ask-versions` shows the old versions behind a card and brings one back with the cards that stood below it.
 - `ask-select-again` lets a person select a passage again that is gone from a new answer, or in it more than once.
 
 ## How to get to it (user POV)
 
-- Select words on a card or in the reader. Dragging over words selects them only on an active card. In the document that a book is about, a double-click selects a word and a triple-click a paragraph. A field appears at the selection.
+- Select words on a card or in the reader. Dragging over words selects them only on a selected card. In the starting document, a double-click selects a word and a triple-click a paragraph. A field appears at the selection.
 - Press Tab on a selected card, or use the field at the end of a document in the reader.
-- Double-click the empty canvas, write, and choose `Ask`.
+- Double-click empty space in the canvas view, write, and choose `Ask`.
 - Double-click a question, on its card or at the top of its document in the reader, or choose `Edit question` in the card menu. Command-Enter or `Rewrite` asks again. Escape changes nothing.
-- Double-click an answer, or a document that an agent added. The caret is where the click was. Enter or `Save` keeps the change. Escape changes nothing. Command-Shift-E also opens the document that a book is about.
+- Double-click an answer, or a document that an agent added. The caret is where the click was. Enter or `Save` keeps the change. Escape changes nothing. Command-Shift-E also opens the starting document.
 - Choose `Rewrite`, `Rewrite branch`, `Rewrite siblings` or `Rewrite tree` in the card menu.
 - Click the edges above a card, or choose `Versions` in its menu, or the button `2 versions` at the top of a document in the reader.
 - Choose `Select again` below a question that has lost its passage, and select words in the document above it.
 
-In a field, Command-Enter or `Ask` asks. The keys 1, 2 and 3 ask a quick question while the field is empty. A field on the empty canvas has no quick questions, because there is no document they could be about.
+In a field, Command-Enter or `Ask` asks. The keys 1, 2 and 3 ask a quick question while the field is empty. A field in empty space in the canvas view has no quick questions, because there is no document they could be about.
 
 ## Driving it with verify
 
@@ -42,9 +42,9 @@ Preconditions:
 - **Follow-up.** Press Escape until no card has a blue edge. Click the text of `tour`, run `u key tab`, `u type "And then?"` and `u key cmd-enter`. A card that branches from `tour` appears.
 - **Stop.** Ask `SLOW please` in the same way and run `u wait Stop`. Run `u press Stop`. The button becomes `Retry`, and the text that had arrived stays.
 - **Failure.** Ask `FAIL please`. The new card has a button `Retry` and no answer.
-- **From the canvas.** Run `u click X Y 2` on an empty place, `u shot field.png`, `u type Third`, `u press Ask` and `u wait "“Third”"`. A card `Stand-in answer` is at that place.
+- **From the canvas view.** Run `u click X Y 2` on an empty place, `u shot field.png`, `u type Third`, `u press Ask` and `u wait "“Third”"`. A card `Stand-in answer` is at that place.
 
-The next steps start from a book that begins with a question. Run `u key cmd-n`, `u press "Ask a question"`, `u type "What is a fjord?"` and `u key enter`. Ask `Why there?` about `harbour` in its answer, and `And then?` about the card with `u key tab`.
+The next steps start from a canvas that begins with a question. Run `u key cmd-n`, `u press "Ask a question"`, `u type "What is a fjord?"` and `u key enter`. Ask `Why there?` about `harbour` in its answer, and `And then?` about the card with `u key tab`.
 
 - **Rewrite a branch.** Run `u press "Card menu" 1` and `u shot menu.png`, then `u press "Rewrite branch"`. `provider.jsonl` gets the first question again, and the other two after it. Each card has a button `2 versions`.
 - **Change an answer.** Click a word of the first answer with a count of 2, run `u type " Edited."` and `u key enter`. The card has `3 versions`, and the cards below it stay.
@@ -60,5 +60,5 @@ The next steps start from a book that begins with a question. Run `u key cmd-n`,
 - `Rewrite` takes the cards below away with the old version. They come back with it. `Rewrite branch` and a change by hand leave them there.
 - A first try that is stopped keeps the text that had arrived. Later tries that are stopped show the answer from before.
 - After `press "Card menu"`, take a picture before the next `press`. `tree` can still show the window without the menu, and a second press closes it.
-- The stand-in answers `PICTURE` before it looks for `SLOW`, and the title of the book is part of every question.
+- The stand-in answers `PICTURE` before it looks for `SLOW`, and the title of the canvas is part of every question.
 - Not driven yet: a question with a pasted picture, `Ask without images`, `Rewrite siblings` and `Rewrite tree`.

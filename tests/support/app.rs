@@ -3,7 +3,7 @@
 
 use futures::StreamExt;
 use commonplace::{
-    book::{Ask, Book, New, ids},
+    book::{Ask, Canvas, New, ids},
     mcp::{Change, Event, Host, serve},
     store::Store,
 };
@@ -25,7 +25,7 @@ pub struct App {
 struct Screen {
     store: Store,
     host: Host,
-    shown: Option<Book>,
+    shown: Option<Canvas>,
 }
 
 impl App {
@@ -79,17 +79,17 @@ impl Screen {
         if event["type"] == "wait_long" {
             return self.host.check_quiet(Instant::now() + commonplace::mcp::QUIET, self.shown.as_mut_slice());
         }
-        let Some(book) = &mut self.shown else { return };
+        let Some(canvas) = &mut self.shown else { return };
         let position = (0., 0.);
         match event["type"].as_str().unwrap_or_default() {
             "branch_request" => {
                 let id = text("node_id").unwrap_or_else(ids::uuid);
                 let ask = Ask {
-                    node_id: id.clone(),
+                    document_id: id.clone(),
                     parent_id: text("parent_id"),
                     selected_text: text("selected_text").unwrap_or_default(),
                     question: text("question").unwrap_or_default(),
-                    lens: text("lens"),
+                    quick_question: text("lens"),
                     instruction: text("instruction"),
                     anchor: event["anchor"].clone(),
                     is_followup: event["branch_type"] == "followup",
@@ -97,30 +97,30 @@ impl Screen {
                     position,
                     ..Default::default()
                 };
-                book.ask(ask, &ids::now()).unwrap();
-                self.host.ask(&id, book);
-                self.store.save(book, &ids::now().into()).unwrap();
+                canvas.ask(ask, &ids::now()).unwrap();
+                self.host.ask(&id, canvas);
+                self.store.save(canvas, &ids::now().into()).unwrap();
             }
             "node_create" => {
                 let is_note = event["origin"]["kind"] == "note";
                 let selected_text = event["origin"]["selected_text"].as_str().unwrap_or_default().to_string();
                 let new = New { id: text("id").unwrap(), parent_id: text("parent_id"), title: text("title"), markdown: text("markdown").unwrap(), is_note, selected_text, anchor: event["origin"]["anchor"].clone(), position, ..Default::default() };
-                book.create(new, &ids::now()).unwrap();
+                canvas.create(new, &ids::now()).unwrap();
             }
             "node_update" => {
                 let update = commonplace::book::Update { markdown: text("markdown"), title: text("title"), ..Default::default() };
-                book.update(&text("node_id").unwrap(), update);
+                canvas.update(&text("node_id").unwrap(), update);
             }
-            "convert_pdf" => assert!(self.host.ask_for_text(&text("node_id").unwrap(), book)),
-            "convert_cancel" => self.host.give_up_text(&text("node_id").unwrap(), book),
+            "convert_pdf" => assert!(self.host.ask_for_text(&text("node_id").unwrap(), canvas)),
+            "convert_cancel" => self.host.give_up_text(&text("node_id").unwrap(), canvas),
             "delete_node" => {
-                let nodes = book.subtree(&text("node_id").unwrap());
-                book.take(&nodes).unwrap();
-                let id = book.id.clone();
-                self.host.removed(&id, &nodes);
+                let documents = canvas.branch(&text("node_id").unwrap());
+                canvas.take(&documents).unwrap();
+                let id = canvas.id.clone();
+                self.host.removed(&id, &documents);
             }
             "done" => {
-                let id = book.id.clone();
+                let id = canvas.id.clone();
                 self.host.close(&id, "done", self.shown.as_mut_slice());
             }
             "look" | "view_state" => {}
@@ -129,25 +129,25 @@ impl Screen {
     }
 
     fn change(&mut self) {
-        // Reading and showing a document cause more changes.
+        // Reading and showing a canvas cause more changes.
         while let changes = self.host.take_changes()
             && !changes.is_empty()
         {
             for change in changes {
                 match change {
                     Change::Load(opening) => {
-                        let loaded = self.store.load(&opening.book_id).transpose();
+                        let loaded = self.store.load(&opening.canvas_id).transpose();
                         self.host.open(opening, loaded, self.shown.as_mut_slice());
                     }
-                    Change::Show(id) if self.shown.as_ref().is_none_or(|book| book.id != id) => {
-                        if let Some(book) = self.shown.take() {
-                            self.host.park(book);
+                    Change::Show(id) if self.shown.as_ref().is_none_or(|canvas| canvas.id != id) => {
+                        if let Some(canvas) = self.shown.take() {
+                            self.host.park(canvas);
                         }
                         self.shown = self.host.unpark(&id);
                     }
                     Change::Save(id) => {
-                        if let Some(book) = self.shown.as_ref().filter(|book| book.id == id).or_else(|| self.host.parked(&id)) {
-                            self.store.save(book, &ids::now().into()).unwrap();
+                        if let Some(canvas) = self.shown.as_ref().filter(|canvas| canvas.id == id).or_else(|| self.host.parked(&id)) {
+                            self.store.save(canvas, &ids::now().into()).unwrap();
                         }
                     }
                     _ => {}
@@ -158,20 +158,20 @@ impl Screen {
 
     /// The document on the screen, what happens with each question, and the state of the agent.
     fn state(&self) -> Value {
-        let Some(book) = &self.shown else { return Value::Null };
-        let work = |id: &str| self.host.work(&book.id, id).map(|work| format!("{work:?}"));
-        let nodes: serde_json::Map<String, Value> = book
-            .nodes
+        let Some(canvas) = &self.shown else { return Value::Null };
+        let work = |id: &str| self.host.work(&canvas.id, id).map(|work| format!("{work:?}"));
+        let documents: serde_json::Map<String, Value> = canvas
+            .documents
             .values()
-            .map(|node| (node.id.clone(), json!({ "title": node.title, "markdown": node.markdown, "is_pending": node.is_pending, "base_url": node.base_url, "work": work(&node.id) })))
+            .map(|document| (document.id.clone(), json!({ "title": document.title, "markdown": document.markdown, "is_pending": document.is_pending, "base_url": document.base_url, "work": work(&document.id) })))
             .collect();
         json!({
-            "book_id": book.id,
-            "root_id": book.root_id,
-            "nodes": nodes,
-            "away": self.host.away(&book.id).map(|away| format!("{away:?}")),
-            "ended": self.host.ended(&book.id),
-            "usage": self.host.usage(&book.id).map(|(usage, is_old)| json!([usage["percent"], is_old])),
+            "canvas_id": canvas.id,
+            "root_id": canvas.root_id,
+            "nodes": documents,
+            "away": self.host.away(&canvas.id).map(|away| format!("{away:?}")),
+            "ended": self.host.ended(&canvas.id),
+            "usage": self.host.usage(&canvas.id).map(|(usage, is_old)| json!([usage["percent"], is_old])),
         })
     }
 }

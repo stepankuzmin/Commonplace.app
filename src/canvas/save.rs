@@ -1,6 +1,6 @@
-//! Saving the open book, and choosing the file it belongs to.
+//! Saving the open canvas, and choosing the file it belongs to.
 
-use super::Canvas;
+use super::CanvasView;
 use crate::{book::portable, composer};
 use anyhow::Context as _;
 use futures::channel::oneshot;
@@ -15,8 +15,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// The files that a book can be saved as: the ending and the name of each. The first one is chosen at the start.
-const FORMATS: [(&str, &str); 2] = [("canvas", "JSON Canvas"), ("html", "Web Page")];
+/// The files that a canvas can be saved as: the ending and the name of each. The first one is chosen at the start.
+const FORMATS: [(&str, &str); 2] = [("canvas", "JSON Canvas"), ("html", "HTML Snapshot")];
 
 define_class!(
     // SAFETY: NSObject has no rules for its subclasses, and this one has no fields.
@@ -81,101 +81,101 @@ fn name_of(file: &Path) -> String {
     file.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-impl Canvas {
-    /// Writes the open book to its file now and says when it is there. A new book first gets a file.
-    pub(super) fn save_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+impl CanvasView {
+    /// Writes the open canvas to its file now and says when it is there. A new canvas first gets a file.
+    pub(super) fn save_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.keep_all_text(window, cx) {
             return;
         }
         self.save();
-        let Some(book) = &self.book else { return };
-        let Some(file) = self.store.file_of(&book.id) else { return self.save_book_as(window, cx) };
+        let Some(canvas) = &self.canvas else { return };
+        let Some(file) = self.store.file_of(&canvas.id) else { return self.save_canvas_as(window, cx) };
         let saver = self.saver.clone();
-        let id = book.id.clone();
+        let id = canvas.id.clone();
         let store = self.store.clone();
         let saved = cx.background_spawn(async move {
             saver.flush_for(Some(id.clone())).or_else(|| store.check_saved(&id).err().map(|error| error.to_string()))
         });
-        cx.spawn(async move |canvas, cx| {
+        cx.spawn(async move |canvas_view, cx| {
             let error = saved.await;
-            let _ = canvas.update(cx, |canvas, cx| match error {
-                None => canvas.show_toast(format!("Saved {}.", name_of(&file)), cx),
-                Some(error) => canvas.say_unsaved(&error, cx),
+            let _ = canvas_view.update(cx, |canvas_view, cx| match error {
+                None => canvas_view.show_toast(format!("Saved {}.", name_of(&file)), cx),
+                Some(error) => canvas_view.say_unsaved(&error, cx),
             });
         })
         .detach();
     }
 
-    /// Asks for a place and a format, and puts the open book there.
-    pub(super) fn save_book_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks for a place and a format, and puts the open canvas there.
+    pub(super) fn save_canvas_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_with_panel(window, cx).detach();
     }
 
-    /// The place chosen in the sheet belongs only to the book that asked for it.
+    /// The place chosen in the sheet belongs only to the canvas that asked for it.
     pub(super) fn save_with_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         if self.is_asking || !self.keep_all_text(window, cx) {
             return Task::ready(false);
         }
-        let Some(book) = &self.book else { return Task::ready(false) };
-        let name = self.store.file_of(&book.id).map_or_else(|| portable::file_name(&book.title, FORMATS[0].0), |file| name_of(&file));
+        let Some(canvas) = &self.canvas else { return Task::ready(false) };
+        let name = self.store.file_of(&canvas.id).map_or_else(|| portable::file_name(&canvas.title, FORMATS[0].0), |file| name_of(&file));
         let Some(chosen) = choose_place(&name, window) else { return Task::ready(false) };
         self.save_when_chosen(chosen, window, cx)
     }
 
     fn save_when_chosen(&mut self, chosen: oneshot::Receiver<Option<PathBuf>>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        let Some(id) = self.book.as_ref().map(|book| book.id.clone()) else { return Task::ready(false) };
+        let Some(id) = self.canvas.as_ref().map(|canvas| canvas.id.clone()) else { return Task::ready(false) };
         self.is_asking = true;
-        cx.spawn_in(window, async move |canvas, cx| {
+        cx.spawn_in(window, async move |canvas_view, cx| {
             let path = chosen.await.ok().flatten();
-            let Ok(saved) = canvas.update_in(cx, |canvas, window, cx| {
-                canvas.is_asking = false;
-                let Some(path) = path.filter(|_| canvas.has_book(&id)) else { return Task::ready(false) };
-                canvas.save_book_to(path, window, cx)
+            let Ok(saved) = canvas_view.update_in(cx, |canvas_view, window, cx| {
+                canvas_view.is_asking = false;
+                let Some(path) = path.filter(|_| canvas_view.has_canvas(&id)) else { return Task::ready(false) };
+                canvas_view.save_canvas_to(path, window, cx)
             }) else { return false };
             saved.await
         })
     }
 
-    /// Puts the open book into a `.canvas` file, which it belongs to from now on, or writes a web page as a copy. The ending of the name says which.
+    /// Puts the open canvas into a `.canvas` file, which it belongs to from now on, or writes a snapshot as a copy. The ending of the name says which.
     /// The answer is whether it worked.
-    pub(super) fn save_book_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+    pub(super) fn save_canvas_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         if !self.keep_all_text(window, cx) {
             return Task::ready(false);
         }
         let state = self.view_state();
-        let Some(mut book) = self.book.clone() else { return Task::ready(false) };
-        book.set_view_state(&state);
+        let Some(mut canvas) = self.canvas.clone() else { return Task::ready(false) };
+        canvas.set_view_state(&state);
         let is_page = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm"));
         let work = if is_page {
             let store = self.store.clone();
             cx.background_spawn(async move {
-                crate::store::write(&path, portable::snapshot(&book, &store.files(&book.id)?).as_bytes())?;
+                crate::store::write(&path, portable::snapshot(&canvas, &store.files(&canvas.id)?).as_bytes())?;
                 anyhow::Ok(path)
             })
         } else {
-            let wait = self.saver.save_to(book, path.clone());
+            let wait = self.saver.save_to(canvas, path.clone());
             cx.background_spawn(async move {
                 wait.recv().context("The thread that saves has ended.")??;
                 anyhow::Ok(path)
             })
         };
-        cx.spawn(async move |canvas, cx| {
+        cx.spawn(async move |canvas_view, cx| {
             let result = work.await;
             let is_saved = result.is_ok();
-            let _ = canvas.update(cx, |canvas, cx| match result {
+            let _ = canvas_view.update(cx, |canvas_view, cx| match result {
                 Ok(path) => {
-                    canvas.look_for_recent(cx);
-                    canvas.show_toast_with(format!("Saved {}.", name_of(&path)), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx);
+                    canvas_view.look_for_recent(cx);
+                    canvas_view.show_toast_with(format!("Saved {}.", name_of(&path)), "Show in Finder", move |_, _, cx| cx.reveal_path(&path), cx);
                 }
-                Err(error) => canvas.show_toast(format!("Couldn't save the file. {error:#}"), cx),
+                Err(error) => canvas_view.show_toast(format!("Couldn't save the file. {error:#}"), cx),
             });
             is_saved
         })
     }
 
-    /// Takes over everything that someone still writes, because the book goes away now.
+    /// Takes over everything that someone still writes, because the canvas goes away now.
     pub(super) fn keep_all_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // A field that still makes a picture ready would take it later, and then the book is gone.
+        // A field that still makes a picture ready would take it later, and then the canvas is gone.
         self.finish_pictures(window, cx);
         self.keep_open_text(window, cx);
         self.writing_in().is_none()
@@ -195,22 +195,22 @@ impl Canvas {
 }
 
 #[gpui::test]
-fn a_save_panel_cannot_save_the_book_that_replaced_its_own(cx: &mut gpui::TestAppContext) {
-    let (canvas, cx) = super::tests::open(cx);
-    let path = super::tests::store_of(&canvas, cx).folder().join("first.canvas");
+fn a_save_panel_cannot_save_the_canvas_that_replaced_its_own(cx: &mut gpui::TestAppContext) {
+    let (canvas_view, cx) = super::tests::open(cx);
+    let path = super::tests::store_of(&canvas_view, cx).folder().join("first.canvas");
     let (reply, chosen) = oneshot::channel();
-    canvas.update_in(cx, |canvas, window, cx| {
-        canvas.save_when_chosen(chosen, window, cx).detach();
-        assert!(canvas.needs_answer_to_leave(cx));
-        let other = crate::book::Book::new("Other", "Text", None);
+    canvas_view.update_in(cx, |canvas_view, window, cx| {
+        canvas_view.save_when_chosen(chosen, window, cx).detach();
+        assert!(canvas_view.needs_answer_to_leave(cx));
+        let other = crate::book::Canvas::new("Other", "Text", None);
         let cards = super::card::read_cards(&other, cx.text_system());
-        canvas.show(other, cards, window, cx);
+        canvas_view.show(other, cards, window, cx);
     });
     reply.send(Some(path.clone())).unwrap();
     cx.run_until_parked();
-    canvas.read_with(cx, |canvas, _| {
-        assert!(!canvas.is_asking);
-        assert!(canvas.saver.flush().is_none());
+    canvas_view.read_with(cx, |canvas_view, _| {
+        assert!(!canvas_view.is_asking);
+        assert!(canvas_view.saver.flush().is_none());
         assert!(!path.exists());
     });
 }

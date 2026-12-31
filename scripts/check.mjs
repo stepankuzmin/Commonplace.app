@@ -202,6 +202,27 @@ function checkCycles(path) {
 }
 for (const name of modules) checkCycles([name]);
 
+// ---- Glossary ----
+
+const glossary = readFileSync("GLOSSARY.md", "utf8");
+for (const [file, terms] of [
+  ["src/book/mod.rs", ["Canvas", "Document"]],
+  ["src/canvas/mod.rs", ["Canvas View"]],
+]) {
+  const source = readFileSync(file, "utf8");
+  for (const term of terms) {
+    const name = term.replaceAll(" ", "");
+    if (!glossary.includes(`**${term}**:`) || !source.includes(`pub struct ${name} {`)) {
+      problems.push(`Use ${name} in ${file} for ${term} in GLOSSARY.md`);
+    }
+  }
+}
+for (const file of ["src/book/tools.rs", "src/mcp/line.rs", "assets/prompts/agent.txt", "assets/prompts/tools.txt", "README.md"]) {
+  const source = withoutTests(readFileSync(file, "utf8"));
+  const old = source.match(/\b(?:open_book|rename_book|regenerate)\b|--book\b|"book\??"/);
+  if (old) problems.push(`${file} uses ${old[0]}. Use canvas or rewrite as defined in GLOSSARY.md.`);
+}
+
 // ---- Tools ----
 
 const run = (command, args, options = {}) => new Promise((resolve) => {

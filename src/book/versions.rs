@@ -1,7 +1,7 @@
-//! The versions of a question and its answer. The one on the canvas is a node like any other. The node keeps the other ones,
+//! The versions of a question and its answer. The one in the canvas is a document like any other. The document keeps the other ones,
 //! each with the cards that stood below it, so that a version comes back with everything that belongs to it.
 
-use super::{Book, FIXED_HEIGHT, LENSES, Node, anchor, assets, blocks, json_canvas, shorten};
+use super::{Canvas, FIXED_HEIGHT, QUICK_QUESTIONS, Document, anchor, assets, blocks, json_canvas, shorten};
 use anyhow::{Result, ensure};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -10,22 +10,22 @@ use std::{
     sync::Arc,
 };
 
-/// A version that is not on the canvas.
+/// A version that is not in the canvas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Version {
     /// The question and its answer. Its own history is empty.
-    pub node: Arc<Node>,
-    /// What stood below it, in the order of the book.
-    pub branch: Vec<Arc<Node>>,
+    pub document: Arc<Document>,
+    /// What stood below it, in the order of the canvas.
+    pub branch: Vec<Arc<Document>>,
     /// Changed words of these questions that were not sent, by the id of each.
     drafts: IndexMap<String, String>,
 }
 
-/// The other versions of a node, from the oldest to the newest.
+/// The other versions of a document, from the oldest to the newest.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct History {
     pub others: Vec<Arc<Version>>,
-    /// The place of the node itself among all versions.
+    /// The place of the document itself among all versions.
     pub at: usize,
     /// The version that the newest one was made from.
     pub from: usize,
@@ -63,7 +63,7 @@ impl Field<'_> {
 pub enum State {
     /// It waits for the answer above it.
     Queued,
-    /// The node has no complete answer. The version it was made from comes back if there will be none.
+    /// The document has no complete answer. The version it was made from comes back if there will be none.
     Running,
     /// The passage it is about is not in the new text, or more than once.
     Lost,
@@ -93,7 +93,7 @@ pub struct Unsettled {
     pub version: Option<usize>,
 }
 
-impl Node {
+impl Document {
     /// Whether a model or an agent answers this. Notes and documents from elsewhere are sources.
     pub fn is_ask(&self) -> bool {
         let has_words = |name: &str| self.origin[name].as_str().is_some_and(|text| !text.trim().is_empty());
@@ -103,7 +103,7 @@ impl Node {
     /// Everything the person asks for in words: what a quick question tells the model, and their own words.
     pub fn whole_question(&self) -> String {
         let text = |name: &str| self.origin[name].as_str().map(str::trim).filter(|text| !text.is_empty());
-        let quick = text("lens").and_then(|key| text("instruction").or_else(|| LENSES.iter().find(|(known, ..)| *known == key).map(|(.., instruction)| *instruction)));
+        let quick = text("lens").and_then(|key| text("instruction").or_else(|| QUICK_QUESTIONS.iter().find(|(known, ..)| *known == key).map(|(.., instruction)| *instruction)));
         quick.into_iter().chain(text("question").or_else(|| text("web_root_question"))).collect::<Vec<_>>().join("\n\n")
     }
 
@@ -129,11 +129,11 @@ impl Node {
             return;
         }
         let Some(origin) = self.origin.as_object_mut() else { return };
-        let starts_book = origin.contains_key("web_root_question");
-        if starts_book {
+        let starts_canvas = origin.contains_key("web_root_question");
+        if starts_canvas {
             origin.insert("web_root_question".into(), text.into());
         }
-        if !starts_book || origin.contains_key("question") {
+        if !starts_canvas || origin.contains_key("question") {
             origin.insert("question".into(), text.into());
         }
         if origin.contains_key("lens") {
@@ -147,7 +147,7 @@ impl Node {
 
     /// Is about the passage that the other version is about. The document above may have changed since this version was there, and
     /// only the other one knows where its words are now. With other words nobody knows it.
-    fn take_passage_of(&mut self, other: &Node) {
+    fn take_passage_of(&mut self, other: &Document) {
         if let (Some(origin), Some(passage)) = (self.origin.as_object_mut(), other.origin.get("anchor"))
             && origin.get("anchor").is_some_and(|anchor| anchor["pdf"].is_null())
         {
@@ -156,8 +156,8 @@ impl Node {
         }
     }
 
-    /// Is where another state of this node is, below the same card, and shown in the same way.
-    pub(super) fn arrange_as(&mut self, other: &Node) {
+    /// Is where another state of this document is, below the same card, and shown in the same way.
+    pub(super) fn arrange_as(&mut self, other: &Document) {
         (self.position, self.size, self.font_scale) = (other.position, other.size, other.font_scale);
         (self.collapsed, self.parent_id) = (other.collapsed, other.parent_id.clone());
         for name in ["canvas", "note"] {
@@ -168,8 +168,8 @@ impl Node {
         }
     }
 
-    /// Stands where the other node stands, as large and pinned in the same place.
-    fn take_place_of(&mut self, other: &Node) {
+    /// Stands where the other document stands, as large and pinned in the same place.
+    fn take_place_of(&mut self, other: &Document) {
         self.shift((other.position.0 - self.position.0, other.position.1 - self.position.1));
         (self.size, self.font_scale) = (other.size, other.font_scale);
         let mut view = self.extension("canvas").as_object().cloned().unwrap_or_default();
@@ -185,7 +185,7 @@ impl Node {
         }
     }
 
-    /// Moves it, and with it the places that a folded branch keeps for its cards.
+    /// Moves it, and with it the places that a collapsed branch keeps for its cards.
     fn shift(&mut self, (dx, dy): (f64, f64)) {
         (self.position.0, self.position.1) = (self.position.0 + dx, self.position.1 + dy);
         let places = self.extensions.get_mut("canvas").and_then(|view| view.get_mut("collapse_stack")).and_then(|stack| stack.get_mut("positions")).and_then(Value::as_object_mut);
@@ -197,84 +197,84 @@ impl Node {
     }
 }
 
-fn shifted(branch: &[Arc<Node>], by: (f64, f64)) -> Vec<Arc<Node>> {
+fn shifted(branch: &[Arc<Document>], by: (f64, f64)) -> Vec<Arc<Document>> {
     let mut branch = branch.to_vec();
     if by != (0., 0.) {
-        branch.iter_mut().for_each(|node| Arc::make_mut(node).shift(by));
+        branch.iter_mut().for_each(|document| Arc::make_mut(document).shift(by));
     }
     branch
 }
 
-/// Every node in the versions of these nodes. Versions share the nodes they have in common, and each comes once.
-pub(super) fn hidden_in<'a>(nodes: impl IntoIterator<Item = &'a Arc<Node>>) -> Vec<&'a Arc<Node>> {
+/// Every document in the versions of these documents. Versions share the documents they have in common, and each comes once.
+pub(super) fn hidden_in<'a>(documents: impl IntoIterator<Item = &'a Arc<Document>>) -> Vec<&'a Arc<Document>> {
     let (mut found, mut seen) = (vec![], HashSet::new());
-    let mut next: Vec<&Arc<Version>> = nodes.into_iter().flat_map(|node| &node.history.others).collect();
+    let mut next: Vec<&Arc<Version>> = documents.into_iter().flat_map(|document| &document.history.others).collect();
     while let Some(version) = next.pop() {
-        for node in version.branch.iter().chain([&version.node]) {
-            if seen.insert(Arc::as_ptr(node)) {
-                next.extend(&node.history.others);
-                found.push(node);
+        for document in version.branch.iter().chain([&version.document]) {
+            if seen.insert(Arc::as_ptr(document)) {
+                next.extend(&document.history.others);
+                found.push(document);
             }
         }
     }
     found
 }
 
-impl Book {
-    /// Every node whose text was written after this one and may rest on it, without the node itself.
-    /// Questions on the canvas are about the whole book, so they rest on the first document.
+impl Canvas {
+    /// Every document whose text was written after this one and may rest on it, without the document itself.
+    /// Questions in empty space are about the whole canvas, so they rest on the starting document.
     pub fn below(&self, id: &str) -> Vec<String> {
-        let mut found = self.subtree(id).split_off(1);
+        let mut found = self.branch(id).split_off(1);
         if id == self.root_id {
-            let free: Vec<String> = self.nodes.values().filter(|node| node.parent_id.is_none() && node.id != id && node.is_ask()).map(|node| node.id.clone()).collect();
-            found.extend(free.iter().flat_map(|free| self.subtree(free)));
+            let free: Vec<String> = self.documents.values().filter(|document| document.parent_id.is_none() && document.id != id && document.is_ask()).map(|document| document.id.clone()).collect();
+            found.extend(free.iter().flat_map(|free| self.branch(free)));
         }
         found
     }
 
-    /// The nodes that the answer to this one rests on, from the nearest to the first.
-    fn above(&self, id: &str) -> Vec<&Node> {
-        let mut path = self.lineage(id);
+    /// The documents that the answer to this one rests on, from the nearest to the first.
+    fn above(&self, id: &str) -> Vec<&Document> {
+        let mut path = self.trail(id);
         path.pop();
         let is_free = path.is_empty() && id != self.root_id;
         path.reverse();
-        path.extend(self.node(&self.root_id).filter(|_| is_free));
+        path.extend(self.document(&self.root_id).filter(|_| is_free));
         path
     }
 
     /// All questions, those above before those below, as groups that do not rest on each other. Each group is named by its first question.
     pub fn first_asks(&self) -> Vec<String> {
-        self.nodes.values().filter(|node| node.is_ask() && !self.above(&node.id).iter().any(|above| above.is_ask())).map(|node| node.id.clone()).collect()
+        self.documents.values().filter(|document| document.is_ask() && !self.above(&document.id).iter().any(|above| above.is_ask())).map(|document| document.id.clone()).collect()
     }
 
     /// The questions about the same document, with this one.
     pub fn sibling_asks(&self, id: &str) -> Vec<String> {
-        let Some(node) = self.node(id).filter(|_| id != self.root_id) else { return vec![] };
-        self.nodes.values().filter(|other| other.parent_id == node.parent_id && other.id != self.root_id && other.is_ask()).map(|other| other.id.clone()).collect()
+        let Some(document) = self.document(id).filter(|_| id != self.root_id) else { return vec![] };
+        self.documents.values().filter(|other| other.parent_id == document.parent_id && other.id != self.root_id && other.is_ask()).map(|other| other.id.clone()).collect()
     }
 
-    /// All versions of a node, from the oldest to the newest.
-    pub fn versions(&self, id: &str) -> Vec<&Node> {
-        let Some(node) = self.node(id) else { return vec![] };
-        let mut versions: Vec<&Node> = node.history.others.iter().map(|version| &*version.node).collect();
-        versions.insert(node.history.at.min(versions.len()), node);
+    /// All versions of a document, from the oldest to the newest.
+    pub fn versions(&self, id: &str) -> Vec<&Document> {
+        let Some(document) = self.document(id) else { return vec![] };
+        let mut versions: Vec<&Document> = document.history.others.iter().map(|version| &*version.document).collect();
+        versions.insert(document.history.at.min(versions.len()), document);
         versions
     }
 
 
-    /// A version of a node that is not on the canvas, by its place among those.
-    pub fn hidden_version(&self, id: &str, version: usize) -> Option<&Arc<Node>> {
-        self.node(id)?.history.others.get(version).map(|version| &version.node)
+    /// A version of a document that is not in the canvas, by its place among those.
+    pub fn hidden_version(&self, id: &str, version: usize) -> Option<&Arc<Document>> {
+        self.document(id)?.history.others.get(version).map(|version| &version.document)
     }
 
-    /// Whether the book has this node, on the canvas or in a version.
+    /// Whether the canvas has this document, in the canvas or in a version.
     pub fn knows(&self, id: &str) -> bool {
-        self.nodes.contains_key(id) || hidden_in(self.nodes.values()).iter().any(|node| node.id == id)
+        self.documents.contains_key(id) || hidden_in(self.documents.values()).iter().any(|document| document.id == id)
     }
 
     /// Every file that a version needs, or a change of an agent that can still be undone.
     pub(super) fn hidden_assets(&self) -> BTreeSet<String> {
-        hidden_in(self.nodes.values().chain(self.log.nodes())).into_iter().chain(self.log.nodes()).flat_map(|node| assets::references(node)).collect()
+        hidden_in(self.documents.values().chain(self.log.documents())).into_iter().chain(self.log.documents()).flat_map(|document| assets::references(document)).collect()
     }
 
     pub fn asking(&self, id: &str) -> Option<Asking> {
@@ -338,7 +338,7 @@ impl Book {
         self.asking.insert(id.to_string(), Asking { state: State::Queued, branch });
         for below in self.below(id) {
             self.asking.shift_remove(&below);
-            if branch && self.nodes[&below].is_ask() {
+            if branch && self.documents[&below].is_ask() {
                 self.asking.insert(below, Asking { state: State::Queued, branch: true });
             }
         }
@@ -346,7 +346,7 @@ impl Book {
 
     /// Whether a card is about a passage and nobody knows now where that is. A question like that must not go out.
     pub fn lacks_passage(&self, id: &str) -> bool {
-        self.unsettled.contains_key(id) || self.node(id).is_some_and(Node::lacks_passage)
+        self.unsettled.contains_key(id) || self.document(id).is_some_and(Document::lacks_passage)
     }
 
     /// The passages that have to be found again, by the cards that are about them.
@@ -356,12 +356,12 @@ impl Book {
 
     /// Takes away every passage of a text that has just changed, in the same step as the change. A place that was not found yet stays the one to look for.
     pub(super) fn unsettle(&mut self, id: &str) {
-        let Some(version) = self.node(id).filter(|node| node.is_ask() && !node.history.others.is_empty()).map(|node| node.history.from) else { return };
+        let Some(version) = self.document(id).filter(|document| document.is_ask() && !document.history.others.is_empty()).map(|document| document.history.from) else { return };
         // A place in a PDF never changes.
-        let is_about_text = |node: &&Node| node.origin["anchor"]["pdf"].is_null() && node.origin["selected_text"].as_str().is_some_and(|text| !text.is_empty());
-        let cards: Vec<String> = self.children(id).filter(is_about_text).map(|node| node.id.clone()).collect();
+        let is_about_text = |document: &&Document| document.origin["anchor"]["pdf"].is_null() && document.origin["selected_text"].as_str().is_some_and(|text| !text.is_empty());
+        let cards: Vec<String> = self.children(id).filter(is_about_text).map(|document| document.id.clone()).collect();
         for card in cards {
-            match self.node_mut(&card).and_then(|node| node.origin.get_mut("anchor")).map(Value::take).filter(|anchor| !anchor.is_null()) {
+            match self.document_mut(&card).and_then(|document| document.origin.get_mut("anchor")).map(Value::take).filter(|anchor| !anchor.is_null()) {
                 Some(anchor) => drop(self.unsettled.entry(card).or_insert(Unsettled { anchor, version: Some(version) })),
                 // It was gone from the text before, and may be in this one.
                 None => self.look_by_words(&card),
@@ -371,26 +371,26 @@ impl Book {
 
     /// The same for a text that has no version from before. The passages are looked for by their words.
     pub(super) fn unsettle_by_words(&mut self, id: &str) {
-        let is_about_text = |node: &&Node| node.origin["anchor"]["pdf"].is_null() && node.origin["selected_text"].as_str().is_some_and(|text| !text.is_empty());
-        let cards: Vec<String> = self.children(id).filter(is_about_text).map(|node| node.id.clone()).collect();
+        let is_about_text = |document: &&Document| document.origin["anchor"]["pdf"].is_null() && document.origin["selected_text"].as_str().is_some_and(|text| !text.is_empty());
+        let cards: Vec<String> = self.children(id).filter(is_about_text).map(|document| document.id.clone()).collect();
         for card in cards {
-            if let Some(anchor) = self.node_mut(&card).and_then(|node| node.origin.get_mut("anchor")) {
+            if let Some(anchor) = self.document_mut(&card).and_then(|document| document.origin.get_mut("anchor")) {
                 *anchor = Value::Null;
             }
             self.look_by_words(&card);
         }
     }
 
-    /// The same for cards that are not on the canvas for a moment while the text above them changes.
+    /// The same for cards that are not in the canvas for a moment while the text above them changes.
     pub fn unsettle_again(&mut self, id: &str) {
-        if self.node(id).is_some_and(|node| !node.is_pending) {
+        if self.document(id).is_some_and(|document| !document.is_pending) {
             self.unsettle(id);
         }
     }
 
     /// Looks for a passage by its words when nobody knows its place.
     pub(super) fn look_by_words(&mut self, id: &str) {
-        if self.node(id).is_some_and(Node::lacks_passage) {
+        if self.document(id).is_some_and(Document::lacks_passage) {
             self.unsettled.entry(id.to_string()).or_insert(Unsettled { anchor: Value::Null, version: None });
         }
     }
@@ -419,7 +419,7 @@ impl Book {
     /// Gives a question or a note the passage that it is about now, or none.
     pub fn set_passage(&mut self, id: &str, anchor: Option<&Value>, selected_text: Option<&str>) {
         self.unsettled.shift_remove(id);
-        let Some(origin) = self.node_mut(id).and_then(|node| node.origin.as_object_mut()) else { return };
+        let Some(origin) = self.document_mut(id).and_then(|document| document.origin.as_object_mut()) else { return };
         origin.insert("anchor".into(), anchor.and_then(anchor::normalize).unwrap_or_default());
         if let Some(text) = selected_text {
             origin.insert("selected_text".into(), text.trim().into());
@@ -428,7 +428,7 @@ impl Book {
 
     /// Makes a new version of every question that waits for nothing any more, and returns these questions.
     pub fn begin_ready(&mut self, now: &str) -> Vec<String> {
-        let is_open = |id: &str| self.nodes.contains_key(id) && !self.unsettled.contains_key(id) && !self.above(id).iter().any(|above| above.is_ask() && (above.is_pending || self.asking(&above.id).is_some_and(|asking| asking.state != State::Failed)));
+        let is_open = |id: &str| self.documents.contains_key(id) && !self.unsettled.contains_key(id) && !self.above(id).iter().any(|above| above.is_ask() && (above.is_pending || self.asking(&above.id).is_some_and(|asking| asking.state != State::Failed)));
         let ready: Vec<(String, bool)> = self.asking.iter().filter(|(id, asking)| asking.state == State::Queued && is_open(id)).map(|(id, asking)| (id.clone(), asking.branch)).collect();
         let mut begun = vec![];
         for (id, branch) in ready {
@@ -447,25 +447,25 @@ impl Book {
         ids.iter().filter_map(|id| self.drafts.shift_remove_entry(id)).collect()
     }
 
-    /// Puts the node as it is now among its versions. The copy on the canvas becomes the newest one, with or without the cards below it.
+    /// Puts the document as it is now among its versions. The copy in the canvas becomes the newest one, with or without the cards below it.
     fn keep_version(&mut self, id: &str, keeps_branch: bool, drafts: IndexMap<String, String>) {
         let below = self.below(id);
-        let branch: Vec<Arc<Node>> = self.nodes.values().filter(|node| below.contains(&node.id)).cloned().collect();
+        let branch: Vec<Arc<Document>> = self.documents.values().filter(|document| below.contains(&document.id)).cloned().collect();
         if !keeps_branch {
             self.forget_gone(&below);
-            self.nodes.retain(|other, _| !below.contains(other));
+            self.documents.retain(|other, _| !below.contains(other));
         }
-        let Some(node) = self.node_mut(id) else { return };
-        let mut history = std::mem::take(&mut node.history);
+        let Some(document) = self.document_mut(id) else { return };
+        let mut history = std::mem::take(&mut document.history);
         let from = history.at.min(history.others.len());
-        history.others.insert(from, Arc::new(Version { node: Arc::new(node.clone()), branch, drafts }));
-        node.history = History { at: history.others.len(), from, others: history.others };
+        history.others.insert(from, Arc::new(Version { document: Arc::new(document.clone()), branch, drafts }));
+        document.history = History { at: history.others.len(), from, others: history.others };
     }
 
-    /// Empties a node for a new answer.
+    /// Empties a document for a new answer.
     fn begin_version(&mut self, id: &str, branch: bool, now: &str) {
         let question = self.draft(id).map(str::to_string);
-        if self.nodes[id].is_pending {
+        if self.documents[id].is_pending {
             // Nothing is lost when a question without an answer is asked again.
             self.asking.shift_remove(id);
         } else {
@@ -474,20 +474,20 @@ impl Book {
             self.keep_version(id, branch, drafts);
             self.asking.insert(id.to_string(), Asking { state: State::Running, branch });
         }
-        let parent = self.nodes[id].parent_id.clone();
-        let base_url = parent.and_then(|parent| self.node(&parent)?.base_url.clone()).and_then(|address| anchor::web_address(&address));
-        let node = self.node_mut(id).expect("it was just there");
+        let parent = self.documents[id].parent_id.clone();
+        let base_url = parent.and_then(|parent| self.document(&parent)?.base_url.clone()).and_then(|address| anchor::web_address(&address));
+        let document = self.document_mut(id).expect("it was just there");
         if let Some(question) = question {
-            node.set_question(&question);
+            document.set_question(&question);
         }
-        (node.is_pending, node.read) = (true, false);
-        node.markdown.clear();
-        node.loads = Default::default();
-        node.base_url_source = base_url.is_some().then(|| "inherited".to_string());
-        node.base_url = base_url;
-        node.created_at = Some(now.to_string());
+        (document.is_pending, document.read) = (true, false);
+        document.markdown.clear();
+        document.loads = Default::default();
+        document.base_url_source = base_url.is_some().then(|| "inherited".to_string());
+        document.base_url = base_url;
+        document.created_at = Some(now.to_string());
         for name in ["answer", "attention", "learn", "generated_images"] {
-            node.extensions.shift_remove(name);
+            document.extensions.shift_remove(name);
         }
         self.runs.remove(id);
     }
@@ -496,20 +496,20 @@ impl Book {
     pub fn give_up_version(&mut self, id: &str) {
         let Some(Asking { state: State::Running, branch }) = self.asking(id) else { return };
         self.runs.remove(id);
-        let Some(node) = self.node_mut(id) else { return };
-        let mut history = std::mem::take(&mut node.history);
+        let Some(document) = self.document_mut(id) else { return };
+        let mut history = std::mem::take(&mut document.history);
         let version = history.others.remove(history.from);
-        let mut before = Node::clone(&version.node);
-        let by = (node.position.0 - before.position.0, node.position.1 - before.position.1);
-        before.take_place_of(node);
+        let mut before = Document::clone(&version.document);
+        let by = (document.position.0 - before.position.0, document.position.1 - before.position.1);
+        before.take_place_of(document);
         // The person may have selected the passage again just before, and does not have to do it twice.
         for name in ["anchor", "selected_text"] {
-            if let (Some(origin), Some(value)) = (before.origin.as_object_mut(), node.origin.get(name)) {
+            if let (Some(origin), Some(value)) = (before.origin.as_object_mut(), document.origin.get(name)) {
                 origin.insert(name.into(), value.clone());
             }
         }
         before.history = History { at: history.from, from: 0, others: history.others };
-        *node = before;
+        *document = before;
         for below in self.below(id) {
             if self.asking(&below).is_some_and(Asking::is_waiting) {
                 self.asking.shift_remove(&below);
@@ -522,19 +522,19 @@ impl Book {
         self.asking.insert(id.to_string(), Asking { state: State::Failed, branch });
     }
 
-    fn add_branch(&mut self, branch: Vec<Arc<Node>>) {
-        for node in branch {
-            self.nodes.entry(node.id.clone()).or_insert(node);
+    fn add_branch(&mut self, branch: Vec<Arc<Document>>) {
+        for document in branch {
+            self.documents.entry(document.id.clone()).or_insert(document);
         }
     }
 
     /// Brings back every version that nobody finishes any more, because the app has ended or the file comes from elsewhere. Returns whether anything has changed.
     /// Questions below a lost passage still wait for the person. No other question waits, so that nothing is asked at the next start.
     pub fn give_up_unfinished(&mut self) -> bool {
-        let in_state = |book: &Book, state| book.asking.iter().filter(|(_, asking)| asking.state == state).map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let in_state = |canvas: &Canvas, state| canvas.asking.iter().filter(|(_, asking)| asking.state == state).map(|(id, _)| id.clone()).collect::<Vec<_>>();
         let unfinished = in_state(self, State::Running);
         unfinished.iter().for_each(|id| self.give_up_version(id));
-        // The search for this passage goes on when the book opens, and must not ask the question.
+        // The search for this passage goes on when the canvas opens, and must not ask the question.
         let searched: Vec<String> = in_state(self, State::Lost).into_iter().filter(|id| self.unsettled.contains_key(id)).collect();
         self.forget_asking(&searched);
         let is_below_lost = |id: &String| self.above(id).iter().any(|above| self.asking(&above.id).is_some_and(|asking| asking.state == State::Lost));
@@ -550,34 +550,34 @@ impl Book {
         self.asking.retain(|_, asking| !asking.is_waiting());
     }
 
-    /// Puts another version on the canvas, with what stood below it. The one that was there is kept in the same way.
+    /// Puts another version in the canvas, with what stood below it. The one that was there is kept in the same way.
     pub fn show_version(&mut self, id: &str, version: usize) -> Result<()> {
         self.give_up_version(id);
-        let Some(node) = self.node(id) else { return Ok(()) };
-        let at = node.history.at.min(node.history.others.len());
-        ensure!(version < node.history.count(), "There is no such version.");
+        let Some(document) = self.document(id) else { return Ok(()) };
+        let at = document.history.at.min(document.history.others.len());
+        ensure!(version < document.history.count(), "There is no such version.");
         if version == at {
             return Ok(());
         }
         let below = self.below(id);
-        let chosen = node.history.others[if version > at { version - 1 } else { version }].clone();
-        ensure!(chosen.branch.iter().all(|node| below.contains(&node.id) || !self.nodes.contains_key(&node.id)), "A card of this version is already elsewhere on the canvas.");
-        let has_name_of_book = id == self.root_id && self.title == node.title;
+        let chosen = document.history.others[if version > at { version - 1 } else { version }].clone();
+        ensure!(chosen.branch.iter().all(|document| below.contains(&document.id) || !self.documents.contains_key(&document.id)), "A card of this version is already elsewhere on the canvas.");
+        let has_name_of_canvas = id == self.root_id && self.title == document.title;
         self.forget_asking(below.iter().chain([&id.to_string()]));
         let drafts = self.take_drafts(&[&[id.to_string()], below.as_slice()].concat());
         self.keep_version(id, false, drafts);
         self.drafts.extend(chosen.drafts.clone());
-        let node = self.node_mut(id).expect("it was just there");
-        let mut history = std::mem::take(&mut node.history);
+        let document = self.document_mut(id).expect("it was just there");
+        let mut history = std::mem::take(&mut document.history);
         history.others.remove(version);
-        let mut shown = Node::clone(&chosen.node);
-        let by = (node.position.0 - shown.position.0, node.position.1 - shown.position.1);
-        shown.take_place_of(node);
-        shown.take_passage_of(node);
+        let mut shown = Document::clone(&chosen.document);
+        let by = (document.position.0 - shown.position.0, document.position.1 - shown.position.1);
+        shown.take_place_of(document);
+        shown.take_passage_of(document);
         shown.history = History { others: history.others, at: version, from: 0 };
         let title = shown.title.clone();
-        let is_about_other_words = shown.origin["selected_text"] != node.origin["selected_text"];
-        *node = shown;
+        let is_about_other_words = shown.origin["selected_text"] != document.origin["selected_text"];
+        *document = shown;
         self.add_branch(shifted(&chosen.branch, by));
         if is_about_other_words {
             self.unsettled.shift_remove(id);
@@ -585,7 +585,7 @@ impl Book {
         // A card that was put away before its passage was found again has only the words.
         let children: Vec<String> = self.children(id).map(|child| child.id.clone()).collect();
         children.iter().map(String::as_str).chain([id]).for_each(|id| self.look_by_words(id));
-        if has_name_of_book {
+        if has_name_of_canvas {
             self.title = title;
         }
         Ok(())
@@ -593,25 +593,25 @@ impl Book {
 
     /// Makes a version with the text that the person wrote. The cards below it stay, and the version before keeps its own. Returns whether the text is new.
     pub fn edit_answer(&mut self, id: &str, markdown: &str, now: &str) -> bool {
-        let is_new = self.node(id).is_some_and(|node| node.is_ask() && !node.is_pending && !markdown.trim().is_empty() && node.markdown.trim() != markdown.trim());
+        let is_new = self.document(id).is_some_and(|document| document.is_ask() && !document.is_pending && !markdown.trim().is_empty() && document.markdown.trim() != markdown.trim());
         if !is_new {
             return false;
         }
         let drafts = self.take_drafts(&[id.to_string()]);
         self.keep_version(id, true, drafts);
         self.asking.shift_remove(id);
-        let node = self.node_mut(id).expect("it was just there");
-        node.markdown = blocks::with_ids(markdown.trim());
-        node.created_at = Some(now.to_string());
-        let mut answer = node.extension("answer").as_object().cloned().unwrap_or_default();
+        let document = self.document_mut(id).expect("it was just there");
+        document.markdown = blocks::with_ids(markdown.trim());
+        document.created_at = Some(now.to_string());
+        let mut answer = document.extension("answer").as_object().cloned().unwrap_or_default();
         answer.insert("edited".into(), true.into());
-        node.extensions.insert("answer".into(), answer.into());
+        document.extensions.insert("answer".into(), answer.into());
         self.unsettle(id);
         true
     }
 }
 
-/// The name under which a node keeps its versions in the file, and the one under which the first document keeps the nodes in them.
+/// The name under which a document keeps its versions in the file, and the one under which the starting document keeps the documents in them.
 pub(super) const VERSIONS: &str = "ask_versions";
 pub(super) const ARCHIVE: &str = "ask_archive";
 
@@ -623,39 +623,39 @@ pub(super) fn read_words(value: &Value) -> IndexMap<String, String> {
     value.as_object().into_iter().flatten().filter_map(|(key, words)| Some((key.clone(), words.as_str()?.to_owned()))).collect()
 }
 
-/// The nodes of all versions, each written once. A version names them by their place.
+/// The documents of all versions, each written once. A version names them by their place.
 #[derive(Default)]
 pub(super) struct Archive {
-    places: HashMap<*const Node, usize>,
-    nodes: Vec<Value>,
+    places: HashMap<*const Document, usize>,
+    documents: Vec<Value>,
 }
 
 impl Archive {
-    /// The versions of a node as the file has them.
-    pub fn write(&mut self, book: &Book, history: &History) -> Option<Value> {
+    /// The versions of a document as the file has them.
+    pub fn write(&mut self, canvas: &Canvas, history: &History) -> Option<Value> {
         if history.others.is_empty() {
             return None;
         }
-        let others: Vec<Value> = history.others.iter().map(|version| json!({ "node": self.place(book, &version.node), "branch": version.branch.iter().map(|node| self.place(book, node)).collect::<Vec<_>>(), "drafts": words(&version.drafts) })).collect();
+        let others: Vec<Value> = history.others.iter().map(|version| json!({ "node": self.place(canvas, &version.document), "branch": version.branch.iter().map(|document| self.place(canvas, document)).collect::<Vec<_>>(), "drafts": words(&version.drafts) })).collect();
         Some(json!({ "at": history.at, "from": history.from, "others": others }))
     }
 
-    fn place(&mut self, book: &Book, node: &Arc<Node>) -> usize {
-        if let Some(place) = self.places.get(&Arc::as_ptr(node)) {
+    fn place(&mut self, canvas: &Canvas, document: &Arc<Document>) -> usize {
+        if let Some(place) = self.places.get(&Arc::as_ptr(document)) {
             return *place;
         }
-        let versions = self.write(book, &node.history);
-        let mut raw = json_canvas::write_node(book, node, node.position, versions);
-        raw["parent"] = node.parent_id.clone().into();
-        self.nodes.push(raw);
-        self.places.insert(Arc::as_ptr(node), self.nodes.len() - 1);
-        self.nodes.len() - 1
+        let versions = self.write(canvas, &document.history);
+        let mut raw = json_canvas::write_node(canvas, document, document.position, versions);
+        raw["parent"] = document.parent_id.clone().into();
+        self.documents.push(raw);
+        self.places.insert(Arc::as_ptr(document), self.documents.len() - 1);
+        self.documents.len() - 1
     }
 
-    /// Everything about versions that belongs to no single node.
-    pub fn finish(mut self, book: &Book) -> Option<Value> {
-        let changes = book.log.write(|node| self.place(book, node));
-        if self.nodes.is_empty() && book.log.is_empty() && book.proposals.is_empty() && book.asking.is_empty() && book.drafts.is_empty() && book.unsent.is_empty() && book.unsettled.is_empty() {
+    /// Everything about versions that belongs to no single document.
+    pub fn finish(mut self, canvas: &Canvas) -> Option<Value> {
+        let changes = canvas.log.write(|document| self.place(canvas, document));
+        if self.documents.is_empty() && canvas.log.is_empty() && canvas.proposals.is_empty() && canvas.asking.is_empty() && canvas.drafts.is_empty() && canvas.unsent.is_empty() && canvas.unsettled.is_empty() {
             return None;
         }
         let name = |state| match state {
@@ -664,19 +664,19 @@ impl Archive {
             State::Lost => "lost",
             State::Failed => "failed",
         };
-        let asking: Map<String, Value> = book.asking.iter().map(|(id, asking)| (id.clone(), json!({ "state": name(asking.state), "branch": asking.branch }))).collect();
-        let (drafts, unsent) = (words(&book.drafts), words(&book.unsent));
-        let unsettled: Map<String, Value> = book.unsettled.iter().map(|(id, unsettled)| (id.clone(), json!({ "anchor": unsettled.anchor, "version": unsettled.version }))).collect();
-        Some(json!({ "nodes": self.nodes, "edges": json_canvas::hidden_edges(book), "asking": asking, "drafts": drafts, "unsent": unsent, "unsettled": unsettled, "changes": changes, "proposals": book.write_proposals() }))
+        let asking: Map<String, Value> = canvas.asking.iter().map(|(id, asking)| (id.clone(), json!({ "state": name(asking.state), "branch": asking.branch }))).collect();
+        let (drafts, unsent) = (words(&canvas.drafts), words(&canvas.unsent));
+        let unsettled: Map<String, Value> = canvas.unsettled.iter().map(|(id, unsettled)| (id.clone(), json!({ "anchor": unsettled.anchor, "version": unsettled.version }))).collect();
+        Some(json!({ "nodes": self.documents, "edges": json_canvas::hidden_edges(canvas), "asking": asking, "drafts": drafts, "unsent": unsent, "unsettled": unsettled, "changes": changes, "proposals": canvas.write_proposals() }))
     }
 }
 
-/// Reads the versions of a node. `nodes` are those of the archive before it.
-pub(super) fn read_history(value: &Value, nodes: &[Arc<Node>]) -> Result<History> {
-    let node = |place: &Value| place.as_u64().and_then(|place| nodes.get(place as usize)).cloned();
+/// Reads the versions of a document. `documents` are those of the archive before it.
+pub(super) fn read_history(value: &Value, documents: &[Arc<Document>]) -> Result<History> {
+    let document = |place: &Value| place.as_u64().and_then(|place| documents.get(place as usize)).cloned();
     let others = value["others"].as_array().into_iter().flatten().map(|version| {
-        let branch = version["branch"].as_array()?.iter().map(node).collect::<Option<Vec<_>>>()?;
-        Some(Arc::new(Version { node: node(&version["node"])?, branch, drafts: read_words(&version["drafts"]) }))
+        let branch = version["branch"].as_array()?.iter().map(document).collect::<Option<Vec<_>>>()?;
+        Some(Arc::new(Version { document: document(&version["node"])?, branch, drafts: read_words(&version["drafts"]) }))
     });
     let others = others.collect::<Option<Vec<_>>>();
     let place = |name: &str| value[name].as_u64().map(|place| place as usize);

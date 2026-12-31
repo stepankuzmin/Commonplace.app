@@ -1,7 +1,7 @@
 //! The reader: the documents from the start of the tree to the one a person reads, beside each other.
 
 use super::{
-    Canvas, Drag,
+    CanvasView, Drag,
     camera::Rect,
     attached::ROW,
     card::{self, em_for, plain},
@@ -9,12 +9,12 @@ use super::{
 };
 use crate::{
     composer::Composer,
-    book::Node,
+    book::Document,
     settings::questions,
     motion::Fade,
     text::{
         layout::{Paint, Room, Shape, TextLayout, lay_out},
-        markdown::{BODY, Document, Face, Ink, Style, Weight},
+        markdown::{BODY, ParsedText, Face, Ink, Style, Weight},
     },
     trail::{Frame, Stage},
 };
@@ -157,7 +157,7 @@ impl Pane {
     }
 }
 
-impl Canvas {
+impl CanvasView {
     /// The panes on the screen, without the space above them.
     pub(super) fn reader_area(&self) -> Bounds<Pixels> {
         let top = px(TOP).min(self.area.size.height);
@@ -309,7 +309,7 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Goes back to the canvas, which shows every card where its document was read to.
+    /// Goes back to the canvas view, which shows every card where its document was read to.
     pub(super) fn close_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::replace(&mut self.reader.is_shown, false) {
             return;
@@ -326,7 +326,7 @@ impl Canvas {
         let card = self.index_of(&self.current);
         if let Some(card) = card {
             self.raise(card);
-            // The person may have moved on to another card. The canvas goes there now, while the reader still covers it.
+            // The person may have moved on to another card. The canvas view goes there now, while the reader still covers it.
             if !self.can_be_seen(card) {
                 (self.camera, self.glide) = (self.camera_for(card), None);
             }
@@ -363,7 +363,7 @@ impl Canvas {
     fn show_in_trail(&mut self, id: &str, keep: Option<&str>, is_instant: bool, window: &mut Window, cx: &mut Context<Self>) {
         let known = self.reader.index_of(id);
         if known.is_none() {
-            let trail = self.book.as_ref().map_or(vec![], |book| book.lineage(id).iter().map(|node| node.id.clone()).collect());
+            let trail = self.canvas.as_ref().map_or(vec![], |canvas| canvas.trail(id).iter().map(|document| document.id.clone()).collect());
             self.set_trail(trail, window, cx);
         }
         let (Some(index), stage) = (self.reader.index_of(id), &self.reader.stage) else { return };
@@ -405,9 +405,9 @@ impl Canvas {
     }
 
     fn make_pane(&self, id: &str, system: &WindowTextSystem, cx: &App) -> Option<Pane> {
-        let node = self.book.as_ref()?.node(id)?;
-        let (width, em) = (self.reader.column(), em_for(EM, node.font_scale));
-        let layout = Arc::new(lay_out(self.cards[self.index_of(id)?].document.clone(), Room { width, em, sizes: Some(&self.content.pictures.sizes), resized: None }, system));
+        let document = self.canvas.as_ref()?.document(id)?;
+        let (width, em) = (self.reader.column(), em_for(EM, document.font_scale));
+        let layout = Arc::new(lay_out(self.cards[self.index_of(id)?].parsed.clone(), Room { width, em, sizes: Some(&self.content.pictures.sizes), resized: None }, system));
         Some(Pane {
             id: id.to_string(),
             shifts: vec![0.; layout.wides.len()],
@@ -415,8 +415,8 @@ impl Canvas {
             layout,
             width,
             em,
-            strip: strip(node, width, em, system),
-            attached: card::attached(node),
+            strip: strip(document, width, em, system),
+            attached: card::attached(document),
             is_strip_open: false,
             scroll: self.reader.places.get(id).copied().unwrap_or(0.),
             opened_at: Instant::now(),
@@ -445,15 +445,15 @@ impl Canvas {
         let system = window.text_system().clone();
         for index in 0..self.reader.panes.len() {
             let Some(card) = self.index_of(&self.reader.panes[index].id) else { continue };
-            let (document, em) = (&self.cards[card].document, em_for(EM, self.cards[card].text_scale));
+            let (parsed, em) = (&self.cards[card].parsed, em_for(EM, self.cards[card].text_scale));
             let pane = &mut self.reader.panes[index];
-            if pane.width == column && pane.em == em && Arc::ptr_eq(&pane.layout.document, document) {
+            if pane.width == column && pane.em == em && Arc::ptr_eq(&pane.layout.parsed, parsed) {
                 continue;
             }
-            let layout = Arc::new(lay_out(document.clone(), Room { width: column, em, sizes: Some(&self.content.pictures.sizes), resized: Some(&pane.resized) }, &system));
-            let node = self.book.as_ref().and_then(|book| book.node(&pane.id));
+            let layout = Arc::new(lay_out(parsed.clone(), Room { width: column, em, sizes: Some(&self.content.pictures.sizes), resized: Some(&pane.resized) }, &system));
+            let document = self.canvas.as_ref().and_then(|canvas| canvas.document(&pane.id));
             if (pane.width, pane.em) != (column, em) {
-                pane.set_strip(node.and_then(|node| strip(node, column, em, &system)));
+                pane.set_strip(document.and_then(|document| strip(document, column, em, &system)));
             }
             pane.set_layout(layout, column, em);
         }
@@ -461,10 +461,10 @@ impl Canvas {
 
     /// Shows another question and another text in a pane. The text itself is laid out with the next frame.
     pub(super) fn refresh_pane(&mut self, id: &str, system: &WindowTextSystem) {
-        let (Some(index), Some(node)) = (self.reader.index_of(id), self.book.as_ref().and_then(|book| book.node(id))) else { return };
+        let (Some(index), Some(document)) = (self.reader.index_of(id), self.canvas.as_ref().and_then(|canvas| canvas.document(id))) else { return };
         let pane = &mut self.reader.panes[index];
-        (pane.strip, pane.attached, pane.is_strip_open) = (strip(node, pane.width, pane.em, system), card::attached(node), false);
-        if node.is_pending {
+        (pane.strip, pane.attached, pane.is_strip_open) = (strip(document, pane.width, pane.em, system), card::attached(document), false);
+        if document.is_pending {
             pane.scroll = 0.;
         }
     }
@@ -516,13 +516,13 @@ impl Canvas {
         self.save_soon(true, cx);
     }
 
-    /// Escape in the reader always returns to the canvas. On the canvas it puts away a tool, or else leaves the active card.
+    /// Escape in the reader always returns to the canvas view. In the canvas view it puts away a tool, or else leaves the selected card.
     pub(super) fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_tool = self.stop_area(cx) | self.stop_selecting(cx);
         if self.reader.is_shown {
             self.close_reader(window, cx);
         } else if !had_tool {
-            self.active = None;
+            self.selected_card = None;
             cx.notify();
         }
     }
@@ -816,14 +816,14 @@ impl Pane {
 }
 
 /// `From “passage” — question` or `Follow-up question`, in one paragraph. A passage with a quick question shows only its name.
-fn strip(node: &Node, width: f32, em: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
-    let selected = node.origin["selected_text"].as_str().unwrap_or_default();
+fn strip(document: &Document, width: f32, em: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
+    let selected = document.origin["selected_text"].as_str().unwrap_or_default();
     let words = Style { face: Face::Ui, ink: Ink::Dim, ..BODY };
     let label = Style { size: 0.8, tracking: 0.08, ..words };
     let badge = Style { size: 0.76, weight: Weight::Semibold, ink: Ink::Link, tracking: 0.07, ..words };
     // The name of a quick question stands in a pill, with room at both ends. These spaces never break.
-    let quick = questions::quick(node).map(|name| (format!("\u{2007}\u{202f}{}\u{2007}\u{202f}", name.to_uppercase()), badge));
-    let typed = questions::typed(node).or_else(|| card::words_for_pictures(node).filter(|_| quick.is_none())).map(|question| (question.to_string(), words));
+    let quick = questions::quick(document).map(|name| (format!("\u{2007}\u{202f}{}\u{2007}\u{202f}", name.to_uppercase()), badge));
+    let typed = questions::typed(document).or_else(|| card::words_for_pictures(document).filter(|_| quick.is_none())).map(|question| (question.to_string(), words));
     let mut parts: Vec<(String, Style)> = vec![];
     if !selected.is_empty() {
         parts.extend([("FROM  ".into(), label), (format!("“{}”", crate::book::shorten(selected, 200)), words)]);
@@ -839,17 +839,17 @@ fn strip(node: &Node, width: f32, em: f32, system: &WindowTextSystem) -> Option<
     } else {
         return None;
     }
-    let (mut document, mut pill) = (Document::default(), None);
+    let (mut parsed, mut pill) = (ParsedText::default(), None);
     for (text, style) in parts {
-        let start = document.text.len();
+        let start = parsed.text.len();
         // A question may have several lines, and here it is one paragraph.
-        document.text += &text.replace(['\n', '\r'], " ");
-        document.runs.push((start..document.text.len(), style));
-        pill = pill.or((style == badge).then_some(start..document.text.len()));
+        parsed.text += &text.replace(['\n', '\r'], " ");
+        parsed.runs.push((start..parsed.text.len(), style));
+        pill = pill.or((style == badge).then_some(start..parsed.text.len()));
     }
     let letters = em / EM;
     let size = 12.5 * letters;
-    let mut layout = plain(document, size, width - 14., system);
+    let mut layout = plain(parsed, size, width - 14., system);
     if let Some(pill) = pill
         && let (Some((x, y, w, _)), Some(line)) = (layout.area(&pill), layout.line_of(pill.start))
     {
@@ -863,18 +863,18 @@ fn strip(node: &Node, width: f32, em: f32, system: &WindowTextSystem) -> Option<
 
 #[gpui::test]
 fn the_lines_of_a_question_are_even_and_the_arrow_never_stands_alone(cx: &mut gpui::TestAppContext) {
-    let mut book = crate::book::Book::new("Root", "Rivers slow down in the delta.", None);
-    let root = book.root_id.clone();
+    let mut canvas = crate::book::Canvas::new("Root", "Rivers slow down in the delta.", None);
+    let root = canvas.root_id.clone();
     let words = "delta, where they are slow and wide";
-    for (id, question, lens) in [("typed", "Why is it there, and what does it mean?", None), ("quick", "", Some("explain"))] {
-        let ask = crate::book::Ask { node_id: id.into(), parent_id: Some(root.clone()), question: question.into(), lens: lens.map(String::from), selected_text: words.into(), ..Default::default() };
-        book.ask(ask, "now").unwrap();
+    for (id, question, quick_question) in [("typed", "Why is it there, and what does it mean?", None), ("quick", "", Some("explain"))] {
+        let ask = crate::book::Ask { document_id: id.into(), parent_id: Some(root.clone()), question: question.into(), quick_question: quick_question.map(String::from), selected_text: words.into(), ..Default::default() };
+        canvas.ask(ask, "now").unwrap();
     }
     let system = WindowTextSystem::new(cx.update(|cx| cx.text_system().clone()));
     for (id, end) in [("typed", "mean?"), ("quick", "EXPLAIN")] {
         for width in 200..500 {
-            let strip = strip(book.node(id).unwrap(), width as f32, EM, &system).unwrap();
-            let last = &strip.document.text[strip.lines.last().unwrap().range.clone()];
+            let strip = strip(canvas.document(id).unwrap(), width as f32, EM, &system).unwrap();
+            let last = &strip.parsed.text[strip.lines.last().unwrap().range.clone()];
             assert!(last.contains(end), "{last:?} at {width}");
             // The name of a quick question is small too, and can have a line of its own.
             assert!(id == "quick" || strip.spans.iter().all(|span| span.baseline == strip.spans[0].baseline), "the small label does not lift its line");

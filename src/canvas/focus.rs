@@ -1,9 +1,9 @@
-//! Where the keyboard goes when something opens over the canvas, and when it closes again.
+//! Where the keyboard goes when something opens over the canvas view, and when it closes again.
 
-use super::{Canvas, note::NotePanel};
+use super::{CanvasView, note::NotePanel};
 use gpui::{App, Context, Focusable, WeakFocusHandle, Window};
 
-impl Canvas {
+impl CanvasView {
     /// What has the keyboard, or had it before the panel that is open now.
     pub(super) fn had_keyboard(&self, window: &Window, cx: &App) -> Option<WeakFocusHandle> {
         let panel = self.palette.as_ref().map(|palette| &palette.before).or(self.shortcuts.as_ref().map(|shortcuts| &shortcuts.before));
@@ -28,7 +28,7 @@ impl Canvas {
         true
     }
 
-    /// Returns the keyboard to what had it before something opened over it. If that is gone, it goes to the settings, the form for a new book, the open note or the canvas.
+    /// Returns the keyboard to what had it before something opened over it. If that is gone, it goes to the settings, the form for a new canvas, the open note or the canvas view.
     pub(in crate::canvas) fn give_back(&self, before: Option<WeakFocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
         let before = before.and_then(|focus| focus.upgrade()).or_else(|| self.setup.sheet().map(|sheet| sheet.focus_handle(cx))).or_else(|| self.entry_focus(cx));
         // The field of a note is gone after a save, but the note is still open.

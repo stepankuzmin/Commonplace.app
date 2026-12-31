@@ -1,10 +1,10 @@
-//! Breaks a document into lines once, at 100% zoom. The canvas paints the same lines at every zoom,
-//! so a line never breaks differently while the canvas zooms.
+//! Breaks a document into lines once, at 100% zoom. The canvas view paints the same lines at every zoom,
+//! so a line never breaks differently while the canvas view zooms.
 
 use super::{
     figure::{self, Figure, Key, Measure, Origin, Piece, Size, Sizes, Web},
     highlight,
-    markdown::{BODY, Block, Document, Face, Ink, Kind, Marker, Style, Weight},
+    markdown::{BODY, Block, ParsedText, Face, Ink, Kind, Marker, Style, Weight},
 };
 use crate::book::blocks::Check;
 use gpui::{Font, FontId, FontStyle, FontWeight, GlyphId, Hsla, SharedString, TextRun, TextSystem, WindowTextSystem, font, px};
@@ -171,7 +171,7 @@ pub enum MarkKind {
 
 #[derive(Debug, Default)]
 pub struct TextLayout {
-    pub document: Arc<Document>,
+    pub parsed: Arc<ParsedText>,
     pub lines: Vec<Line>,
     pub glyphs: Vec<Glyph>,
     pub spans: Vec<Span>,
@@ -311,19 +311,19 @@ struct Builder<'a> {
     width: f32,
 }
 
-pub fn lay_out(document: Arc<Document>, room: Room, system: &WindowTextSystem) -> TextLayout {
+pub fn lay_out(parsed: Arc<ParsedText>, room: Room, system: &WindowTextSystem) -> TextLayout {
     let em = room.em;
-    let mut builder = Builder { layout: TextLayout { document: document.clone(), ..Default::default() }, system, room, em, width: room.width };
+    let mut builder = Builder { layout: TextLayout { parsed: parsed.clone(), ..Default::default() }, system, room, em, width: room.width };
     let mut y = builder.banner();
-    let mut tops = Vec::with_capacity(document.blocks.len() + 1);
+    let mut tops = Vec::with_capacity(parsed.blocks.len() + 1);
     let mut index = 0;
-    while index < document.blocks.len() {
-        let block = &document.blocks[index];
+    while index < parsed.blocks.len() {
+        let block = &parsed.blocks[index];
         y += block.above * em;
         tops.push(y);
         if let Kind::Cell { table, .. } = block.kind {
-            let count = document.blocks[index..].iter().take_while(|b| matches!(b.kind, Kind::Cell { table: t, .. } if t == table)).count();
-            y = builder.table(&document.blocks[index..index + count], y);
+            let count = parsed.blocks[index..].iter().take_while(|b| matches!(b.kind, Kind::Cell { table: t, .. } if t == table)).count();
+            y = builder.table(&parsed.blocks[index..index + count], y);
             tops.resize(index + count, y);
             index += count;
             continue;
@@ -333,10 +333,10 @@ pub fn lay_out(document: Arc<Document>, room: Room, system: &WindowTextSystem) -
     }
     tops.push(y);
     let mut end = y;
-    for quote in &document.quotes {
+    for quote in &parsed.quotes {
         let (Some(&top), Some(last)) = (tops.get(quote.blocks.start), quote.blocks.end.checked_sub(1)) else { continue };
         // The bar ends below the space after its last block.
-        let bottom = tops.get(last + 1).map_or(y, |next| next - document.blocks.get(last + 1).map_or(0., |b| b.above * em));
+        let bottom = tops.get(last + 1).map_or(y, |next| next - parsed.blocks.get(last + 1).map_or(0., |b| b.above * em));
         builder.layout.shapes.push(Shape { x: quote.left * em, y: top, w: 2., h: bottom - top + quote.below * em, paint: Paint::QuoteBar, wide: None });
         end = end.max(bottom + quote.below * em);
     }
@@ -381,8 +381,8 @@ impl Builder<'_> {
     /// A formula, a diagram or a page on lines of its own.
     fn figure(&mut self, block: &Block, column: Range<f32>, y: f32) -> f32 {
         let index = block.figures.start;
-        let document = self.layout.document.clone();
-        let figure = &document.figures[index];
+        let parsed = self.layout.parsed.clone();
+        let figure = &parsed.figures[index];
         if figure.is_boxed() { self.boxed(index, column, y) } else { self.formula(block, index, column, y) }
     }
 
@@ -393,8 +393,8 @@ impl Builder<'_> {
 
     /// A formula in the middle of the page. A formula that is too wide scrolls sideways.
     fn formula(&mut self, block: &Block, index: usize, column: Range<f32>, y: f32) -> f32 {
-        let document = self.layout.document.clone();
-        let figure = &document.figures[index];
+        let parsed = self.layout.parsed.clone();
+        let figure = &parsed.figures[index];
         let key = figure.key(0., 0.);
         let em = self.em * figure.size;
         let measure = match self.size(&key) {
@@ -433,8 +433,8 @@ impl Builder<'_> {
 
     /// A diagram or a page in a box.
     fn boxed(&mut self, index: usize, column: Range<f32>, y: f32) -> f32 {
-        let document = self.layout.document.clone();
-        let figure = &document.figures[index];
+        let parsed = self.layout.parsed.clone();
+        let figure = &parsed.figures[index];
         let em = self.em;
         let is_diagram = figure.kind == figure::Kind::Mermaid;
         // A diagram keeps room at its corner for the button that enlarges it.
@@ -491,7 +491,7 @@ impl Builder<'_> {
 
     /// The bar above a text whose pictures from the web wait for a click. Returns where the text starts.
     fn banner(&mut self) -> f32 {
-        if self.layout.document.figures.iter().all(|figure| figure.web != Web::Blocked) {
+        if self.layout.parsed.figures.iter().all(|figure| figure.web != Web::Blocked) {
             return 0.;
         }
         let em = self.em;
@@ -520,8 +520,8 @@ impl Builder<'_> {
     /// Lays out words that are not in the text.
     fn words(&self, text: &str, style: Style, line: f32, width: f32) -> Arc<TextLayout> {
         let block = Block { range: 0..text.len(), figures: 0..0, kind: Kind::Text, above: 0., left: 0., line, marker: None, is_upper: false };
-        let document = Document { text: text.to_string(), runs: vec![(0..text.len(), style)], blocks: vec![block], ..Default::default() };
-        Arc::new(lay_out(Arc::new(document), Room::plain(width, self.em), self.system))
+        let parsed = ParsedText { text: text.to_string(), runs: vec![(0..text.len(), style)], blocks: vec![block], ..Default::default() };
+        Arc::new(lay_out(Arc::new(parsed), Room::plain(width, self.em), self.system))
     }
 
     /// Puts words at a place and returns where they end.
@@ -543,10 +543,10 @@ impl Builder<'_> {
         let block = |range: Range<usize>, kind, above, line| Block { range, figures: 0..0, kind, above, left: 0., line, marker: None, is_upper: false };
         let blocks = vec![block(0..reason.len(), Kind::Text, 0., 1.72 * 0.82), block(reason.len()..text.len(), Kind::Code { language: String::new() }, 0.55, 1.24)];
         let runs = vec![(0..reason.len(), note), (reason.len()..text.len(), code)];
-        let document = Document { text, runs, blocks, ..Default::default() };
+        let parsed = ParsedText { text, runs, blocks, ..Default::default() };
         let frame = self.layout.shapes.len();
         self.shape_behind(column.start, y, column.end - column.start, 0., Paint::Frame);
-        let layout = Arc::new(lay_out(Arc::new(document), Room::plain(width, em), self.system));
+        let layout = Arc::new(lay_out(Arc::new(parsed), Room::plain(width, em), self.system));
         let bottom = self.inset(layout, column.start + pad_x, y + pad_y) + pad_y;
         self.layout.shapes[frame].h = bottom - y;
         bottom
@@ -599,9 +599,9 @@ impl Builder<'_> {
         let wide = self.layout.wides.len() as u32;
         let box_index = self.layout.shapes.len();
         self.layout.shapes.push(Shape { x: column.start, y, w: column.end - column.start, h: 0., paint: Paint::CodeBox, wide: None });
-        let document = self.layout.document.clone();
+        let parsed = self.layout.parsed.clone();
         let (mut start, mut bottom, mut widest) = (block.range.start, y + inset_y, 0f32);
-        for text in document.text[block.range.clone()].split('\n') {
+        for text in parsed.text[block.range.clone()].split('\n') {
             let range = start..start + text.len();
             start = range.end + 1;
             let shaped = self.shape(range.clone(), 0..0, false, None);
@@ -627,7 +627,7 @@ impl Builder<'_> {
         for cell in cells {
             let Kind::Cell { column, .. } = cell.kind else { continue };
             let shaped = self.shape(cell.range.clone(), cell.figures.clone(), false, Some(available - pad_x));
-            let word = if shaped.figures.is_empty() { self.longest_word(&shaped, cell.range.clone()) } else { shaped.longest_part(&self.layout.document.text, &self.cuts(&shaped, cell.range.clone())) };
+            let word = if shaped.figures.is_empty() { self.longest_word(&shaped, cell.range.clone()) } else { shaped.longest_part(&self.layout.parsed.text, &self.cuts(&shaped, cell.range.clone())) };
             let column = column as usize;
             wanted[column] = wanted[column].max(shaped.width + pad_x + 0.5);
             needed[column] = needed[column].max(word + pad_x + 0.5);
@@ -663,7 +663,7 @@ impl Builder<'_> {
     }
 
     fn longest_word(&self, shaped: &Shaped, range: Range<usize>) -> f32 {
-        let text = &self.layout.document.text[range.clone()];
+        let text = &self.layout.parsed.text[range.clone()];
         let mut start = range.start;
         let mut longest = 0f32;
         for (offset, _) in unicode_linebreak::linebreaks(text) {
@@ -676,19 +676,19 @@ impl Builder<'_> {
 
     /// Puts wrapped lines below `y` and returns where the last one ends.
     fn paragraph(&mut self, block: &Block, column: Range<f32>, mut y: f32, wide: Option<u32>) -> f32 {
-        let document = self.layout.document.clone();
+        let parsed = self.layout.parsed.clone();
         let height = block.line * self.em;
-        let first_break = document.breaks.partition_point(|(at, figures)| (*at, *figures) < (block.range.start, block.figures.start));
+        let first_break = parsed.breaks.partition_point(|(at, figures)| (*at, *figures) < (block.range.start, block.figures.start));
         let (mut start, mut first_figure) = (block.range.start, block.figures.start);
         let last = (block.range.end, block.figures.end);
-        let stops = document.breaks[first_break..].iter().copied().take_while(|stop| *stop < last).chain([last]);
+        let stops = parsed.breaks[first_break..].iter().copied().take_while(|stop| *stop < last).chain([last]);
         for (stop, figures) in stops {
             let mut shaped = self.shape(start..stop, first_figure..figures, block.is_upper, Some(column.end - column.start));
             first_figure = figures;
             if !shaped.figures.is_empty() {
                 let cuts = self.cuts(&shaped, start..stop);
                 let mut taken = 0;
-                for end in shaped.ends(&document.text, &cuts, column.end - column.start) {
+                for end in shaped.ends(&parsed.text, &cuts, column.end - column.start) {
                     let line = shaped.take(end.glyph - taken);
                     taken = end.glyph;
                     y = self.line(line, start..end.text, (column.start, y), height, column.clone(), wide);
@@ -697,8 +697,8 @@ impl Builder<'_> {
                 start = stop;
                 continue;
             }
-            let ends = line_ends(&document.text, start..stop, &shaped, column.end - column.start);
-            let is_right_to_left = document.text[start..stop].chars().any(is_right_to_left);
+            let ends = line_ends(&parsed.text, start..stop, &shaped, column.end - column.start);
+            let is_right_to_left = parsed.text[start..stop].chars().any(is_right_to_left);
             let count = ends.len();
             for end in ends {
                 let range = start..end;
@@ -708,7 +708,7 @@ impl Builder<'_> {
                     _ => shaped.take_until(end),
                 };
                 // Right-to-left paragraphs start at the right edge.
-                let x = if is_right_to_left && starts_right_to_left(&document.text[start..stop]) { (column.end - line.width).max(column.start) } else { column.start };
+                let x = if is_right_to_left && starts_right_to_left(&parsed.text[start..stop]) { (column.end - line.width).max(column.start) } else { column.start };
                 y = self.line(line, range, (x, y), height, column.clone(), wide);
                 start = end;
             }
@@ -720,14 +720,14 @@ impl Builder<'_> {
     /// Where a paragraph with figures may be broken. A figure counts as one letter that can stand at the end or the start of a line.
     fn cuts(&self, shaped: &Shaped, range: Range<usize>) -> Vec<Cut> {
         const FIGURE: char = '\u{FFFC}';
-        let text = &self.layout.document.text;
+        let text = &self.layout.parsed.text;
         let mut plain = String::with_capacity(range.len());
         // Where each stretch of the text starts in `plain`, in the text and among the glyphs.
         let mut starts = vec![];
         let mut at = range.start;
         for stand in &shaped.figures {
             let index = shaped.glyphs[stand.glyph].index as usize;
-            let figure = &self.layout.document.figures[stand.figure];
+            let figure = &self.layout.parsed.figures[stand.figure];
             if index > at {
                 starts.push((plain.len(), at, shaped.glyphs.partition_point(|glyph| (glyph.index as usize) < at)));
                 plain += &text[at..index];
@@ -755,10 +755,10 @@ impl Builder<'_> {
     }
 
     fn line(&mut self, shaped: Shaped, range: Range<usize>, (x, y): (f32, f32), height: f32, column: Range<f32>, wide: Option<u32>) -> f32 {
-        let document = self.layout.document.clone();
+        let parsed = self.layout.parsed.clone();
         let (first_glyph, first_span) = (self.layout.glyphs.len(), self.layout.spans.len());
         // Letters stand where the block's main font would put them, so that lines of mixed fonts stay evenly spaced.
-        let styles = document.runs[style_at(&document, range.start)..].iter().take_while(|run| run.0.start < range.end).map(|run| run.1);
+        let styles = parsed.runs[style_at(&parsed, range.start)..].iter().take_while(|run| run.0.start < range.end).map(|run| run.1);
         let base = styles.reduce(|base, style| if style.size > base.size { style } else { base }).unwrap_or(BODY);
         let main = Style { size: if base.code || base.raise != 0. { base.size / 0.82 } else { base.size }, face: if base.code { Face::Doc } else { base.face }, ..base };
         let baseline = self.baseline(&main, height);
@@ -771,7 +771,7 @@ impl Builder<'_> {
         for stand in &shaped.figures {
             self.stand(stand, x + shaped.glyphs[stand.glyph].x, y, baseline, wide);
         }
-        let width = shaped.width_between(&document.text, 0, shaped.glyphs.len());
+        let width = shaped.width_between(&parsed.text, 0, shaped.glyphs.len());
         let is_figure = |at: usize| shaped.figures.iter().any(|stand| stand.glyph == at);
         for (at, look) in shaped.looks.iter().enumerate() {
             if !shaped.figures.is_empty() && is_figure(at) {
@@ -783,7 +783,7 @@ impl Builder<'_> {
                 self.layout.spans.last_mut().expect("a span was started").glyphs.1 = glyph + 1;
                 continue;
             }
-            let style = &document.runs[look.3].1;
+            let style = &parsed.runs[look.3].1;
             self.layout.spans.push(Span {
                 glyphs: (glyph, glyph + 1),
                 font: look.0,
@@ -796,7 +796,7 @@ impl Builder<'_> {
             });
         }
         // The shaded background of inline code and of changed lines.
-        for (run, style) in document.runs[style_at(&document, range.start)..].iter().take_while(|run| run.0.start < range.end) {
+        for (run, style) in parsed.runs[style_at(&parsed, range.start)..].iter().take_while(|run| run.0.start < range.end) {
             if style.code && run.end > range.start {
                 let (from, to) = (shaped.x(run.start.max(range.start)), if run.end >= range.end { width } else { shaped.x(run.end) });
                 let size = style.size * self.em;
@@ -870,8 +870,8 @@ impl Builder<'_> {
 
     /// Puts a piece of a figure into a line, or the words of an image that cannot be shown.
     fn stand(&mut self, stand: &Stand, x: f32, y: f32, baseline: f32, wide: Option<u32>) {
-        let document = self.layout.document.clone();
-        let figure = &document.figures[stand.figure];
+        let parsed = self.layout.parsed.clone();
+        let figure = &parsed.figures[stand.figure];
         let key = figure.key(0., 0.);
         let Piece { width: w, above, below } = stand.size;
         let figure::Kind::Image { alt, origin, .. } = &figure.kind else {
@@ -884,7 +884,7 @@ impl Builder<'_> {
         };
         let top = y + 0.15 * self.em;
         if matches!(self.size_in_line(figure), Size::Failed) {
-            if *origin == Origin::Region {
+            if *origin == Origin::Area {
                 return;
             }
             self.shape_behind(x, top, w, above - self.em, Paint::Frame);
@@ -897,7 +897,7 @@ impl Builder<'_> {
             Some(chosen) if w > *chosen => (x + (w - chosen) / 2., *chosen),
             _ => (x, w),
         };
-        if *origin == Origin::Region && !stand.is_unknown {
+        if *origin == Origin::Area && !stand.is_unknown {
             self.shape_behind(x - 1., top - 1., w + 2., above - self.em + 2., Paint::Frame);
         }
         if *origin == Origin::Text && !stand.is_unknown {
@@ -908,16 +908,16 @@ impl Builder<'_> {
 
     /// The pieces of a figure in a line of text, in points.
     fn pieces(&self, index: usize, room: f32) -> (Vec<Piece>, bool) {
-        let figure = &self.layout.document.figures[index];
+        let figure = &self.layout.parsed.figures[index];
         let size = self.size_in_line(figure);
         let is_unknown = matches!(size, Size::Unknown);
         let pieces = match (&figure.kind, size) {
-            (figure::Kind::Image { origin: Origin::Region, .. }, Size::Known(measure)) => {
+            (figure::Kind::Image { origin: Origin::Area, .. }, Size::Known(measure)) => {
                 let Piece { width, above, .. } = measure.pieces[0];
                 let share = (REGION.0 * room / width).min(REGION.1 * self.em / above).min(1.);
                 vec![Piece { width: width * share, above: above * share + self.em, below: 0. }]
             }
-            (figure::Kind::Image { origin: Origin::Region, .. }, Size::Failed) => vec![Piece { width: 0., above: 0., below: 0. }],
+            (figure::Kind::Image { origin: Origin::Area, .. }, Size::Failed) => vec![Piece { width: 0., above: 0., below: 0. }],
             (figure::Kind::Image { origin, .. }, Size::Known(measure)) => {
                 let Piece { width, above, .. } = measure.pieces[0];
                 let chosen = self.room.resized.and_then(|widths| widths.get(&index)).copied();
@@ -951,11 +951,11 @@ impl Builder<'_> {
 
     /// Puts the pieces of a figure after the letters so far.
     fn push_figure(&self, shaped: &mut Shaped, index: usize, room: f32) {
-        let figure = &self.layout.document.figures[index];
+        let figure = &self.layout.parsed.figures[index];
         let (pieces, is_unknown) = self.pieces(index, room);
         let hangs = matches!(figure.kind, figure::Kind::Image { .. });
         // Each piece stands for one letter of the formula's text, so that a line can end after it.
-        let mut letters = self.layout.document.text[figure.range.clone()].char_indices().map(|(at, _)| figure.range.start + at);
+        let mut letters = self.layout.parsed.text[figure.range.clone()].char_indices().map(|(at, _)| figure.range.start + at);
         let mut letter = figure.range.start;
         for (piece, size) in pieces.into_iter().enumerate() {
             letter = letters.next().unwrap_or(letter);
@@ -968,18 +968,18 @@ impl Builder<'_> {
 
     /// Puts text on one endless line. Images are no wider than `room`.
     fn shape(&self, range: Range<usize>, mut figures: Range<usize>, is_upper: bool, room: Option<f32>) -> Shaped {
-        let document = &self.layout.document;
+        let parsed = &self.layout.parsed;
         let mut shaped = Shaped { glyphs: Vec::with_capacity(range.len()), looks: Vec::with_capacity(range.len()), ..Default::default() };
         let room = room.unwrap_or(f32::MAX);
-        for (at, (run, style)) in document.runs.iter().enumerate().skip(style_at(document, range.start)) {
+        for (at, (run, style)) in parsed.runs.iter().enumerate().skip(style_at(parsed, range.start)) {
             let part = run.start.max(range.start)..run.end.min(range.end);
             if run.start >= range.end {
                 break;
             }
             // Images stand between letters, and formulas in place of them.
             let mut start = part.start;
-            while let Some(index) = figures.clone().next().filter(|index| document.figures[*index].range.start < part.end) {
-                let figure = &document.figures[index].range;
+            while let Some(index) = figures.clone().next().filter(|index| parsed.figures[*index].range.start < part.end) {
+                let figure = &parsed.figures[index].range;
                 self.shape_letters(&mut shaped, start..figure.start, &range, at, is_upper);
                 self.push_figure(&mut shaped, index, room);
                 start = start.max(figure.end);
@@ -1000,9 +1000,9 @@ impl Builder<'_> {
         if part.is_empty() {
             return;
         }
-        let document = &self.layout.document;
-        let style = &document.runs[at].1;
-        let mut text = document.text[part.clone()].replace(['\n', '\r'], " ");
+        let parsed = &self.layout.parsed;
+        let style = &parsed.runs[at].1;
+        let mut text = parsed.text[part.clone()].replace(['\n', '\r'], " ");
         if text.contains('\t') {
             text = text.replace('\t', " "); // A tab has no width of its own. Code keeps its columns below.
         }
@@ -1012,7 +1012,7 @@ impl Builder<'_> {
         // Each run is shaped alone, so an invisible letter tells it which way the whole paragraph goes.
         let has_direction = text.chars().any(is_right_to_left);
         if has_direction {
-            text.insert(0, if starts_right_to_left(&document.text[range.clone()]) { '\u{200F}' } else { '\u{200E}' });
+            text.insert(0, if starts_right_to_left(&parsed.text[range.clone()]) { '\u{200F}' } else { '\u{200E}' });
         }
         let added_bytes = if has_direction { 3 } else { 0 };
         let font = font_for(style.face, style.weight, style.italic);
@@ -1020,9 +1020,9 @@ impl Builder<'_> {
         let look = TextRun { len: text.len(), font, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
         let line = self.system.layout_line(text, px(size), &[look], None);
         let tracking = style.tracking * size;
-        let tab = style.face == Face::Mono && !style.code && document.text[part.clone()].contains('\t');
+        let tab = style.face == Face::Mono && !style.code && parsed.text[part.clone()].contains('\t');
         // Inline code has space at both ends.
-        let ends = &document.runs[at].0;
+        let ends = &parsed.runs[at].0;
         let space = |is_end: bool| if style.code && is_end { CODE_SPACE * size } else { 0. };
         let (mut added, mut before) = (0., shaped.width + space(ends.start == part.start));
         for run in &line.runs {
@@ -1032,7 +1032,7 @@ impl Builder<'_> {
                 shaped.glyphs.push(Glyph { index: index as u32, x, id: glyph.id });
                 shaped.looks.push((run.font_id, size, glyph.is_emoji, at));
                 added += tracking;
-                if tab && document.text.as_bytes()[index] == b'\t' {
+                if tab && parsed.text.as_bytes()[index] == b'\t' {
                     // Tabs stop at every eighth column.
                     let step = f32::from(self.system.layout_width(run.font_id, px(size), ' '));
                     let column = (x / step).round();
@@ -1051,8 +1051,8 @@ fn name_of(alt: &str) -> &str {
 }
 
 /// The first run that reaches past `index`.
-fn style_at(document: &Document, index: usize) -> usize {
-    document.runs.partition_point(|run| run.0.end <= index)
+fn style_at(parsed: &ParsedText, index: usize) -> usize {
+    parsed.runs.partition_point(|run| run.0.end <= index)
 }
 
 /// Capital letters that take the same number of bytes, so that positions in the text stay right.
@@ -1200,7 +1200,7 @@ impl TextLayout {
 
     /// The character closest to a point. `shifts` says how far each wide box is scrolled sideways.
     pub fn index_at(&self, x: f32, y: f32, shifts: &[f32]) -> usize {
-        let Some(line) = self.line_at(x, y) else { return if y < 0. { 0 } else { self.document.text.len() } };
+        let Some(line) = self.line_at(x, y) else { return if y < 0. { 0 } else { self.parsed.text.len() } };
         let shift = line.wide.and_then(|wide| shifts.get(wide as usize)).copied().unwrap_or(0.);
         let x = x - line.x + shift;
         let glyphs = &self.glyphs[line.glyphs.clone()];
@@ -1217,14 +1217,14 @@ impl TextLayout {
     pub fn letter_at(&self, x: f32, y: f32, shifts: &[f32]) -> usize {
         let index = self.index_at(x, y, shifts);
         match self.line_at(x, y) {
-            Some(line) if index >= self.end_of(line) && index > line.range.start => self.document.text.floor_char_boundary(index - 1),
+            Some(line) if index >= self.end_of(line) && index > line.range.start => self.parsed.text.floor_char_boundary(index - 1),
             _ => index,
         }
     }
 
     /// The space at the end of a wrapped line is not a place to stop, because the next line starts there.
     fn end_of(&self, line: &Line) -> usize {
-        line.range.start + self.document.text[line.range.clone()].trim_end().len()
+        line.range.start + self.parsed.text[line.range.clone()].trim_end().len()
     }
 
     fn line_at(&self, x: f32, y: f32) -> Option<&Line> {
@@ -1276,7 +1276,7 @@ impl TextLayout {
 
     /// The address of the link under a point.
     pub fn link_at(&self, x: f32, y: f32, shifts: &[f32]) -> Option<&str> {
-        self.document.links.get(self.link_index_at(x, y, shifts)? as usize).map(String::as_str)
+        self.parsed.links.get(self.link_index_at(x, y, shifts)? as usize).map(String::as_str)
     }
 
     pub fn link_index_at(&self, x: f32, y: f32, shifts: &[f32]) -> Option<u32> {
@@ -1286,7 +1286,7 @@ impl TextLayout {
         })?;
         let shift = line.wide.and_then(|wide| shifts.get(wide as usize)).copied().unwrap_or(0.);
         let glyph = self.glyphs[line.glyphs.clone()].iter().rfind(|glyph| glyph.x <= x + shift - line.x)?;
-        let (_, style) = self.document.runs.get(style_at(&self.document, glyph.index as usize))?;
+        let (_, style) = self.parsed.runs.get(style_at(&self.parsed, glyph.index as usize))?;
         style.link
     }
 }
@@ -1314,7 +1314,7 @@ mod tests {
     fn two_lines() -> TextLayout {
         let line = |range: Range<usize>, y: f32| Line { x: 0., y, width: range.len() as f32 * 10., height: 20., raised: 0., glyphs: range.clone(), spans: 0..0, column: 0. ..100., wide: None, range };
         TextLayout {
-            document: Arc::new(Document { text: "goneone".into(), ..Default::default() }),
+            parsed: Arc::new(ParsedText { text: "goneone".into(), ..Default::default() }),
             lines: vec![line(0..4, 0.), line(4..7, 20.)],
             glyphs: [0, 1, 2, 3, 0, 1, 2].into_iter().enumerate().map(|(index, at)| Glyph { id: gpui::GlyphId(0), x: at as f32 * 10., index: index as u32 }).collect(),
             ..Default::default()
@@ -1347,12 +1347,12 @@ mod tests {
     /// Lays a text out in the usual fonts, with the measures of its formulas.
     fn laid_out(source: &str, width: f32, measure: Option<Piece>) -> TextLayout {
         let system = WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new()))));
-        let document = crate::text::markdown::parse(source);
+        let parsed = crate::text::markdown::parse(source);
         let sizes = Sizes::default();
-        for figure in &document.figures {
+        for figure in &parsed.figures {
             sizes.set(figure.key(0., 0.), measure.map(|piece| Measure { pieces: vec![piece], has_tag: false }));
         }
-        lay_out(Arc::new(document), Room { width, em: 14., sizes: Some(&sizes), resized: None }, &system)
+        lay_out(Arc::new(parsed), Room { width, em: 14., sizes: Some(&sizes), resized: None }, &system)
     }
 
     #[test]
@@ -1363,7 +1363,7 @@ mod tests {
             assert!(layout.lines.len() > 2, "it wraps");
             for line in &layout.lines[..layout.lines.len() - 1] {
                 let space = layout.glyphs[line.glyphs.clone()].last().unwrap();
-                assert!(layout.document.text[space.index as usize..].starts_with(' '));
+                assert!(layout.parsed.text[space.index as usize..].starts_with(' '));
                 assert_eq!(line.width, space.x, "{source}");
                 assert!(line.width <= 200.);
             }

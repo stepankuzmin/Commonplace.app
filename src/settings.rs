@@ -49,7 +49,7 @@ impl Choice {
         }
     }
 
-    /// Who did something in a book, for the person.
+    /// Who did something in a canvas, for the person.
     pub fn by(self) -> &'static str {
         match self {
             Self::Claude | Self::Codex => self.name(),
@@ -271,16 +271,16 @@ pub fn font(store: &Store, setting: &str) -> Option<String> {
     Some(store.preferences().get(setting)?.as_str()?.to_string())
 }
 
-/// Seconds until a branch that the person has left folds itself.
-pub const TIDY_DELAYS: [u32; 5] = [30, 60, 120, 300, 600];
-pub const TIDY_DELAY: u32 = 120;
+/// Seconds until a branch that the person has left collapses itself.
+pub const COLLAPSE_DELAYS: [u32; 5] = [30, 60, 120, 300, 600];
+pub const COLLAPSE_DELAY: u32 = 120;
 
-/// Whether branches fold themselves, and after how many seconds.
-pub fn auto_tidy(store: &Store) -> (bool, u32) {
+/// Whether branches collapse themselves, and after how many seconds.
+pub fn auto_collapse(store: &Store) -> (bool, u32) {
     let preferences = store.preferences();
     let text = |name: &str| preferences.get(name).and_then(|value| value.as_str());
     let delay = text("auto-tidy-grace").and_then(|value| value.trim().parse::<f64>().ok()).filter(|value| value.is_finite());
-    (text("auto-tidy") == Some("on"), delay.map_or(TIDY_DELAY, |value| value.round().clamp(5., 900.) as u32))
+    (text("auto-tidy") == Some("on"), delay.map_or(COLLAPSE_DELAY, |value| value.round().clamp(5., 900.) as u32))
 }
 
 pub fn shows_minimap(store: &Store) -> bool {
@@ -312,13 +312,13 @@ mod tests {
     }
 
     #[test]
-    fn auto_tidy_is_off_and_waits_two_minutes_until_someone_changes_it() {
+    fn auto_collapse_is_off_and_waits_two_minutes_until_someone_changes_it() {
         let store = Store::at(std::env::temp_dir().join(crate::book::ids::uuid()));
-        assert_eq!((auto_tidy(&store), draws_images(&store)), ((false, 120), false));
+        assert_eq!((auto_collapse(&store), draws_images(&store)), ((false, 120), false));
         store.set_preference("auto-tidy", Some("on")).unwrap();
         for (value, seconds) in [("300", 300), ("1", 5), ("9999", 900), ("soon", 120)] {
             store.set_preference("auto-tidy-grace", Some(value)).unwrap();
-            assert_eq!(auto_tidy(&store), (true, seconds));
+            assert_eq!(auto_collapse(&store), (true, seconds));
         }
         std::fs::remove_dir_all(store.folder()).unwrap();
     }

@@ -1,6 +1,6 @@
 //! Shows the changes that agents suggest, one after the other, and does what the person decides.
 
-use super::{Canvas, taskbar::button, versions::Scope};
+use super::{CanvasView, taskbar::button, versions::Scope};
 use crate::{
     book::{ids, proposals::Step, tools::{Refusal, clean_id}},
     composer::{self, Composer, Pictures, Purpose},
@@ -15,12 +15,12 @@ const WIDTH: f32 = 420.;
 
 /// The suggested change that the person sees.
 struct Shown {
-    book: String,
+    canvas: String,
     operation: String,
     by: String,
     steps: Result<Vec<Step>, Refusal>,
-    /// Whether it brings a branch back into a card, so that the branch can fold.
-    can_fold: bool,
+    /// Whether it brings a branch back into a card, so that the branch can collapse.
+    can_collapse: bool,
 }
 
 #[derive(Default)]
@@ -34,7 +34,7 @@ pub(super) struct Review {
     is_closed: bool,
 }
 
-impl Canvas {
+impl CanvasView {
     /// Shows a change that an agent has just suggested.
     pub(super) fn open_review(&mut self, cx: &mut Context<Self>) {
         self.review.is_closed = false;
@@ -48,37 +48,37 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Prepares what the panel shows. That compares two books, so it happens once for each change and not in each frame.
+    /// Prepares what the panel shows. That compares two canvases, so it happens once for each change and not in each frame.
     pub(super) fn prepare_review(&mut self) {
-        let first = self.book.as_ref().and_then(|book| book.proposals().first().map(|(operation, proposal)| (book, operation, proposal)));
-        let Some((book, operation, proposal)) = first else {
+        let first = self.canvas.as_ref().and_then(|canvas| canvas.proposals().first().map(|(operation, proposal)| (canvas, operation, proposal)));
+        let Some((canvas, operation, proposal)) = first else {
             (self.review.shown, self.review.field) = (None, None);
             return;
         };
-        if self.review.shown.as_ref().is_none_or(|shown| shown.book != book.id || shown.operation != *operation) {
+        if self.review.shown.as_ref().is_none_or(|shown| shown.canvas != canvas.id || shown.operation != *operation) {
             // An open field belongs to the change that was shown before, unless that one is only shown anew.
             if self.review.field_of.as_ref() != Some(operation) {
                 self.review.field = None;
             }
-            self.review.shown = Some(Shown { book: book.id.clone(), operation: operation.clone(), by: proposal.by.clone(), steps: book.preview(operation), can_fold: !book.compacted(operation).is_empty() });
+            self.review.shown = Some(Shown { canvas: canvas.id.clone(), operation: operation.clone(), by: proposal.by.clone(), steps: canvas.preview(operation), can_collapse: !canvas.compacted(operation).is_empty() });
         }
     }
 
     /// Opens the words of a suggested finding. Every letter counts at once, so nothing is lost when the panel goes away.
     pub(super) fn edit_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(operation) = self.review.shown.as_ref().map(|shown| shown.operation.clone()) else { return };
-        let Some(words) = self.book.as_ref().and_then(|book| book.proposed_finding(&operation)) else { return };
+        let Some(words) = self.canvas.as_ref().and_then(|canvas| canvas.proposed_finding(&operation)) else { return };
         let field = cx.new(|cx| Composer::with_words(&words, 8, Purpose::Note { can_ask: false }, Pictures::Ignored, window, cx));
         let own = operation.clone();
-        let events = cx.subscribe_in(&field, window, move |canvas, field, event, window, cx| {
+        let events = cx.subscribe_in(&field, window, move |canvas_view, field, event, window, cx| {
             let words = field.read(cx).draft(cx);
-            if let Some(book) = &mut canvas.book {
-                book.edit_proposed_finding(&own, &words);
-                canvas.save_soon(false, cx);
+            if let Some(canvas) = &mut canvas_view.canvas {
+                canvas.edit_proposed_finding(&own, &words);
+                canvas_view.save_soon(false, cx);
             }
             if matches!(event, composer::Event::Note { .. } | composer::Event::Close) {
-                (canvas.review.field, canvas.review.shown) = (None, None);
-                window.focus(&canvas.focus, cx);
+                (canvas_view.review.field, canvas_view.review.shown) = (None, None);
+                window.focus(&canvas_view.focus, cx);
             }
             cx.notify();
         });
@@ -88,21 +88,21 @@ impl Canvas {
     }
 
     /// Does what the agent suggested, and lets the person take it back.
-    pub(super) fn apply_proposal(&mut self, folds: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_proposal(&mut self, collapses: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(operation) = self.review.shown.take().map(|shown| shown.operation) else { return };
         // A branch that comes back later would not know what happened.
         self.drop_toast(true);
         self.finish_removal(cx);
         self.note_live();
-        let Some(book) = &mut self.book else { return };
-        if let Some(action) = book.take_for_app(&operation, &ids::now()) {
+        let Some(canvas) = &mut self.canvas else { return };
+        if let Some(action) = canvas.take_for_app(&operation, &ids::now()) {
             self.save_soon(false, cx);
             return self.do_for_agent(&action, window, cx);
         }
-        let done = if folds { book.approve_and_fold(&operation, &ids::now()) } else { book.approve(&operation, &ids::now()) };
+        let done = if collapses { canvas.approve_and_collapse(&operation, &ids::now()) } else { canvas.approve(&operation, &ids::now()) };
         match done {
             Ok(changed) => {
-                let gone: Vec<String> = changed.iter().filter(|id| self.book.as_ref().is_some_and(|book| book.node(id).is_none())).cloned().collect();
+                let gone: Vec<String> = changed.iter().filter(|id| self.canvas.as_ref().is_some_and(|canvas| canvas.document(id).is_none())).cloned().collect();
                 self.tell_agent_removed(&gone, cx);
                 self.tell_agent_changed(&changed, cx);
                 self.show_changed(&changed, &operation, cx);
@@ -124,21 +124,21 @@ impl Canvas {
                 let selection = text("quote").filter(|quote| !quote.is_empty()).map(|quote| (Value::Null, quote.to_string()));
                 self.ask_with_anchor(parent, selection, text("question").unwrap_or_default(), None, window, cx);
             }
-            ("regenerate", Some(_)) => {
+            ("rewrite", Some(_)) => {
                 let scope = match text("scope").unwrap_or("one") {
                     "siblings" => Scope::Siblings,
                     "branch" => Scope::Branch,
                     "tree" => Scope::Tree,
                     _ => Scope::One,
                 };
-                self.regenerate(&id, scope, cx);
+                self.rewrite(&id, scope, cx);
             }
             ("stop", Some(_)) => self.stop(&id, cx),
             ("retry", Some(_)) if self.can_try(&id) => if action["text_only"] == true { self.try_text_only(&id, cx) } else { self.try_once_more(&id, cx) },
             ("convert_note", Some(card)) if self.turn_into_question(card, text("question"), window, cx) => {}
-            ("pdf", Some(card)) => if text("do") == Some("stop") { self.stop_text_version(card, cx) } else { self.start_text_version(card, cx) },
+            ("pdf", Some(card)) => if text("do") == Some("stop") { self.stop_transcription(card, cx) } else { self.start_transcription(card, cx) },
             ("allow_pictures", Some(card)) => self.load_pictures(card, cx),
-            ("reload", _) => match self.book.as_ref().and_then(|book| self.store.file_of(&book.id)) {
+            ("reload", _) => match self.canvas.as_ref().and_then(|canvas| self.store.file_of(&canvas.id)) {
                 Some(path) => self.show_new_version(path, window, cx),
                 None => self.show_toast("This canvas has no file yet.", cx),
             },
@@ -148,15 +148,15 @@ impl Canvas {
                 if !path.is_absolute() || path.exists() {
                     return self.show_toast(format!("{} is no new file, so the canvas was not saved there.", path.display()), cx);
                 }
-                self.save_book_to(path, window, cx).detach();
+                self.save_canvas_to(path, window, cx).detach();
             }
             _ => self.show_toast("The app cannot do this with the document any more.", cx),
         }
     }
 
     pub(super) fn discard_proposal(&mut self, cx: &mut Context<Self>) {
-        let (Some(shown), Some(book)) = (self.review.shown.take(), &mut self.book) else { return };
-        book.discard(&shown.operation, &ids::now());
+        let (Some(shown), Some(canvas)) = (self.review.shown.take(), &mut self.canvas) else { return };
+        canvas.discard(&shown.operation, &ids::now());
         self.save_soon(false, cx);
         cx.notify();
     }
@@ -164,10 +164,10 @@ impl Canvas {
     /// The button that says how many changes wait. It shows the panel and puts it away.
     pub(super) fn review_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = *cx.global::<Theme>();
-        let count = self.book.as_ref()?.proposals().len();
+        let count = self.canvas.as_ref()?.proposals().len();
         let words = if count == 1 { "1 change to review".to_string() } else { format!("{count} changes to review") };
         let button = button("review", words.clone(), &theme).px(px(6.)).text_color(theme.accent).font_weight(FontWeight::SEMIBOLD).child(words);
-        (count > 0).then(|| button.on_click(cx.listener(|canvas, _, _, cx| canvas.toggle_review(cx))).into_any_element())
+        (count > 0).then(|| button.on_click(cx.listener(|canvas_view, _, _, cx| canvas_view.toggle_review(cx))).into_any_element())
     }
 
     pub(super) fn review_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -190,13 +190,13 @@ impl Canvas {
             Ok(steps) => steps.iter().enumerate().map(step).collect(),
             Err(refusal) => vec![div().child(format!("This change cannot happen any more. {}", refusal.message))],
         };
-        let close = button("close-review", "Decide later", &theme).child(controls::icon("close", 16., theme.dim)).on_click(cx.listener(|canvas, _, _, cx| canvas.toggle_review(cx)));
+        let close = button("close-review", "Decide later", &theme).child(controls::icon("close", 16., theme.dim)).on_click(cx.listener(|canvas_view, _, _, cx| canvas_view.toggle_review(cx)));
         let title = div().flex().items_center().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child(format!("{} suggests a change", shown.by))).child(close);
-        let discard = controls::quiet("discard-change", "Discard", &theme).on_click(cx.listener(|canvas, _, _, cx| canvas.discard_proposal(cx)));
-        let apply = shown.steps.is_ok().then(|| controls::primary("apply-change", "Apply", true, &theme).h(px(28.)).on_click(cx.listener(|canvas, _, window, cx| canvas.apply_proposal(false, window, cx))));
-        let fold = (shown.can_fold && shown.steps.is_ok()).then(|| controls::quiet("apply-and-fold", "Apply and collapse the branch", &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.apply_proposal(true, window, cx))));
-        let can_edit = shown.steps.is_ok() && self.review.field.is_none() && self.book.as_ref().is_some_and(|book| book.proposed_finding(&shown.operation).is_some());
-        let edit = can_edit.then(|| controls::quiet("edit-finding", "Edit", &theme).on_click(cx.listener(|canvas, _, window, cx| canvas.edit_finding(window, cx))));
+        let discard = controls::quiet("discard-change", "Discard", &theme).on_click(cx.listener(|canvas_view, _, _, cx| canvas_view.discard_proposal(cx)));
+        let apply = shown.steps.is_ok().then(|| controls::primary("apply-change", "Apply", true, &theme).h(px(28.)).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.apply_proposal(false, window, cx))));
+        let collapse = (shown.can_collapse && shown.steps.is_ok()).then(|| controls::quiet("apply-and-fold", "Apply and collapse the branch", &theme).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.apply_proposal(true, window, cx))));
+        let can_edit = shown.steps.is_ok() && self.review.field.is_none() && self.canvas.as_ref().is_some_and(|canvas| canvas.proposed_finding(&shown.operation).is_some());
+        let edit = can_edit.then(|| controls::quiet("edit-finding", "Edit", &theme).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.edit_finding(window, cx))));
         let panel = controls::popover(&theme)
             .id("review-panel")
             .debug_selector(|| "review-panel".into())
@@ -212,7 +212,7 @@ impl Canvas {
             .line_height(px(18.))
             .child(title)
             .child(div().id("review-steps").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(10.)).children(steps))
-            .child(div().flex_none().flex().justify_end().gap(px(8.)).child(discard).children(edit).children(fold).children(apply));
+            .child(div().flex_none().flex().justify_end().gap(px(8.)).child(discard).children(edit).children(collapse).children(apply));
         Some(div().absolute().top(px(64.)).right(px(14.)).child(panel).into_any_element())
     }
 }

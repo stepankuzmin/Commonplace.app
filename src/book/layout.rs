@@ -1,10 +1,10 @@
-//! Where cards are and where new ones go, as far as that follows from the book.
+//! Where cards are and where new ones go, as far as that follows from the canvas.
 
-use super::{Book, CHILD_SIZE, Node, ROOT_SIZE};
+use super::{Canvas, CHILD_SIZE, Document, ROOT_SIZE};
 
 pub const FROM_PARENT: f32 = 70.;
 pub const BETWEEN: f32 = 30.;
-/// How tall a folded card is.
+/// How tall a collapsed card is.
 pub const FOLDED: f32 = 36.;
 /// A note that is on no card is smaller than an answer.
 pub const NOTE_SIZE: (f64, f64) = (300., 180.);
@@ -97,39 +97,39 @@ pub fn arrange(root: usize, frames: &mut [Rect], children: &[Vec<usize>], is_fol
     placed
 }
 
-impl Book {
+impl Canvas {
     /// Where a card is, as large as the person sees it when the canvas has measured it, and else as large as it can get.
-    pub fn frame(&self, node: &Node) -> Rect {
-        let (w, h) = node.size.map_or(if node.id == self.root_id { ROOT_SIZE } else { CHILD_SIZE }, |(w, h)| (w as f32, h as f32));
-        let h = if node.collapsed { FOLDED } else { self.live.heights.get(&node.id).copied().unwrap_or(h) };
-        Rect { x: node.position.0 as f32, y: node.position.1 as f32, w, h }
+    pub fn frame(&self, document: &Document) -> Rect {
+        let (w, h) = document.size.map_or(if document.id == self.root_id { ROOT_SIZE } else { CHILD_SIZE }, |(w, h)| (w as f32, h as f32));
+        let h = if document.collapsed { FOLDED } else { self.live.heights.get(&document.id).copied().unwrap_or(h) };
+        Rect { x: document.position.0 as f32, y: document.position.1 as f32, w, h }
     }
 
     /// The cards that take up space on the canvas.
-    pub fn placed(&self) -> impl Iterator<Item = &Node> {
-        self.nodes.values().map(|node| &**node).filter(|node| !node.is_docked())
+    pub fn placed(&self) -> impl Iterator<Item = &Document> {
+        self.documents.values().map(|document| &**document).filter(|document| !document.is_docked())
     }
 
     /// A card with everything below it, as far as it takes up space.
-    fn branch_frame(&self, node: &Node) -> Rect {
-        let below = self.children(&node.id).filter(|child| !child.is_docked() && !node.collapsed);
-        below.fold(self.frame(node), |all, child| all.union(&self.branch_frame(child)))
+    fn branch_frame(&self, document: &Document) -> Rect {
+        let below = self.children(&document.id).filter(|child| !child.is_docked() && !document.collapsed);
+        below.fold(self.frame(document), |all, child| all.union(&self.branch_frame(child)))
     }
 
     /// A free place for a card that belongs to another one. None if there is no such card.
     pub fn place_below(&self, parent: &str) -> Option<(f64, f64)> {
-        let node = self.node(parent)?;
-        let (same, others): (Vec<&Node>, Vec<&Node>) = self.children(parent).filter(|child| !child.is_docked()).partition(|child| child.is_followup());
-        let frames = |cards: Vec<&Node>| cards.into_iter().map(|card| self.branch_frame(card)).collect::<Vec<_>>();
-        let everything = self.placed().filter(|other| other.id != node.id).map(|other| self.frame(other));
+        let document = self.document(parent)?;
+        let (same, others): (Vec<&Document>, Vec<&Document>) = self.children(parent).filter(|child| !child.is_docked()).partition(|child| child.is_followup());
+        let frames = |cards: Vec<&Document>| cards.into_iter().map(|card| self.branch_frame(card)).collect::<Vec<_>>();
+        let everything = self.placed().filter(|other| other.id != document.id).map(|other| self.frame(other));
         let others: Vec<Rect> = frames(others).into_iter().chain(everything).collect();
-        let (x, y) = place_child(self.frame(node), true, &frames(same), &others, CHILD_SIZE);
+        let (x, y) = place_child(self.frame(document), true, &frames(same), &others, CHILD_SIZE);
         Some((x.into(), y.into()))
     }
 
     /// A free place to the right of all cards.
     pub fn place_beside_all(&self) -> (f64, f64) {
-        let frames: Vec<Rect> = self.placed().map(|node| self.frame(node)).collect();
+        let frames: Vec<Rect> = self.placed().map(|document| self.frame(document)).collect();
         let right = frames.iter().map(Rect::right).fold(0., f32::max);
         let top = frames.iter().map(|frame| frame.y).reduce(f32::min).unwrap_or_default();
         ((right + FROM_PARENT).into(), top.into())

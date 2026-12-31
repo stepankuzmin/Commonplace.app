@@ -16,7 +16,7 @@ pub enum Origin {
     Text,
     Pasted,
     /// The saved picture of the place in a PDF that the document is about. It stands above the text.
-    Region,
+    Area,
 }
 
 #[derive(Clone, PartialEq, Debug)]

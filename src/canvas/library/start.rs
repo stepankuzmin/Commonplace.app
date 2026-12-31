@@ -1,6 +1,6 @@
-//! The empty canvas, and the dialog in which a book begins.
+//! The empty canvas view, and the dialog in which a canvas begins.
 
-use super::{Canvas, Origin, Status};
+use super::{CanvasView, Origin, Status};
 use crate::{
     controls::{self, press, primary, quiet_as},
     ingest,
@@ -42,7 +42,7 @@ pub(super) struct Entry {
     field: Option<(Way, Entity<TextareaState>, Subscription)>,
 }
 
-impl Canvas {
+impl CanvasView {
     pub(in crate::canvas) fn entry_text(&self, cx: &gpui::App) -> gpui::SharedString {
         let Some(entry) = &self.library.entry else { return gpui::SharedString::default() };
         entry.field.as_ref().map_or_else(|| entry.words.clone(), |(_, field, _)| field.read(cx).value())
@@ -61,7 +61,7 @@ impl Canvas {
         self.give_back(None, window, cx);
     }
 
-    /// The part of the form for a new book that takes the keyboard.
+    /// The part of the form for a new canvas that takes the keyboard.
     pub(in crate::canvas) fn entry_focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
         let entry = self.library.entry.as_ref()?;
         Some(entry.field.as_ref().map_or_else(|| entry.focus.clone(), |(_, field, _)| field.focus_handle(cx)))
@@ -85,7 +85,7 @@ impl Canvas {
         };
         let path = entry.saved.get_or_insert_with(|| self.store.folder().join("forms").join(crate::book::ids::uuid()).with_extension("form"));
         if let Err(error) = crate::store::write(path, format!("{way}\n{text}").as_bytes()) {
-            eprintln!("The new book form could not be saved. {error:#}");
+            eprintln!("The new canvas form could not be saved. {error:#}");
         }
     }
 
@@ -143,11 +143,11 @@ impl Canvas {
         if !text.is_empty() {
             field.update(cx, |field, cx| field.set_value(text, window, cx));
         }
-        let events = cx.subscribe_in(&field, window, move |canvas, _, event, window, cx| {
+        let events = cx.subscribe_in(&field, window, move |canvas_view, _, event, window, cx| {
             if let InputEvent::PressEnter { shift: false, secondary } = event
                 && (way != Way::Paste || *secondary)
             {
-                canvas.submit(window, cx);
+                canvas_view.submit(window, cx);
             }
         });
         window.focus(&field.focus_handle(cx), cx);
@@ -175,17 +175,17 @@ impl Canvas {
         let (way, text) = (*way, field.read(cx).value());
         let from = Origin::Entry(text.clone());
         match way {
-            Way::Ask => self.load("Starting book…", from, move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
+            Way::Ask => self.load("Starting canvas…", from, move |store, _| ingest::save(store, ingest::ask(&text)?), window, cx),
             Way::Link => self.load("Opening the page…", from, move |store, say| ingest::link::open(store, &text, say), window, cx),
             Way::Paste => self.load("Reading the text…", from, move |store, _| ingest::by_person(store, ingest::save(store, ingest::paste(&text)?)?), window, cx),
         }
     }
 
-    /// What an empty canvas offers.
+    /// What an empty canvas view offers.
     pub(super) fn blank(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let is_ready = self.setup.is_ready != Some(false);
         let (edge, bold, bar) = (theme.focus, theme.heading, theme.bar);
-        let new = press("start-new", "New Book", theme)
+        let new = press("start-new", "New Canvas", theme)
             .gap(px(8.))
             .px(px(16.))
             .py(px(10.))
@@ -196,10 +196,10 @@ impl Canvas {
             .shadow_md()
             .font_weight(FontWeight::SEMIBOLD)
             .hover(move |style| style.border_color(edge).text_color(bold).bg(bar))
-            .when(!is_ready, |button| button.tooltip(controls::tip("Choose who answers before starting a book.")))
-            .on_click(cx.listener(|canvas, _, window, cx| canvas.new_document(window, cx)))
+            .when(!is_ready, |button| button.tooltip(controls::tip("Choose who answers before starting a canvas.")))
+            .on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.new_canvas(window, cx)))
             .child(controls::icon("plus", 14., theme.dim))
-            .child("New Book")
+            .child("New Canvas")
             .child(controls::key_hint("⌘N", 1., theme));
         let words = if is_ready { "Model settings" } else { "Choose who answers" };
         let setup = press("start-setup", words, theme)
@@ -210,7 +210,7 @@ impl Canvas {
             .text_color(theme.card)
             .font_weight(FontWeight::SEMIBOLD)
             .hover(move |style| style.bg(bold.opacity(0.88)))
-            .on_click(cx.listener(move |canvas, _, window, cx| canvas.open_setup(if is_ready { Purpose::Settings } else { Purpose::Setup }, None, window, cx)))
+            .on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.open_setup(if is_ready { Purpose::Settings } else { Purpose::Setup }, None, window, cx)))
             .child(words);
         let middle = div().flex().flex_col().items_center().gap(px(12.)).font_family(".SystemUIFont").text_size(px(13.)).text_color(theme.text).child(new).child(setup).children(self.recent_files(theme, cx));
         div().absolute().inset_0().flex().items_center().justify_center().child(middle).into_any_element()
@@ -222,10 +222,10 @@ impl Canvas {
         let card = div()
             .id("entry")
             .role(gpui::Role::Dialog)
-            .aria_label("Start a book")
+            .aria_label("Start a canvas")
             .key_context("Dialog")
             .track_focus(&entry.focus)
-            .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_entry(window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &controls::Close, window, cx| canvas_view.close_entry(window, cx)))
             .on_action(move |_: &controls::Next, window, cx| controls::step_focus(&next, false, window, cx))
             .on_action(move |_: &controls::Last, window, cx| controls::step_focus(&last, true, window, cx))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -257,9 +257,9 @@ impl Canvas {
             .justify_center()
             .p(px(20.))
             .bg(theme.scrim)
-            .on_mouse_down(MouseButton::Left, cx.listener(|canvas, _, window, cx| {
-                if !canvas.has_entry_text(cx) {
-                    canvas.close_entry(window, cx);
+            .on_mouse_down(MouseButton::Left, cx.listener(|canvas_view, _, window, cx| {
+                if !canvas_view.has_entry_text(cx) {
+                    canvas_view.close_entry(window, cx);
                 }
             }))
             .child(controls::enter("entry-in", div().child(card), px(2.), cx));
@@ -283,24 +283,24 @@ impl Canvas {
                 .child(words)
                 .child(div().text_color(theme.faint).text_size(px(14.)).child("→"))
         };
-        let head = div().flex().items_center().gap(px(8.)).child(controls::icon("mark", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Start a book"));
+        let head = div().flex().items_center().gap(px(8.)).child(controls::icon("mark", 19., theme.heading)).child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.heading).child("Start a canvas"));
         div()
             .flex()
             .flex_col()
             .gap(px(7.))
             .child(head.mb(px(7.)))
-            .child(way("question", "Ask a question", "Begin with something you want to understand.").on_click(cx.listener(|canvas, _, window, cx| canvas.choose_way(Way::Ask, window, cx))))
-            .child(way("file", "Open a document", "Bring in a PDF or Markdown file from your device.").on_click(cx.listener(|canvas, _, window, cx| canvas.choose_file(window, cx))))
-            .child(way("paste", "Paste text or Markdown", "Start from your clipboard.").on_click(cx.listener(|canvas, _, window, cx| canvas.choose_way(Way::Paste, window, cx))))
-            .child(way("link", "Open a link", "Start from an article, paper, or webpage.").on_click(cx.listener(|canvas, _, window, cx| canvas.choose_way(Way::Link, window, cx))))
+            .child(way("question", "Ask a question", "Begin with something you want to understand.").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_way(Way::Ask, window, cx))))
+            .child(way("file", "Open a document", "Bring in a PDF or Markdown file from your device.").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_file(window, cx))))
+            .child(way("paste", "Paste text or Markdown", "Start from your clipboard.").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_way(Way::Paste, window, cx))))
+            .child(way("link", "Open a link", "Start from an article, paper, or webpage.").on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.choose_way(Way::Link, window, cx))))
     }
 
     fn way(&self, way: Way, field: &Entity<TextareaState>, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let [title, detail, _, go] = way.words();
-        let back = quiet_as("all-ways", "All options", "← All options", theme).px(px(6.)).on_click(cx.listener(|canvas, _, window, cx| canvas.open_entry(window, cx)));
+        let back = quiet_as("all-ways", "All options", "← All options", theme).px(px(6.)).on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.open_entry(window, cx)));
         let is_busy = self.library.is_busy();
         let keys = if way == Way::Paste { "⌘↵" } else { "↵" };
-        let go = primary("go", go, !is_busy, theme).gap(px(8.)).child(div().text_size(px(11.)).opacity(0.7).child(keys)).when(!is_busy, |button| button.on_click(cx.listener(|canvas, _, window, cx| canvas.submit(window, cx))));
+        let go = primary("go", go, !is_busy, theme).gap(px(8.)).child(div().text_size(px(11.)).opacity(0.7).child(keys)).when(!is_busy, |button| button.on_click(cx.listener(|canvas_view, _, window, cx| canvas_view.submit(window, cx))));
         let area = controls::text_area(field, theme, window, cx).rounded(px(10.)).px(px(13.)).py(px(11.));
         let area = if way == Way::Link { area.text_size(px(14.)) } else { area.font_family(WRITING_FONT.name()).text_size(px(17.)).line_height(px(25.)) };
         div()
@@ -316,78 +316,78 @@ impl Canvas {
 
 #[gpui::test]
 fn all_options_keeps_the_words_for_every_choice(cx: &mut gpui::TestAppContext) {
-    let (canvas, cx) = crate::canvas::tests::open(cx);
-    canvas.update_in(cx, |canvas, window, cx| {
-        canvas.setup.is_ready = Some(true);
-        canvas.new_document(window, cx);
-        canvas.paste_for_test("One\nTwo", window, cx);
-        canvas.new_document(window, cx);
-        assert!(canvas.library.entry.as_ref().unwrap().field.is_some());
+    let (canvas_view, cx) = crate::canvas::tests::open(cx);
+    canvas_view.update_in(cx, |canvas_view, window, cx| {
+        canvas_view.setup.is_ready = Some(true);
+        canvas_view.new_canvas(window, cx);
+        canvas_view.paste_for_test("One\nTwo", window, cx);
+        canvas_view.new_canvas(window, cx);
+        assert!(canvas_view.library.entry.as_ref().unwrap().field.is_some());
         for way in [Way::Link, Way::Ask, Way::Paste] {
-            canvas.open_entry(window, cx);
-            assert!(canvas.library.entry.as_ref().unwrap().field.is_none());
-            assert!(canvas.has_entry_text(cx));
-            canvas.choose_way(way, window, cx);
-            assert_eq!(canvas.library.entry.as_ref().unwrap().field.as_ref().unwrap().1.read(cx).value().as_ref(), "One\nTwo");
+            canvas_view.open_entry(window, cx);
+            assert!(canvas_view.library.entry.as_ref().unwrap().field.is_none());
+            assert!(canvas_view.has_entry_text(cx));
+            canvas_view.choose_way(way, window, cx);
+            assert_eq!(canvas_view.library.entry.as_ref().unwrap().field.as_ref().unwrap().1.read(cx).value().as_ref(), "One\nTwo");
         }
     });
 }
 
 #[gpui::test]
-fn deleting_the_old_book_keeps_a_link_that_cannot_open(cx: &mut gpui::TestAppContext) {
-    let (canvas, cx) = crate::canvas::tests::open(cx);
-    canvas.update_in(cx, |canvas, window, cx| {
-        canvas.open_entry(window, cx);
-        canvas.choose_way(Way::Link, window, cx);
-        let field = &canvas.library.entry.as_ref().unwrap().field.as_ref().unwrap().1;
+fn deleting_the_old_canvas_keeps_a_link_that_cannot_open(cx: &mut gpui::TestAppContext) {
+    let (canvas_view, cx) = crate::canvas::tests::open(cx);
+    canvas_view.update_in(cx, |canvas_view, window, cx| {
+        canvas_view.open_entry(window, cx);
+        canvas_view.choose_way(Way::Link, window, cx);
+        let field = &canvas_view.library.entry.as_ref().unwrap().field.as_ref().unwrap().1;
         field.update(cx, |field, cx| field.set_value("bad link".to_string(), window, cx));
-        canvas.submit(window, cx);
+        canvas_view.submit(window, cx);
     });
     cx.run_until_parked();
     cx.simulate_prompt_answer("Delete");
     cx.run_until_parked();
-    canvas.read_with(cx, |canvas, cx| {
-        assert!(canvas.book.is_none());
-        assert!(matches!(canvas.library.status, Some(Status::Failed(_))));
-        assert_eq!(canvas.entry_text(cx), "bad link");
+    canvas_view.read_with(cx, |canvas_view, cx| {
+        assert!(canvas_view.canvas.is_none());
+        assert!(matches!(canvas_view.library.status, Some(Status::Failed(_))));
+        assert_eq!(canvas_view.entry_text(cx), "bad link");
     });
 }
 
 #[gpui::test]
-fn a_restored_form_stays_on_disk_until_its_book_opens(cx: &mut gpui::TestAppContext) {
-    let (canvas, cx) = crate::canvas::tests::open(cx);
-    crate::canvas::tests::give_file(&canvas, cx);
-    let path = canvas.update_in(cx, |canvas, window, cx| {
-        canvas.open_entry(window, cx);
-        canvas.paste_for_test("# First\n\nSecond", window, cx);
-        canvas.keep_entry(cx);
-        let path = canvas.library.entry.take().unwrap().saved.unwrap();
-        canvas.restore_entry(path.clone(), window, cx);
+fn a_restored_form_stays_on_disk_until_its_canvas_opens(cx: &mut gpui::TestAppContext) {
+    let (canvas_view, cx) = crate::canvas::tests::open(cx);
+    crate::canvas::tests::give_file(&canvas_view, cx);
+    let path = canvas_view.update_in(cx, |canvas_view, window, cx| {
+        canvas_view.open_entry(window, cx);
+        canvas_view.paste_for_test("# First\n\nSecond", window, cx);
+        canvas_view.keep_entry(cx);
+        let path = canvas_view.library.entry.take().unwrap().saved.unwrap();
+        canvas_view.restore_entry(path.clone(), window, cx);
         assert!(path.exists());
-        assert_eq!(canvas.entry_text(cx), "# First\n\nSecond");
-        assert_eq!(canvas.library.entry.as_ref().unwrap().field.as_ref().unwrap().0, Way::Paste);
-        canvas.submit(window, cx);
+        assert_eq!(canvas_view.entry_text(cx), "# First\n\nSecond");
+        assert_eq!(canvas_view.library.entry.as_ref().unwrap().field.as_ref().unwrap().0, Way::Paste);
+        canvas_view.submit(window, cx);
         path
     });
     cx.run_until_parked();
     assert!(!path.exists());
-    assert_eq!(canvas.read_with(cx, |canvas, _| canvas.book.as_ref().unwrap().title.clone()), "First");
+    assert_eq!(canvas_view.read_with(cx, |canvas_view, _| canvas_view.canvas.as_ref().unwrap().title.clone()), "First");
 }
 
 #[gpui::test]
 fn clicking_beside_a_form_keeps_its_text(cx: &mut gpui::TestAppContext) {
-    let (canvas, cx) = crate::canvas::tests::open(cx);
-    let path = canvas.update_in(cx, |canvas, window, cx| {
-        canvas.open_entry(window, cx);
-        canvas.paste_for_test("Keep me", window, cx);
-        canvas.keep_entry(cx);
-        let path = canvas.library.entry.take().unwrap().saved.unwrap();
-        canvas.restore_entry(path.clone(), window, cx);
+    let (canvas_view, cx) = crate::canvas::tests::open(cx);
+    let path = canvas_view.update_in(cx, |canvas_view, window, cx| {
+        canvas_view.open_entry(window, cx);
+        canvas_view.paste_for_test("Keep me", window, cx);
+        canvas_view.keep_entry(cx);
+        let path = canvas_view.library.entry.take().unwrap().saved.unwrap();
+        canvas_view.restore_entry(path.clone(), window, cx);
         path
     });
     cx.run_until_parked();
     cx.simulate_mouse_down(gpui::point(px(10.), px(60.)), MouseButton::Left, gpui::Modifiers::none());
-    assert_eq!(canvas.read_with(cx, |canvas, cx| canvas.entry_text(cx)), "Keep me");
+    assert_eq!(canvas_view.read_with(cx, |canvas_view, cx| canvas_view.entry_text(cx)), "Keep me");
     assert!(path.exists());
     cx.simulate_keystrokes("escape");
     assert!(!path.exists());

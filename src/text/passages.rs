@@ -1,7 +1,7 @@
 //! Finds the passages again that questions and notes are about, after the text around them has changed.
 
-use super::markdown::{Document, parse_node};
-use crate::book::{Node, blocks};
+use super::markdown::{ParsedText, parse_document};
+use crate::book::{Document, blocks};
 use serde_json::{Value, json};
 use std::ops::Range;
 
@@ -38,12 +38,12 @@ fn follow_block(anchor: &Value, old: &str, new: &str) -> Option<Value> {
     Some(json!({ "block": { "block_id": id, "selected_text": anchor["selected_text"] } }))
 }
 
-/// Finds where passages of `before` are in `now`. Each passage is what a node says about its place: its `origin`.
+/// Finds where passages of `before` are in `now`. Each passage is what a document says about its place: its `origin`.
 /// It reads both texts, and formulas have their words only on another thread than the main one.
-pub fn find_again(before: Option<&Node>, now: &Node, origins: &[&Value]) -> Vec<Option<Value>> {
-    let (old, new) = (before.map(parse_node), parse_node(now));
+pub fn find_again(before: Option<&Document>, now: &Document, origins: &[&Value]) -> Vec<Option<Value>> {
+    let (old, new) = (before.map(parse_document), parse_document(now));
     let write = |range: Range<usize>| json!({ "offset_start": new.place_in_file(range.start), "offset_end": new.place_in_file(range.end) });
-    let place = |old: &Document, anchor: &Value| {
+    let place = |old: &ParsedText, anchor: &Value| {
         let offset = |name: &str| anchor[name].as_f64().map(|offset| offset as usize);
         let range = old.passage_from_file(offset("offset_start")?..offset("offset_end")?);
         let words = old.text[range.clone()].trim();
@@ -68,25 +68,25 @@ pub fn find_again(before: Option<&Node>, now: &Node, origins: &[&Value]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::book::Book;
+    use crate::book::Canvas;
 
-    fn node(markdown: &str, is_by_hand: bool) -> Node {
-        let mut book = Book::new("t", markdown, None);
-        let root = book.root_id.clone();
-        book.set_extension(&root, "answer", json!({ "edited": is_by_hand }));
-        book.nodes[0].as_ref().clone()
+    fn document(markdown: &str, is_by_hand: bool) -> Document {
+        let mut canvas = Canvas::new("t", markdown, None);
+        let root = canvas.root_id.clone();
+        canvas.set_extension(&root, "answer", json!({ "edited": is_by_hand }));
+        canvas.documents[0].as_ref().clone()
     }
 
     /// What `passage` of the old text is in the new one.
     fn found(old: &str, passage: &str, new: &str, is_by_hand: bool) -> Option<String> {
-        let (old, new) = (node(old, false), node(new, is_by_hand));
-        let document = parse_node(&old);
-        let start = document.text.rfind(passage).unwrap();
-        let origin = json!({ "selected_text": passage, "anchor": { "offset_start": document.place_in_file(start), "offset_end": document.place_in_file(start + passage.len()) } });
+        let (old, new) = (document(old, false), document(new, is_by_hand));
+        let parsed = parse_document(&old);
+        let start = parsed.text.rfind(passage).unwrap();
+        let origin = json!({ "selected_text": passage, "anchor": { "offset_start": parsed.place_in_file(start), "offset_end": parsed.place_in_file(start + passage.len()) } });
         let anchor = find_again(Some(&old), &new, &[&origin]).remove(0)?;
-        let document = parse_node(&new);
-        let range = document.passage_from_file(anchor["offset_start"].as_u64()? as usize..anchor["offset_end"].as_u64()? as usize);
-        Some(format!("{}|{}", &document.text[..range.start], &document.text[range]))
+        let parsed = parse_document(&new);
+        let range = parsed.passage_from_file(anchor["offset_start"].as_u64()? as usize..anchor["offset_end"].as_u64()? as usize);
+        Some(format!("{}|{}", &parsed.text[..range.start], &parsed.text[range]))
     }
 
     #[test]
@@ -109,14 +109,14 @@ mod tests {
     #[test]
     fn a_passage_without_a_place_is_looked_for_by_its_words() {
         let origin = |words: &str| json!({ "selected_text": words, "anchor": null });
-        let found = find_again(None, &node("one two two", false), &[&origin("one"), &origin("two"), &json!({})]);
+        let found = find_again(None, &document("one two two", false), &[&origin("one"), &origin("two"), &json!({})]);
         assert_eq!(found, [Some(json!({ "offset_start": 0, "offset_end": 3 })), None, None]);
     }
 
     #[test]
     fn a_diagram_is_the_same_when_its_source_is() {
         let origin = json!({ "anchor": { "block": { "block_id": "ab12", "selected_text": "x" } } });
-        let find = |new: &str| find_again(Some(&node("```mermaid id=ab12\ngraph\n```", false)), &node(new, false), &[&origin]).remove(0).map(|anchor| anchor["block"]["block_id"].clone());
+        let find = |new: &str| find_again(Some(&document("```mermaid id=ab12\ngraph\n```", false)), &document(new, false), &[&origin]).remove(0).map(|anchor| anchor["block"]["block_id"].clone());
         assert_eq!(find("Words.\n```mermaid id=cd34\ngraph\n```"), Some(json!("cd34")));
         assert_eq!(find("```mermaid id=ab12\ngraph\n```\n```mermaid id=cd34\ngraph\n```"), Some(json!("ab12")));
         assert_eq!((find("```mermaid id=ab12\nother\n```"), find("```mermaid id=ef56\ngraph\n```\n```mermaid id=cd34\ngraph\n```")), (None, None));

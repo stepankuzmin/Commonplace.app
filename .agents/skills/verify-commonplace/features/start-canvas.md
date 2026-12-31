@@ -1,10 +1,10 @@
-# Start a book
+# Start a canvas
 
-Start a book with a question, a file, pasted text or a link. A JSON Canvas file is changed in its place and can already contain several cards. Everything else becomes a new document without a file.
+Start a canvas with a question, a file, pasted text or a link. The app edits an existing canvas file in place. Otherwise it opens a new canvas without a canvas file.
 
 ## Sub-features
 
-- `start-ask` turns a question into the first document.
+- `start-ask` opens the answer to a question as a starting document.
 - `start-paste` opens pasted text or Markdown.
 - `start-link` opens an article, paper or web page.
 - `start-file` opens Markdown, a PDF, a `.canvas` file or a Commonplace HTML snapshot.
@@ -13,9 +13,9 @@ Start a book with a question, a file, pasted text or a link. A JSON Canvas file 
 
 ## How to get to it (user POV)
 
-- Choose `New Book · ⌘N` at the top left, or `New Book` on the empty canvas.
+- Choose `New Canvas · ⌘N` at the top left, or `New Canvas` on the empty canvas.
 - Press Command-N anywhere.
-- Choose `New Book…` or `Open…` in the `File` menu, or press Command-O.
+- Choose `New Canvas…` or `Open…` in the `File` menu, or press Command-O.
 - Drop a file on the window, or open one from Finder.
 
 ## Driving it with verify
@@ -24,7 +24,7 @@ Preconditions:
 
 - The baseline launch.
 
-- **Dialog.** Run `u press "New Book · ⌘N"`. A window `Start a book` offers `Ask a question`, `Open a document`, `Paste text or Markdown` and `Open a link`.
+- **Dialog.** Run `u press "New Canvas · ⌘N"`. A window `Start a canvas` offers `Ask a question`, `Open a document`, `Paste text or Markdown` and `Open a link`.
 - **Keyboard.** Close it with `u key escape` and run `u key cmd-n`. The same dialog appears.
 - **Click beside.** Run `u click 60 400`. The dialog is gone. Open it again with `u key cmd-n`.
 - **Ask.** Run `u press "Ask a question"`, `u type "What is a fjord?"` and `u key enter`. Then `u wait "stand-in answered"`. The only card is `What is a fjord?`.

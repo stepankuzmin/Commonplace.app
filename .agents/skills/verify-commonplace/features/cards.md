@@ -1,6 +1,6 @@
 # Cards
 
-Every document is a card that a person can move, resize, rename, fold, pin to the window, or delete together with its branch.
+A person can move, resize, rename, collapse or pin a card, or delete it together with its branch.
 
 ## Sub-features
 
@@ -8,7 +8,7 @@ Every document is a card that a person can move, resize, rename, fold, pin to th
 - `card-resize` changes its size at the bottom right corner.
 - `card-rename` changes its title.
 - `card-text-size` changes the size of its text.
-- `card-fold` folds a card, its branch or only what is below it.
+- `card-collapse` collapses a card, its branch or only what is below it.
 - `card-pin` keeps a card in its place in the window.
 - `card-delete` deletes a branch and takes that back.
 
@@ -32,13 +32,13 @@ Preconditions:
 - **Menu.** Run `u press "Card menu"`. A menu `Card actions` appears.
 - **Rename.** Run `u press Rename`, `u type "New title"` and `u key enter`. The heading is `New title`. Open the menu again, run `u press Rename`, `u key cmd-a`, `u type tour` and `u key enter`. The heading is `tour`.
 - **Text size.** Open the menu and run `u press "Increase text size"`. The text on the card is larger, and `nodes[0].commonplace.font_scale` in the saved `.canvas` file for `tour` is 1.1.
-- **Fold.** Run `u press "Collapse card"`. The card has only its top and a button `Expand card`. `Collapse branch` in the menu folds every card below it too, and `Expand branch` puts them back. `u right-click X Y` on `Collapse card` folds the branch too, and on `Expand card` it puts it back.
-- **Pin.** Open the menu and run `u press "Pin window"`. The card is in the group `Pinned windows`. Run `u scroll 1100 700 -200 0`. The pinned card stays where it is. Run `u press "Unpin window"`. The group is gone.
+- **Collapse.** Run `u press "Collapse card"`. The card has only its top and a button `Expand card`. `Collapse branch` in the menu collapses every card below it too, and `Expand branch` puts them back. `u right-click X Y` on `Collapse card` collapses the branch too, and on `Expand card` it puts it back.
+- **Pin.** Open the menu and run `u press "Pin window"`. The card is in the group `Pinned windows`. Run `u scroll 1100 700 -200 0`. The pinned window stays where it is. Run `u press "Unpin window"`. The group is gone.
 - **Delete.** Count the headings in `u tree` up to the note, open its menu with `u press "Card menu" N` and run `u press "Delete branch"`. A message `Branch removed` has a button `Undo`. Run `u press Undo`. The card is back. Delete it again and run `u key cmd-z`. The card is back.
 
 ## Gotchas
 
-- The first document has no `Delete branch`.
-- The numbers of `Card menu` follow the order of the cards in `u tree`. A pinned card comes last, and a card that was used comes after the others.
+- The starting document has no `Delete branch`.
+- The numbers of `Card menu` follow the order of the cards in `u tree`. A pinned window comes last, and a card that was used comes after the others.
 - `u shot` proves the new size better than `u tree`, which has only the middle.
-- Not driven yet: `Collapse children`, `Focus original on canvas`, and changing a pinned window's size.
+- Not driven yet: `Collapse children`, `Focus original on canvas view`, and changing a pinned window's size.

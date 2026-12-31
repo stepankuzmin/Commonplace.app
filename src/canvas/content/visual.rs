@@ -1,6 +1,6 @@
 //! What the pointer does to a figure: a click enlarges it, a drag selects words in its picture, and a corner changes the size of an image.
 
-use super::super::{Canvas, Drag, asking::Passage, paint::TextPainter, view::TextView};
+use super::super::{CanvasView, Drag, asking::Passage, paint::TextPainter, view::TextView};
 use crate::{
     drawing::{Drawing, raster::Area},
     text::{
@@ -60,7 +60,7 @@ impl TextView<'_> {
     }
 }
 
-impl Canvas {
+impl CanvasView {
     /// The figure at a point of a text. Formulas are part of the text.
     pub(super) fn figure_at(&self, card: usize, at: Point<Pixels>) -> Option<usize> {
         let view = self.text_view(card);
@@ -68,7 +68,7 @@ impl Canvas {
             return None;
         }
         view.layout.figures.iter().position(|placed| {
-            let area = match view.layout.document.figures[placed.figure].kind {
+            let area = match view.layout.parsed.figures[placed.figure].kind {
                 Kind::Math { .. } => return false,
                 Kind::Image { .. } => {
                     let area = view.figure(placed);
@@ -83,7 +83,7 @@ impl Canvas {
 
     fn figure<'a>(&self, view: &TextView<'a>, placed: usize) -> (&'a Placed, &'a Figure) {
         let placed = &view.layout.figures[placed];
-        (placed, &view.layout.document.figures[placed.figure])
+        (placed, &view.layout.parsed.figures[placed.figure])
     }
 
     pub(in crate::canvas) fn open_placed(&mut self, card: usize, placed: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -98,13 +98,13 @@ impl Canvas {
 
     /// Whether only one block of the document has this id. Questions about the others could not say which one they mean.
     pub(super) fn is_single_block(&self, card: usize, id: &str) -> bool {
-        self.cards[card].document.figures.iter().filter(|figure| figure.id.as_deref() == Some(id)).count() == 1
+        self.cards[card].parsed.figures.iter().filter(|figure| figure.id.as_deref() == Some(id)).count() == 1
     }
 
     /// The branches that were asked about words in a block, from the oldest to the newest.
     fn branches_of_block(&self, card: usize, id: &str) -> Vec<usize> {
-        let Some(book) = &self.book else { return vec![] };
-        let is_about = |child: &usize| book.node(&self.cards[*child].id).is_some_and(|node| node.origin["anchor"]["block"]["block_id"] == id);
+        let Some(canvas) = &self.canvas else { return vec![] };
+        let is_about = |child: &usize| canvas.document(&self.cards[*child].id).is_some_and(|document| document.origin["anchor"]["block"]["block_id"] == id);
         self.children[card].iter().copied().filter(is_about).collect()
     }
 
@@ -130,8 +130,8 @@ impl Canvas {
         let area = view.figure(placed);
         let corner = area.bottom_right() - event.position;
         let is_image = matches!(figure.kind, Kind::Image { .. });
-        let is_region = matches!(figure.kind, Kind::Image { origin: Origin::Region, .. });
-        let is_on_corner = is_image && !is_region && corner.x < px(CORNER * view.scale) && corner.y < px(CORNER * view.scale);
+        let is_area = matches!(figure.kind, Kind::Image { origin: Origin::Area, .. });
+        let is_on_corner = is_image && !is_area && corner.x < px(CORNER * view.scale) && corner.y < px(CORNER * view.scale);
         if is_on_corner && event.click_count == 2 {
             let figure = placed.figure;
             self.resize_image(card, index, figure, None, window);
@@ -244,7 +244,7 @@ impl Canvas {
             change(&mut pane.resized, pane.width);
             let (before, scroll) = (bottom(&pane.layout), pane.scroll);
             let room = Room { width: pane.width, em: pane.em, sizes: Some(&sizes), resized: Some(&pane.resized) };
-            let layout = Arc::new(lay_out(pane.layout.document.clone(), room, &system));
+            let layout = Arc::new(lay_out(pane.layout.parsed.clone(), room, &system));
             pane.set_layout(layout, pane.width, pane.em);
             pane.scroll = (scroll + bottom(&pane.layout) - before).max(0.);
         } else {
@@ -252,8 +252,8 @@ impl Canvas {
             let room = card.room().width;
             change(&mut card.resized, room);
             let (before, scroll) = (bottom(&card.layout), card.scroll);
-            let layout = Arc::new(lay_out(card.document.clone(), card.room(), &system));
-            card.set_text(card.document.clone(), layout);
+            let layout = Arc::new(lay_out(card.parsed.clone(), card.room(), &system));
+            card.set_text(card.parsed.clone(), layout);
             card.scroll = scroll;
             card.scroll_by(bottom(&card.layout) - before);
         }
@@ -274,7 +274,7 @@ impl Canvas {
                 }
             }
             for placed in &view.layout.figures {
-                let Some(id) = &view.layout.document.figures[placed.figure].id else { continue };
+                let Some(id) = &view.layout.parsed.figures[placed.figure].id else { continue };
                 let count = self.branches_of_block(card, id).len();
                 let frame = frame_of(view, placed);
                 if count > 0 && frame.intersects(&view.clip) {

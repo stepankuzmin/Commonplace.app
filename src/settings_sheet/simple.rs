@@ -4,7 +4,7 @@ use super::{Event, Sheet, row};
 use crate::{
     canvas::card::{READING_FONT, WRITING_FONT, reading_scale},
     controls::{self, quiet, quiet_as},
-    settings::{self, TIDY_DELAY, TIDY_DELAYS},
+    settings::{self, COLLAPSE_DELAY, COLLAPSE_DELAYS},
     theme::Theme,
 };
 use gpui::{Context, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px};
@@ -18,8 +18,8 @@ fn time(seconds: u32) -> String {
 
 /// The next longer or shorter time in the list. A time of the person's own lies between two of them.
 fn next_delay(now: u32, is_longer: bool) -> u32 {
-    let next = if is_longer { TIDY_DELAYS.into_iter().find(|delay| *delay > now) } else { TIDY_DELAYS.into_iter().rfind(|delay| *delay < now) };
-    next.unwrap_or(if is_longer { TIDY_DELAYS[4] } else { TIDY_DELAYS[0] })
+    let next = if is_longer { COLLAPSE_DELAYS.into_iter().find(|delay| *delay > now) } else { COLLAPSE_DELAYS.into_iter().rfind(|delay| *delay < now) };
+    next.unwrap_or(if is_longer { COLLAPSE_DELAYS[4] } else { COLLAPSE_DELAYS[0] })
 }
 
 struct Step {
@@ -68,7 +68,7 @@ impl Sheet {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(row("Theme", "What the canvas follows.", themes, theme))
+            .child(row("Theme", "What the app follows.", themes, theme))
             .child(row("Reading size", "Scales every card; each can fine-tune.", size, theme))
             .child(row("Reading font", "For documents, answers and notes.", self.font_button(&READING_FONT, "Reading font", theme, cx), theme))
             .child(row("Writing font", "For everything you write and edit.", self.font_button(&WRITING_FONT, "Writing font", theme, cx), theme))
@@ -81,27 +81,27 @@ impl Sheet {
                 sheet.keep(settings::toggle_minimap(&sheet.store), cx);
                 cx.emit(Event::Minimap);
             }));
-        let (is_on, delay) = settings::auto_tidy(&self.store);
-        let toggle = controls::switch("auto-tidy", "Auto-tidy", is_on, theme).on_click(cx.listener(move |sheet, _, _, cx| {
+        let (is_on, delay) = settings::auto_collapse(&self.store);
+        let toggle = controls::switch("auto-tidy", "Auto-collapse", is_on, theme).on_click(cx.listener(move |sheet, _, _, cx| {
             sheet.set("auto-tidy", (!is_on).then_some("on"), cx);
-            cx.emit(Event::AutoTidy);
+            cx.emit(Event::AutoCollapse);
         }));
         let steps = [
-            Step { id: "sooner", label: "Shorter fold delay", sign: "−", is_enabled: is_on && delay > TIDY_DELAYS[0], value: next_delay(delay, false) },
-            Step { id: "later", label: "Longer fold delay", sign: "+", is_enabled: is_on && delay < TIDY_DELAYS[4], value: next_delay(delay, true) },
+            Step { id: "sooner", label: "Shorter collapse delay", sign: "−", is_enabled: is_on && delay > COLLAPSE_DELAYS[0], value: next_delay(delay, false) },
+            Step { id: "later", label: "Longer collapse delay", sign: "+", is_enabled: is_on && delay < COLLAPSE_DELAYS[4], value: next_delay(delay, true) },
         ];
         let choose = |sheet: &mut Sheet, delay: u32, cx: &mut Context<Sheet>| {
             sheet.set("auto-tidy-grace", Some(&delay.to_string()), cx);
-            cx.emit(Event::AutoTidy);
+            cx.emit(Event::AutoCollapse);
         };
-        let after = self.stepper(time(delay), steps, (is_on && delay != TIDY_DELAY).then_some(TIDY_DELAY), choose, theme, cx);
+        let after = self.stepper(time(delay), steps, (is_on && delay != COLLAPSE_DELAY).then_some(COLLAPSE_DELAY), choose, theme, cx);
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(row("Minimap", "Shows all cards and the part of the canvas in view.", minimap, theme))
-            .child(row("Auto-tidy", "Folds branches you've moved on from. Your current trail stays open.", toggle, theme))
-            .child(row("Fold after", "", after, theme).when(!is_on, |row| row.opacity(0.45)))
+            .child(row("Minimap", "Shows all cards and the part of the canvas view on the screen.", minimap, theme))
+            .child(row("Auto-collapse", "Collapses branches you've moved on from. Your current trail stays open.", toggle, theme))
+            .child(row("Collapse after", "", after, theme).when(!is_on, |row| row.opacity(0.45)))
     }
 
     pub(super) fn images(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -117,7 +117,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_time_before_folding_steps_through_the_list() {
+    fn the_time_before_auto_collapse_steps_through_the_list() {
         assert_eq!([30, 60, 90, 120, 600].map(time), ["30 s", "1 min", "90 s", "2 min", "10 min"]);
         assert_eq!([(120, true), (120, false), (90, true), (90, false), (600, true), (30, false)].map(|(now, longer)| next_delay(now, longer)), [300, 60, 120, 60, 600, 30]);
     }

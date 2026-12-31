@@ -7,7 +7,7 @@ const PAUSE: Duration = Duration::from_millis(180);
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Target<Card> {
-    Canvas,
+    CanvasView,
     Card(Card),
 }
 
@@ -29,7 +29,7 @@ pub enum Phase {
     /// Fingers touched the trackpad.
     Started,
     Moved,
-    /// Fingers left the trackpad. The canvas may still glide.
+    /// Fingers left the trackpad. The canvas view may still glide.
     Ended,
 }
 
@@ -46,7 +46,7 @@ impl<Card: Clone> Scroll<Card> {
             Phase::Moved => {}
         }
         if starts || self.target.is_none() {
-            self.target = Some(under().map_or(Target::Canvas, Target::Card));
+            self.target = Some(under().map_or(Target::CanvasView, Target::Card));
         }
         self.target.clone().expect("a target was just chosen")
     }
@@ -77,10 +77,10 @@ mod tests {
     }
 
     #[test]
-    fn a_pan_that_starts_on_empty_canvas_passes_over_cards() {
+    fn a_pan_that_starts_in_empty_canvas_view_passes_over_cards() {
         let mut scroll = Scroll::default();
-        assert_eq!(scroll.target(Phase::Moved, at(0), || None::<i32>), Target::Canvas);
-        assert_eq!(scroll.target(Phase::Moved, at(170), || Some(1)), Target::Canvas);
+        assert_eq!(scroll.target(Phase::Moved, at(0), || None::<i32>), Target::CanvasView);
+        assert_eq!(scroll.target(Phase::Moved, at(170), || Some(1)), Target::CanvasView);
         assert_eq!(scroll.target(Phase::Started, at(200), || Some(1)), Target::Card(1), "touching again starts over");
     }
 }

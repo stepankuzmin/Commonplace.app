@@ -1,7 +1,7 @@
 //! Colors code with the grammars of highlight.js.
 
 use super::{
-    markdown::{Document, Ink, Style, Weight},
+    markdown::{ParsedText, Ink, Style, Weight},
     script::{self, Function},
 };
 use std::ops::Range;
@@ -15,11 +15,11 @@ fn tokens(language: &str, source: &str) -> Option<Vec<(String, String)>> {
     serde_json::from_str(&TOKENS.with(|tokens| tokens.call(&[language, source]))).ok()
 }
 
-pub(super) fn highlight(document: &mut Document, language: &str, range: Range<usize>) {
+pub(super) fn highlight(parsed: &mut ParsedText, language: &str, range: Range<usize>) {
     if language.is_empty() || range.is_empty() || !script::is_allowed() {
         return;
     }
-    let source = &document.text[range.clone()];
+    let source = &parsed.text[range.clone()];
     let Some(spans) = tokens(language, source) else { return };
     // A malformed token stream must never change which characters an anchor addresses.
     if !spans.iter().flat_map(|(_, text)| text.bytes()).eq(source.bytes()) {
@@ -33,23 +33,23 @@ pub(super) fn highlight(document: &mut Document, language: &str, range: Range<us
         at += piece.iter().map(|(_, text)| text.len()).sum::<usize>();
         let is_blank = piece.iter().all(|(_, text)| text.bytes().all(|b| b == b'\n'));
         if is_blank && (pieces.len() > 1 || index > 0) {
-            document.uncounted.extend(start..at);
+            parsed.uncounted.extend(start..at);
         }
     }
-    let Some((last, style)) = document.runs.last_mut() else { return };
+    let Some((last, style)) = parsed.runs.last_mut() else { return };
     let base = *style;
     last.end = range.start;
     if last.start == last.end {
-        document.runs.pop();
+        parsed.runs.pop();
     }
     let mut at = range.start;
     for (scopes, text) in spans {
         if text.is_empty() { continue; }
         let end = at + text.len();
         let style = scopes.split(' ').fold(base, look);
-        match document.runs.last_mut() {
+        match parsed.runs.last_mut() {
             Some((run, old)) if *old == style => run.end = end,
-            _ => document.runs.push((at..end, style)),
+            _ => parsed.runs.push((at..end, style)),
         }
         at = end;
     }

@@ -1,6 +1,6 @@
 //! Changes the title of a card where it stands.
 
-use super::Canvas;
+use super::CanvasView;
 use crate::{book::Update, theme::Theme};
 use gpui::{AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, ParentElement, Styled, Subscription, Window, actions, div, px};
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
@@ -28,16 +28,16 @@ impl Rename {
     }
 }
 
-impl Canvas {
+impl CanvasView {
     pub(super) fn rename(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let card = &self.cards[card];
-        let title = self.book.as_ref().and_then(|book| book.node(&card.id)).map(|node| node.title.clone()).unwrap_or_default();
+        let title = self.canvas.as_ref().and_then(|canvas| canvas.document(&card.id)).map(|document| document.title.clone()).unwrap_or_default();
         let field = cx.new(|cx| InputState::new(window, cx).default_value(title));
         field.update(cx, |field, cx| field.select_all(window, cx));
         window.focus(&field.focus_handle(cx), cx);
-        let events = cx.subscribe_in(&field, window, |canvas, _, event, window, cx| {
+        let events = cx.subscribe_in(&field, window, |canvas_view, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                canvas.end_rename(true, window, cx);
+                canvas_view.end_rename(true, window, cx);
             }
         });
         self.renaming = Some(Rename { card: card.id.clone(), field, _events: events });
@@ -52,9 +52,9 @@ impl Canvas {
         cx.notify();
         let title = field.read(cx).value().trim().to_string();
         let system = self.system(cx);
-        let (Some(index), Some(book)) = (self.index_of(&card), &mut self.book) else { return };
-        if saves && !title.is_empty() && book.node(&card).is_some_and(|node| node.title != title) {
-            book.update(&card, Update { title: Some(title.clone()), ..Default::default() });
+        let (Some(index), Some(canvas)) = (self.index_of(&card), &mut self.canvas) else { return };
+        if saves && !title.is_empty() && canvas.document(&card).is_some_and(|document| document.title != title) {
+            canvas.update(&card, Update { title: Some(title.clone()), ..Default::default() });
             self.cards[index].change(|card| card.set_title(&title, &system));
             self.save_soon(false, cx);
         }
@@ -78,7 +78,7 @@ impl Canvas {
             .h(px(23. * scale))
             .occlude()
             .key_context("Title")
-            .on_action(cx.listener(|canvas, _: &KeepTitle, window, cx| canvas.end_rename(false, window, cx)))
+            .on_action(cx.listener(|canvas_view, _: &KeepTitle, window, cx| canvas_view.end_rename(false, window, cx)))
             .bg(if card.is_note { theme.note_head } else { theme.card_head })
             .font_family(".SystemUIFont")
             .font_weight(FontWeight::SEMIBOLD)

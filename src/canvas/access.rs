@@ -1,10 +1,10 @@
-//! Reaches the cards with the keyboard, and tells screen readers what is on the canvas and in the reader.
+//! Reaches the cards with the keyboard, and tells screen readers what is in the canvas view and in the reader.
 //!
 //! Cards and texts are painted, so there are no elements that could have the keyboard or a name. This lays clear elements over them: over the
 //! card that the keyboard has reached and the one under the pointer, and over everything while a screen reader runs.
 
-use super::{Canvas, Part, camera::Rect, card::HEAD, edges::Side, fold};
-use crate::{controls::tip, text::{figure, markdown::{Block, Document, Kind}}, theme::Theme};
+use super::{CanvasView, Part, camera::Rect, card::HEAD, edges::Side, fold};
+use crate::{controls::tip, text::{figure, markdown::{Block, ParsedText, Kind}}, theme::Theme};
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, ClickEvent, Context, FocusHandle, InteractiveElement, IntoElement, KeyboardButton, KeyboardClickEvent, ParentElement, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Window, div, size, prelude::FluentBuilder, px,
@@ -68,7 +68,7 @@ fn stop(element: Stateful<gpui::Div>, label: impl Into<SharedString>, theme: &Th
         .on_click(move |event: &ClickEvent, window, cx| if event.is_keyboard() { press(window, cx) })
 }
 
-impl Canvas {
+impl CanvasView {
     pub(super) fn is_keyed(&self, card: usize) -> bool {
         self.keyed.as_ref().is_some_and(|keyed| keyed.card == self.cards[card].id)
     }
@@ -78,12 +78,12 @@ impl Canvas {
         reading_order(&self.parents, &self.children).into_iter().filter(|(card, _)| self.order.contains(card)).collect()
     }
 
-    /// Gives the keyboard to a card and moves the canvas only as far as needed to see it.
+    /// Gives the keyboard to a card and moves the canvas view only as far as needed to see it.
     pub(super) fn reach(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.keyed = Some(Keyed { card: self.cards[card].id.clone(), focus });
-        self.active = Some(self.cards[card].id.clone());
+        self.selected_card = Some(self.cards[card].id.clone());
         if self.cards[card].pin.is_none() {
             self.bring_into_view(self.cards[card].frame(), cx);
         }
@@ -92,7 +92,7 @@ impl Canvas {
         cx.notify();
     }
 
-    /// Moves the canvas only as far as needed to see a place on it. Of one that is larger than the window it shows the start.
+    /// Moves the canvas view only as far as needed to see a place on it. Of one that is larger than the window it shows the start.
     pub(super) fn bring_into_view(&mut self, place: Rect, cx: &mut Context<Self>) {
         const EDGE: f32 = 24.;
         let (area, clear) = (self.place_rect(place), self.clear_area());
@@ -106,9 +106,9 @@ impl Canvas {
         }
     }
 
-    /// The card with the blue edge on the canvas, or the document in front in the reader.
+    /// The card with the blue edge in the canvas view, or the document in front in the reader.
     pub(super) fn selected_card(&self) -> Option<usize> {
-        if self.reader.is_shown { self.index_of(&self.current) } else { self.active.as_ref().and_then(|id| self.index_of(id)) }
+        if self.reader.is_shown { self.index_of(&self.current) } else { self.selected_card.as_ref().and_then(|id| self.index_of(id)) }
     }
 
     /// The card that commands are about which change nothing. Without a selected card it is the one that was open last.
@@ -116,7 +116,7 @@ impl Canvas {
         self.selected_card().or_else(|| self.index_of(&self.current))
     }
 
-    /// Whether the keyboard is on a card or the canvas, and not on a button.
+    /// Whether the keyboard is on a card or the canvas view, and not on a button.
     pub(super) fn is_on_card(&self, window: &Window) -> bool {
         self.focus.is_focused(window) || self.keyed.as_ref().is_some_and(|keyed| keyed.focus.is_focused(window))
     }
@@ -172,12 +172,12 @@ impl Canvas {
     }
 
     pub(super) fn leave_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        (self.keyed, self.active) = (None, None);
+        (self.keyed, self.selected_card) = (None, None);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    /// Moves the keyboard to the next thing that can be pressed. On the canvas it goes from card to card, starting where the person was last.
+    /// Moves the keyboard to the next thing that can be pressed. In the canvas view it goes from card to card, starting where the person was last.
     pub(super) fn step_stop(&mut self, is_back: bool, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         let step = |window: &mut Window, cx: &mut Context<Self>| if is_back { window.focus_prev(cx) } else { window.focus_next(cx) };
@@ -211,7 +211,7 @@ impl Canvas {
         match part {
             Part::Menu => self.toggle_card_menu(card, window, cx),
             Part::Open => self.open_in_reader(&id, window, cx),
-            Part::Fold => self.fold(card, fold::Scope::Card, cx),
+            Part::Collapse => self.collapse(card, fold::Scope::Card, cx),
             Part::Unpin => self.set_pinned(card, false, window, cx),
             Part::Locate => self.show_origin(card, is_keyboard, cx),
             Part::Stop => self.stop(&id, cx),
@@ -221,7 +221,7 @@ impl Canvas {
         }
     }
 
-    /// The clear elements over cards: those on the canvas, and those of pinned windows.
+    /// The clear elements over cards: those in the canvas view, and those of pinned windows.
     pub(super) fn stops(&self, window: &Window, cx: &mut Context<Self>) -> (Option<AnyElement>, Option<AnyElement>) {
         if self.reader.is_shown {
             return (None, None);
@@ -234,13 +234,13 @@ impl Canvas {
             let keyed = self.keyed.as_ref().and_then(|keyed| self.index_of(&keyed.card));
             hovered.into_iter().chain(keyed).filter(|card| !self.cards[*card].is_docked).map(|card| (card, 0)).collect()
         };
-        let (mut on_canvas, mut pinned) = (vec![], vec![]);
+        let (mut on_canvas_view, mut pinned) = (vec![], vec![]);
         for (card, depth) in cards {
             let element = self.card_stop(card, depth, reads, cx);
-            if self.cards[card].pin.is_some() { &mut pinned } else { &mut on_canvas }.push(element);
+            if self.cards[card].pin.is_some() { &mut pinned } else { &mut on_canvas_view }.push(element);
         }
         let layer = |id: &'static str, label: &'static str, cards: Vec<AnyElement>, cx: &mut Context<Self>| (!cards.is_empty()).then(|| self.with_keys(div().id(id).role(Role::Group).aria_label(label), "Stop", cx).children(cards).into_any_element());
-        (layer("cards", "Cards", on_canvas, cx), layer("pinned", "Pinned windows", pinned, cx))
+        (layer("cards", "Cards", on_canvas_view, cx), layer("pinned", "Pinned windows", pinned, cx))
     }
 
     fn card_stop(&self, index: usize, depth: usize, reads: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -250,10 +250,10 @@ impl Canvas {
         let area = camera.place_rect(card.frame());
         // Everything inside is placed from the corner of the card.
         let inside = |rect: Rect| Bounds { origin: camera.place(rect.x, rect.y) - area.origin, size: camera.place_rect(rect).size };
-        let canvas = cx.entity();
+        let canvas_view = cx.entity();
         let press = |part: Part| {
-            let canvas = canvas.clone();
-            move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.press_button(index, part, true, window, cx))
+            let canvas_view = canvas_view.clone();
+            move |window: &mut Window, cx: &mut App| canvas_view.update(cx, |canvas_view, cx| canvas_view.press_button(index, part, true, window, cx))
         };
         let mut element = over(("card", index), Role::Article, area).aria_label(title.clone()).when(card.is_collapsed, |card| card.aria_description("Collapsed"));
         if let Some(keyed) = self.keyed.as_ref().filter(|keyed| keyed.card == card.id) {
@@ -262,9 +262,9 @@ impl Canvas {
             element = element.on_click(move |event: &ClickEvent, window, cx| if matches!(event, ClickEvent::Keyboard(KeyboardClickEvent { button: KeyboardButton::Enter, .. })) { open(window, cx) });
         }
         if reads {
-            let (reached, opened) = (canvas.clone(), press(Part::Open));
+            let (reached, opened) = (canvas_view.clone(), press(Part::Open));
             element = element
-                .on_a11y_action(AccessibleAction::Focus, move |_, window, cx| reached.update(cx, |canvas, cx| canvas.reach(index, window, cx)))
+                .on_a11y_action(AccessibleAction::Focus, move |_, window, cx| reached.update(cx, |canvas_view, cx| canvas_view.reach(index, window, cx)))
                 .on_a11y_action(AccessibleAction::Click, move |_, window, cx| opened(window, cx))
                 .child(over("title", Role::Heading, inside(Rect { h: HEAD, ..card.frame() })).aria_label(title).aria_level(depth + 1));
         }
@@ -298,18 +298,18 @@ impl Canvas {
         let unpin = card.is_window.then_some((Part::Unpin, "pin-active", card.w - 11.));
         for (part, icon, from_right) in unpin.into_iter().chain(buttons) {
             let (label, hint) = match part {
-                Part::Fold if card.is_collapsed => ("Expand card", "Expand card · Right-click toggles branch"),
-                Part::Fold => ("Collapse card", "Collapse card · Right-click toggles branch"),
+                Part::Collapse if card.is_collapsed => ("Expand card", "Expand card · Right-click toggles branch"),
+                Part::Collapse => ("Collapse card", "Collapse card · Right-click toggles branch"),
                 Part::Open => ("Expand document", "Expand document"),
                 Part::Stop => ("Stop", "Stop writing"),
-                Part::Locate => ("Focus original on canvas", "Focus original on canvas"),
+                Part::Locate => ("Focus original on canvas view", "Focus original on canvas view"),
                 Part::Unpin => ("Unpin window", "Unpin window"),
                 _ => ("Card menu", "Card menu"),
             };
             let place = inside(Rect { x: card.x + card.w - from_right, y: row, w: 24., h: 24. });
             let wash = theme.text.opacity(0.08);
-            // The icon changes when the card folds, and the keyboard must stay on the button.
-            let id = if part == Part::Fold { "fold" } else { icon };
+            // The icon changes when the card collapses, and the keyboard must stay on the button.
+            let id = if part == Part::Collapse { "fold" } else { icon };
             let button = stop(over(id, Role::Button, place), label, &theme, press(part)).tab_stop(is_tab_stop).rounded(px(6. * camera.scale)).cursor_pointer();
             element = element.child(button.hover(move |style| style.bg(wash)).tooltip(tip(hint)));
         }
@@ -323,7 +323,7 @@ impl Canvas {
         let body = inside(card.body());
         if reads {
             if let Some(question) = &card.question {
-                element = element.child(words("question", question.document.text.clone(), body));
+                element = element.child(words("question", question.parsed.text.clone(), body));
             }
             element = element.child(words("text", self.text_to_read(index), body));
         }
@@ -339,9 +339,9 @@ impl Canvas {
     /// All words of a document for a screen reader. Those of a PDF are not on its card.
     fn text_to_read(&self, card: usize) -> String {
         let card = &self.cards[card];
-        match self.book.as_ref().and_then(|book| book.node(&card.id)).filter(|_| card.is_pdf) {
-            Some(node) => node.markdown.clone(),
-            None => super::selected_text(&card.document, &(0..card.document.text.len())),
+        match self.canvas.as_ref().and_then(|canvas| canvas.document(&card.id)).filter(|_| card.is_pdf) {
+            Some(document) => document.markdown.clone(),
+            None => super::selected_text(&card.parsed, &(0..card.parsed.text.len())),
         }
     }
 
@@ -355,19 +355,19 @@ impl Canvas {
             }
             let title = self.title_of(&self.cards[child].id);
             let label = if self.cards[child].is_note { "Note on this passage".to_string() } else { format!("Answer: {title}") };
-            let canvas = cx.entity();
-            let go = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.lead_to(child, true, window, cx));
+            let canvas_view = cx.entity();
+            let go = move |window: &mut Window, cx: &mut App| canvas_view.update(cx, |canvas_view, cx| canvas_view.lead_to(child, true, window, cx));
             let place = Bounds { origin: place.origin - corner, ..place };
             Some(stop(over(("passage", child), Role::Link, place), label, theme, go).tab_stop(is_tab_stop).into_any_element())
         });
         let mut stops: Vec<AnyElement> = passages.collect();
-        let canvas = cx.entity();
+        let canvas_view = cx.entity();
         let first = self.content.first_option.as_ref().filter(|(id, ..)| *id == self.cards[card].id).map(|(_, block, focus)| (("option", block * 10), focus.clone()));
         let mut add = |id: (&'static str, usize), label: String, place: Bounds<Pixels>, press: fn(&mut Self, usize, (usize, usize), &mut Window, &mut Context<Self>), what: (usize, usize)| {
             let place = place.intersect(&view.clip);
             if place.size.height > px(0.) && place.size.width > px(0.) {
-                let canvas = canvas.clone();
-                let act = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| press(canvas, card, what, window, cx));
+                let canvas_view = canvas_view.clone();
+                let act = move |window: &mut Window, cx: &mut App| canvas_view.update(cx, |canvas_view, cx| press(canvas_view, card, what, window, cx));
                 let place = Bounds { origin: place.origin - corner, ..place };
                 let button = stop(over(id, Role::Button, place), label, theme, act).tab_stop(is_tab_stop);
                 stops.push(match &first {
@@ -377,27 +377,27 @@ impl Canvas {
             }
         };
         if let Some(place) = self.load_button(card) {
-            add(("load", 0), "Load web images in this answer".to_string(), place, |canvas, card, _, _, cx| canvas.load_pictures(card, cx), (0, 0));
+            add(("load", 0), "Load web images in this answer".to_string(), place, |canvas_view, card, _, _, cx| canvas_view.load_pictures(card, cx), (0, 0));
         }
         // Images, diagrams, code and quizzes, in the order of the text.
         for (index, placed) in view.layout.figures.iter().enumerate().filter(|(_, placed)| !placed.is_unknown) {
-            let label = match &view.layout.document.figures[placed.figure].kind {
+            let label = match &view.layout.parsed.figures[placed.figure].kind {
                 figure::Kind::Image { alt, .. } => format!("Image: {alt}"),
                 figure::Kind::Mermaid => "Open diagram fullscreen".to_string(),
                 figure::Kind::Show => "Open visual fullscreen".to_string(),
                 figure::Kind::Math { .. } => continue,
             };
-            add(("figure", index), label, view.place(placed.x, placed.y, placed.w, placed.h), |canvas, card, (index, _), window, cx| canvas.open_placed(card, index, window, cx), (index, 0));
+            add(("figure", index), label, view.place(placed.x, placed.y, placed.w, placed.h), |canvas_view, card, (index, _), window, cx| canvas_view.open_placed(card, index, window, cx), (index, 0));
         }
         for (index, (child, place, words)) in (0..view.layout.figures.len()).filter_map(|index| Some((index, self.chip(card, index)?))) {
-            add(("chip", index), words, place, |canvas, _, (child, _), window, cx| canvas.lead_to(child, true, window, cx), (child, 0));
+            add(("chip", index), words, place, |canvas_view, _, (child, _), window, cx| canvas_view.lead_to(child, true, window, cx), (child, 0));
         }
         for (index, wide) in view.layout.wides.iter().enumerate().filter(|(_, wide)| wide.code.is_some()) {
-            add(("code", index), "Copy code".to_string(), view.place(wide.x, wide.y, wide.width, wide.height), |canvas, card, (index, _), _, cx| canvas.copy_code(card, index, cx), (index, 0));
+            add(("code", index), "Copy code".to_string(), view.place(wide.x, wide.y, wide.width, wide.height), |canvas_view, card, (index, _), _, cx| canvas_view.copy_code(card, index, cx), (index, 0));
         }
         for (block, option, label, place) in self.options(card) {
             // The number after the last option starts the quiz again.
-            let press = |canvas: &mut Self, card, (block, option), _: &mut Window, cx: &mut Context<Self>| canvas.choose_option(card, block, (option < 9).then_some(option), cx);
+            let press = |canvas_view: &mut Self, card, (block, option), _: &mut Window, cx: &mut Context<Self>| canvas_view.choose_option(card, block, (option < 9).then_some(option), cx);
             add(("option", block * 10 + option.unwrap_or(9)), label, place, press, (block, option.unwrap_or(9)));
         }
         stops
@@ -409,12 +409,12 @@ impl Canvas {
         let clip = if self.cards[card].is_pdf { None } else { Some(self.text_view(card).clip) };
         let dots = self.dots_of(card).into_iter().filter(|dot| clip.is_none_or(|clip| clip.contains(&dot.center)));
         let stops = dots.map(|dot| {
-            let (canvas, child, side) = (cx.entity(), dot.child, px(SIDE * dot.scale));
+            let (canvas_view, child, side) = (cx.entity(), dot.child, px(SIDE * dot.scale));
             let place = Bounds { origin: dot.center - corner - gpui::point(side / 2., side / 2.), size: size(side, side) };
             let go = move |window: &mut Window, cx: &mut App| {
-                canvas.update(cx, |canvas, cx| match canvas.cards[child].is_docked {
-                    true => canvas.open_note(child, true, false, window, cx),
-                    false => canvas.lead_to(child, true, window, cx),
+                canvas_view.update(cx, |canvas_view, cx| match canvas_view.cards[child].is_docked {
+                    true => canvas_view.open_note(child, true, false, window, cx),
+                    false => canvas_view.lead_to(child, true, window, cx),
                 })
             };
             stop(over(("dot", child), Role::Button, place), self.dot_label(child), theme, go).tab_stop(is_tab_stop).rounded_full().into_any_element()
@@ -424,15 +424,15 @@ impl Canvas {
 
     fn dot_label(&self, child: usize) -> String {
         let card = &self.cards[child];
-        let Some(node) = self.book.as_ref().and_then(|book| book.node(&card.id)) else { return String::new() };
+        let Some(document) = self.canvas.as_ref().and_then(|canvas| canvas.document(&card.id)) else { return String::new() };
         if card.is_docked && !card.is_about_a_part() {
             return "Note on this card".into();
         }
         if card.is_docked {
-            let words: Vec<&str> = node.markdown.split_whitespace().take(8).collect();
+            let words: Vec<&str> = document.markdown.split_whitespace().take(8).collect();
             return format!("Note: {}", if words.is_empty() { "empty".into() } else { words.join(" ") });
         }
-        let asked = node.origin["question"].as_str().filter(|question| !question.is_empty()).map_or_else(|| self.title_of(&card.id), str::to_string);
+        let asked = document.origin["question"].as_str().filter(|question| !question.is_empty()).map_or_else(|| self.title_of(&card.id), str::to_string);
         format!("{}: {asked}{}", if card.is_note { "Note" } else { "Answer" }, if card.is_pending { " (writing)" } else { "" })
     }
 
@@ -466,25 +466,25 @@ impl Canvas {
         }
         let view = self.pane_view(index);
         let place = |area: Bounds<Pixels>| Bounds { origin: area.origin - corner, ..area };
-        let document = &view.layout.document;
-        let canvas = cx.entity();
+        let parsed = &view.layout.parsed;
+        let canvas_view = cx.entity();
         let mut stops = vec![];
         if let (Some(strip), Some((area, more))) = (&pane.strip, super::reader::strip_place(pane, &view)) {
-            let (own, source) = (canvas.clone(), pane.id.clone());
-            let go = move |window: &mut Window, cx: &mut App| own.update(cx, |canvas, cx| canvas.jump_to_source(&source, true, window, cx));
-            stops.push(stop(over("source", Role::Link, place(area)), "See this in its original context", &theme, go).tooltip(tip("See this in its original context")).aria_description(strip.document.text.clone()).into_any_element());
+            let (own, source) = (canvas_view.clone(), pane.id.clone());
+            let go = move |window: &mut Window, cx: &mut App| own.update(cx, |canvas_view, cx| canvas_view.jump_to_source(&source, true, window, cx));
+            stops.push(stop(over("source", Role::Link, place(area)), "See this in its original context", &theme, go).tooltip(tip("See this in its original context")).aria_description(strip.parsed.text.clone()).into_any_element());
             if pane.is_cut() {
-                let own = canvas.clone();
+                let own = canvas_view.clone();
                 let toggle = move |_: &mut Window, cx: &mut App| {
-                    own.update(cx, |canvas, cx| {
-                        canvas.reader.panes[index].is_strip_open ^= true;
+                    own.update(cx, |canvas_view, cx| {
+                        canvas_view.reader.panes[index].is_strip_open ^= true;
                         cx.notify();
                     })
                 };
                 stops.push(stop(over("more", Role::Button, place(more)), if pane.is_strip_open { "Less" } else { "More" }, &theme, toggle).aria_expanded(pane.is_strip_open).into_any_element());
             }
         }
-        for (at, block) in document.blocks.iter().enumerate().filter(|_| reads) {
+        for (at, block) in parsed.blocks.iter().enumerate().filter(|_| reads) {
             let Some(area) = view.passage(&block.range) else { continue };
             let text = match &block.kind {
                 Kind::Check { check, state, .. } if state["revealed"] == true => format!("{}\n{}", check.question, check.explanation.as_deref().unwrap_or_default()),
@@ -492,9 +492,9 @@ impl Canvas {
                 Kind::Broken { source, reason } => format!("{reason}\n{source}"),
                 // Diagrams, pages and images have names of their own.
                 Kind::Figure if block.range.is_empty() => continue,
-                _ => document.words(&block.range),
+                _ => parsed.words(&block.range),
             };
-            stops.push(match heading_level(document, block) {
+            stops.push(match heading_level(parsed, block) {
                 Some(level) => over(("block", at), Role::Heading, place(area)).aria_label(text).aria_level(level).into_any_element(),
                 _ => words(("block", at), text, place(area)).into_any_element(),
             });
@@ -502,7 +502,7 @@ impl Canvas {
         stops.extend(self.passages(card, &theme, corner, true, cx));
         stops.extend(self.margin_stops(card, &theme, corner, true, cx));
         if let Some(button) = self.tail_button(index) {
-            let press = move |window: &mut Window, cx: &mut App| canvas.update(cx, |canvas, cx| canvas.press_button(card, Part::Retry, true, window, cx));
+            let press = move |window: &mut Window, cx: &mut App| canvas_view.update(cx, |canvas_view, cx| canvas_view.press_button(card, Part::Retry, true, window, cx));
             stops.push(stop(over("tail", Role::Button, place(button)), self.cards[card].tail.action(), &theme, press).into_any_element());
         }
         stops
@@ -510,8 +510,8 @@ impl Canvas {
 }
 
 /// The first letter of a block tells whether it is a heading.
-fn heading_level(document: &Document, block: &Block) -> Option<usize> {
-    let (_, style) = document.runs.iter().find(|(range, _)| range.contains(&block.range.start))?;
+fn heading_level(parsed: &ParsedText, block: &Block) -> Option<usize> {
+    let (_, style) = parsed.runs.iter().find(|(range, _)| range.contains(&block.range.start))?;
     match style.size {
         _ if !matches!(block.kind, Kind::Text) => None,
         _ if block.is_upper => Some(4),
@@ -530,9 +530,9 @@ mod tests {
     fn an_arrow_selects_the_nearest_card_on_its_side() {
         let place = |x: f32, y: f32, h: f32| Rect { x, y, w: 400., h };
         // A tall document with two answers beside it and a note below.
-        let (document, first, second, below) = (place(0., 0., 900.), place(500., 0., 300.), place(500., 400., 300.), place(0., 1000., 200.));
-        let from = |from: &Rect, side| nearest(from, &[document, first, second, below], side);
-        assert_eq!([from(&document, Side::Right), from(&document, Side::Bottom), from(&document, Side::Left)], [Some(1), Some(3), None]);
+        let (starting, first, second, below) = (place(0., 0., 900.), place(500., 0., 300.), place(500., 400., 300.), place(0., 1000., 200.));
+        let from = |from: &Rect, side| nearest(from, &[starting, first, second, below], side);
+        assert_eq!([from(&starting, Side::Right), from(&starting, Side::Bottom), from(&starting, Side::Left)], [Some(1), Some(3), None]);
         assert_eq!([from(&first, Side::Bottom), from(&second, Side::Top), from(&second, Side::Left), from(&second, Side::Right)], [Some(2), Some(1), Some(0), None]);
         assert_eq!(from(&below, Side::Top), Some(0));
     }

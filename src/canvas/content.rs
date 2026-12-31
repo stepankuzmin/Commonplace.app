@@ -5,7 +5,7 @@ mod lightbox;
 pub(super) mod pictures;
 pub(super) mod visual;
 
-use super::{Canvas, paint::TextPainter, view::TextView};
+use super::{CanvasView, paint::TextPainter, view::TextView};
 use crate::{
     text::{
         figure,
@@ -82,7 +82,7 @@ fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, area: 
         .child(svg().path(icon).size(px(icon_size * scale)).text_color(ink).group_hover("button", move |style| style.text_color(hovered)))
 }
 
-impl Canvas {
+impl CanvasView {
     /// Follows the pointer to the block below it.
     pub(super) fn point_at_block(&mut self, card: Option<usize>, at: Point<Pixels>, cx: &mut Context<Self>) {
         let pointed = card.and_then(|card| {
@@ -95,7 +95,7 @@ impl Canvas {
             // The button of a diagram stands over the corner of its box.
             let is_near = |index: &usize| {
                 let placed = &view.layout.figures[*index];
-                view.layout.document.figures[placed.figure].kind == figure::Kind::Mermaid && TextPainter::enlarge(&view, placed, true).contains(&at)
+                view.layout.parsed.figures[placed.figure].kind == figure::Kind::Mermaid && TextPainter::enlarge(&view, placed, true).contains(&at)
             };
             let figure = self.figure_at(card, at).or_else(|| (0..view.layout.figures.len()).find(is_near));
             let block = figure.map(Block::Figure).or_else(|| view.layout.wides.iter().position(is_on).map(Block::Code))?;
@@ -110,14 +110,14 @@ impl Canvas {
 
     fn titled_at(&self, card: usize, at: Point<Pixels>) -> Option<(usize, Bounds<Pixels>, SharedString)> {
         let view = self.text_view(card);
-        let document = &view.layout.document;
+        let parsed = &view.layout.parsed;
         if !view.clip.contains(&at) {
             return None;
         }
         if let Some((_, place, words)) = self.figure_at(card, at).and_then(|index| self.chip(card, index)).filter(|(_, place, _)| place.contains(&at)) {
             return Some((card, place, words.into()));
         }
-        if document.titles.is_empty() {
+        if parsed.titles.is_empty() {
             return None;
         }
         let (titled, place) = match self.figure_at(card, at) {
@@ -125,12 +125,12 @@ impl Canvas {
             None => {
                 let (x, y) = view.to_text(at);
                 let link = view.layout.link_index_at(x, y, view.shifts)?;
-                let mut runs = document.runs.iter().filter(|(_, style)| style.link == Some(link)).map(|(range, _)| range);
+                let mut runs = parsed.runs.iter().filter(|(_, style)| style.link == Some(link)).map(|(range, _)| range);
                 let first = runs.next()?;
                 (Titled::Link(link), view.passage(&(first.start..runs.next_back().unwrap_or(first).end))?)
             }
         };
-        Some((card, place.intersect(&view.clip), document.title_of(titled)?.to_string().into()))
+        Some((card, place.intersect(&view.clip), parsed.title_of(titled)?.to_string().into()))
     }
 
     /// Gives the keyboard to the first option of a quiz that was just started again, as soon as it is there.
@@ -160,7 +160,7 @@ impl Canvas {
         }
         let view = self.text_view(card);
         let id = &self.cards[card].id;
-        let copied = self.content.copied.as_ref().filter(|(node, ..)| node == id).map(|(_, block, _)| *block);
+        let copied = self.content.copied.as_ref().filter(|(document, ..)| document == id).map(|(_, block, _)| *block);
         let pointed = self.content.pointed.filter(|(pointed, _)| *pointed == card).map(|(_, block)| block);
         let code = match pointed {
             Some(Block::Code(index)) => Some(index),
@@ -185,21 +185,21 @@ impl Canvas {
         let button = button(("copy-code", index), if is_copied { "Copied" } else { "Copy code" }, area, if is_copied { ("check", 14.) } else { ("copy", 14.) }, if is_copied { (theme.success, theme.success) } else { (theme.dim, theme.heading) }, scale);
         let border = if is_copied { between(theme.border, theme.success, 0.45) } else { theme.border };
         let button = button.bg(theme.code).border_color(border).hover(move |style| style.bg(theme.card).border_color(if is_copied { border } else { theme.border_strong }));
-        Some(button.tooltip(crate::controls::tip(if is_copied { "Copied" } else { "Copy" })).on_click(cx.listener(move |canvas, _, _, cx| canvas.copy_code(card, index, cx))).into_any_element())
+        Some(button.tooltip(crate::controls::tip(if is_copied { "Copied" } else { "Copy" })).on_click(cx.listener(move |canvas_view, _, _, cx| canvas_view.copy_code(card, index, cx))).into_any_element())
     }
 
     pub(super) fn copy_code(&mut self, card: usize, index: usize, cx: &mut Context<Self>) {
         let view = self.text_view(card);
         let Some(range) = view.layout.wides.get(index).and_then(|wide| wide.code.clone()) else { return };
-        cx.write_to_clipboard(ClipboardItem::new_string(view.layout.document.text[range].to_owned()));
+        cx.write_to_clipboard(ClipboardItem::new_string(view.layout.parsed.text[range].to_owned()));
         let now = Instant::now();
         self.content.copied = Some((self.cards[card].id.clone(), index, now));
         cx.notify();
-        cx.spawn(async move |canvas, cx| {
+        cx.spawn(async move |canvas_view, cx| {
             cx.background_executor().timer(Duration::from_millis(1800)).await;
-            let _ = canvas.update(cx, |canvas, cx| {
-                if canvas.content.copied.as_ref().is_some_and(|(_, _, last)| *last == now) {
-                    canvas.content.copied = None;
+            let _ = canvas_view.update(cx, |canvas_view, cx| {
+                if canvas_view.content.copied.as_ref().is_some_and(|(_, _, last)| *last == now) {
+                    canvas_view.content.copied = None;
                     cx.notify();
                 }
             });
@@ -210,11 +210,11 @@ impl Canvas {
     /// The corner that changes the size of an image, or the button that enlarges a diagram or a page.
     fn figure_button(&self, card: usize, view: &TextView, index: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let placed = *view.layout.figures.get(index)?;
-        let kind = &view.layout.document.figures[placed.figure].kind;
+        let kind = &view.layout.parsed.figures[placed.figure].kind;
         if placed.is_unknown {
             return None;
         }
-        if matches!(kind, figure::Kind::Image { origin: figure::Origin::Region, .. }) {
+        if matches!(kind, figure::Kind::Image { origin: figure::Origin::Area, .. }) {
             return None;
         }
         if matches!(kind, figure::Kind::Image { .. }) {
@@ -230,7 +230,7 @@ impl Canvas {
         let label = if *kind == figure::Kind::Mermaid { "Open diagram fullscreen" } else { "Open visual fullscreen" };
         let (theme, key) = (*theme, placed.key);
         let button = button(("enlarge", index), label, area, ("expand", 16.), (theme.dim, theme.heading), view.scale).tooltip(crate::controls::tip("Open fullscreen")).bg(theme.card).border_color(theme.text.opacity(0.22)).shadow_sm().hover(move |style| style.bg(theme.bar));
-        (view.clip.contains(&area.origin) && view.clip.contains(&area.bottom_right())).then(|| button.on_click(cx.listener(move |canvas, _, window, cx| canvas.open_figure(card, placed.figure, key, window, cx))).into_any_element())
+        (view.clip.contains(&area.origin) && view.clip.contains(&area.bottom_right())).then(|| button.on_click(cx.listener(move |canvas_view, _, window, cx| canvas_view.open_figure(card, placed.figure, key, window, cx))).into_any_element())
     }
 
     /// Where the button is that loads the pictures from the web, if some wait.
@@ -243,16 +243,16 @@ impl Canvas {
     fn load_control(&self, card: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (area, scale, theme) = (self.load_button(card)?, self.text_view(card).scale, *theme);
         let button = div().id("load-pictures").absolute().left(area.left()).top(area.top()).w(area.size.width).h(area.size.height).block_mouse_except_scroll().cursor_pointer().rounded(px(6. * scale));
-        Some(button.hover(move |style| style.bg(theme.highlight)).on_click(cx.listener(move |canvas, _, _, cx| canvas.load_pictures(card, cx))).into_any_element())
+        Some(button.hover(move |style| style.bg(theme.highlight)).on_click(cx.listener(move |canvas_view, _, _, cx| canvas_view.load_pictures(card, cx))).into_any_element())
     }
 
     /// Loads the pictures from the web that a text shows now. Any other picture in it waits for another click.
     pub(super) fn load_pictures(&mut self, card: usize, cx: &mut Context<Self>) {
         let id = self.cards[card].id.clone();
-        let pictures: Vec<String> = self.cards[card].document.blocked().collect();
-        let Some(book) = self.book.as_mut().filter(|_| !pictures.is_empty()) else { return };
-        book.allow_pictures(&id, pictures);
-        self.saver.save_loads(book.clone());
+        let pictures: Vec<String> = self.cards[card].parsed.blocked().collect();
+        let Some(canvas) = self.canvas.as_mut().filter(|_| !pictures.is_empty()) else { return };
+        canvas.allow_pictures(&id, pictures);
+        self.saver.save_loads(canvas.clone());
         self.lay_out_soon(&id, cx);
         cx.notify();
     }
@@ -266,7 +266,7 @@ impl Canvas {
                 Paint::Again(block) => (block, None),
                 _ => return None,
             };
-            let Kind::Check { check, state, .. } = &view.layout.document.blocks[block].kind else { return None };
+            let Kind::Check { check, state, .. } = &view.layout.parsed.blocks[block].kind else { return None };
             let Shape { x, y, w, h, .. } = *shape;
             let area = bounds(view.origin + point(px(x * view.scale), px(y * view.scale)), size(px(w * view.scale), px(h * view.scale)));
             // After an answer the other options cannot be chosen any more.
@@ -279,10 +279,10 @@ impl Canvas {
     pub(super) fn choose_option(&mut self, card: usize, block: usize, option: Option<usize>, cx: &mut Context<Self>) {
         let id = self.cards[card].id.clone();
         // A quiz without an id cannot keep its answer.
-        let Some(Kind::Check { id: Some(quiz), check, .. }) = self.text_view(card).layout.document.blocks.get(block).map(|block| block.kind.clone()) else { return };
-        if let Some(book) = &mut self.book {
-            book.choose(&id, &quiz, option, check.answer);
-            // On the canvas only a card that the keyboard has reached has options for the keyboard.
+        let Some(Kind::Check { id: Some(quiz), check, .. }) = self.text_view(card).layout.parsed.blocks.get(block).map(|block| block.kind.clone()) else { return };
+        if let Some(canvas) = &mut self.canvas {
+            canvas.choose(&id, &quiz, option, check.answer);
+            // In the canvas view only a card that the keyboard has reached has options for the keyboard.
             if option.is_none() && (self.reader.is_shown || self.is_keyed(card)) {
                 self.content.restarted = Some((id.clone(), block));
             }
@@ -309,7 +309,7 @@ impl Canvas {
                 .border(px(scale.max(0.5)))
                 .border_color(theme.border.opacity(0.))
                 .hover(|style| style.border_color(theme.accent).shadow(vec![glow.clone()]))
-                .on_click(cx.listener(move |canvas, _, _, cx| canvas.choose_option(card, block, option, cx)))
+                .on_click(cx.listener(move |canvas_view, _, _, cx| canvas_view.choose_option(card, block, option, cx)))
                 .into_any_element()
         });
         controls.collect()

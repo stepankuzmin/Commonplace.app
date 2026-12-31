@@ -1,7 +1,7 @@
 //! Where a person asks: a field at the selected text, and a field at the end of a document in the reader.
 
 use super::{
-    Canvas,
+    CanvasView,
     pdf::{PagePassage, Surface},
     wake::AWAKE,
 };
@@ -52,18 +52,18 @@ impl Popup {
 
 const POPUP_WIDTH: f32 = 372.;
 /// The field in which a person asks about selected text.
-fn new_field(window: &mut Window, cx: &mut Context<Canvas>) -> Entity<Composer> {
+fn new_field(window: &mut Window, cx: &mut Context<CanvasView>) -> Entity<Composer> {
     let field = cx.new(|cx| Composer::new(5, window, cx));
     field.update(cx, |field, _| field.selection = true);
     field
 }
 
-/// A field that floats over the canvas or a text: at selected words, and in the place of a new card.
+/// A field that floats over the canvas view or a text: at selected words, and in the place of a new card.
 pub(super) fn floating(field: &Entity<Composer>, at: Point<Pixels>, width: f32, scale: f32) -> Div {
     div().absolute().left(at.x).top(at.y).w(px(width * scale)).shadow_lg().rounded(px(12. * scale)).child(field.clone())
 }
 
-impl Canvas {
+impl CanvasView {
     /// What every empty field for a question or a note says.
     pub(super) fn field_hint(&self, cx: &Context<Self>) -> &'static str {
         if self.is_agent_away(cx) { "Ask or note. The agent answers when it is back…" } else { HINT }
@@ -73,7 +73,7 @@ impl Canvas {
     pub(super) fn open_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = self.selection.as_ref() else { return };
         let card = &self.cards[selection.card];
-        if card.document.text[selection.range.clone()].trim().is_empty() {
+        if card.parsed.text[selection.range.clone()].trim().is_empty() {
             return;
         }
         let passage = Passage::Text(selection.range.clone());
@@ -86,13 +86,13 @@ impl Canvas {
         }
         let card = self.cards[card].id.clone();
         let composer = new_field(window, cx);
-        let unsent = self.book.as_ref().map(|book| book.unsent(Field::Passage(&card)).to_string()).unwrap_or_default();
+        let unsent = self.canvas.as_ref().map(|canvas| canvas.unsent(Field::Passage(&card)).to_string()).unwrap_or_default();
         composer.update(cx, |composer, cx| {
             composer.can_note = !matches!(passage, Passage::Block { .. });
             composer.go_on_with(&unsent, window, cx);
         });
         window.focus(&composer.focus_handle(cx), cx);
-        let events = cx.subscribe_in(&composer, window, |canvas, _, event, window, cx| canvas.popup_event(event, window, cx));
+        let events = cx.subscribe_in(&composer, window, |canvas_view, _, event, window, cx| canvas_view.popup_event(event, window, cx));
         self.popup = Some(Popup { composer, card, passage, _events: events });
         cx.notify();
     }
@@ -168,24 +168,24 @@ impl Canvas {
         }
     }
 
-    /// Keeps the words in a field with the book, so that they are there again when the field is.
+    /// Keeps the words in a field with the canvas, so that they are there again when the field is.
     pub(super) fn keep_unsent(&mut self, field: Field, words: &str, cx: &mut Context<Self>) {
-        if self.book.as_mut().is_some_and(|book| book.set_unsent(field, words)) {
+        if self.canvas.as_mut().is_some_and(|canvas| canvas.set_unsent(field, words)) {
             self.save_soon(false, cx);
         }
     }
 
-    /// Shows the words that were not sent when the book was open the last time. Those about selected words come back with the next selection on their card, and those of a branch with the next branch from it.
+    /// Shows the words that were not sent when the canvas was open the last time. Those about selected words come back with the next selection on their card, and those of a branch with the next branch from it.
     pub(super) fn show_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(book) = &self.book else { return };
+        let Some(canvas) = &self.canvas else { return };
         if let Some((composer, _)) = &self.reader.composer {
-            composer.update(cx, |composer, cx| composer.go_on_with(book.unsent(Field::Reader), window, cx));
+            composer.update(cx, |composer, cx| composer.go_on_with(canvas.unsent(Field::Reader), window, cx));
         }
     }
 
     /// Whether a card is being changed, or a branch from it has words that were not sent.
     pub(super) fn has_draft(&self, id: &str) -> bool {
-        self.is_writing_on(id) || self.book.as_ref().is_some_and(|book| !book.unsent(Field::Below(id)).is_empty())
+        self.is_writing_on(id) || self.canvas.as_ref().is_some_and(|canvas| !canvas.unsent(Field::Below(id)).is_empty())
     }
 
     /// Below the selected text, or above it when there is no room. It fades away with text that is scrolled out of sight.
