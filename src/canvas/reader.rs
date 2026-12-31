@@ -152,7 +152,7 @@ impl Pane {
     }
 
     /// Where the text starts, from the top of the pane before it is scrolled.
-    fn text_top(&self) -> f32 {
+    pub fn text_top(&self) -> f32 {
         BAR + if self.strip.is_some() { BEFORE_STRIP } else { BELOW_BAR } + self.strip_height()
     }
 }

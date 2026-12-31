@@ -11,14 +11,14 @@ use crate::{
     text::{
         figure,
         layout::{Allow, Paint, Shape},
-        markdown::{Kind, Titled, shown_address},
+        markdown::{Kind, Titled, parse_document, shown_address},
         remote::names,
     },
     theme::{Theme, between},
 };
 use gpui::{AnyElement, Bounds, ClipboardItem, Context, BoxShadow, Div, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, bounds, div, point, px, size, svg};
 use pictures::Pictures;
-use std::time::{Duration, Instant};
+use std::{sync::Arc, time::{Duration, Instant}};
 
 #[derive(Default)]
 pub(super) struct Content {
@@ -273,6 +273,20 @@ impl CanvasView {
     pub(super) fn load_pictures(&mut self, card: usize, cx: &mut Context<Self>) {
         let pictures: Vec<String> = self.cards[card].parsed.blocked().collect();
         cx.global_mut::<Access>().images.load(pictures);
+    }
+
+    /// Follows what the person has allowed or taken back while the cards were made. It does not wait, because the first frame loads pictures.
+    pub(super) fn follow_loads(&mut self, cx: &mut Context<Self>) {
+        let system = self.system(cx);
+        let is_old = |figure: &figure::Figure| figure.web != figure::Web::None && figure.remote().is_some_and(|(picture, _)| self.loads.allows(&picture) != (figure.web == figure::Web::Open));
+        let mut rough = vec![];
+        for card in self.cards.iter_mut().filter(|card| card.parsed.figures.iter().any(is_old)) {
+            let Some(document) = self.canvas.as_ref().and_then(|canvas| canvas.document(&card.id)) else { continue };
+            let parsed = Arc::new(parse_document(document, &self.loads));
+            rough.extend(parsed.is_rough.then(|| card.id.clone()));
+            card.change(|card| card.set_parsed(parsed.clone(), &system));
+        }
+        rough.iter().for_each(|id| self.lay_out_soon(id, cx));
     }
 
     /// Follows what the person has allowed or taken back in any window: shows or hides pictures, and lets answers go on that wait for the web.

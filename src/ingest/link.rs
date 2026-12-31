@@ -68,8 +68,11 @@ struct Page {
     bytes: Vec<u8>,
 }
 
-fn download(mut url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr) -> bool) -> Result<Page> {
-    let deadline = Instant::now() + PATIENCE;
+fn download(url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr) -> bool) -> Result<Page> {
+    download_until(Instant::now() + PATIENCE, url, limit, schemes, is_allowed)
+}
+
+fn download_until(deadline: Instant, mut url: Url, limit: usize, schemes: &[&str], is_allowed: fn(IpAddr) -> bool) -> Result<Page> {
     for _ in 0..=5 {
         let endpoint = target(&url, schemes, is_allowed)?;
         let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
@@ -122,7 +125,11 @@ fn problem(code: Option<i32>) -> String {
 }
 
 pub(crate) fn fetch_image(url: &Url) -> Result<Vec<u8>> {
-    Ok(download(url.clone(), 20 * 1024 * 1024, IMAGES, public)?.bytes)
+    fetch_image_until(Instant::now() + PATIENCE, url)
+}
+
+pub(crate) fn fetch_image_until(deadline: Instant, url: &Url) -> Result<Vec<u8>> {
+    Ok(download_until(deadline, url.clone(), 20 * 1024 * 1024, IMAGES, public)?.bytes)
 }
 
 pub fn open(store: &Store, input: &str, say: &dyn Fn(String)) -> Result<Canvas> {
@@ -334,6 +341,15 @@ mod tests {
         let requests = serving.join().unwrap();
         assert!(requests.iter().all(|request| !request.contains("cookie:") && !request.contains("authorization:")));
         assert!(requests.iter().all(|request| request.contains("\r\nuser-agent: mozilla/5.0 (compatible; commonplace)\r\n")), "{requests:?}");
+    }
+
+    #[test]
+    fn a_site_that_says_nothing_is_left_at_the_deadline() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/a.png", server.local_addr().unwrap())).unwrap();
+        let start = Instant::now();
+        let error = download_until(start + Duration::from_millis(2500), url, 100, PAGES, |_| true).err().unwrap();
+        assert!(error.to_string().contains("too long") && start.elapsed() < Duration::from_secs(10), "{error} after {:?}", start.elapsed());
     }
 
     #[test]

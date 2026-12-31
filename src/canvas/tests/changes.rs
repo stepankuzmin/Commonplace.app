@@ -320,7 +320,7 @@ fn the_app_asks_and_stops_for_an_agent_when_the_person_agrees(cx: &mut TestAppCo
     let document = canvas_view.read_with(cx, |canvas_view, _| canvas_view.canvas.as_ref().unwrap().documents[&asked[0]].clone());
     assert_eq!((asked.len(), &document.origin["question"], &document.origin["anchor"]["offset_start"]), (1, &json!("How deep?"), &json!(4)));
     agree(&mut agent, &canvas_view, "o2", json!({ "op": "stop", "id": asked[0] }), cx);
-    assert!(canvas_view.read_with(cx, |canvas_view, _| canvas_view.running[&asked[0]].is_stopped()));
+    assert!(canvas_view.read_with(cx, |canvas_view, _| !canvas_view.running.contains_key(&asked[0])));
     canvas_view.update(cx, |canvas_view, cx| canvas_view.receive(&asked[0], crate::ai::Part::End(Err(crate::ai::Failure::new(crate::ai::Kind::Stopped, "Stopped."))), cx));
     agree(&mut agent, &canvas_view, "o3", json!({ "op": "retry", "id": asked[0] }), cx);
     assert!(canvas_view.read_with(cx, |canvas_view, _| canvas_view.running.contains_key(&asked[0])));
@@ -425,6 +425,11 @@ impl Reading {
     fn start(canvas_view: &Entity<CanvasView>, cx: &mut VisualTestContext) -> Reading {
         canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.ask(canvas_view.index_of("b").unwrap(), None, "What is new?", None, window, cx));
         let known = canvas_view.read_with(cx, |canvas_view, _| canvas_view.canvas.as_ref().unwrap().documents.keys().next_back().unwrap().clone());
+        Reading::go_on(known, canvas_view, cx)
+    }
+
+    /// The model wants the page only now, after the answer has begun.
+    fn go_on(known: String, canvas_view: &Entity<CanvasView>, cx: &mut VisualTestContext) -> Reading {
         let (tools, calls) = canvas_view.update(cx, |canvas_view, cx| canvas_view.tools_for_answer(&known, Choice::OpenRouter, cx).unwrap());
         assert!(tools.list.iter().any(|tool| tool["name"] == "web_page"), "the model knows from the start that there is a way to the web");
         let run = tools.run.clone();
@@ -491,7 +496,162 @@ fn an_answer_asks_on_its_card_before_it_uses_the_web(cx: &mut TestAppContext) {
     let reading = Reading::start(&canvas_view, cx);
     reading.wait_for_wish(&canvas_view, cx);
     canvas_view.update(cx, |canvas_view, cx| canvas_view.stop(&reading.id, cx));
+    assert_eq!(reading.wish(&canvas_view, cx), None);
     assert_eq!(reading.error(cx), "forbidden");
+}
+
+#[gpui::test]
+fn a_card_asks_nothing_after_its_answer_has_failed_or_gone_to_an_agent(cx: &mut TestAppContext) {
+    use crate::ai::{Failure, Kind, Part};
+    cx.executor().allow_parking();
+    let (canvas_view, cx) = open_canvas(tree(), cx);
+    let reading = Reading::start(&canvas_view, cx);
+    reading.wait_for_wish(&canvas_view, cx);
+    canvas_view.update(cx, |canvas_view, cx| canvas_view.receive(&reading.id, Part::End(Err(Failure::new(Kind::Provider, "No."))), cx));
+    assert_eq!(reading.wish(&canvas_view, cx), None, "the answer has failed");
+    assert_eq!(reading.error(cx), "forbidden");
+
+    let reading = Reading::start(&canvas_view, cx);
+    reading.wait_for_wish(&canvas_view, cx);
+    let _agent = Agent::open(&canvas_view, cx);
+    assert_eq!(reading.wish(&canvas_view, cx), None, "the agent answers now");
+    assert_eq!(reading.error(cx), "forbidden");
+}
+
+#[gpui::test]
+fn an_answer_that_asks_while_its_card_is_removed_asks_when_the_card_is_back(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (canvas_view, cx) = open_canvas(tree(), cx);
+    let remove = |id: &str, cx: &mut VisualTestContext| canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.remove_branch(canvas_view.index_of(id).unwrap(), window, cx));
+    let undo = |cx: &mut VisualTestContext| canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.press_toast(window, cx));
+    let reading = Reading::start(&canvas_view, cx);
+    remove(&reading.id, cx);
+    let waits = |cx: &VisualTestContext| canvas_view.read_with(cx, |canvas_view, _| canvas_view.removal.as_ref().unwrap().running[&reading.id].waits.is_some());
+    for _ in 0..2000 {
+        cx.run_until_parked();
+        if waits(cx) || reading.result.is_finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!reading.result.is_finished(), "nobody has said no");
+    undo(cx);
+    assert!(reading.wish(&canvas_view, cx).is_some());
+    canvas_view.read_with(cx, |canvas_view, _| assert!(matches!(canvas_view.cards[canvas_view.index_of(&reading.id).unwrap()].tail, card::Tail::Waiting(_))));
+    // What the person allows in the meantime counts for this one too.
+    remove(&reading.id, cx);
+    cx.update(|_, cx| crate::settings::access::set(crate::settings::access::Kind::Search, true, cx));
+    undo(cx);
+    assert_eq!(reading.wish(&canvas_view, cx), None);
+    assert_eq!(reading.error(cx), "missing_source");
+}
+
+#[gpui::test]
+fn a_message_about_the_web_leaves_a_removed_branch_its_undo(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (canvas_view, cx) = open_canvas(tree(), cx);
+    canvas_view.update(cx, |canvas_view, _| canvas_view.camera.scale = 0.2);
+    let reading = Reading::start(&canvas_view, cx);
+    canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.remove_branch(canvas_view.index_of("d").unwrap(), window, cx));
+    reading.wait_for_wish(&canvas_view, cx);
+    assert!(said(&canvas_view, "An answer asks to use the web.", cx));
+    canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.press_toast(window, cx));
+    assert!(canvas_view.read_with(cx, |canvas_view, _| canvas_view.index_of("d").is_some()), "the button still brings the branch back");
+    canvas_view.update(cx, |canvas_view, cx| canvas_view.stop(&reading.id, cx));
+    assert_eq!(reading.error(cx), "forbidden");
+}
+
+#[gpui::test]
+fn the_message_about_the_web_comes_when_a_removal_ends(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    // The branch with the answer comes back, or another branch comes back or is gone for good.
+    for (is_own, comes_back) in [(true, true), (false, true), (false, false)] {
+        let (canvas_view, cx) = open_canvas(tree(), cx);
+        canvas_view.update(cx, |canvas_view, _| canvas_view.camera.scale = 0.2);
+        let reading = Reading::start(&canvas_view, cx);
+        let removed = if is_own { reading.id.clone() } else { "d".into() };
+        canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.remove_branch(canvas_view.index_of(&removed).unwrap(), window, cx));
+        let waits = |cx: &VisualTestContext| canvas_view.read_with(cx, |canvas_view, _| {
+            let running = canvas_view.running.get(&reading.id).or(canvas_view.removal.as_ref().unwrap().running.get(&reading.id));
+            running.unwrap().waits.is_some()
+        });
+        for _ in 0..2000 {
+            cx.run_until_parked();
+            if waits(cx) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(waits(cx));
+        if comes_back {
+            canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.press_toast(window, cx));
+        } else {
+            cx.executor().advance_clock(Duration::from_secs(7));
+        }
+        cx.run_until_parked();
+        assert!(canvas_view.read_with(cx, |canvas_view, _| canvas_view.removal.is_none() && canvas_view.index_of(&removed).is_some() == comes_back));
+        assert!(said(&canvas_view, "An answer asks to use the web.", cx), "own: {is_own}, back: {comes_back}");
+        canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.press_toast(window, cx));
+        assert_eq!(canvas_view.read_with(cx, |canvas_view, _| canvas_view.selected_card.clone()).as_ref(), Some(&reading.id));
+        canvas_view.update(cx, |canvas_view, cx| canvas_view.stop(&reading.id, cx));
+        assert_eq!(reading.error(cx), "forbidden");
+    }
+}
+
+#[gpui::test]
+fn the_message_about_the_web_leads_to_the_buttons_themselves(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for place in ["in sight", "collapsed", "scrolled", "scrolled in the reader", "below a long question", "below a long question in the reader", "at the lower edge"] {
+        let (canvas_view, cx) = open_canvas(tree(), cx);
+        let question = "What is new? ".repeat(if place.contains("long question") { 600 } else { 1 });
+        canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.ask(canvas_view.index_of("b").unwrap(), None, &question, None, window, cx));
+        let id = canvas_view.read_with(cx, |canvas_view, _| canvas_view.running.keys().next().unwrap().clone());
+        canvas_view.update(cx, |canvas_view, cx| canvas_view.receive(&id, crate::ai::Part::Text("One more sentence. ".repeat(600)), cx));
+        cx.run_until_parked();
+        canvas_view.update_in(cx, |canvas_view, window, cx| {
+            let card = canvas_view.index_of(&id).unwrap();
+            canvas_view.dive_to(card, true, cx);
+            match place {
+                "collapsed" => canvas_view.collapse(card, crate::canvas::fold::Scope::Card, cx),
+                "scrolled" => assert!(canvas_view.cards[card].scroll_by(900.)),
+                "scrolled in the reader" => {
+                    canvas_view.open_in_reader(&id, window, cx);
+                    canvas_view.reader.flight = None;
+                    let pane = canvas_view.reader.index_of(&id).unwrap();
+                    canvas_view.scroll_pane(pane, 900., cx);
+                }
+                "below a long question in the reader" => {
+                    canvas_view.open_in_reader(&id, window, cx);
+                    canvas_view.reader.flight = None;
+                    let pane = canvas_view.reader.index_of(&id).unwrap();
+                    canvas_view.reader.panes[pane].is_strip_open = true;
+                }
+                // The bar would begin in the window, and its buttons would be below it.
+                "at the lower edge" => canvas_view.camera.y += f32::from(canvas_view.area.bottom() - canvas_view.text_view(card).origin.y) - 10.,
+                _ => {}
+            }
+        });
+        cx.run_until_parked();
+        let reading = Reading::go_on(id, &canvas_view, cx);
+        reading.wait_for_wish(&canvas_view, cx);
+        assert_eq!(said(&canvas_view, "An answer asks to use the web.", cx), place != "in sight", "{place}");
+        let button = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            canvas_view.read_with(cx, |canvas_view, _| canvas_view.allow_button(canvas_view.index_of(&reading.id).unwrap(), Allow::Search).is_some_and(|button| canvas_view.area.contains(&button.center())))
+        };
+        assert_eq!(button(cx), place == "in sight", "{place}");
+        if place != "in sight" {
+            canvas_view.update_in(cx, |canvas_view, window, cx| {
+                canvas_view.press_toast(window, cx);
+                if let Some((_, to, _)) = canvas_view.glide.take() {
+                    canvas_view.camera = to;
+                }
+            });
+        }
+        assert!(button(cx), "{place}");
+        canvas_view.update(cx, |canvas_view, cx| canvas_view.stop(&reading.id, cx));
+        assert_eq!(reading.error(cx), "forbidden");
+    }
 }
 
 #[gpui::test]

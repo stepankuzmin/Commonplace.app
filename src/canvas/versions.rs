@@ -2,6 +2,7 @@
 
 use super::{CanvasView, agent, asking::Passage, library::ago, reader::BAR};
 use crate::{
+    ai::{Failure, Kind, Part},
     book::{Canvas, Document, ids, shorten, versions::{State, Unsettled}},
     controls::{icon, popover, press, with_menu_keys},
     text::{passages::find_again, source},
@@ -229,8 +230,8 @@ impl CanvasView {
     pub(super) fn stop(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(running) = self.running.get(id) {
             running.stop();
-            // Its thread may wait for the person.
-            return self.decide_web(id, false, cx);
+            // Its thread goes on until a tool returns, which can take minutes. Nothing that it says after this arrives.
+            return self.receive(id, Part::End(Err(Failure::new(Kind::Stopped, "Stopped."))), cx);
         }
         if self.has_answer_before(id) {
             self.tell_agent_removed(&[id.to_string()], cx);

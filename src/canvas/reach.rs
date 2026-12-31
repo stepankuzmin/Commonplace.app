@@ -1,7 +1,7 @@
 //! What the model that answers in the app may use: the canvas it answers in, the MCP servers of the settings, and the web, for which it asks
 //! the person the first time.
 
-use super::{CanvasView, agent, card::Tail};
+use super::{CanvasView, agent, card::Tail, fold::Scope, reader::BAR};
 use crate::{
     ai::tools::{Tools, Web, Wish, not_allowed},
     book::shorten,
@@ -12,7 +12,7 @@ use crate::{
     text::markdown::shown_address,
 };
 use futures::{StreamExt, channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded}};
-use gpui::Context;
+use gpui::{Context, point, px};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
 
@@ -132,14 +132,41 @@ impl CanvasView {
             let _ = reply.send(true);
             return;
         }
+        let waiting = Waiting { wish: words_of(wish), reply };
+        // An answer of a removed branch asks when it comes back.
+        if let Some(running) = self.removal.as_mut().and_then(|removal| removal.running.get_mut(id)) {
+            running.waits = Some(waiting);
+            return;
+        }
         let Some(running) = self.running.get_mut(id) else { return };
-        running.waits = Some(Waiting { wish: words_of(wish), reply });
+        running.waits = Some(waiting);
         self.show_wish(id, cx);
+        self.tell_about_wish(id, cx);
+    }
+
+    /// Leads the person to an answer that waits where they cannot see its buttons.
+    fn tell_about_wish(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.index_of(id).is_some_and(|card| self.can_answer_on(card)) {
+            // The message of a removal must stay, because the branch is gone for good when it goes away.
+            if self.removal.is_some() {
+                return self.show_toast("An answer asks to use the web.", cx);
+            }
             let id = id.to_string();
             self.show_toast_with("An answer asks to use the web.", "Show", move |canvas_view, window, cx| {
                 if let Some(card) = canvas_view.index_of(&id) {
+                    if canvas_view.cards[card].is_collapsed {
+                        canvas_view.collapse(card, Scope::Card, cx);
+                    }
+                    // The buttons stand above the text, and below a question that can be long.
+                    canvas_view.cards[card].change(|card| {
+                        card.scroll = 0.;
+                        card.scroll_by(card.above());
+                    });
                     canvas_view.go_to(card, false, window, cx);
+                    if let Some(pane) = canvas_view.reader.index_of(&id) {
+                        canvas_view.reader.panes[pane].scroll = canvas_view.reader.panes[pane].text_top() - BAR;
+                        canvas_view.scroll_pane(pane, 0., cx);
+                    }
                 }
             }, cx);
         }
@@ -147,10 +174,11 @@ impl CanvasView {
 
     /// Whether the person can see the buttons above this text and press them.
     fn can_answer_on(&self, card: usize) -> bool {
-        if self.reader.is_shown {
-            return self.reader.index_of(&self.cards[card].id).is_some();
-        }
-        !self.cards[card].is_collapsed && self.camera_of(card).scale >= super::BUTTONS && self.text_view(card).clip.intersects(&self.area)
+        let is_open = if self.reader.is_shown { self.reader.index_of(&self.cards[card].id).is_some() } else { !self.cards[card].is_collapsed && self.camera_of(card).scale >= super::BUTTONS };
+        let view = self.text_view(card);
+        // They stand at the right end of the bar above the text, which can be scrolled away. On a narrow card it is about 60 high.
+        let places = [0., 60.].map(|down| point(view.clip.right() - px(1.), view.origin.y + px(down * view.scale)));
+        is_open && places.iter().all(|place| view.clip.contains(place) && self.area.contains(place))
     }
 
     /// Lets one answer use the web, or lets it go on without.
@@ -161,14 +189,23 @@ impl CanvasView {
         }
     }
 
+    /// The answers that wait for the person.
+    fn waiting(&self) -> Vec<String> {
+        self.running.iter().filter(|(_, running)| running.waits.is_some()).map(|(id, _)| id.clone()).collect()
+    }
+
     /// The answers that wait go on once the person has allowed the web until they quit.
     pub(super) fn go_on_with_web(&mut self, cx: &mut Context<Self>) {
-        let waiting: Vec<String> = self.running.iter().filter(|(_, running)| running.waits.is_some()).map(|(id, _)| id.clone()).collect();
-        waiting.iter().for_each(|id| self.decide_web(id, true, cx));
+        self.waiting().iter().for_each(|id| self.decide_web(id, true, cx));
+    }
+
+    /// The message of a removal has gone, so the messages about answers that wait can have their button.
+    pub(super) fn tell_about_wishes(&mut self, cx: &mut Context<Self>) {
+        self.waiting().iter().for_each(|id| self.tell_about_wish(id, cx));
     }
 
     /// Shows what an answer waits for on its card, or that it goes on.
-    fn show_wish(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn show_wish(&mut self, id: &str, cx: &mut Context<Self>) {
         let waits = self.running.get(id).is_some_and(|running| running.waits.is_some());
         let Some(index) = self.index_of(id) else { return };
         self.cards[index].change(|card| match card.tail {

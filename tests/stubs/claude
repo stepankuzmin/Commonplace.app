@@ -103,6 +103,19 @@ process.stdin.on("end", async () => {
     process.exit(0);
   }
 
+  // Claude Code reads the documentation of well-known projects without a question, unless a rule tells it to ask. In auto mode it asks for
+  // no page. Older versions start in that mode when they send no statistics.
+  if (text.includes("READ_DOCS")) {
+    const after = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+    const asks = after("--permission-mode") === "default" && JSON.parse(after("--settings") ?? "{}").permissions?.ask?.includes("WebFetch");
+    const wanted = after("--permission-prompt-tool").replace("mcp__commonplace__", "");
+    const input = { url: "https://docs.python.org/3/", prompt: "What is new?" };
+    const said = asks ? JSON.parse(await callTool(server, wanted, { tool_name: "WebFetch", input, tool_use_id: "t" })) : { behavior: "nobody was asked" };
+    say(said.behavior === "deny" ? "No web." : said.behavior);
+    emit({ type: "result", is_error: false, result: "" });
+    process.exit(0);
+  }
+
   if (text.includes("USE_TOOL")) {
     say("Let me look.");
     say(`It is ${await callTool(server)}.`);

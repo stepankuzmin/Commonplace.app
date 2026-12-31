@@ -44,11 +44,6 @@ impl Running {
     pub fn stop(&self) {
         self.stop.stop();
     }
-
-    #[cfg(test)]
-    pub fn is_stopped(&self) -> bool {
-        self.stop.is_stopped()
-    }
 }
 
 impl CanvasView {
@@ -441,6 +436,8 @@ impl CanvasView {
                 }
             });
         }
+        // An answer that waited for the web asks nothing any more.
+        self.lay_out_soon(id, cx);
         self.save_soon(false, cx);
         cx.notify();
     }
@@ -553,8 +550,9 @@ mod tests {
             assert_eq!(card.part_at(x, y, true), Some(Part::Stop));
             assert!(card.tail_button().is_none());
             let index = canvas_view.index_of(&id).unwrap();
+            let stop = canvas_view.running[&id].stop.clone();
             canvas_view.press_button(index, Part::Stop, true, window, cx);
-            assert!(canvas_view.running[&id].stop.is_stopped());
+            assert!(stop.is_stopped());
             canvas_view.receive(&id, Answer::End(Err(Failure::new(Kind::Stopped, "Stopped."))), cx);
             let card = canvas_view.cards.last().unwrap();
             assert_eq!(card.part_at(x, y, true), Some(Part::Head));
@@ -573,5 +571,46 @@ mod tests {
         canvas_view.read_with(cx, |canvas_view, _| {
             assert!(canvas_view.tail_button(canvas_view.reader.panes.len() - 1).is_none());
         });
+    }
+
+    #[gpui::test]
+    fn stop_ends_an_answer_at_once_and_nothing_that_comes_later_changes_it(cx: &mut gpui::TestAppContext) {
+        use crate::ai::Part as Answer;
+        let (canvas_view, cx) = open(cx);
+        let (id, stop, late) = canvas_view.update_in(cx, |canvas_view, window, cx| {
+            canvas_view.ask(0, None, "Why?", None, window, cx);
+            let id = canvas_view.cards.last().unwrap().id.clone();
+            canvas_view.receive(&id, Answer::Text("Half".into()), cx);
+            // The parts arrive as from the thread of the answer, which goes on until a tool returns.
+            let (late, mut parts) = futures::channel::mpsc::unbounded();
+            let own_id = id.clone();
+            let running = canvas_view.running.get_mut(&id).unwrap();
+            running._parts = cx.spawn(async move |canvas_view, cx| {
+                while let Some(part) = parts.next().await {
+                    let _ = canvas_view.update(cx, |canvas_view, cx| canvas_view.receive(&own_id, part, cx));
+                }
+            });
+            (id, running.stop.clone(), late)
+        });
+        cx.run_until_parked();
+        let shown = |cx: &gpui::VisualTestContext| canvas_view.read_with(cx, |canvas_view, _| {
+            let card = canvas_view.cards.last().unwrap();
+            (card.parsed.text.clone(), card.can_stop(), matches!(card.tail, Tail::Unanswered(_)), canvas_view.running.contains_key(&id))
+        });
+        let say = |cx: &mut gpui::VisualTestContext| {
+            let _ = late.unbounded_send(Answer::Text(" and more".into()));
+            let _ = late.unbounded_send(Answer::End(Err(Failure::new(Kind::Stopped, "Stopped."))));
+            cx.run_until_parked();
+        };
+        // A part may be on its way already.
+        let _ = late.unbounded_send(Answer::Text(" and more".into()));
+        canvas_view.update(cx, |canvas_view, cx| canvas_view.stop(&id, cx));
+        assert!(stop.is_stopped());
+        assert_eq!(shown(cx), ("Half".into(), false, true, false));
+        say(cx);
+        assert_eq!(shown(cx), ("Half".into(), false, true, false));
+        canvas_view.update_in(cx, |canvas_view, window, cx| canvas_view.press_button(canvas_view.index_of(&id).unwrap(), Part::Retry, true, window, cx));
+        say(cx);
+        assert_eq!(shown(cx), (String::new(), true, false, true), "the end of the first try does not end the second");
     }
 }

@@ -330,6 +330,9 @@ impl CanvasView {
             // The provider may be at work here. The agent has its questions now.
             self.stop_all_answers();
             self.stop_transcriptions();
+            // Nor does the provider wait for the web any more.
+            let waiting: Vec<String> = self.cards.iter().filter(|card| card.parsed.wish.is_some()).map(|card| card.id.clone()).collect();
+            waiting.iter().for_each(|id| self.lay_out_soon(id, cx));
             self.show_agent_work(cx);
             // Questions that wait for a passage are not among those that the agent has.
             return self.go_on(cx);

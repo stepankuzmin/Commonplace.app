@@ -89,6 +89,23 @@ fn every_picture_loads_until_the_person_wants_to_be_asked_again(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_canvas_follows_what_the_person_allowed_while_it_was_read(cx: &mut TestAppContext) {
+    let (canvas_view, cx) = open(cx);
+    for is_allowed in [true, false] {
+        let canvas = Canvas::new("Slow", CAT, None);
+        let root = canvas.root_id.clone();
+        let cards = canvas_view.update(cx, |canvas_view, cx| card::read_cards(&canvas, &canvas_view.loads, cx.text_system()));
+        cx.update(|_, cx| access::set(Kind::Images, is_allowed, cx));
+        // Before the first frame, which would load the picture.
+        let waits = canvas_view.update_in(cx, |canvas_view, window, cx| {
+            canvas_view.show(canvas, cards, window, cx);
+            waiting(canvas_view, &root)
+        });
+        assert_eq!(waits, usize::from(!is_allowed));
+    }
+}
+
+#[gpui::test]
 fn nothing_on_the_disk_says_what_was_loaded(cx: &mut TestAppContext) {
     let (canvas_view, cx) = open(cx);
     let id = note(&canvas_view, CAT, cx);

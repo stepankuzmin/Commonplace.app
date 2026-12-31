@@ -206,6 +206,25 @@ fn a_browser_loads_nothing_from_the_web_for_a_snapshot() {
     assert!(page.find("Content-Security-Policy").unwrap() < page.find("<script").unwrap().min(page.find("<style").unwrap()), "the rules hold from the start");
 }
 
+/// A diagram has the data of its pictures in its text, and Mermaid shows an error instead of a text with more than 50,000 letters.
+#[test]
+fn a_diagram_may_be_as_long_as_the_pictures_in_it() {
+    for page in [include_str!("../../assets/snapshot/page.html"), include_str!("../../assets/drawing/page.js")] {
+        let options = page.split_once("mermaid.initialize({").or_else(|| page.split_once("n.initialize({")).unwrap().1.split_once("suppressErrorRendering").unwrap().0;
+        let most = options.split_once("maxTextSize:").expect("the limit of Mermaid holds").1.split(',').next().unwrap().trim();
+        assert!(most.parse::<f64>().unwrap() >= MOST_BYTES as f64, "{most}");
+    }
+}
+
+/// Both are changes by hand to finished JavaScript, and another build of it would lose them. Without them, a diagram with a picture that
+/// is not in the file shows no words, and a PDF is read on the thread that also scrolls, because WebKit keeps a file on the disk from its worker.
+#[test]
+fn the_page_draws_diagrams_without_their_pictures_and_starts_the_worker_of_a_pdf_itself() {
+    let page = include_str!("../../assets/snapshot/page.html");
+    assert!(page.contains(r#"}catch(e){r=await n.render("cp-mermaid-"+ ++xd,"#));
+    assert!(include_str!("../../assets/snapshot/pdf.html").contains(r#"t.startsWith("blob:")||T.isSameOrigin("#));
+}
+
 /// The page is made of finished JavaScript, so only this connects its rule with the name in the file.
 #[test]
 fn the_page_knows_a_height_that_was_chosen() {

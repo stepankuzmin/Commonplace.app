@@ -526,7 +526,7 @@ impl Card {
     }
 
     /// The height of the question above the text.
-    fn above(&self) -> f32 {
+    pub fn above(&self) -> f32 {
         self.question_height().map_or(0., |height| height + GAP) + if self.attached.is_empty() { 0. } else { ROW }
     }
 

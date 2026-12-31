@@ -4,8 +4,9 @@ use commonplace::{
 };
 use serde_json::{Value, json};
 use std::{
-    io::Write,
+    io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
+    time::Duration,
 };
 
 #[test]
@@ -108,6 +109,23 @@ fn without_the_app_an_agent_hears_what_it_cannot_do() {
         let text: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!((&reply["result"]["isError"], &text["error"]), (&json!(true), &json!(code)), "{name}");
     }
+    let _ = std::fs::remove_dir_all(store.folder());
+}
+
+#[test]
+fn a_path_that_is_no_file_does_not_take_the_messages_of_the_agent() {
+    let store = Store::at(std::env::temp_dir().join(ids::uuid()));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_commonplace")).arg("mcp").env("COMMONPLACE_APP_DIR", store.folder()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let (mut stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let (sender, replies) = std::sync::mpsc::channel();
+    std::thread::spawn(move || BufReader::new(stdout).lines().map_while(Result::ok).try_for_each(|line| sender.send(line)));
+    for (args, says) in [(json!({"path":"/dev/stdin"}), "title is required"), (json!({"path":"/dev/stdin","title":"A"}), "path must be a file")] {
+        writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"open_canvas","arguments":args}})).unwrap();
+        let reply = replies.recv_timeout(Duration::from_secs(10)).expect("the server still answers");
+        assert!(reply.contains(says), "{reply}");
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(store.folder());
 }
 

@@ -1331,7 +1331,7 @@ fn the_stop_key_also_takes_back_a_question_that_waits(cx: &mut TestAppContext) {
     assert_eq!((state(&canvas_view, "d", cx), running(&canvas_view, cx)), (None, vec!["a".to_string()]));
     // The selected card has nothing to stop any more, so the key is for the answer that is written.
     cx.simulate_keystrokes("cmd-.");
-    assert!(canvas_view.read_with(cx, |canvas_view, _| canvas_view.running["a"].is_stopped()));
+    assert_eq!((state(&canvas_view, "a", cx), running(&canvas_view, cx)), (Some(State::Failed), vec![]));
 }
 
 #[gpui::test]
@@ -1357,8 +1357,8 @@ fn last_rewrite_stops_first(cx: &mut TestAppContext) {
     assert_eq!(running(&canvas_view, cx), ["b", "d"]);
     cx.simulate_keystrokes("cmd-.");
     canvas_view.read_with(cx, |canvas_view, _| {
-        assert!(canvas_view.running["b"].is_stopped());
-        assert!(!canvas_view.running["d"].is_stopped());
+        assert!(!canvas_view.running.contains_key("b"));
+        assert!(canvas_view.running.contains_key("d"));
     });
 }
 

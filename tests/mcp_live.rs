@@ -361,6 +361,13 @@ fn a_waiting_call_reports_progress_and_files_are_copied() {
     let part = json!({ "canvas": canvas, "request": event["request"], "sequence": 0, "text": "x", "final": false, "base_url": "https://example.com/a", "assets": [{ "name": "two.png", "file_path": picture }] });
     agent.call("answer", part);
     assert_eq!(store.files(canvas).unwrap().keys().collect::<Vec<_>>(), ["one.png", "two.png"]);
+    // A part that comes twice brings the same file again. Another file does not take the place of a picture that an answer shows.
+    let part = |file: &std::path::Path| json!({ "canvas": canvas, "request": event["request"], "sequence": 0, "text": "x", "final": false, "assets": [{ "name": "two.png", "file_path": file }] });
+    assert_eq!(agent.call("answer", part(&picture))["duplicate"], true);
+    let other = store.folder().join("other.png");
+    std::fs::write(&other, png(1)).unwrap();
+    assert_eq!(agent.call("answer", part(&other)), "Error: The canvas already has another file two.png. Give yours another name");
+    assert_eq!(store.files(canvas).unwrap()["two.png"], png(0));
     // Another file of the Mac does not get in under the name of a picture.
     std::fs::write(&picture, "hunter2").unwrap();
     let part = json!({ "canvas": canvas, "request": event["request"], "sequence": 1, "text": "y", "final": false, "assets": [{ "name": "three.svg", "file_path": picture }] });

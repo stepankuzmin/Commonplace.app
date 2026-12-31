@@ -403,6 +403,7 @@ impl CanvasView {
         self.current = known.unwrap_or(&canvas.root_id).to_string();
         let (state, opened) = (canvas.view_state.clone(), canvas.id.clone());
         self.canvas = Some(canvas);
+        self.follow_loads(cx);
         self.show_latest(changed, cx);
         if let Some(copy) = self.store.take_damaged() {
             self.show_toast_with("Your last changes could not be read. Showing the saved file.", "Show in Finder", move |_, _, cx| cx.reveal_path(&copy), cx);

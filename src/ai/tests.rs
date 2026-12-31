@@ -143,6 +143,28 @@ fn stopping_closes_the_connection() {
 }
 
 #[test]
+fn an_answer_that_waits_for_the_person_can_be_stopped() {
+    let address = serve(|_, _, stream| {
+        let call = format!("data: {}\n\n", json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c", "function": { "name": "use_web", "arguments": "{}" } }] } }] }));
+        stream.write_all((STREAM.to_string() + &call).as_bytes()).unwrap();
+    });
+    let (asked, questions) = mpsc::channel();
+    let asked = std::sync::Mutex::new(asked);
+    let web = tools::Web::new(Default::default(), move |_| {
+        let (reply, decision) = mpsc::channel::<bool>();
+        asked.lock().unwrap().send(reply).unwrap();
+        decision.recv().unwrap_or(false)
+    });
+    let (sender, parts) = mpsc::channel();
+    let provider = server(&address);
+    let stop = ask(move || Ok(provider), move || question("?"), 0.4, None, Some(looking(Some(web)).0), move |part| drop(sender.send(part)));
+    let waiting = questions.recv_timeout(Duration::from_secs(5)).unwrap();
+    stop.stop();
+    drop(waiting);
+    assert_eq!(parts.recv_timeout(Duration::from_secs(5)).unwrap(), Part::End(Err(Failure::new(Kind::Stopped, "Stopped."))));
+}
+
+#[test]
 fn both_tools_answer() {
     for (tool, model) in [(Agent::Claude, "claude-sonnet-fake"), (Agent::Codex, "m")] {
         // An answer without a title ends with a line break.
@@ -308,6 +330,37 @@ fn claude_code_and_codex_ask_the_person_before_they_search() {
             assert_eq!(wishes.try_iter().collect::<Vec<_>>(), [tools::Wish::Search("moles".into())], "{tool:?}");
         }
     }
+}
+
+#[test]
+fn claude_code_asks_before_it_reads_a_page_that_it_trusts_by_itself() {
+    let (sender, wishes) = mpsc::channel();
+    let sender = std::sync::Mutex::new(sender);
+    let web = tools::Web::new(Default::default(), move |wish| sender.lock().unwrap().send(wish).is_err());
+    let (_, text, result) = collect_with(agent(Agent::Claude, "m"), question("READ_DOCS"), None, Some(looking(Some(web)).0));
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(text, "No web.");
+    assert_eq!(wishes.try_iter().collect::<Vec<_>>(), [tools::Wish::Page("https://docs.python.org/3/".into())]);
+}
+
+#[test]
+fn claude_code_waits_a_day_for_the_person() {
+    let folder = std::env::temp_dir().join(format!("commonplace-patience-{}", crate::book::ids::short()));
+    std::fs::create_dir(&folder).unwrap();
+    let served = looking(None).0.serve(&folder).unwrap();
+    // Without this, Claude Code gives up on a silent tool after half an hour.
+    assert_eq!(served.config["mcpServers"][tools::SERVER]["timeout"], 24 * 60 * 60 * 1000);
+    drop(served);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn codex_does_nothing_twice_when_it_goes_on_with_the_web() {
+    let (tools, calls) = looking(Some(tools::Web::new(Default::default(), |_| true)));
+    let (title, text, result) = collect_with(agent(Agent::Codex, "m"), question("CHANGE_THEN_USE_WEB"), Some("Fallback"), Some(tools));
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(calls.try_iter().collect::<Vec<_>>(), [("read".into(), json!({ "ids": ["east"] }))], "the call ran again");
+    assert_eq!((title.as_deref(), text.trim_end()), (Some("Moles"), "Let me look.\n\nMoles dig."), "the title is there once");
 }
 
 #[test]

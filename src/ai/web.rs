@@ -139,8 +139,10 @@ pub fn send(request: Request, started: impl FnOnce(Cancel)) -> Result<Response> 
     // SAFETY: Without a queue, the session calls the listener on a queue of its own, one call after another.
     let session = unsafe { NSURLSession::sessionWithConfiguration_delegate_delegateQueue(&configuration, Some(ProtocolObject::from_ref(&*listener)), None) };
     let cancel = Cancel(session.clone());
+    // The task comes first. An answer that is stopped already cancels the session at once, and a task made after that never ends.
+    let task = session.dataTaskWithRequest(&native);
     started(cancel.clone());
-    session.dataTaskWithRequest(&native).resume();
+    task.resume();
     match data.recv() {
         Ok(Message::Start(Head { status, content_type, address, headers })) => Ok(Response { status, content_type, address, headers, data, cancel }),
         Ok(Message::End(Some(error))) => {

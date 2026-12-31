@@ -1,7 +1,7 @@
 //! Saving the open canvas, and choosing the file it belongs to.
 
 use super::{CanvasView, shared};
-use crate::{book::portable, composer};
+use crate::{book::portable, composer, text::figure::Web};
 use anyhow::Context as _;
 use futures::channel::oneshot;
 use gpui::{AppContext, Context, Focusable, Task, Window};
@@ -148,10 +148,13 @@ impl CanvasView {
         let is_page = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm"));
         let work = if is_page {
             let (store, loads) = (self.store.clone(), self.loads.clone());
+            if self.cards.iter().any(|card| card.parsed.figures.iter().any(|figure| figure.web == Web::Open)) {
+                self.show_toast(format!("Downloading the web images for {}…", name_of(&path)), cx);
+            }
             cx.background_spawn(async move {
-                let mut files = store.files(&canvas.id)?;
-                let left_out = shared::bring_pictures(&mut canvas, &mut files, &loads, shared::fetch);
-                crate::store::write(&path, portable::snapshot(&canvas, &files).as_bytes())?;
+                let files = store.files(&canvas.id)?;
+                let (page, left_out) = shared::page(canvas, files, &loads, shared::PATIENCE, shared::fetch)?;
+                crate::store::write(&path, page.as_bytes())?;
                 anyhow::Ok((path, left_out))
             })
         } else {
@@ -199,6 +202,28 @@ impl CanvasView {
             self.writing_event(field, &composer::Event::Left, window, cx);
         }
     }
+}
+
+#[gpui::test]
+fn a_snapshot_that_waits_for_pictures_says_so_and_leaves_the_undo_of_a_removal(cx: &mut gpui::TestAppContext) {
+    let (canvas_view, cx) = super::tests::open(cx);
+    let path = super::tests::store_of(&canvas_view, cx).folder().join("page.html");
+    let says = |words: &str, canvas_view: &CanvasView| canvas_view.toasts.iter().any(|toast| toast.starts_with(words));
+    canvas_view.update_in(cx, |canvas_view, window, cx| {
+        canvas_view.save_canvas_to(path.clone(), window, cx).detach();
+        assert!(!says("Downloading", canvas_view), "there is nothing to wait for");
+        canvas_view.add_note(1, None, "![a cat](https://127.0.0.1:9/cat.png)", true, cx);
+        let note = canvas_view.cards.len() - 1;
+        canvas_view.load_pictures(note, cx);
+    });
+    cx.run_until_parked();
+    canvas_view.update_in(cx, |canvas_view, window, cx| {
+        canvas_view.remove_branch(canvas_view.index_of("placed").unwrap(), window, cx);
+        canvas_view.save_canvas_to(path.clone(), window, cx).detach();
+        assert!(says("Downloading the web images for page.html…", canvas_view) && canvas_view.removal.is_some());
+    });
+    cx.run_until_parked();
+    canvas_view.read_with(cx, |canvas_view, _| assert!(says("Saved page.html. 1 web image is not in it.", canvas_view)));
 }
 
 #[gpui::test]

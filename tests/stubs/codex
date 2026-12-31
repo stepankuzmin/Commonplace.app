@@ -59,6 +59,23 @@ function useWeb(threadId, turnId, transcript) {
   };
 }
 
+// Runs a tool before it asks for the web. A thread that does not hear that the tool has run would run it again, and every thread writes a title.
+function changeThenUseWeb(threadId, turnId, transcript) {
+  const isDone = transcript.includes("read") && transcript.includes('{"ids":["east"]}') && transcript.includes('{"text":"18"}');
+  const goOn = () => {
+    if (threads.get(threadId) === "live") {
+      say(threadId, turnId, "TITLE: Moles again\n\nMoles dig.");
+      emit({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed", error: null } } });
+      return;
+    }
+    emit({ id: 900, method: "item/tool/call", params: { threadId, turnId, callId: "w", namespace: null, tool: "use_web", arguments: { query: "moles" } } });
+  };
+  if (isDone) return goOn();
+  if (threads.get(threadId) !== "live") say(threadId, turnId, "TITLE: Moles\n\nLet me look.");
+  finishTool = goOn;
+  emit({ id: 900, method: "item/tool/call", params: { threadId, turnId, callId: "c", namespace: null, tool: "read", arguments: { ids: ["east"] } } });
+}
+
 let finishTool = null;
 
 function complete(threadId, turnId) {
@@ -181,6 +198,10 @@ process.stdin.on("data", (chunk) => {
           turn: { id: turnId, status: "inProgress" },
         },
       });
+      if (params.input?.some((part) => part.text?.includes("CHANGE_THEN_USE_WEB"))) {
+        changeThenUseWeb(params.threadId, turnId, params.input[0].text);
+        continue;
+      }
       if (params.input?.some((part) => part.text?.includes("USE_WEB"))) {
         useWeb(params.threadId, turnId, params.input[0].text);
         continue;

@@ -4,6 +4,7 @@
 use super::{
     Failure, Kind,
     openai::Model,
+    title::TitleReader,
     tools::{ALLOW_WEB, SERVER, Tools, USE_WEB, Web},
 };
 use crate::book::ids;
@@ -263,6 +264,8 @@ pub fn stream(agent: Agent, turn: Turn, started: impl FnOnce(Cancel), text: impl
 
 /// What Claude Code brings itself to look at the web.
 const CLAUDE_WEB: &str = "WebSearch,WebFetch";
+/// Claude Code reads the documentation of well-known projects without a question. This rule makes it ask for every page.
+const ASK_FOR_PAGES: &str = r#"{"permissions":{"ask":["WebFetch"]}}"#;
 const NO_SERVERS: &str = r#"{"mcpServers":{}}"#;
 
 fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text: impl FnMut(&str)) -> Result<String, Failure> {
@@ -286,8 +289,9 @@ fn ask_claude(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text:
         None => arguments.push("--safe-mode"),
     }
     if !own.is_empty() {
-        // Everything that is not allowed yet, which is only the web, goes to the app first.
-        arguments.extend(["--permission-prompt-tool", &allow_web]);
+        // Everything that is not allowed yet, which is only the web, goes to the app first. Without a mode, some versions start in one
+        // in which a model decides instead of the person.
+        arguments.extend(["--permission-mode", "default", "--settings", ASK_FOR_PAGES, "--permission-prompt-tool", &allow_web]);
     }
     let mut running = start(Agent::Claude, &arguments, folder, &[])?;
     started(Cancel(running.child.clone()));
@@ -449,21 +453,36 @@ fn ask_codex(turn: Turn, folder: &Path, started: impl FnOnce(Cancel), mut text: 
         return Err(Failure::new(Kind::NoImages, "Codex cannot use this image with the selected model."));
     }
     let (mut server, mode) = Server::start(folder, home, started)?;
-    let mut said = String::new();
+    let (mut said, mut done) = (String::new(), vec![]);
     // Codex learns only at the start of a thread whether it can search the web. Once the person allows it, the answer goes on in a new one.
     loop {
-        let before = if said.is_empty() { String::new() } else { format!("\n<assistant>{said}</assistant>") };
+        let mut before = if said.is_empty() { String::new() } else { format!("\n<assistant>{said}</assistant>") };
+        if !done.is_empty() {
+            before += &format!("\n<tools>These calls have already run for this answer. What they did is done, so never repeat one that worked.\n{}</tools>", done.join("\n"));
+        }
         let mut input = vec![json!({ "type": "text", "text": transcript.clone() + &before })];
         input.extend(images.iter().map(|image| json!({ "type": "image", "url": image, "detail": "auto" })));
         let thread = Thread { model, reasoning, system: &system, input, folder, mode: &mode, tools };
         let mut is_first = !said.is_empty();
+        // Every thread is told to start with a title, but the answer has only one.
+        let mut title = is_first.then(|| TitleReader::new(""));
         let mut write = |part: &str| {
+            if part.is_empty() {
+                return;
+            }
             for part in std::mem::take(&mut is_first).then_some("\n\n").into_iter().chain([part]) {
                 said += part;
                 text(part);
             }
         };
-        if let Some(answered_by) = server.answer(thread, &mut write)? {
+        let answered_by = server.answer(thread, &mut done, &mut |part: &str| match &mut title {
+            Some(title) => write(&title.push(part)),
+            None => write(part),
+        })?;
+        if let Some(title) = &mut title {
+            write(title.finish().trim_end());
+        }
+        if let Some(answered_by) = answered_by {
             return Ok(answered_by);
         }
     }
@@ -481,8 +500,9 @@ struct Thread<'a> {
 }
 
 impl Server {
-    /// Asks in a new thread and returns the model that answered, or nothing when the question needs a thread with the web.
-    fn answer(&mut self, thread: Thread, text: &mut impl FnMut(&str)) -> Result<Option<String>, Failure> {
+    /// Asks in a new thread and returns the model that answered, or nothing when the question needs a thread with the web. `done` gets the
+    /// calls that have run, for the next thread.
+    fn answer(&mut self, thread: Thread, done: &mut Vec<String>, text: &mut impl FnMut(&str)) -> Result<Option<String>, Failure> {
         let Thread { model, reasoning, system, input, folder, mode, tools } = thread;
         let web = tools.and_then(|tools| tools.web.as_ref());
         let has_web = web.is_some_and(Web::is_open);
@@ -518,7 +538,11 @@ impl Server {
             if let Some(call) = message.get("id").filter(|_| message["method"].is_string()) {
                 let reply = match tools.filter(|_| message["method"] == "item/tool/call") {
                     Some(tools) => {
-                        let value = tools.call(params["tool"].as_str().unwrap_or_default(), &params["arguments"]);
+                        let name = params["tool"].as_str().unwrap_or_default();
+                        let value = tools.call(name, &params["arguments"]);
+                        if name != USE_WEB {
+                            done.push(format!("{name} {} returned {value}", params["arguments"]));
+                        }
                         json!({ "id": call, "result": { "success": !value["error"].is_string(), "contentItems": [{ "type": "inputText", "text": value.to_string() }] } })
                     }
                     None => json!({ "id": call, "error": { "code": -32601, "message": "Unsupported" } }),

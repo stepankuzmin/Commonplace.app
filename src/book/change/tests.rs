@@ -335,6 +335,26 @@ fn a_question_and_its_passage_wait_for_the_person() {
 }
 
 #[test]
+fn an_agent_that_answered_a_question_changes_only_its_own_words_at_once() {
+    let mut canvas = answered();
+    // Every answer of an agent ends with this.
+    canvas.wrote("why", "Claude Code");
+    let origin = canvas.documents["why"].origin.clone();
+    for (operation, action) in [
+        ("question", json!({ "op": "revise", "target": "why", "field": "question", "value": "Why so cheap?" })),
+        ("instruction", json!({ "op": "revise", "target": "why", "field": "instruction", "value": "Be brief." })),
+        ("passage", json!({ "op": "reanchor", "id": "why", "quote": "18" })),
+        ("image", json!({ "op": "attach", "id": "why", "name": "a.png" })),
+    ] {
+        assert_eq!(run(&mut canvas, operation, json!([action])).unwrap()["status"], "needs_confirmation", "{operation}");
+        assert_eq!(canvas.documents["why"].origin, origin, "{operation}");
+    }
+    let own = json!([{ "op": "edit", "id": "why", "text": "Because of rail freight." }, { "op": "rename", "id": "why", "title": "Freight" }, { "op": "revise", "target": "why", "field": "base_url", "value": "https://example.com/a" }]);
+    assert_eq!(run(&mut canvas, "own", own).unwrap()["status"], "saved");
+    assert_eq!((canvas.documents["why"].markdown.as_str(), canvas.documents["why"].title.as_str()), ("Because of rail freight.", "Freight"));
+}
+
+#[test]
 fn a_margin_note_gets_a_card_of_its_own() {
     let mut canvas = plan();
     let note = run(&mut canvas, "o1", json!([{ "op": "add", "kind": "note", "text": "Check", "parent": "east", "dock": true }])).unwrap()["added"][0].clone();

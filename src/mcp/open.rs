@@ -90,7 +90,7 @@ fn add_files(store: &Store, canvas: &str, files: &[(String, PathBuf)]) -> Result
     Ok(())
 }
 
-/// Files that a change brings into a canvas. The names are new, so nothing that is there is replaced.
+/// Files that a change or an answer brings into a canvas. The names are new, so nothing that is there is replaced.
 pub struct NewFiles {
     canvas: String,
     files: Vec<(String, PathBuf)>,
@@ -104,7 +104,7 @@ pub fn new_files(store: &Store, args: &Value) -> Result<NewFiles> {
         let there = store.asset(&canvas, name)?;
         if there.exists() {
             // A repeated call brings the same file again.
-            ensure!(std::fs::read(there)? == std::fs::read(path)?, "The canvas already has another file {name}");
+            ensure!(std::fs::read(there)? == std::fs::read(path)?, "The canvas already has another file {name}. Give yours another name");
             known.push(name.clone());
         }
     }
@@ -135,7 +135,8 @@ fn is_json_canvas(path: &str) -> bool {
 
 fn is_pdf(path: &str) -> bool {
     let mut start = [0; 4];
-    has_pdf_name(path) || File::open(path).and_then(|mut file| file.read_exact(&mut start)).is_ok_and(|()| &start == b"%PDF")
+    // Reading a pipe could wait forever, and /dev/stdin has the messages of the agent.
+    has_pdf_name(path) || Path::new(path).is_file() && File::open(path).and_then(|mut file| file.read_exact(&mut start)).is_ok_and(|()| &start == b"%PDF")
 }
 
 /// Checks what the schema of the tool cannot say.
@@ -386,7 +387,7 @@ pub fn answer(call: Call, sent: &Value, by: &str) {
             let Some(canvas) = target["canvas"].as_str() else { return Ok(()) };
             let store = &call.server.store;
             if !is_text {
-                return add_files(store, canvas, &check_files(&sent)?);
+                return new_files(store, &sent)?.add(store);
             }
             let text = format!("{}{}", target["text"].as_str().unwrap_or_default(), sent["text"].as_str().unwrap_or_default());
             let pages: Vec<Page> = target["pages"].as_array().into_iter().flatten().filter_map(Page::read).collect();

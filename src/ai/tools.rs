@@ -23,6 +23,8 @@ pub const SERVER: &str = "commonplace";
 pub const USE_WEB: &str = "use_web";
 /// Claude Code calls this before it goes to the web, and the model never sees it.
 pub const ALLOW_WEB: &str = "allow_web";
+/// How long Claude Code waits for a tool, in milliseconds. The person may be away, and without this it gives up after half an hour.
+const A_DAY: u64 = 24 * 60 * 60 * 1000;
 
 /// Runs a tool by its name.
 type Run = Arc<dyn Fn(&str, &Value) -> Value + Send + Sync>;
@@ -210,7 +212,7 @@ impl Tools {
             }
         });
         // macOS has a program that connects its input and output with a socket.
-        let config = json!({ "mcpServers": { SERVER: { "command": "/usr/bin/nc", "args": ["-U", &path] } } });
+        let config = json!({ "mcpServers": { SERVER: { "command": "/usr/bin/nc", "args": ["-U", &path], "timeout": A_DAY } } });
         Ok(Served { config, path, closed, thread: Some(thread) })
     }
 
