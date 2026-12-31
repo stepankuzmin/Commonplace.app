@@ -257,7 +257,7 @@ impl Canvas {
             self.paint_attached(&pane.attached, view.origin + point(px(14.), px(-28. - SIZE.1)), 1., window);
             if pane.is_cut() {
                 let label = if pane.is_strip_open { "LESS" } else { "MORE" };
-                super::tail::paint_label(label, more.origin, theme.faint, window, cx);
+                super::tail::paint_label(label, more.origin, theme.dim, window, cx);
             }
         }
         let tail = &self.cards[card].tail;

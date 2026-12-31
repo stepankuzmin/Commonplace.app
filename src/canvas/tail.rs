@@ -73,12 +73,12 @@ impl TailPainter {
                     let _ = window.paint_svg(place, "mark".into(), None, TransformationMatrix::unit(), theme.dim, cx);
                 }
                 if has_words {
-                    let (words, color) = match tail {
-                        Tail::Agent { words, is_away, .. } => (*words, if *is_away { theme.faint } else { theme.dim }),
-                        _ => (if is_empty { "Thinking" } else { "Writing" }, theme.dim),
+                    let words = match tail {
+                        Tail::Agent { words, .. } => *words,
+                        _ => if is_empty { "Thinking" } else { "Writing" },
                     };
-                    let width = left + self.words(words, (left, 0.), 12., 22., color, window, cx);
-                    self.words(waited(since.elapsed()), (width + 9., 0.), 11., 22., theme.faint, window, cx);
+                    let width = left + self.words(words, (left, 0.), 12., 22., theme.dim, window, cx);
+                    self.words(waited(since.elapsed()), (width + 9., 0.), 11., 22., theme.dim, window, cx);
                 }
                 if is_empty {
                     for (line, share) in [0.96, 0.88, 0.93, 0.61].into_iter().enumerate() {

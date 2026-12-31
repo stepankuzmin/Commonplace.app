@@ -562,13 +562,11 @@ impl Render for Composer {
                 .top(top)
                 .w(width)
                 .block_mouse_except_scroll()
-                .flex()
                 .font(editor)
                 .text_size(px(QUESTION * scale))
                 .line_height(px(QUESTION * PLAIN_LINE * scale))
                 .text_color(theme.text)
-                .child("“")
-                .child(div().flex_1().min_w_0().child(Textarea::new(&self.text)))
+                .child(Textarea::new(&self.text))
                 .child(measure);
             return field.h_full().overflow_hidden().child(words).child(div().absolute().bottom_0().w_full().occlude().bg(theme.card).rounded_b(radius).child(buttons));
         }
