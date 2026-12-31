@@ -95,10 +95,19 @@ impl Sheet {
             cx.emit(Event::AutoCollapse);
         };
         let after = self.stepper(time(delay), steps, (is_on && delay != COLLAPSE_DELAY).then_some(COLLAPSE_DELAY), choose, theme, cx);
+        let file_setting = |key: &'static str, label: &'static str, detail: &'static str| {
+            let enabled = settings::file_setting(&self.store, key);
+            let toggle = controls::switch(key, label, enabled, theme)
+                .debug_selector(move || key.into())
+                .on_click(cx.listener(move |sheet, _, _, cx| sheet.set(key, (!enabled).then_some("on"), cx)));
+            row(label, detail, toggle, theme)
+        };
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
+            .child(file_setting(settings::ASK_ON_CLOSE, "Ask to keep changes when closed", "Files save automatically. When closing a file, choose whether to keep or revert your changes."))
+            .child(file_setting(settings::CLOSE_ON_QUIT, "Close when quitting", "Start with an empty window instead of reopening the last canvas."))
             .child(row("Minimap", "An overview of the canvas.", minimap, theme))
             .child(row("Auto-collapse", "Collapses branches you haven't used for a while.", toggle, theme))
             .child(row("Collapse after", "", after, theme).when(!is_on, |row| row.opacity(0.45)))

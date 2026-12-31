@@ -68,6 +68,10 @@ fn the_app_starts_with_the_last_canvas_or_the_newest_one() {
     assert_eq!(first(&store).as_deref(), Some("new"));
     store.set_preference(LAST, Some("old")).unwrap();
     assert_eq!(first(&store).as_deref(), Some("old"));
+    store.set_preference("close-on-quit", Some("on")).unwrap();
+    assert_eq!(first(&store), None);
+    store.set_preference("close-on-quit", None).unwrap();
+    assert_eq!(first(&store).as_deref(), Some("old"));
     store.delete("old").unwrap();
     assert_eq!(first(&store).as_deref(), Some("new"));
     std::fs::remove_dir_all(store.folder()).unwrap();

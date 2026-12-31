@@ -79,16 +79,21 @@ func patiently<Found>(_ find: () -> Found?) -> Found {
     fail("Process \(pid) shows no window.")
 }
 
+func mainWindow() -> AXUIElement {
+    patiently { windows().first { text($0, kAXSubroleAttribute) == kAXStandardWindowSubrole } }
+}
+
 func windowNumber() -> CGWindowID {
-    patiently {
+    let title = text(mainWindow(), kAXTitleAttribute)
+    return patiently {
         let list = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let own = list.first { $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowName as String] as? String == "Commonplace" }
+        let own = list.first { $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowName as String] as? String == title }
         return own?[kCGWindowNumber as String] as? CGWindowID
     }
 }
 
 func content() -> CGRect {
-    let whole = frame(patiently { windows().first { text($0, kAXTitleAttribute) == "Commonplace" } })
+    let whole = frame(mainWindow())
     return CGRect(x: whole.minX, y: whole.minY + 32, width: whole.width, height: whole.height - 32)
 }
 

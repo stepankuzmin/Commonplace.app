@@ -543,6 +543,10 @@ fn logout_brings_the_form_back_once_until_it_is_discarded(cx: &mut TestAppContex
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
     };
+    store.set_preference("close-on-quit", Some("on")).unwrap();
+    restore(cx);
+    TestAppContext::update(cx, |cx| assert!(window::all(cx).is_empty()));
+    store.set_preference("close-on-quit", None).unwrap();
     restore(cx);
     restore(cx);
     TestAppContext::update(cx, |cx| {
@@ -1074,4 +1078,106 @@ fn a_canvas_that_opens_right_after_a_window_left_it_keeps_its_pictures(cx: &mut 
         let (canvas, pictures) = crate::book::portable::import(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!((canvas.title == "Renamed", pictures.len(), store.files(&id).unwrap().len()), (by_agent, 2, 2));
     }
+}
+
+#[gpui::test]
+fn the_window_title_follows_the_canvas(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    assert_eq!(cx.window_title().as_deref(), Some("Root"));
+    view.update(cx, |view, cx| {
+        view.canvas.as_mut().unwrap().title = "Renamed".into();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.window_title().as_deref(), Some("Renamed"));
+    view.update_in(cx, |view, window, cx| view.show_nothing(window, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.window_title().as_deref(), Some("Commonplace"));
+}
+
+#[gpui::test]
+fn closing_after_autosave_can_keep_cancel_or_revert(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    let store = store_of(&view, cx);
+    let path = store.folder().join("own.canvas");
+    give_file(&view, cx);
+    store.set_preference("ask-on-close", Some("on")).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let id = store.canvas_at(&path).unwrap();
+    let ask = |cx: &mut VisualTestContext, answer| {
+        view.update_in(cx, |view, window, cx| view.let_go(window, cx).detach());
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(answer);
+        cx.run_until_parked();
+    };
+    assert!(!view.read_with(cx, |view, _| view.needs_answer()));
+    for title in ["First", "Second"] {
+        view.update(cx, |view, cx| {
+            view.canvas.as_mut().unwrap().title = title.into();
+            view.save_soon(false, cx);
+            view.save();
+            assert!(view.saver.flush().is_none());
+        });
+        assert!(std::fs::read_to_string(&path).unwrap().contains(title));
+    }
+    ask(cx, "Cancel");
+    assert!(view.read_with(cx, |view, _| view.has_canvas(&id) && view.needs_answer()));
+    library::note_opening(&store, &id).unwrap();
+    ask(cx, "Revert");
+    assert!(!store.preferences().contains_key(library::OPENING));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let canvas = store.open_file(&path).unwrap();
+    assert_eq!(canvas.title, "Root");
+    view.update_in(cx, |view, window, cx| {
+        let cards = card::read_cards(&canvas, &Default::default(), cx.text_system());
+        view.show(canvas, cards, window, cx);
+        view.canvas.as_mut().unwrap().title = "Keep this".into();
+        view.save_soon(false, cx);
+    });
+    ask(cx, "Keep");
+    assert!(!view.read_with(cx, |view, _| view.needs_answer()));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("Keep this"));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[gpui::test]
+fn closing_after_a_failed_autosave_never_offers_to_keep_a_change_that_is_not_saved(cx: &mut TestAppContext) {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let (view, cx) = open(cx);
+    give_file(&view, cx);
+    let store = store_of(&view, cx);
+    let homes = store.folder().join("books/homes");
+    let permissions = homes.metadata().unwrap().permissions();
+    fs::set_permissions(&homes, fs::Permissions::from_mode(0o555)).unwrap();
+    view.update_in(cx, |view, window, cx| {
+        view.canvas.as_mut().unwrap().title = "Unsaved".into();
+        view.save_soon(false, cx);
+        view.let_go(window, cx).detach();
+    });
+    fs::set_permissions(homes, permissions).unwrap();
+    assert!(cx.pending_prompt().unwrap().1.starts_with("The last changes are not in its file."));
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[gpui::test]
+fn reverting_cannot_overwrite_an_external_edit_while_the_prompt_is_open(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    give_file(&view, cx);
+    let store = store_of(&view, cx);
+    let path = store.folder().join("own.canvas");
+    store.set_preference("ask-on-close", Some("on")).unwrap();
+    view.update_in(cx, |view, window, cx| {
+        view.canvas.as_mut().unwrap().title = "Local".into();
+        view.save_soon(false, cx);
+        view.let_go(window, cx).detach();
+    });
+    assert!(cx.has_pending_prompt());
+    std::fs::write(&path, "External").unwrap();
+    cx.simulate_prompt_answer("Revert");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "External");
+    assert!(view.read_with(cx, |view, _| view.needs_answer()));
+    std::fs::remove_dir_all(store.folder()).unwrap();
 }

@@ -80,6 +80,9 @@ impl Library {
 
 /// The canvas to open at the start: the last one, or the one that changed last.
 pub fn first(store: &Store) -> Option<String> {
+    if crate::settings::file_setting(store, crate::settings::CLOSE_ON_QUIT) {
+        return None;
+    }
     let last = store.preferences().get(LAST).and_then(|id| id.as_str()).map(str::to_string);
     last.filter(|id| store.exists(id)).or_else(|| store.list().into_iter().next().map(|summary| summary.id))
 }

@@ -178,6 +178,8 @@ pub struct CanvasView {
     is_asking: bool,
     toasts: Vec<toast::Toast>,
     canvas: Option<Canvas>,
+    original: Option<crate::store::Original>,
+    window_title: String,
     setup: setup::Setup,
     store: Store,
     saver: Saver,
@@ -276,6 +278,8 @@ impl CanvasView {
             loads,
             _access: cx.observe_global::<Access>(Self::follow_access),
             canvas: None,
+            original: None,
+            window_title: String::new(),
             library: Default::default(),
             menu: None,
             toasts: vec![],
@@ -402,6 +406,7 @@ impl CanvasView {
         let known = canvas.state.view_state["node_id"].as_str().filter(|id| canvas.document(id).is_some());
         self.current = known.unwrap_or(&canvas.root_id).to_string();
         let (state, opened) = (canvas.state.view_state.clone(), canvas.id.clone());
+        self.original = self.store.original(&canvas.id);
         self.canvas = Some(canvas);
         self.follow_loads(cx);
         self.show_latest(changed, cx);
@@ -1240,6 +1245,13 @@ impl Focusable for CanvasView {
 
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = self.canvas.as_ref().map_or("Commonplace", |canvas| {
+            if canvas.title.trim().is_empty() { "Untitled" } else { &canvas.title }
+        });
+        if self.window_title != title {
+            window.set_window_title(title);
+            title.clone_into(&mut self.window_title);
+        }
         self.pace(window, cx);
         self.sync_theme(window, cx);
         self.area = Bounds { origin: Point::default(), size: window.viewport_size() };

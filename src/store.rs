@@ -97,6 +97,12 @@ fn stamp(path: &Path) -> Option<String> {
     Some(format!("{}-{}", changed.as_nanos(), file.len()))
 }
 
+/// Autosave replaces the file atomically. An open handle still reads the version from before the first replacement.
+pub(crate) struct Original {
+    file: fs::File,
+    home: Home,
+}
+
 /// The file of the person that a canvas belongs to.
 struct Home {
     path: PathBuf,
@@ -615,6 +621,36 @@ impl Store {
             remove(&self.home_file(&other)?)?;
         }
         self.write_home(&canvas.id, &Home { file_id: Some(canvas.id.clone()), stamp: stamp(&path), bookmark: bookmark(&path), path, content: Some(self.content(canvas)?), is_behind: false, opened_at: now() })
+    }
+
+    pub(crate) fn original(&self, id: &str) -> Option<Original> {
+        let home = self.home(id).ok()??;
+        home.check_file().ok()?;
+        let file = fs::File::open(&home.path).ok()?;
+        Some(Original { file, home })
+    }
+
+    pub(crate) fn changed_since_open(&self, id: &str, original: &Original) -> bool {
+        self.home(id).ok().flatten().is_some_and(|home| home.content != original.home.content)
+    }
+
+    pub(crate) fn revert(&self, id: &str, original: &Original) -> Result<()> {
+        use io::{Read, Seek};
+        let _turn = self.turn_now().context("An agent is saving the canvas. Try again.")?;
+        let home = self.home(id)?.context("The canvas no longer has a file.")?;
+        home.check_file()?;
+        if home.is_behind || home.path != original.home.path {
+            bail!("The file changed. Close it again to review your changes.");
+        }
+        let mut bytes = vec![];
+        let mut file = &original.file;
+        file.rewind()?;
+        file.read_to_end(&mut bytes)?;
+        self.close(id)?;
+        replace(&home, &bytes)?;
+        remove(&self.summary(id)?)?;
+        // On the next open, reconcile local drafts with the restored file as for any external edit.
+        self.write_home(id, &Home { file_id: original.home.file_id.clone(), stamp: None, content: original.home.content.clone(), bookmark: bookmark(&home.path), ..home })
     }
 
     /// The file that a canvas belongs to. A new canvas has none.

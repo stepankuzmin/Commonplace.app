@@ -184,6 +184,9 @@ pub fn quit(cx: &mut App) {
 
 /// Opens a window for every canvas that no file has and no window shows, such as after the app was ended.
 pub async fn open_drafts(store: &Store, cx: &mut AsyncApp) {
+    if crate::settings::file_setting(store, crate::settings::CLOSE_ON_QUIT) {
+        return;
+    }
     for id in store.drafts() {
         // The window that is there can offer it. Another empty one would say the same.
         if cx.update(|cx| cx.global::<Desk>().skipped.as_ref() == Some(&id))

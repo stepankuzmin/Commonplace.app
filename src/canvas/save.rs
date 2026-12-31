@@ -148,6 +148,7 @@ impl CanvasView {
         let state = self.view_state();
         let Some(mut canvas) = self.canvas.clone() else { return Task::ready(false) };
         canvas.set_view_state(&state);
+        let id = canvas.id.clone();
         let is_page = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("html") || ending.eq_ignore_ascii_case("htm"));
         let work = if is_page {
             let (store, loads) = (self.store.clone(), self.loads.clone());
@@ -172,6 +173,9 @@ impl CanvasView {
             let is_saved = result.is_ok();
             let _ = canvas_view.update(cx, |canvas_view, cx| match result {
                 Ok((path, left_out)) => {
+                    if !is_page && canvas_view.has_canvas(&id) {
+                        canvas_view.original = canvas_view.store.original(&id);
+                    }
                     canvas_view.look_for_recent(cx);
                     let missing = match left_out {
                         0 => String::new(),

@@ -4,12 +4,28 @@ use super::{CanvasView, agent::Agents};
 use gpui::{Context, PromptButton, PromptLevel, Task, Window};
 use std::path::PathBuf;
 
+enum CloseQuestion {
+    Save,
+    Keep,
+}
+
 impl CanvasView {
-    /// Whether only the person can say what happens to the open canvas, because no file has all of it.
+    fn close_question(&self) -> Option<CloseQuestion> {
+        let canvas = self.canvas.as_ref()?;
+        if canvas.documents.is_empty() && self.original.is_none() {
+            return None;
+        }
+        // A failed save can leave the file intact and the newest words only in this window.
+        if self.saver.flush_for(Some(canvas.id.clone())).is_some() || !self.store.is_safe(&canvas.id) {
+            return Some(CloseQuestion::Save);
+        }
+        let original = self.original.as_ref()?;
+        (crate::settings::file_setting(&self.store, crate::settings::ASK_ON_CLOSE)
+            && self.store.changed_since_open(&canvas.id, original)).then_some(CloseQuestion::Keep)
+    }
+
     pub fn needs_answer(&self) -> bool {
-        let Some(canvas) = self.canvas.as_ref().filter(|canvas| !canvas.documents.is_empty()) else { return false };
-        // A change may still be on its way to the file.
-        self.saver.flush_for(Some(canvas.id.clone())).is_some() || !self.store.is_safe(&canvas.id)
+        self.close_question().is_some()
     }
 
     pub fn needs_answer_to_leave(&self, cx: &gpui::App) -> bool {
@@ -47,12 +63,13 @@ impl CanvasView {
             return Task::ready(false);
         }
         self.save();
-        if !self.needs_answer() {
-            return Task::ready(true);
-        }
+        let Some(question) = self.close_question() else { return Task::ready(true) };
         self.is_asking = true;
         let title = self.canvas.as_ref().map(|canvas| canvas.title.clone()).filter(|title| !title.is_empty()).unwrap_or("Untitled".into());
         let id = self.canvas.as_ref().map_or("", |canvas| &canvas.id);
+        if matches!(question, CloseQuestion::Keep) {
+            return self.ask_keep_changes(id.to_owned(), title, window, cx);
+        }
         let detail = if self.store.is_changed_elsewhere(id) {
             "Another app changed, moved or deleted its file. Save this version to another file, or delete it. You can’t undo deleting it."
         } else if self.store.file_of(id).is_some() {
@@ -83,6 +100,42 @@ impl CanvasView {
                 }
             }) else { return false };
             settled.await
+        })
+    }
+
+    fn ask_keep_changes(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        let seen = self.canvas.clone();
+        let buttons = [PromptButton::ok("Keep"), PromptButton::new("Revert"), PromptButton::cancel("Cancel")];
+        let question = format!("Keep changes to “{title}”?");
+        let answer = window.prompt(PromptLevel::Warning, &question, Some("Revert restores the file as it was when you opened it."), &buttons, cx);
+        cx.spawn_in(window, async move |view, cx| {
+            let answer = answer.await;
+            view.update_in(cx, |view, window, cx| {
+                view.is_asking = false;
+                if view.canvas != seen || view.saving.is_some() || !view.store.is_safe(&id) {
+                    return false;
+                }
+                match answer {
+                    Ok(0) => {
+                        view.original = view.store.original(&id);
+                        true
+                    }
+                    Ok(1) => {
+                        let Some(original) = &view.original else { return false };
+                        if let Err(error) = view.store.revert(&id, original) {
+                            view.show_toast(format!("Couldn't revert the file. {error}"), cx);
+                            return false;
+                        }
+                        view.end_session(cx);
+                        super::library::note_opened(&view.store, &id);
+                        view.canvas = None;
+                        view.original = None;
+                        view.show_nothing(window, cx);
+                        true
+                    }
+                    _ => false,
+                }
+            }).unwrap_or(false)
         })
     }
 
@@ -136,6 +189,7 @@ impl CanvasView {
     /// The canvas leaves the screen. Its file has everything, so the working copy goes away, unless an agent goes on with it.
     pub(super) fn release_canvas(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.canvas.as_ref().map(|canvas| canvas.id.clone()) else { return };
+        self.original = None;
         self.put_away(cx);
         if !cx.global::<Agents>().has(&id) {
             self.saver.release(&id);

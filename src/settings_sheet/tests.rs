@@ -324,3 +324,18 @@ fn the_privacy_page_allows_the_web_until_the_person_quits_or_asks_again(cx: &mut
     cx.run_until_parked();
     assert_eq!(allows(cx), [false, true]);
 }
+
+#[gpui::test]
+fn file_settings_are_independent_and_off_at_first(cx: &mut TestAppContext) {
+    let (sheet, _, cx) = open(Section::Canvas, cx);
+    let store = sheet.read_with(cx, |sheet, _| sheet.store.clone());
+    for name in ["ask-on-close", "close-on-quit"] {
+        assert!(!store.preferences().contains_key(name));
+        for enabled in [true, false] {
+            let switch = cx.debug_bounds(name).unwrap();
+            cx.simulate_click(switch.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(store.preferences().get(name).is_some_and(|value| value == "on"), enabled);
+        }
+    }
+}

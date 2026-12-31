@@ -60,7 +60,7 @@ pub fn listen(store: &Store, cx: &mut App) {
             if let Some(canvas) = wanted {
                 // The window shows it from its first frame on.
                 let _ = store.set_preference(crate::store::LAST, Some(&canvas));
-                cx.update(|cx| window::open(Source::Last, cx)).await;
+                cx.update(|cx| window::open(Source::Canvas(canvas), cx)).await;
             }
             cx.update(|cx| {
                 receive(event, cx);
@@ -492,7 +492,7 @@ impl CanvasView {
         }
     }
 
-    fn end_session(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn end_session(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.canvas.as_ref().map(|canvas| canvas.id.clone()) else { return };
         cx.global_mut::<Agents>().0.close(&id, "done", self.canvas.as_mut_slice());
         self.agent_changes(cx);

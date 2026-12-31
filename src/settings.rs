@@ -273,6 +273,13 @@ pub fn font(store: &Store, setting: &str) -> Option<String> {
     Some(store.preferences().get(setting)?.as_str()?.to_string())
 }
 
+pub const ASK_ON_CLOSE: &str = "ask-on-close";
+pub const CLOSE_ON_QUIT: &str = "close-on-quit";
+
+pub fn file_setting(store: &Store, name: &str) -> bool {
+    store.preferences().get(name).is_some_and(|value| value == "on")
+}
+
 /// Seconds until a branch that the person has left collapses itself.
 pub const COLLAPSE_DELAYS: [u32; 5] = [30, 60, 120, 300, 600];
 pub const COLLAPSE_DELAY: u32 = 120;
