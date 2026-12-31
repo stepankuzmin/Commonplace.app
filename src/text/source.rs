@@ -85,6 +85,30 @@ pub fn looks(source: &str) -> Vec<(Range<usize>, Look)> {
     found
 }
 
+/// Where a place in the text that a person reads is in its Markdown source. `shown` is the text without signs. The letters around
+/// the place decide, because the source of a diagram has words that are not shown.
+pub fn place_of(source: &str, shown: &str, at: usize) -> usize {
+    /// So many letters on each side tell one place from another.
+    const AROUND: usize = 48;
+    let mut is_sign = vec![false; source.len()];
+    for (range, _) in looks(source).into_iter().filter(|(_, look)| look.part == Part::Sign) {
+        is_sign[range].fill(true);
+    }
+    let letters: Vec<(usize, char)> = source.char_indices().filter(|(at, letter)| !is_sign[*at] && !letter.is_whitespace()).collect();
+    let words = |text: &str| text.chars().filter(|letter| !letter.is_whitespace()).collect::<Vec<char>>();
+    let (before, after) = (words(&shown[..at]), words(&shown[at..]));
+    // Between a word and the space after it, the caret belongs to the word.
+    let is_after = shown[at..].chars().next().is_none_or(char::is_whitespace);
+    let fit = |place: usize| {
+        let same_before = letters[..place].iter().rev().zip(before.iter().rev()).take(AROUND).take_while(|((_, a), b)| a == *b).count();
+        let same_after = letters[place..].iter().zip(&after).take(AROUND).take_while(|((_, a), b)| a == *b).count();
+        let is_there = if is_after { same_before > 0 } else { same_after > 0 };
+        is_there.then_some((same_before + same_after, std::cmp::Reverse(place.abs_diff(before.len()))))
+    };
+    let best = (0..=letters.len()).filter_map(|place| Some((fit(place)?, place))).max();
+    best.map_or(source.len(), |(_, place)| if is_after { letters[place - 1].0 + letters[place - 1].1.len_utf8() } else { letters[place].0 })
+}
+
 /// Colors addresses that were written without any signs.
 fn find_bare_links(source: &str, all: &mut [Look]) {
     // Only lines with the start of an address are worth a closer look.
@@ -163,4 +187,23 @@ mod tests {
         println!("{} letters in {best:?}", source.chars().count());
         assert!(best < std::time::Duration::from_millis(2), "{best:?}");
     }
+}
+
+#[test]
+fn every_letter_that_is_shown_has_its_place_in_the_source() {
+    let source = "# Rivers\n\nA river, and **a river** again, at [the river](https://river.example/a) with `river()`.\n\n```mermaid\ngraph TD\n  river --> sea\n```\n\n- Река и *река*\n- a river\n\n| river | sea |\n| --- | --- |\n| a river | the sea |\n\n> A river ends.\n";
+    let shown = super::markdown::parse(source).text;
+    let mut last = 0;
+    for (at, letter) in shown.char_indices().filter(|(_, letter)| !letter.is_whitespace()) {
+        let place = place_of(source, &shown, at);
+        assert_eq!(source[place..].chars().next(), Some(letter), "{at} in {shown:?}");
+        assert!(place >= last, "{letter} at {at} comes after the letter before it");
+        last = place;
+    }
+    let river = shown.find("river again").unwrap();
+    assert_eq!(&source[place_of(source, &shown, river)..][..8], "river** ");
+    // At the end of a word the caret stands right after it, inside the marks.
+    assert_eq!(&source[place_of(source, &shown, river + 5)..][..8], "** again");
+    assert_eq!(place_of(source, &shown, shown.len()), source.trim_end().len());
+    assert_eq!(place_of("Words", "", 0), 5, "without anything to go by it is the end");
 }

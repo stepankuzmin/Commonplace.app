@@ -4,7 +4,7 @@ use super::{Canvas, agent, asking::Passage, library::ago, reader::BAR};
 use crate::{
     book::{Book, Node, ids, shorten, versions::{State, Unsettled}},
     controls::{icon, popover, press, with_menu_keys},
-    text::passages::find_again,
+    text::{passages::find_again, source},
     theme::{MEDIUM, Theme},
 };
 use gpui::{
@@ -338,7 +338,43 @@ impl Canvas {
     /// a book is about, which came from elsewhere, a double-click selects a word to ask about.
     pub(super) fn edit_answer_at(&mut self, card: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_source = self.cards[card].is_root && !self.is_ask(card);
-        !is_source && self.can_edit_text(card) && self.passage_at(card, at).is_none() && self.text_view(card).link_at(at).is_none() && self.edit_answer(card, window, cx)
+        if is_source || !self.can_edit_text(card) || self.passage_at(card, at).is_some() || self.text_view(card).link_at(at).is_some() {
+            return false;
+        }
+        let place = self.place_in_source(card, at);
+        self.edit_answer(card, window, cx);
+        self.put_caret(card, place, cx);
+        true
+    }
+
+    /// Where a point of the window is in the Markdown text of a card.
+    pub(super) fn place_in_source(&self, card: usize, at: Point<Pixels>) -> usize {
+        let view = self.text_view(card);
+        let (x, y) = view.to_text(at);
+        let source = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).map_or("", |node| &node.markdown);
+        source::place_of(source, &view.layout.document.text, view.layout.index_at(x, y, view.shifts))
+    }
+
+    /// Goes on writing at a place in the words of a card that were just opened. They are not open when a message said why.
+    pub(super) fn put_caret(&mut self, card: usize, place: usize, cx: &mut Context<Self>) {
+        if let Some(field) = self.writing_in().filter(|_| self.is_writing_on(&self.cards[card].id)) {
+            field.update(cx, |field, cx| field.set_caret(place, cx));
+        }
+    }
+
+    /// Opens the question at a point of the canvas, which is on it.
+    pub(super) fn edit_question_at(&mut self, card: usize, (x, y): (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let live = self.cards[card].live();
+        let (left, top) = live.question_origin();
+        let shown = live.question.clone();
+        if !self.edit_question(card, window, cx) {
+            return false;
+        }
+        if let (Some(field), Some(shown)) = (self.writing_in(), shown) {
+            let words = field.read(cx).draft(cx);
+            self.put_caret(card, source::place_of(&words, &shown.document.text, shown.index_at(x - left, y - top, &[])), cx);
+        }
+        true
     }
 
     /// Opens the words of an answer or a document. Returns whether the card has some.

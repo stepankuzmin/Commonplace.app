@@ -761,9 +761,11 @@ impl Canvas {
             }
             Part::Body if self.press_margin(card, event, window, cx) || self.press_figure(card, event, window, cx) => {}
             Part::Body if event.click_count == 2 && self.cards[card].is_note && self.passage_at(card, event.position).is_none() && self.text_view(card).link_at(event.position).is_none() => {
+                let place = self.place_in_source(card, event.position);
                 self.write_on_card(card, window, cx);
+                self.put_caret(card, place, cx);
             }
-            Part::Body if event.click_count == 2 && self.cards[card].live().is_on_question(x, y) && self.edit_question(card, window, cx) => {}
+            Part::Body if event.click_count == 2 && self.cards[card].live().is_on_question(x, y) && self.edit_question_at(card, (x, y), window, cx) => {}
             Part::Body if event.click_count == 2 && self.edit_answer_at(card, event.position, window, cx) => {}
             Part::Body if self.cards[card].is_pdf => self.pdf_pressed(card, event, window, cx),
             Part::Body => {

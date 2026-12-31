@@ -361,6 +361,11 @@ impl Composer {
         self.set_draft("", window, cx);
     }
 
+    /// Puts the caret at a place in the text. The field scrolls there.
+    pub fn set_caret(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.text.update(cx, |field, cx| field.set_selected_range(at..at, cx));
+    }
+
     /// Shows words that were not sent the last time.
     pub fn go_on_with(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.set_draft(text, window, cx);
