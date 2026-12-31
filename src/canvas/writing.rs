@@ -167,7 +167,7 @@ impl Canvas {
         let card = self.cards[index].live();
         let room = card.max_h.max(TALLEST) - HEAD - FOOT - 2. * INSET.1;
         let letters = card::em_for(EM, card.text_scale) / EM;
-        (room / (composer::EDIT_LINE * letters)).max(1.) as usize
+        (room / (composer::EDIT_LINE * letters)) as usize
     }
 
     /// Changes an answer where it stands.

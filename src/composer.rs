@@ -87,6 +87,7 @@ impl Purpose {
 
 /// The size of the letters of a question on its card.
 pub const QUESTION: f32 = 12.;
+/// The height of a line of a note or an answer while it is changed, at the usual text size.
 pub const EDIT_LINE: f32 = 21.;
 
 /// Where a field stands.
@@ -144,7 +145,7 @@ fn a_picture_in_a_text_gets_its_own_paragraph() {
 }
 
 #[gpui::test]
-fn the_same_lines_stay_in_sight_while_the_canvas_zooms(cx: &mut gpui::TestAppContext) {
+fn the_same_lines_stay_in_sight_when_the_letters_change_their_size(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         cx.set_global(Theme::light());
         cx.set_global(Questions::default());
@@ -154,14 +155,14 @@ fn the_same_lines_stay_in_sight_while_the_canvas_zooms(cx: &mut gpui::TestAppCon
     cx.run_until_parked();
     field.update(cx, |field, cx| field.text.update(cx, |text, cx| text.set_scroll_offset(gpui::point(px(0.), px(-10. * EDIT_LINE)), cx)));
     cx.run_until_parked();
-    for scale in [0.8, 0.5, 1.5] {
+    for (scale, letters) in [(0.8, 1.), (0.5, 1.5), (1.5, 0.8)] {
         field.update(cx, |field, cx| {
-            field.set_size(scale, 1., cx);
+            field.set_size(scale, letters, cx);
             cx.notify();
         });
         cx.run_until_parked();
-        let above = field.read_with(cx, |field, cx| -f32::from(field.text.read(cx).scroll_offset().y) / (EDIT_LINE * scale));
-        assert!((above - 10.).abs() < 0.1, "{above} lines are above the field at {scale}");
+        let above = field.read_with(cx, |field, cx| -f32::from(field.text.read(cx).scroll_offset().y) / (EDIT_LINE * scale * letters));
+        assert!((above - 10.).abs() < 0.1, "{above} lines are above the field at {scale} and {letters}");
     }
 }
 
