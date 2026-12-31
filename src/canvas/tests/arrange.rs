@@ -591,3 +591,118 @@ fn a_double_click_on_the_corner_leaves_the_size_to_the_text_again(cx: &mut TestA
         assert_eq!((node.extension("canvas")["pin"]["w"].as_f64(), node.has_fixed_height()), (Some(before.w.into()), false));
     });
 }
+
+/// A place on the lower right corner of a card.
+fn corner_of(canvas: &Entity<Canvas>, id: &str, cx: &VisualTestContext) -> Point<Pixels> {
+    canvas.read_with(cx, |canvas, _| {
+        let card = canvas.index_of(id).unwrap();
+        let frame = canvas.cards[card].live().frame();
+        canvas.camera_of(card).place(frame.right() - 5., frame.bottom() - 5.)
+    })
+}
+
+fn press(at: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+    cx.simulate_event(MouseDownEvent { position: at, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+}
+
+fn release(at: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+    cx.simulate_event(MouseUpEvent { position: at, click_count, button: gpui::MouseButton::Left, ..Default::default() });
+    cx.run_until_parked();
+}
+
+/// How large a card is on the canvas and in the file.
+fn sizes(canvas: &Entity<Canvas>, id: &str, cx: &VisualTestContext) -> [(i32, i32); 2] {
+    canvas.read_with(cx, |canvas, _| {
+        let card = &canvas.cards[canvas.index_of(id).unwrap()];
+        let (w, h) = canvas.book.as_ref().unwrap().nodes[id].size.unwrap_or_default();
+        [(card.w.round() as i32, card.height().round() as i32), (w.round() as i32, h.round() as i32)]
+    })
+}
+
+#[gpui::test]
+fn a_card_that_is_not_selected_is_resized_by_its_corner(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    show_all_cards(&canvas, cx);
+    canvas.update(cx, |canvas, _| canvas.active = None);
+    let (corner, camera, [before, _]) = (corner_of(&canvas, "answer", cx), canvas.read_with(cx, |canvas, _| canvas.camera), sizes(&canvas, "answer", cx));
+    cx.simulate_mouse_move(corner, None, Modifiers::none());
+    canvas.read_with(cx, |canvas, _| {
+        assert_eq!(canvas.cursor(corner), CursorStyle::ResizeUpLeftDownRight);
+        assert_eq!(canvas.hovered_corner, canvas.index_of("answer"), "it lights up");
+    });
+    press(corner, 1, cx);
+    cx.simulate_mouse_move(corner + point(px(80.), px(120.)), gpui::MouseButton::Left, Modifiers::none());
+    release(corner + point(px(80.), px(120.)), 1, cx);
+    let [shown, saved] = sizes(&canvas, "answer", cx);
+    assert!(shown.0 > before.0 && shown.1 > before.1 && saved == shown, "{before:?} {shown:?} {saved:?}");
+    canvas.read_with(cx, |canvas, _| {
+        assert_eq!(canvas.camera, camera, "the canvas stays");
+        assert!(canvas.is_active(canvas.index_of("answer").unwrap()));
+    });
+}
+
+#[gpui::test]
+fn a_second_quick_press_on_the_corner_resizes_when_the_pointer_moves(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    show_all_cards(&canvas, cx);
+    drag_corner(&canvas, "answer", (60., 90.), cx);
+    let [before, _] = sizes(&canvas, "answer", cx);
+    let corner = corner_of(&canvas, "answer", cx);
+    press(corner, 1, cx);
+    release(corner, 1, cx);
+    press(corner, 2, cx);
+    assert_eq!(sizes(&canvas, "answer", cx)[0], before, "it waits for what the pointer does");
+    cx.simulate_mouse_move(corner + point(px(40.), px(30.)), gpui::MouseButton::Left, Modifiers::none());
+    release(corner + point(px(40.), px(30.)), 2, cx);
+    let [shown, saved] = sizes(&canvas, "answer", cx);
+    assert!(shown.0 > before.0 && shown.1 > before.1 && saved == shown, "{before:?} {shown:?} {saved:?}");
+}
+
+#[gpui::test]
+fn what_was_dragged_is_saved_when_nobody_tells_of_the_release(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    show_all_cards(&canvas, cx);
+    let corner = corner_of(&canvas, "answer", cx);
+    press(corner, 1, cx);
+    release(corner, 1, cx);
+    press(corner, 1, cx);
+    cx.simulate_mouse_move(corner + point(px(60.), px(90.)), gpui::MouseButton::Left, Modifiers::none());
+    // The next thing the canvas hears is a pointer without a button.
+    cx.simulate_mouse_move(corner + point(px(200.), px(200.)), None, Modifiers::none());
+    let [shown, saved] = sizes(&canvas, "answer", cx);
+    assert_eq!(saved, shown);
+    let head = canvas.read_with(cx, |canvas, _| canvas.place(canvas.cards[canvas.index_of("placed").unwrap()].x + 60., 15.));
+    press(head, 1, cx);
+    cx.simulate_mouse_move(head + point(px(-40.), px(70.)), gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(head + point(px(-90.), px(200.)), None, Modifiers::none());
+    canvas.read_with(cx, |canvas, _| {
+        let card = &canvas.cards[canvas.index_of("placed").unwrap()];
+        assert!(card.y > 0.);
+        assert_eq!(canvas.book.as_ref().unwrap().nodes["placed"].position, (card.x.into(), card.y.into()));
+    });
+}
+
+#[gpui::test]
+fn a_card_keeps_the_size_that_was_dragged_while_it_is_changed(cx: &mut TestAppContext) {
+    let (canvas, cx) = open(cx);
+    let (answer, id) = answered(&canvas, "Why?", &"They dig.\n\n".repeat(80), cx);
+    let note = canvas.read_with(cx, |canvas, _| canvas.index_of("placed").unwrap());
+    canvas.update(cx, |canvas, cx| canvas.write_note(note, &"Look here.\n\n".repeat(80), cx));
+    for (card, id, h) in [(answer, id.as_str(), 200.), (answer, id.as_str(), 700.), (note, "placed", 200.), (note, "placed", 700.)] {
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.resize(card, (300., h), window);
+            canvas.book.as_mut().unwrap().resize(id, (300., h.into()));
+            if card == note { canvas.write_on_card(card, window, cx) } else { assert!(canvas.edit_answer(card, window, cx)) }
+        });
+        cx.run_until_parked();
+        canvas.read_with(cx, |canvas, cx| {
+            let field = canvas.writing_in().unwrap();
+            let field = f32::from(field.read(cx).height) / field.read(cx).scale;
+            assert!((card::HEAD + field - h).abs() < 2., "{id}: the field ends at {} on a card of {h}", card::HEAD + field);
+        });
+        cx.simulate_input("More. ");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(sizes(&canvas, id, cx), [(300, h as i32); 2]);
+    }
+}

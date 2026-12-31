@@ -555,6 +555,23 @@ impl Book {
         node.read = update.read.unwrap_or(node.read);
     }
 
+    /// Whether a person can change the text: an answer, or a document that is no PDF, link, file or group. A note has its own field.
+    pub fn can_edit_text(&self, id: &str) -> bool {
+        self.node(id).is_some_and(|node| ["answer", "document"].contains(&self.kind(node)))
+    }
+
+    /// Changes the text of an answer, which keeps the old one as a version, or of a document. Returns whether it is another text.
+    pub fn edit_text(&mut self, id: &str, markdown: &str, now: &str) -> bool {
+        let words = markdown.trim();
+        let Some(node) = self.nodes.get(id).filter(|node| !node.is_pending && !words.is_empty() && node.markdown.trim() != words) else { return false };
+        if node.is_ask() {
+            return self.edit_answer(id, words, now);
+        }
+        self.node_mut(id).expect("it was just there").markdown = blocks::with_ids(words);
+        self.unsettle_by_words(id);
+        true
+    }
+
     /// Gives a card a size that no longer depends on what is in it.
     pub fn resize(&mut self, id: &str, size: (f64, f64)) {
         let Some(node) = self.node_mut(id) else { return };

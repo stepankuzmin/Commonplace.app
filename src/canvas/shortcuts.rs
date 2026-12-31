@@ -72,7 +72,7 @@ const GROUPS: [Group; 8] = [
         "Questions and Answers",
         &[
             ("Edit Question or Note", &[&EditQuestion]),
-            ("Edit Answer", &[&EditAnswer]),
+            ("Edit Answer or Document", &[&EditAnswer]),
             ("Rewrite", &[&Rewrite]),
             ("Rewrite Branch", &[&RewriteBranch]),
             ("Stop Answer", &[&StopAnswer]),

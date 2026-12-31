@@ -279,11 +279,11 @@ impl Canvas {
             // Only the free part of the top has this tip. Under the title and the buttons it would show before their own.
             if self.is_active(index) {
                 element = element.child(over("head", Role::Label, head(left + width, over_buttons)).tooltip(tip("Drag to move card · Shift-drag to move branch")));
-                if !card.is_collapsed && card.writing.is_none() {
-                    let frame = card.frame();
-                    let corner = inside(Rect { x: frame.right() - 16., y: frame.bottom() - 16., w: 16., h: 16. });
-                    element = element.child(over("corner", Role::Label, corner).tooltip(tip("Drag to resize · double-click to reset")));
-                }
+            }
+            if !card.is_collapsed && card.writing.is_none() {
+                let frame = card.frame();
+                let corner = inside(Rect { x: frame.right() - 16., y: frame.bottom() - 16., w: 16., h: 16. });
+                element = element.child(over("corner", Role::Label, corner).tooltip(tip("Drag to resize · double-click to reset")));
             }
         }
         if let Some((_, label)) = &card.title_mark {

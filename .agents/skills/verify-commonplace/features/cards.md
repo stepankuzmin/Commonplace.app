@@ -14,7 +14,7 @@ Every document is a card that a person can move, resize, rename, fold, pin to th
 
 ## How to get to it (user POV)
 
-- Drag the top of a card. To resize it, click it first, then drag its bottom right corner. Double-click the corner to undo that.
+- Drag the top of a card. To resize it, drag its bottom right corner. Double-click the corner to undo that.
 - Choose `Card menu` at the top right of a card.
 - Choose `Collapse card` or `Expand card` at the top of a card. Right-click that button for the whole branch.
 - Choose `Rename` in the card menu.

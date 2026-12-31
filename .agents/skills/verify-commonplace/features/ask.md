@@ -18,11 +18,11 @@ A person selects a passage or presses Tab on a card, and the answer becomes a ne
 
 ## How to get to it (user POV)
 
-- Select words on a card or in the reader. Dragging over words selects them only on an active card. On a document that is no answer, a double-click selects a word and a triple-click a paragraph. A field appears at the selection.
+- Select words on a card or in the reader. Dragging over words selects them only on an active card. In the document that a book is about, a double-click selects a word and a triple-click a paragraph. A field appears at the selection.
 - Press Tab on a selected card, or use the field at the end of a document in the reader.
 - Double-click the empty canvas, write, and choose `Ask`.
 - Double-click a question, on its card or at the top of its document in the reader, or choose `Edit question` in the card menu. Command-Enter or `Rewrite` asks again. Escape changes nothing.
-- Double-click an answer. Enter or `Save` keeps the change. Escape changes nothing.
+- Double-click an answer, or a document that an agent added. Enter or `Save` keeps the change. Escape changes nothing. Command-Shift-E also opens the document that a book is about.
 - Choose `Rewrite`, `Rewrite branch`, `Rewrite siblings` or `Rewrite tree` in the card menu.
 - Click the edges above a card, or choose `Versions` in its menu, or the button `2 versions` at the top of a document in the reader.
 - Choose `Select again` below a question that has lost its passage, and select words in the document above it.

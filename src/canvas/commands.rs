@@ -96,12 +96,16 @@ impl Canvas {
         self.setup.sheet().is_some() || self.library.has_entry() || self.content.has_lightbox()
     }
 
+    pub(super) fn is_ask(&self, card: usize) -> bool {
+        self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(Node::is_ask)
+    }
+
     /// Commands that change or repeat a question. While words are written they wait, so that nothing that was typed gets lost.
     fn question_commands(&self, view: Div, cx: &mut Context<Self>) -> Div {
         let Some(card) = self.selected_card().filter(|_| self.writing.is_none()) else { return view };
-        let is_ask = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(Node::is_ask);
+        let is_ask = self.is_ask(card);
         view.when(is_ask || self.can_edit_note(card), |view| view.on_action(cx.listener(|canvas, _: &EditQuestion, window, cx| canvas.on_selected(Self::edit_own_words, window, cx))))
-            .when(self.has_answer(card), |view| view.on_action(cx.listener(|canvas, _: &EditAnswer, window, cx| canvas.on_selected(Self::edit_whole_answer, window, cx))))
+            .when(self.can_edit_text(card), |view| view.on_action(cx.listener(|canvas, _: &EditAnswer, window, cx| canvas.on_selected(Self::edit_whole_answer, window, cx))))
             .when(is_ask, |view| {
                 view.on_action(cx.listener(|canvas, _: &Rewrite, window, cx| canvas.on_selected(|canvas, card, _, cx| canvas.regenerate(&canvas.cards[card].id.clone(), Scope::One, cx), window, cx)))
                     .on_action(cx.listener(|canvas, _: &RewriteBranch, window, cx| canvas.on_selected(|canvas, card, _, cx| canvas.regenerate(&canvas.cards[card].id.clone(), Scope::Branch, cx), window, cx)))

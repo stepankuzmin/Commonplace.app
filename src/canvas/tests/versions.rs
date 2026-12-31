@@ -1840,3 +1840,50 @@ fn the_line_at_the_top_stays_when_the_question_above_it_gets_taller(cx: &mut Tes
     cx.run_until_parked();
     assert_eq!(in_reader(cx), before, "in the reader");
 }
+
+#[gpui::test]
+fn a_document_that_an_agent_added_is_changed_like_an_answer(cx: &mut TestAppContext) {
+    let mut book = tree();
+    book.create(New { id: "added".into(), markdown: "What the studies say.\n\nThey agree.".into(), title: Some("Studies".into()), position: (0., 900.), is_by_agent: true, ..Default::default() }, "1").unwrap();
+    let (canvas, cx) = open_book(book, cx);
+    let card = canvas.read_with(cx, |canvas, _| canvas.index_of("added").unwrap());
+    canvas.update(cx, |canvas, cx| canvas.show_all(true, cx));
+    cx.run_until_parked();
+    let words = canvas.read_with(cx, |canvas, _| {
+        let (x, y) = canvas.cards[card].text_origin();
+        canvas.place(x + 20., y + 8.)
+    });
+    // The first click selects the card and the second one opens its words.
+    click(words, 1, cx);
+    click(words, 2, cx);
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("added")));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("They do not agree.");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        assert_eq!(canvas.book.as_ref().unwrap().node("added").unwrap().markdown, "They do not agree.");
+        assert_eq!(canvas.cards[card].document.text, "They do not agree.");
+    });
+}
+
+#[gpui::test]
+fn a_double_click_in_the_document_a_book_is_about_selects_a_word(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update(cx, |canvas, cx| canvas.show_all(true, cx));
+    cx.run_until_parked();
+    let (words, root) = canvas.read_with(cx, |canvas, _| {
+        let (x, y) = canvas.cards[0].text_origin();
+        (canvas.place(x + 20., y + 8.), canvas.cards[0].id.clone())
+    });
+    click(words, 1, cx);
+    click(words, 2, cx);
+    canvas.read_with(cx, |canvas, _| {
+        let selection = canvas.selection.as_ref().expect("a word to ask about");
+        assert_eq!((&canvas.cards[0].document.text[selection.range.clone()], canvas.writing.is_none()), ("Imported", true));
+    });
+    // The keyboard still opens its words.
+    cx.simulate_keystrokes("escape cmd-shift-e");
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on(&root)));
+}

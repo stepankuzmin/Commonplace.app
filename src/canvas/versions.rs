@@ -330,18 +330,20 @@ impl Canvas {
         true
     }
 
-    pub(super) fn has_answer(&self, card: usize) -> bool {
-        self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)).is_some_and(|node| node.is_ask() && !node.is_pending)
+    pub(super) fn can_edit_text(&self, card: usize) -> bool {
+        self.book.as_ref().is_some_and(|book| book.can_edit_text(&self.cards[card].id))
     }
 
-    /// Opens the answer at a point of the window. A link and a marked passage do what they do with one click.
+    /// Opens the text at a point of the window. A link and a marked passage do what they do with one click. In the document that
+    /// a book is about, which came from elsewhere, a double-click selects a word to ask about.
     pub(super) fn edit_answer_at(&mut self, card: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.has_answer(card) && self.passage_at(card, at).is_none() && self.text_view(card).link_at(at).is_none() && self.edit_answer(card, window, cx)
+        let is_source = self.cards[card].is_root && !self.is_ask(card);
+        !is_source && self.can_edit_text(card) && self.passage_at(card, at).is_none() && self.text_view(card).link_at(at).is_none() && self.edit_answer(card, window, cx)
     }
 
-    /// Opens the words of an answer. Returns whether the card has one.
+    /// Opens the words of an answer or a document. Returns whether the card has some.
     pub(super) fn edit_answer(&mut self, card: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.has_answer(card) {
+        if !self.can_edit_text(card) {
             return false;
         }
         let id = self.cards[card].id.clone();
@@ -370,11 +372,11 @@ impl Canvas {
         !text.trim().is_empty() || self.book.as_ref().and_then(|book| book.node(id)).is_some_and(Node::asks_without_words)
     }
 
-    /// Saves what the person wrote as a new version of an answer. The cards below it stay.
+    /// Saves what the person wrote, for an answer as a new version. The cards below it stay.
     pub(super) fn keep_answer(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
         self.drop_toast(true);
         self.finish_removal(cx);
-        if self.book.as_mut().is_some_and(|book| book.edit_answer(id, text, &ids::now())) {
+        if self.book.as_mut().is_some_and(|book| book.edit_text(id, text, &ids::now())) {
             self.tell_agent_changed(&[id.to_string()], cx);
             self.sync_cards(&[id.to_string()], cx);
             self.text_changed(id, cx);

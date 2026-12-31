@@ -393,3 +393,27 @@ fn another_editor_can_resize_an_automatically_sized_card() {
     assert_eq!(changed.nodes[0].size, Some((700., 580.)));
     assert_eq!(json_canvas::write(&changed, &Value::Null)["nodes"][0]["width"], 700);
 }
+
+#[test]
+fn a_person_changes_answers_and_documents_but_no_pdf_link_or_note() {
+    let file = json!({ "nodes": [
+        { "id": "text", "type": "text", "x": 0, "y": 0, "width": 300, "height": 200, "text": "Old words" },
+        { "id": "link", "type": "link", "x": 0, "y": 300, "width": 300, "height": 200, "url": "https://example.com" },
+        { "id": "file", "type": "file", "x": 0, "y": 600, "width": 300, "height": 200, "file": "a.md" },
+        { "id": "group", "type": "group", "x": 0, "y": 900, "width": 300, "height": 200, "label": "Group" },
+    ] });
+    let mut book = json_canvas::read(file).unwrap();
+    book.ask(Ask { node_id: "why".into(), parent_id: Some("text".into()), question: "Why?".into(), ..Default::default() }, "1").unwrap();
+    assert!(!book.can_edit_text("why"), "it has no answer yet");
+    book.answer("why", None, Some("Because."), None);
+    book.create(New { id: "note".into(), markdown: "A note".into(), is_note: true, ..Default::default() }, "1").unwrap();
+    book.create(New { id: "pdf".into(), markdown: "Its text".into(), ..Default::default() }, "1").unwrap();
+    book.set_extension("pdf", "pdf", json!({ "source": {} }));
+    let can: Vec<&str> = book.nodes.keys().map(String::as_str).filter(|id| book.can_edit_text(id)).collect();
+    assert_eq!(can, ["text", "why"]);
+
+    assert!(!book.edit_text("text", " Old words ", "2") && !book.edit_text("text", "  ", "2"), "nothing has changed");
+    assert!(book.edit_text("text", "New words", "2") && book.edit_text("why", "Because of that.", "2"));
+    assert_eq!((book.nodes["text"].markdown.as_str(), book.nodes["why"].markdown.as_str()), ("New words", "Because of that."));
+    assert_eq!((book.nodes["text"].history.count(), book.nodes["why"].history.count()), (1, 2), "only an answer has versions");
+}

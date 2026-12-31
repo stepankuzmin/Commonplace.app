@@ -169,12 +169,13 @@ impl Canvas {
         self.write(What::Note(id), &text, self.edit_rows(card), can_ask, Pictures::InText, window, cx);
     }
 
-    /// On a low card the field grows past the card, as far as a new note does.
+    /// On a low card the field grows past the card, as far as a new note does. It has the size that a person gave the card.
     fn edit_rows(&self, index: usize) -> usize {
         let card = self.cards[index].live();
-        let room = card.max_h.max(TALLEST) - HEAD - FOOT - 2. * INSET.1;
+        let tallest = if card.is_fixed { card.max_h } else { card.max_h.max(TALLEST) };
+        let room = tallest - HEAD - FOOT - 2. * INSET.1;
         let letters = card::em_for(EM, card.text_scale) / EM;
-        (room / (composer::EDIT_LINE * letters)) as usize
+        (room / (composer::EDIT_LINE * letters)).max(1.) as usize
     }
 
     /// Changes an answer where it stands.
@@ -241,7 +242,8 @@ impl Canvas {
         let purpose = match what {
             What::New(_) => Purpose::New,
             What::Note(_) => Purpose::Note { can_ask },
-            What::Answer(_) => Purpose::Answer,
+            What::Answer(ref id) if self.book.as_ref().and_then(|book| book.node(id)).is_some_and(|node| node.is_ask()) => Purpose::Answer,
+            What::Answer(_) => Purpose::Document,
             What::Question(_) => Purpose::Question,
         };
         let field = cx.new(|cx| Composer::with_words(text, rows, purpose, pictures, window, cx));
