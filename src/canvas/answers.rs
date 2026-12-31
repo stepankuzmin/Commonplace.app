@@ -454,9 +454,10 @@ impl Canvas {
         }
         // Where the text is shown: in the card, in a pane of the reader and in a pinned window.
         let room = |card: &Card| (text_width(card.w), em_for(EM, card.text_scale), card.resized.clone());
-        let own = room(&self.cards[index]);
+        let rooms = move |card: &Card| (room(card), card.pin.as_ref().map(|pin| room(&pin.card)));
+        let before = rooms(&self.cards[index]);
+        let (own, window) = before.clone();
         let pane = self.reader.index_of(id).map(|pane| (self.reader.panes[pane].width, self.reader.panes[pane].em, self.reader.panes[pane].resized.clone()));
-        let window = self.cards[index].pin.as_ref().map(|pin| room(&pin.card));
         let (sizes, text_system) = (self.content.pictures.sizes.clone(), cx.text_system().clone());
         let id = id.to_string();
         let own_id = id.clone();
@@ -464,18 +465,22 @@ impl Canvas {
             let document = Arc::new(markdown::parse_node(&node));
             let system = WindowTextSystem::new(text_system);
             let lay_out = |(width, em, resized): (f32, f32, HashMap<usize, f32>)| Arc::new(lay_out(document.clone(), Room { width, em, sizes: Some(&sizes), resized: Some(&resized) }, &system));
+            let question = |(width, em, _): &(f32, f32, HashMap<usize, f32>)| card::question_layout(&node, *width, *em, &system);
+            let (own_question, window_question) = (question(&own), window.as_ref().and_then(question));
             let layout = lay_out(own);
             let pane = pane.map(|room| (room.0, room.1, lay_out(room)));
             let window = window.map(lay_out);
-            (node, document, layout, pane, window)
+            (node, document, (own_question, layout), pane, (window_question, window))
         });
         let task = cx.spawn(async move |canvas, cx| {
-            let (node, document, layout, pane, window) = work.await;
+            let (node, document, (question, layout), pane, (window_question, window)) = work.await;
             let _ = canvas.update(cx, |canvas, cx| {
                 canvas.layouts.remove(&own_id);
                 let Some(index) = canvas.index_of(&own_id) else { return };
+                canvas.cards[index].set_question(question);
                 canvas.cards[index].set_text(document.clone(), layout);
                 if let (Some(pin), Some(layout)) = (&mut canvas.cards[index].pin, window) {
+                    pin.card.set_question(window_question);
                     pin.card.set_text(document, layout);
                 }
                 if let (Some((width, em, layout)), Some(index)) = (pane, canvas.reader.index_of(&own_id)) {
@@ -488,7 +493,8 @@ impl Canvas {
                 let is_current = canvas.book.as_ref().and_then(|book| book.node(&own_id)).is_none_or(|now| now.markdown == node.markdown && now.loads == node.loads && now.extension("learn") == node.extension("learn"));
                 // Sizes of figures may have arrived in the meantime too.
                 let is_waiting = canvas.waits_for_sizes(&canvas.cards[index].live().layout) || canvas.reader.panes.iter().any(|pane| pane.id == own_id && canvas.waits_for_sizes(&pane.layout));
-                if !is_current || is_waiting {
+                // The person may have chosen another size too.
+                if !is_current || is_waiting || rooms(&canvas.cards[index]) != before {
                     canvas.lay_out_soon(&own_id, cx);
                 } else if !canvas.cards[index].is_busy() {
                     canvas.cards[index].change(|card| {

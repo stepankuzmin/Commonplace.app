@@ -27,7 +27,7 @@ use std::{
 };
 
 /// The size of a document's text in the reader.
-const EM: f32 = 17.;
+pub(super) const EM: f32 = 17.;
 /// The widest a text gets.
 const COLUMN: f32 = 800.;
 /// The space above the reader for the buttons of the window.
@@ -415,7 +415,7 @@ impl Canvas {
             layout,
             width,
             em,
-            strip: strip(node, width, system),
+            strip: strip(node, width, em, system),
             attached: card::attached(node),
             is_strip_open: false,
             scroll: self.reader.places.get(id).copied().unwrap_or(0.),
@@ -452,8 +452,8 @@ impl Canvas {
             }
             let layout = Arc::new(lay_out(document.clone(), Room { width: column, em, sizes: Some(&self.content.pictures.sizes), resized: Some(&pane.resized) }, &system));
             let node = self.book.as_ref().and_then(|book| book.node(&pane.id));
-            if pane.width != column {
-                pane.strip = node.and_then(|node| strip(node, column, &system));
+            if (pane.width, pane.em) != (column, em) {
+                pane.set_strip(node.and_then(|node| strip(node, column, em, &system)));
             }
             pane.set_layout(layout, column, em);
         }
@@ -463,7 +463,7 @@ impl Canvas {
     pub(super) fn refresh_pane(&mut self, id: &str, system: &WindowTextSystem) {
         let (Some(index), Some(node)) = (self.reader.index_of(id), self.book.as_ref().and_then(|book| book.node(id))) else { return };
         let pane = &mut self.reader.panes[index];
-        (pane.strip, pane.attached, pane.is_strip_open) = (strip(node, pane.width, system), card::attached(node), false);
+        (pane.strip, pane.attached, pane.is_strip_open) = (strip(node, pane.width, pane.em, system), card::attached(node), false);
         if node.is_pending {
             pane.scroll = 0.;
         }
@@ -795,6 +795,15 @@ pub(super) fn strip_place(pane: &Pane, view: &TextView) -> Option<(Bounds<Pixels
 }
 
 impl Pane {
+    /// Replaces the question above the text. The text stays where it is in a pane that is scrolled down.
+    fn set_strip(&mut self, strip: Option<Arc<TextLayout>>) {
+        let before = self.text_top();
+        self.strip = strip;
+        if self.scroll > before - BAR {
+            self.scroll += self.text_top() - before;
+        }
+    }
+
     pub fn set_layout(&mut self, layout: Arc<TextLayout>, width: f32, em: f32) {
         let above = self.scroll - (self.text_top() - BAR);
         // While an answer grows, its lines stay where they are anyway.
@@ -807,7 +816,7 @@ impl Pane {
 }
 
 /// `From “passage” — question` or `Follow-up question`, in one paragraph. A passage with a quick question shows only its name.
-fn strip(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
+fn strip(node: &Node, width: f32, em: f32, system: &WindowTextSystem) -> Option<Arc<TextLayout>> {
     let selected = node.origin["selected_text"].as_str().unwrap_or_default();
     let words = Style { face: Face::Ui, ink: Ink::Dim, ..BODY };
     let label = Style { size: 0.8, tracking: 0.08, ..words };
@@ -838,15 +847,16 @@ fn strip(node: &Node, width: f32, system: &WindowTextSystem) -> Option<Arc<TextL
         document.runs.push((start..document.text.len(), style));
         pill = pill.or((style == badge).then_some(start..document.text.len()));
     }
-    const SIZE: f32 = 12.5;
-    let mut layout = plain(document, SIZE, width - 14., system);
+    let letters = em / EM;
+    let size = 12.5 * letters;
+    let mut layout = plain(document, size, width - 14., system);
     if let Some(pill) = pill
         && let (Some((x, y, w, _)), Some(line)) = (layout.area(&pill), layout.line_of(pill.start))
     {
-        const PILL: f32 = 17.;
+        let h = 17. * letters;
         // The middle of the capitals in it.
-        let middle = layout.spans[line.spans.start].baseline - 0.35 * badge.size * SIZE;
-        layout.shapes.push(Shape { x, y: y + middle - PILL / 2., w, h: PILL, paint: Paint::Pill, wide: None });
+        let middle = layout.spans[line.spans.start].baseline - 0.35 * badge.size * size;
+        layout.shapes.push(Shape { x, y: y + middle - h / 2., w, h, paint: Paint::Pill, wide: None });
     }
     Some(Arc::new(layout))
 }
@@ -863,7 +873,7 @@ fn the_lines_of_a_question_are_even_and_the_arrow_never_stands_alone(cx: &mut gp
     let system = WindowTextSystem::new(cx.update(|cx| cx.text_system().clone()));
     for (id, end) in [("typed", "mean?"), ("quick", "EXPLAIN")] {
         for width in 200..500 {
-            let strip = strip(book.node(id).unwrap(), width as f32, &system).unwrap();
+            let strip = strip(book.node(id).unwrap(), width as f32, EM, &system).unwrap();
             let last = &strip.document.text[strip.lines.last().unwrap().range.clone()];
             assert!(last.contains(end), "{last:?} at {width}");
             // The name of a quick question is small too, and can have a line of its own.

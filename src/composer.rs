@@ -85,7 +85,7 @@ impl Purpose {
     }
 }
 
-/// The size of the letters of a question on its card.
+/// The size of the letters of a question on its card, at the usual text size.
 pub const QUESTION: f32 = 12.;
 /// The height of a line of a note or an answer while it is changed, at the usual text size.
 pub const EDIT_LINE: f32 = 21.;
@@ -120,7 +120,7 @@ pub struct Composer {
     /// The least height, in the units of the canvas. A note that is written on its card covers the card and has its paper.
     pub least: f32,
     pub place: Place,
-    /// How much larger the text of a note is than usual.
+    /// How much larger the text of a note, an answer or a question is than usual.
     pub letters: f32,
     takes: Pictures,
     pub pictures: Vec<Picture>,
@@ -491,7 +491,7 @@ impl Render for Composer {
         let has_draft = self.has_content(cx) || self.is_busy();
         let is_focused = self.focus_handle(cx).contains_focused(window, cx);
         self.text.update(cx, |text, _| {
-            text.set_editor_style(InputEditorStyle { foreground: theme.text, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.accent, ..Default::default() })
+            text.set_editor_style(InputEditorStyle { foreground: theme.text, muted_foreground: theme.dim, selection: theme.highlight_strong, caret: theme.accent, ..Default::default() })
         });
         let (edge, line, radius) = match self.place {
             Place::Alone => (if is_focused { theme.focus } else { theme.border }, px(scale), px(12. * scale)),
@@ -540,7 +540,7 @@ impl Render for Composer {
         let text = if self.purpose.is_text() {
             text.px(px(16. * scale)).py(px(14. * scale)).text_size(px(13. * scale * self.letters)).line_height(px(EDIT_LINE * scale * self.letters))
         } else {
-            text.px(px(14. * scale)).py(px(11. * scale)).text_size(px(13. * scale)).line_height(px(19.5 * scale))
+            text.px(px(14. * scale)).py(px(11. * scale)).text_size(px(13. * scale * self.letters)).line_height(px(19.5 * scale * self.letters))
         };
         let field = div()
             .relative()
@@ -583,8 +583,8 @@ impl Render for Composer {
                 .w(width)
                 .block_mouse_except_scroll()
                 .font(editor)
-                .text_size(px(QUESTION * scale))
-                .line_height(px(QUESTION * PLAIN_LINE * scale))
+                .text_size(px(QUESTION * scale * self.letters))
+                .line_height(px(QUESTION * PLAIN_LINE * scale * self.letters))
                 .text_color(theme.text)
                 .child(Textarea::new(&self.text))
                 .child(measure);

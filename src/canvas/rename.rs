@@ -67,7 +67,7 @@ impl Canvas {
         let theme = *cx.global::<Theme>();
         let scale = camera.scale;
         renaming.field.update(cx, |field, _| {
-            field.set_editor_style(InputEditorStyle { foreground: theme.heading, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() })
+            field.set_editor_style(InputEditorStyle { foreground: theme.heading, muted_foreground: theme.dim, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() })
         });
         let at = camera.place(card.x + card.title_left() - 1., card.y + 6.);
         let field = div()
