@@ -453,7 +453,7 @@ impl Card {
         if self.w != w {
             self.w = w;
             self.set_title(&node.title, system);
-            self.question = question_layout(node, text_width(w), em_for(EM, self.text_scale), system);
+            self.fit_question(node, system);
             self.tail.fit(w, system);
             let layout = lay_out(self.document.clone(), self.room(), system);
             self.set_text(self.document.clone(), Arc::new(layout));
@@ -461,7 +461,7 @@ impl Card {
         self.scroll_by(0.);
     }
 
-    /// Lays out the question again, in another font.
+    /// Lays out the question again, in another font or another width.
     pub fn fit_question(&mut self, node: &Node, system: &WindowTextSystem) {
         self.set_question(question_layout(node, text_width(self.w), em_for(EM, self.text_scale), system));
     }

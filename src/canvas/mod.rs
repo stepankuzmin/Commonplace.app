@@ -782,7 +782,7 @@ impl Canvas {
         }
     }
 
-    /// Gives a card the size back that it had before someone changed it. A window gets the one of its card.
+    /// Gives a card its usual size back, where its text decides the height. A window gets the size of its card.
     fn reset_size(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
         let card = &self.cards[index];
         if card.pin.is_some() {
@@ -1263,9 +1263,9 @@ impl Render for Canvas {
             .child(self.taskbar(cx))
             .map(|view| self.library_events(view, cx))
             .map(|view| self.commands(view, cx))
+            .children(self.review_panel(cx))
             .children(self.library_overlay(window, cx))
             .children(self.open_menu(cx))
-            .children(self.review_panel(cx))
             .children(self.setup.sheet())
             .children(self.toasts(cx))
             .children(self.agent_banner(cx))

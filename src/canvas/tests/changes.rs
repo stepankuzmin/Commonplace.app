@@ -156,6 +156,21 @@ fn the_settings_close_while_a_suggested_change_is_open(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_menu_can_be_used_while_a_suggested_change_is_open(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    change(&mut agent, &canvas, "o1", json!([{ "op": "remove", "id": "c" }]), cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.toggle_menu(library::Menu::Share, window, cx));
+    cx.run_until_parked();
+    let (menu, panel) = (cx.debug_bounds("menu").expect("it is open"), cx.debug_bounds("review-panel").expect("the change is there"));
+    let first = menu.origin + point(px(60.), px(20.));
+    assert!(panel.contains(&first), "they have the same place: {menu:?} {panel:?}");
+    cx.simulate_click(first, Modifiers::none());
+    cx.run_until_parked();
+    assert!(said(&canvas, "Copied", cx));
+}
+
+#[gpui::test]
 fn the_person_decides_about_a_suggested_change(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     let mut agent = Agent::open(&canvas, cx);

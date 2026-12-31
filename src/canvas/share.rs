@@ -71,7 +71,7 @@ impl Canvas {
     pub(super) fn open_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (menu, focus) = self.menu.as_ref()?;
         let theme = *cx.global::<Theme>();
-        let body = controls::with_menu_keys(controls::popover(&theme).id("menu"), focus)
+        let body = controls::with_menu_keys(controls::popover(&theme).id("menu").debug_selector(|| "menu".into()), focus)
             .role(gpui::Role::Menu)
             .p(px(6.))
             .on_action(cx.listener(|canvas, _: &controls::Close, window, cx| canvas.close_menu(window, cx)))

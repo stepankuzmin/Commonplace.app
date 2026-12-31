@@ -1800,3 +1800,43 @@ fn a_question_grows_with_its_answer(cx: &mut TestAppContext) {
     };
     assert_eq!(strip(1.5, cx), strip(1., cx));
 }
+
+#[gpui::test]
+fn the_line_at_the_top_stays_when_the_question_above_it_gets_taller(cx: &mut TestAppContext) {
+    let mut book = tree();
+    let words: String = (0..60).map(|line| format!("Line {line} about rabbits.\n\n")).collect();
+    book.edit_answer("b", &words, "2");
+    let mut origin = book.node("b").unwrap().origin.clone();
+    origin["question"] = "Why do rabbits dig so many holes in the ground? ".repeat(6).into();
+    book.set_origin("b", origin);
+    let (canvas, cx) = open_book(book, cx);
+    let card = canvas.read_with(cx, |canvas, _| canvas.index_of("b").unwrap());
+    // The line of the answer that stands at the upper edge of the card, or of the pane in the reader.
+    let on_card = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| {
+        let card = &canvas.cards[card];
+        let (_, y) = card.text_origin();
+        card.layout.place_at(card.body().y - y).0
+    });
+    let in_reader = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| {
+        let pane = canvas.reader.index_of("b").unwrap();
+        let view = canvas.pane_view(pane);
+        canvas.reader.panes[pane].layout.place_at(f32::from(view.clip.top() - view.origin.y) + 60.).0
+    });
+    canvas.update(cx, |canvas, _| canvas.cards[card].scroll_by(700.));
+    let before = on_card(cx);
+    canvas.update_in(cx, |canvas, window, _| canvas.resize(card, (260., 400.), window));
+    assert_eq!(on_card(cx), before, "in a narrower card");
+    canvas.update(cx, |canvas, cx| canvas.set_text_size(card, 1.6, cx));
+    cx.run_until_parked();
+    assert_eq!(on_card(cx), before, "in larger letters");
+    canvas.update_in(cx, |canvas, window, cx| canvas.open_in_reader("b", window, cx));
+    cx.run_until_parked();
+    canvas.update(cx, |canvas, _| {
+        let pane = canvas.reader.index_of("b").unwrap();
+        canvas.reader.panes[pane].scroll = 900.;
+    });
+    let before = in_reader(cx);
+    canvas.update(cx, |canvas, cx| canvas.set_text_size(card, 1., cx));
+    cx.run_until_parked();
+    assert_eq!(in_reader(cx), before, "in the reader");
+}
