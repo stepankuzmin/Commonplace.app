@@ -12,7 +12,7 @@ The checks compare the work with `origin/main`. `scripts/check.mjs` runs them an
 | On GitHub, after each push | `make check-ci` | Also packages, always |
 | On GitHub, every night | `make check-strength` | Test strength of what changed on `main` since the last night that passed |
 
-These rules are the same for every coding agent. Hooks start the first two commands: `.codex/hooks.json` for Codex and `.claude/settings.json` for Claude Code. They check the folder the agent works in, so in a worktree they never check the main folder. An agent without hooks runs them itself. Run `make hooks` once in a new clone to start the third before each push. GitHub does not block a merge, so look at its result before you merge. The tools come from Homebrew: `brew install gitleaks osv-scanner cargo-llvm-cov cargo-mutants`.
+These rules are the same for every coding agent. Hooks start the first two commands: `.codex/hooks.json` for Codex and `.claude/settings.json` for Claude Code. They check the folder the agent works in, so in a worktree they never check the main folder. An agent without hooks runs them itself. Run `make hooks` once in a new clone to start the third before each push. GitHub does not block a merge, so look at its result before you merge. On a branch it skips the check when exactly the same files have passed before. On `main` it always runs. The tools come from Homebrew: `brew install gitleaks osv-scanner cargo-llvm-cov cargo-mutants`.
 
 ## Basics
 

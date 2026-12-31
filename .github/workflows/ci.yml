@@ -13,7 +13,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Finds out whether the same files have passed already. A commit that only brings in main often changes none.
+  known:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      files: ${{ steps.files.outputs.id }}
+      passed: ${{ steps.passed.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: files
+        run: echo "id=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      # On main every push is checked.
+      - id: passed
+        if: github.ref_name != 'main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: passed
+          key: passed-${{ steps.files.outputs.id }}
+          lookup-only: true
+
+  # GitHub counts a skipped job as passed, so it is skipped only when the files are known, and not when the job above fails.
   check:
+    needs: known
+    if: ${{ !cancelled() && needs.known.outputs.passed != 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -29,3 +54,10 @@ jobs:
           CHECK_BASE: ${{ github.ref_name == 'main' && github.event.before || 'origin/main' }}
           # The person who pushed has approved looser limits and exceptions. The log still lists them.
           CONSTRAINTS_APPROVED: 1
+      - run: touch passed
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # The check has passed. A cache that cannot be written only costs the next run its time.
+        continue-on-error: true
+        with:
+          path: passed
+          key: passed-${{ needs.known.outputs.files }}
