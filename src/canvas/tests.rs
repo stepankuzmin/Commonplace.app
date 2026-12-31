@@ -684,16 +684,16 @@ fn retry_works_after_a_failure_but_not_after_a_refused_key(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn only_a_card_that_is_changed_says_editing(cx: &mut TestAppContext) {
+fn a_new_note_is_noted_and_a_changed_one_is_saved(cx: &mut TestAppContext) {
     let (canvas, cx) = open(cx);
     canvas.update_in(cx, |canvas, window, cx| canvas.start_note(point(px(300.), px(700.)), window, cx));
     cx.simulate_input("New");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("editing").is_none());
+    assert_eq!(["Note", "Save", "Ask"].map(|label| cx.debug_bounds(label).is_some()), [true, false, true]);
     cx.simulate_keystrokes("escape");
     canvas.update_in(cx, |canvas, window, cx| canvas.write_on_card(canvas.index_of("placed").unwrap(), window, cx));
     cx.run_until_parked();
-    assert!(cx.debug_bounds("editing").is_some());
+    assert_eq!(["Note", "Save", "Ask"].map(|label| cx.debug_bounds(label).is_some()), [false, true, true]);
 }
 
 #[gpui::test]

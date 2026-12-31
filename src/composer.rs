@@ -404,7 +404,7 @@ impl Composer {
         if self.text.read(cx).value().is_empty() { self.quick(index, cx) } else { cx.propagate() }
     }
 
-    /// `is_main` is what most people want next. It has the accent color.
+    /// `is_main` is what most people want next. It is darker than the others. The accent color would make it look like a link.
     fn button(&self, id: &'static str, label: impl Into<SharedString>, key: &'static str, (is_on, is_main): (bool, bool), theme: &Theme) -> gpui::Stateful<gpui::Div> {
         let label = label.into();
         let scale = self.scale;
@@ -413,6 +413,7 @@ impl Composer {
             .id(id)
             .role(gpui::Role::Button)
             .aria_label(label.clone())
+            .debug_selector(|| label.to_string())
             .flex()
             .items_center()
             .justify_center()
@@ -422,7 +423,7 @@ impl Composer {
             .rounded(px(8. * scale))
             .text_size(px(11. * scale))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(if is_main && is_on { theme.accent } else { theme.dim })
+            .text_color(if is_main && is_on { theme.heading } else { theme.dim })
             .map(|button| if is_on { button.cursor_pointer().hover(move |style| style.bg(hover).text_color(bold)).active(move |style| style.bg(press)) } else { button.opacity(0.5) })
             .child(label)
             .child(key_hint(key, scale, theme))
@@ -498,17 +499,18 @@ impl Render for Composer {
             buttons.flex_wrap().children(quick).when(self.selection, |buttons| buttons.child(div().ml_auto().flex().gap(px(2. * scale)).children(THUMBS.map(thumb))))
         } else {
             let note = |label: &'static str, is_on: bool, is_main: bool, hint: &'static str| self.button("note", label, "↵", (is_on, is_main), &theme).tooltip(tip(hint)).on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx)));
-            let ask = |label: &'static str, is_on: bool, hint: &'static str| self.button("ask", label, "⌘↵", (is_on, true), &theme).tooltip(tip(hint)).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)));
-            let buttons = buttons.justify_end().when(!is_new, |row| {
-                row.child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().pl(px(10. * scale)).text_size(px(11. * scale)).text_color(theme.accent).debug_selector(|| "editing".into()).child("Editing"))
-            });
+            let ask = |label: &'static str, is_on: bool, is_main: bool, hint: &'static str| self.button("ask", label, "⌘↵", (is_on, is_main), &theme).tooltip(tip(hint)).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)));
+            let buttons = buttons.justify_end();
             match self.purpose {
-                Purpose::Question => buttons.child(ask("Rewrite", self.can_ask, "Rewrite the answer (Command+Enter)")),
+                Purpose::Question => buttons.child(ask("Rewrite", self.can_ask, true, "Rewrite the answer (Command+Enter)")),
                 Purpose::Answer => buttons.child(note("Save", can_keep, true, "Save as a new version (Enter)")),
-                Purpose::New | Purpose::Note { .. } => {
-                    let can_ask = self.purpose != Purpose::Note { can_ask: false };
+                Purpose::Note { can_ask } => {
+                    let save = note("Save", can_keep, true, "Save note (Enter)");
+                    buttons.when(can_ask, |buttons| buttons.child(ask("Ask", self.can_ask && can_keep, false, "Ask (Command+Enter)"))).child(save)
+                }
+                Purpose::New => {
                     let hint = if self.can_note { "Save note (Enter)" } else { "You can ask about this selection, but you can't add a note." };
-                    buttons.child(note("Note", can_keep && self.can_note, !can_ask, hint)).when(can_ask, |buttons| buttons.child(ask("Ask", self.can_ask && can_keep, "Ask (Command+Enter)")))
+                    buttons.child(note("Note", can_keep && self.can_note, false, hint)).child(ask("Ask", self.can_ask && can_keep, true, "Ask (Command+Enter)"))
                 }
             }
         };
