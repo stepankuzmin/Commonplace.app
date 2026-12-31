@@ -1745,3 +1745,58 @@ fn the_list_of_versions_takes_the_place_of_an_open_note(cx: &mut TestAppContext)
     assert!(canvas.update_in(cx, |canvas, window, cx| canvas.note.is_none() && canvas.is_choosing_version(window, cx)));
     assert!(text(&canvas, "n", cx).contains("A long new thought"));
 }
+
+#[gpui::test]
+fn a_question_grows_with_its_answer(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let card = canvas.read_with(cx, |canvas, _| canvas.index_of("b").unwrap());
+    // How large the letters of a question are, as a share of those of the answer.
+    let share = |question: &crate::text::layout::TextLayout, answer: &crate::text::layout::TextLayout| question.spans[0].size / answer.spans[0].size;
+    let shares = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| {
+        let live = canvas.cards[card].live();
+        (share(live.question.as_ref().unwrap(), &live.layout), live.layout.spans[0].size)
+    });
+    let (usual, small) = shares(cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        // Twice, before the first size is laid out.
+        canvas.set_text_size(card, 1.2, cx);
+        canvas.set_text_size(card, 1.5, cx);
+        canvas.resize(card, (500., 400.), window);
+    });
+    cx.run_until_parked();
+    assert_eq!(shares(cx), (usual, small * 1.5));
+    // The words stay as large and as high while they are changed.
+    let height = canvas.read_with(cx, |canvas, _| canvas.cards[card].question.as_ref().unwrap().height);
+    canvas.update_in(cx, |canvas, window, cx| canvas.edit_question(card, window, cx));
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| assert!((canvas.cards[card].question_height().unwrap() - height).abs() < 1., "{:?} {height}", canvas.cards[card].question_height()));
+    cx.simulate_keystrokes("escape");
+    // A window has a size of its own, and so does a book that is opened again.
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.set_pinned(card, true, window, cx);
+        canvas.set_text_size(card, 2., cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shares(cx), (usual, small * 2.));
+    canvas.update_in(cx, |canvas, window, cx| {
+        canvas.set_pinned(card, false, window, cx);
+        let book = canvas.book.clone().unwrap();
+        let cards = card::read_cards(&book, cx.text_system());
+        canvas.show(book, cards, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shares(cx), (usual, small * 1.5));
+    // So does the line above the document in the reader.
+    let strip = |scale: f64, cx: &mut VisualTestContext| {
+        canvas.update_in(cx, |canvas, window, cx| {
+            canvas.open_in_reader("b", window, cx);
+            canvas.set_text_size(card, scale, cx);
+        });
+        cx.run_until_parked();
+        canvas.read_with(cx, |canvas, _| {
+            let pane = &canvas.reader.panes[canvas.reader.index_of("b").unwrap()];
+            share(pane.strip.as_ref().unwrap(), &pane.layout)
+        })
+    };
+    assert_eq!(strip(1.5, cx), strip(1., cx));
+}

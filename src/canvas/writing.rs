@@ -5,7 +5,7 @@ use super::{
     asking::floating,
     camera::Rect,
     card::{self, Card, CHILD_SIZE, EM, FOOT, HEAD, RADIUS, text_width},
-    reader::{BAR, strip_place},
+    reader::{self, BAR, strip_place},
     fold,
     versions::Scope,
 };
@@ -204,7 +204,7 @@ impl Canvas {
             // All of the question is in sight, however low the card is.
             let live = self.cards[card].live_mut();
             live.scroll = 0.;
-            rows = ((live.max_h - HEAD - FOOT - 2. * card::INSET.2) / (QUESTION * PLAIN_LINE)).clamp(1., 10.) as usize;
+            rows = ((live.max_h - HEAD - FOOT - 2. * card::INSET.2) / (QUESTION * PLAIN_LINE * card::em_for(EM, live.text_scale) / EM)).clamp(1., 10.) as usize;
         }
         self.write(What::Question(id), text, rows, true, Pictures::Ignored, window, cx);
     }
@@ -219,7 +219,7 @@ impl Canvas {
             let card = card.live_mut();
             let height = writing.filter(|(on, _)| *on == index).map(|(_, height)| {
                 // Before the field was shown, the words are as tall as they were.
-                if height > 0. { height } else { card.question.as_ref().map_or(QUESTION * PLAIN_LINE, |question| question.height) }
+                if height > 0. { height } else { card.question.as_ref().map_or(QUESTION * PLAIN_LINE * card::em_for(EM, card.text_scale) / EM, |question| question.height) }
             });
             if std::mem::replace(&mut card.writing, height) != height {
                 card.scroll_by(0.);
@@ -505,10 +505,9 @@ impl Canvas {
         let (view, shown) = (self.pane_view(pane), &self.reader.panes[pane]);
         let is_answer = matches!(writing.what, What::Answer(_));
         let top = strip_place(shown, &view).filter(|_| !is_answer).map_or(view.origin.y, |(strip, _)| strip.top());
-        let letters = if is_answer { shown.em / EM } else { 1. };
         writing.field.update(cx, |field, cx| {
             (field.least, field.place) = (0., Place::Alone);
-            field.set_size(1., letters, cx);
+            field.set_size(1., shown.em / if is_answer { EM } else { reader::EM }, cx);
         });
         // It never reaches over the bar or below the window, however far the text is scrolled.
         let (first, last) = (view.clip.top() + px(BAR), view.clip.bottom() - writing.field.read(cx).height - px(INSET.1));

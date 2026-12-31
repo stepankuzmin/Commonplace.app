@@ -141,7 +141,7 @@ pub fn segments(id: &'static str, choices: impl IntoIterator<Item = (SharedStrin
 }
 
 fn editor_style(theme: &Theme) -> InputEditorStyle {
-    InputEditorStyle { foreground: theme.text, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() }
+    InputEditorStyle { foreground: theme.text, muted_foreground: theme.dim, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() }
 }
 
 pub fn frame(theme: &Theme, has_focus: bool) -> Div {
