@@ -55,7 +55,9 @@ pub(super) fn arrangement(node: &Node) -> String {
     // A file has only whole numbers, and a docked note has no place of its own.
     let rounded = |(a, b): (f64, f64)| (a.round() as i64, b.round() as i64);
     let place = (!node.is_docked()).then(|| (rounded(node.position), node.size.map(rounded)));
-    let shown = ["pin", "collapse_stack"].map(|name| node.extension("canvas")[name].to_string());
+    let mut shown = ["pin", "collapse_stack"].map(|name| node.extension("canvas")[name].to_string()).to_vec();
+    // Only then, so that the books from before keep their names.
+    shown.extend(node.has_fixed_height().then(|| "fixed height".to_string()));
     short_digest([format!("{place:?} {} {} {} {:?} {} {shown:?}", node.collapsed, node.is_docked(), node.is_reaction(), node.parent_id, node.font_scale)])
 }
 

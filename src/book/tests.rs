@@ -223,6 +223,20 @@ fn files_of_removed_cards_are_removed_unless_another_card_shows_them() {
 }
 
 #[test]
+fn a_note_that_becomes_a_question_keeps_the_size_that_was_chosen() {
+    let mut book = Book::new("t", "one two", None);
+    for id in ["chosen", "usual"] {
+        book.create(New { id: id.into(), markdown: "Why?".into(), is_note: true, size: Some((300., 180.)), ..Default::default() }, "now").unwrap();
+    }
+    book.resize("chosen", (500., 700.));
+    for id in ["chosen", "usual"] {
+        book.turn_into_question(id, "Why?", None, "now");
+    }
+    let size = |id: &str| (book.nodes[id].size, book.nodes[id].has_fixed_height());
+    assert_eq!((size("chosen"), size("usual")), ((Some((500., 700.)), true), (Some((300., 180.)), false)));
+}
+
+#[test]
 fn a_note_becomes_the_question_it_asks() {
     let mut book = Book::new("t", "one two", None);
     let root = book.root_id.clone();
@@ -354,6 +368,23 @@ fn arrays_are_optional_and_broken_graphs_are_refused() {
 }
 
 #[test]
+fn a_size_that_was_chosen_is_in_the_file_and_no_other_card_has_one() {
+    let mut book = Book::new("Root", "Text", None);
+    let root = book.root_id.clone();
+    for id in ["chosen", "usual"] {
+        book.create(New { id: id.into(), parent_id: Some(root.clone()), markdown: "Text".into(), size: Some((420., 460.)), ..Default::default() }, "now").unwrap();
+    }
+    book.set_extension("chosen", "canvas", json!({ "collapse_stack": 1 }));
+    let before = book.revision();
+    book.resize("chosen", (420., 460.));
+    assert_ne!(book.revision(), before, "agents learn of it");
+    let read = json_canvas::read(json_canvas::write(&book, &Value::Null)).unwrap();
+    let node = &read.nodes["chosen"];
+    assert_eq!((node.size, node.has_fixed_height(), &node.extension("canvas")["collapse_stack"]), (Some((420., 460.)), true, &json!(1)));
+    assert!(read.nodes.values().all(|node| node.id == "chosen" || !node.has_fixed_height()));
+}
+
+#[test]
 fn another_editor_can_resize_an_automatically_sized_card() {
     let book = Book::new("Root", "Text", None);
     let mut file = json_canvas::write(&book, &Value::Null);
@@ -361,4 +392,28 @@ fn another_editor_can_resize_an_automatically_sized_card() {
     let changed = json_canvas::read(file).unwrap();
     assert_eq!(changed.nodes[0].size, Some((700., 580.)));
     assert_eq!(json_canvas::write(&changed, &Value::Null)["nodes"][0]["width"], 700);
+}
+
+#[test]
+fn a_person_changes_answers_and_documents_but_no_pdf_link_or_note() {
+    let file = json!({ "nodes": [
+        { "id": "text", "type": "text", "x": 0, "y": 0, "width": 300, "height": 200, "text": "Old words" },
+        { "id": "link", "type": "link", "x": 0, "y": 300, "width": 300, "height": 200, "url": "https://example.com" },
+        { "id": "file", "type": "file", "x": 0, "y": 600, "width": 300, "height": 200, "file": "a.md" },
+        { "id": "group", "type": "group", "x": 0, "y": 900, "width": 300, "height": 200, "label": "Group" },
+    ] });
+    let mut book = json_canvas::read(file).unwrap();
+    book.ask(Ask { node_id: "why".into(), parent_id: Some("text".into()), question: "Why?".into(), ..Default::default() }, "1").unwrap();
+    assert!(!book.can_edit_text("why"), "it has no answer yet");
+    book.answer("why", None, Some("Because."), None);
+    book.create(New { id: "note".into(), markdown: "A note".into(), is_note: true, ..Default::default() }, "1").unwrap();
+    book.create(New { id: "pdf".into(), markdown: "Its text".into(), ..Default::default() }, "1").unwrap();
+    book.set_extension("pdf", "pdf", json!({ "source": {} }));
+    let can: Vec<&str> = book.nodes.keys().map(String::as_str).filter(|id| book.can_edit_text(id)).collect();
+    assert_eq!(can, ["text", "why"]);
+
+    assert!(!book.edit_text("text", " Old words ", "2") && !book.edit_text("text", "  ", "2"), "nothing has changed");
+    assert!(book.edit_text("text", "New words", "2") && book.edit_text("why", "Because of that.", "2"));
+    assert_eq!((book.nodes["text"].markdown.as_str(), book.nodes["why"].markdown.as_str()), ("New words", "Because of that."));
+    assert_eq!((book.nodes["text"].history.count(), book.nodes["why"].history.count()), (1, 2), "only an answer has versions");
 }

@@ -75,13 +75,15 @@ pub enum Purpose {
     Note { can_ask: bool },
     /// An answer that the person changes.
     Answer,
+    /// A document that is no answer. It has no versions.
+    Document,
     /// A question that is asked again.
     Question,
 }
 
 impl Purpose {
     fn is_text(self) -> bool {
-        matches!(self, Purpose::Note { .. } | Purpose::Answer)
+        matches!(self, Purpose::Note { .. } | Purpose::Answer | Purpose::Document)
     }
 }
 
@@ -206,6 +208,7 @@ impl Composer {
         let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, rows).submit_on_enter(purpose != Purpose::Question).placeholder(HINT));
         let label = match purpose {
             Purpose::Answer => "Answer",
+            Purpose::Document => "Document",
             Purpose::Question => "Question",
             Purpose::New | Purpose::Note { .. } => "Ask or note",
         };
@@ -358,6 +361,11 @@ impl Composer {
         self.set_draft("", window, cx);
     }
 
+    /// Puts the caret at a place in the text. The field scrolls there.
+    pub fn set_caret(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.text.update(cx, |field, cx| field.set_selected_range(at..at, cx));
+    }
+
     /// Shows words that were not sent the last time.
     pub fn go_on_with(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.set_draft(text, window, cx);
@@ -383,7 +391,7 @@ impl Composer {
 
     fn ask(&mut self, cx: &mut Context<Self>) {
         let draft = self.draft(cx);
-        let has_ask = !matches!(self.purpose, Purpose::Answer | Purpose::Note { can_ask: false });
+        let has_ask = !matches!(self.purpose, Purpose::Answer | Purpose::Document | Purpose::Note { can_ask: false });
         // Selected text is a question by itself. A question that is asked again may be about one.
         if self.can_ask && has_ask && (self.selection || self.purpose == Purpose::Question || self.has_content(cx)) && !self.is_busy() {
             cx.emit(Event::Ask(draft));
@@ -392,7 +400,7 @@ impl Composer {
 
     fn note(&mut self, is_placed: bool, cx: &mut Context<Self>) {
         let text = self.draft(cx);
-        if self.can_note && self.has_content(cx) && !self.is_busy() && !(is_placed && matches!(self.purpose, Purpose::Answer | Purpose::Question)) {
+        if self.can_note && self.has_content(cx) && !self.is_busy() && !(is_placed && matches!(self.purpose, Purpose::Answer | Purpose::Document | Purpose::Question)) {
             cx.emit(Event::Note { text, is_placed });
         }
     }
@@ -524,6 +532,7 @@ impl Render for Composer {
             match self.purpose {
                 Purpose::Question => buttons.child(ask("Rewrite", self.can_ask, true, "Rewrite the answer (Command+Enter)")),
                 Purpose::Answer => buttons.child(note("Save", can_keep, true, "Save as a new version (Enter)")),
+                Purpose::Document => buttons.child(note("Save", can_keep, true, "Save document (Enter)")),
                 Purpose::Note { can_ask } => {
                     let save = note("Save", can_keep, true, "Save note (Enter)");
                     buttons.when(can_ask, |buttons| buttons.child(ask("Ask", self.can_ask && can_keep, false, "Ask (Command+Enter)"))).child(save)
@@ -592,7 +601,7 @@ impl Render for Composer {
         }
         field
             .map(|field| if self.passes_scroll { field.block_mouse_except_scroll() } else { field.occlude() })
-            .bg(if self.purpose == Purpose::Answer { theme.card } else if self.least > 0. { theme.note } else { theme.bar })
+            .bg(if matches!(self.purpose, Purpose::Answer | Purpose::Document) { theme.card } else if self.least > 0. { theme.note } else { theme.bar })
             .border(line)
             .border_color(edge)
             .map(|field| if self.place == Place::Alone { field.rounded(radius) } else { field.border_t(px(0.)).rounded_b(radius) })

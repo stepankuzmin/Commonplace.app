@@ -1,7 +1,7 @@
 //! The tools that agents and models use on books. Every way to them takes its definitions from here: the MCP server, the providers
 //! and the command line.
 
-use super::{Book, read, search};
+use super::{Book, SMALLEST, read, search};
 use serde_json::{Map, Value, json};
 use std::{fmt, sync::LazyLock};
 
@@ -67,7 +67,7 @@ fn actions() -> Value {
     let id = || text("The document");
     let scope = || one_of(&["card", "children", "branch"], "card is only this one, children everything below it, branch both. card without it");
     let whole = || json!({ "type": "integer" });
-    let size = |least: u32| json!({ "type": "integer", "minimum": least, "maximum": 10_000 });
+    let size = |least: f32| json!({ "type": "integer", "minimum": least as u32, "maximum": 10_000 });
     let yes = || json!({ "type": "boolean" });
     let quote = || text("The passage in the source that this is about, exactly as it is in its text");
     let action = |name: &str, mut fields: Value| {
@@ -84,7 +84,7 @@ fn actions() -> Value {
         action("rename", object([("id", id()), ("title", text("The new title"))])),
         action("edit", object([("id", id()), ("text", text("The whole new text, in Markdown"))])),
         action("move", object([("id", id()), ("dx", whole()), ("dy", whole()), ("scope?", scope())])),
-        action("resize", object([("id", id()), ("width", size(240)), ("height", size(160))])),
+        action("resize", object([("id", id()), ("width", size(SMALLEST.0)), ("height", size(SMALLEST.1))])),
         action("fold", object([("id", id()), ("closed", yes()), ("scope?", scope())])),
         action("tidy", object([("id", text("The document whose branch gets tidied up"))])),
         action("link", object([("source", id()), ("target", id()), ("label?", text("What connects them"))])),

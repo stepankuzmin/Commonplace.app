@@ -4,7 +4,7 @@ use super::{
     BUTTONS, Canvas,
     asking::floating,
     camera::Rect,
-    card::{self, CHILD_SIZE, EM, FOOT, HEAD, RADIUS, text_width},
+    card::{self, Card, CHILD_SIZE, EM, FOOT, HEAD, RADIUS, text_width},
     reader::{self, BAR, strip_place},
     fold,
     versions::Scope,
@@ -24,6 +24,8 @@ use std::time::Duration;
 /// A new note is this wide. It grows with its text, but not without end.
 const NEW: (f32, f32) = (300., 180.);
 const TALLEST: f32 = 460.;
+/// The most that a card on the empty canvas takes until someone resizes it.
+pub(super) const FREE: (f32, f32) = (NEW.0, TALLEST);
 /// Below this zoom, nobody could read what they type in a new branch.
 const READABLE: f32 = 0.6;
 
@@ -66,6 +68,11 @@ pub(super) struct Writing {
     /// Files that were saved for pictures in the text.
     saved: Vec<String>,
     _events: Subscription,
+}
+
+/// How tall a note on the canvas is for its words.
+pub(super) fn note_height(card: &Card) -> f32 {
+    card.full_height().clamp(NEW.1, TALLEST).round()
 }
 
 impl Canvas {
@@ -162,12 +169,13 @@ impl Canvas {
         self.write(What::Note(id), &text, self.edit_rows(card), can_ask, Pictures::InText, window, cx);
     }
 
-    /// On a low card the field grows past the card, as far as a new note does.
+    /// On a low card the field grows past the card, as far as a new note does. It has the size that a person gave the card.
     fn edit_rows(&self, index: usize) -> usize {
         let card = self.cards[index].live();
-        let room = card.max_h.max(TALLEST) - HEAD - FOOT - 2. * INSET.1;
+        let tallest = if card.is_fixed { card.max_h } else { card.max_h.max(TALLEST) };
+        let room = tallest - HEAD - FOOT - 2. * INSET.1;
         let letters = card::em_for(EM, card.text_scale) / EM;
-        (room / (composer::EDIT_LINE * letters)) as usize
+        (room / (composer::EDIT_LINE * letters)).max(1.) as usize
     }
 
     /// Changes an answer where it stands.
@@ -234,7 +242,8 @@ impl Canvas {
         let purpose = match what {
             What::New(_) => Purpose::New,
             What::Note(_) => Purpose::Note { can_ask },
-            What::Answer(_) => Purpose::Answer,
+            What::Answer(ref id) if self.book.as_ref().and_then(|book| book.node(id)).is_some_and(|node| node.is_ask()) => Purpose::Answer,
+            What::Answer(_) => Purpose::Document,
             What::Question(_) => Purpose::Question,
         };
         let field = cx.new(|cx| Composer::with_words(text, rows, purpose, pictures, window, cx));
@@ -379,7 +388,7 @@ impl Canvas {
         }
         let names: Vec<String> = pictures.into_iter().map(|picture| picture.name).collect();
         self.end_writing(window, cx);
-        let (id, position, size) = (ids::uuid(), (x.into(), y.into()), Some((NEW.0.into(), TALLEST.into())));
+        let (id, position, size) = (ids::uuid(), (x.into(), y.into()), Some((FREE.0.into(), FREE.1.into())));
         let Some(book) = &mut self.book else { return };
         let made = if asks {
             book.ask(Ask { node_id: id.clone(), question: text.to_string(), attachments: names, position, size, ..Default::default() }, &ids::now())
@@ -393,7 +402,7 @@ impl Canvas {
         self.add_card(&id, cx);
         if let Some(card) = self.index_of(&id) {
             // The letters on a card are larger than those in the field, so only the card knows how tall it has to be.
-            let height = self.cards[card].full_height().clamp(NEW.1, TALLEST).round();
+            let height = note_height(&self.cards[card]);
             self.cards[card].change(|card| card.max_h = height);
             self.cards[card].settled = Some(self.cards[card].open_height());
             if let Some(book) = &mut self.book {

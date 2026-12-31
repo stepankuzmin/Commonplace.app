@@ -7,7 +7,7 @@ use crate::{
     book::Update,
     text::{
         layout::{Room, TextLayout, lay_out},
-        markdown,
+        markdown, source,
     },
     theme::{MEDIUM, Theme},
 };
@@ -303,10 +303,16 @@ impl Canvas {
             .py(px(14.))
             .child(div().h(px(layout.height)).w(px(TEXT_WIDTH)).child(text.size_full()))
             .on_click(cx.listener(move |canvas, event: &ClickEvent, window, cx| {
-                if event.click_count() == 2 {
-                    return canvas.edit_note(window, cx);
-                }
                 let at = event.position() - scroll.bounds().origin - scroll.offset() - point(px(16.), px(14.));
+                if event.click_count() == 2 {
+                    canvas.edit_note(window, cx);
+                    let open = canvas.note.as_ref().and_then(|open| Some((open.field.as_ref()?.0.clone(), canvas.book.as_ref()?.node(&open.note)?)));
+                    if let Some((field, node)) = open {
+                        let place = source::place_of(&node.markdown, &pressed.document.text, pressed.index_at(at.x.into(), at.y.into(), &[]));
+                        field.update(cx, |field, cx| field.set_caret(place, cx));
+                    }
+                    return;
+                }
                 if pressed.is_load(at.x.into(), at.y.into())
                     && let Some(card) = canvas.note.as_ref().and_then(|open| canvas.index_of(&open.note))
                 {

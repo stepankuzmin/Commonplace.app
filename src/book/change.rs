@@ -119,7 +119,7 @@ impl Work<'_> {
                 let id = self.id(action, "id")?;
                 let size = (number(action, "width"), number(action, "height"));
                 self.book.live.heights.remove(&id);
-                self.book.update(&id, Update { size: Some(size), ..Default::default() });
+                self.book.resize(&id, size);
                 Ok(())
             }
             "fold" => {
@@ -319,12 +319,7 @@ impl Work<'_> {
         if self.node(&id).is_pending {
             return Err(Refusal::new("busy", format!("Card {id} waits for its answer.")));
         }
-        if self.node(&id).is_ask() {
-            self.book.edit_answer(&id, words, self.now);
-        } else {
-            self.book.node_mut(&id).expect("it was just found").markdown = super::blocks::with_ids(words);
-            self.book.unsettle_by_words(&id);
-        }
+        self.book.edit_text(&id, words, self.now);
         if is_own {
             self.mark(&id, "text");
         }

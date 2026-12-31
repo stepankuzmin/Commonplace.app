@@ -22,7 +22,7 @@ use crate::{
 };
 use gpui::{
     App, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Style, Styled, TransformationMatrix, Window, bounds, fill, linear_color_stop,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, LineCap, PathBuilder, PathStyle, StrokeOptions, PinchEvent, Pixels, Point, RenderImage, ScrollEvent, Style, Styled, TransformationMatrix, Window, bounds, fill, linear_color_stop,
     linear_gradient, point, px, quad, relative, rgb, size,
 };
 use std::{
@@ -476,17 +476,22 @@ pub(super) fn paint_icon(icon: &'static str, middle: Point<Pixels>, side: f32, s
     let _ = window.paint_svg(bounds(middle - point(side / 2., side / 2.), size(side, side)), icon.into(), None, turn, color, cx);
 }
 
-/// The corner that changes the size of a card.
+/// The corner that changes the size of a card: a line along the round corner, inside its edge.
 fn paint_corner(card: &Card, Look { camera, theme, .. }: &Look, is_pointed: bool, window: &mut Window) {
+    /// How far the line is from the edge, and how far its straight ends reach.
+    const LINE: (f32, f32) = (4.5, 14.);
     let (right, bottom) = (card.x + card.w, card.y + card.height());
-    // It fills the round corner of the card inside its edge.
-    let mut corner = PathBuilder::fill();
-    corner.move_to(camera.place(right - 1., bottom - 17.));
-    corner.line_to(camera.place(right - 1., bottom - 10.));
-    corner.cubic_bezier_to(camera.place(right - 10., bottom - 1.), camera.place(right - 1., bottom - 5.), camera.place(right - 5., bottom - 1.));
-    corner.line_to(camera.place(right - 17., bottom - 1.));
-    if let Ok(corner) = corner.build() {
-        window.paint_path(corner, theme.border_strong.opacity(if is_pointed { 1. } else { 0.5 }));
+    let at = |x: f32, y: f32| camera.place(right - x, bottom - y);
+    // How far the handles of a quarter of a circle are from its ends.
+    let round = (RADIUS - LINE.0) * 0.448;
+    let options = StrokeOptions { line_width: 1.75 * camera.scale, line_cap: LineCap::Round, ..Default::default() };
+    let mut line = PathBuilder::default().with_style(PathStyle::Stroke(options));
+    line.move_to(at(LINE.0, LINE.1));
+    line.line_to(at(LINE.0, RADIUS));
+    line.cubic_bezier_to(at(RADIUS, LINE.0), at(LINE.0, LINE.0 + round), at(LINE.0 + round, LINE.0));
+    line.line_to(at(LINE.1, LINE.0));
+    if let Ok(line) = line.build() {
+        window.paint_path(line, if is_pointed { theme.dim } else { theme.border_strong });
     }
 }
 

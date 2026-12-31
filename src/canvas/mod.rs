@@ -51,7 +51,7 @@ mod writing;
 
 use crate::{
     composer::Composer,
-    book::{Book, Update},
+    book::{Book, SMALLEST, Update},
     motion::Fade,
     store::{Saver, Store},
     text::markdown::{Document, whole},
@@ -117,7 +117,8 @@ enum Drag {
     /// Cards keep their distance to the pointer on the canvas. They stay where they are until the press is more than a click.
     Cards { grab: (f32, f32), origins: Vec<(usize, f32, f32)>, has_moved: bool },
     /// The corner of a card keeps its distance to the pointer.
-    Corner { card: usize, grab: (f32, f32) },
+    /// After a double-click it gives the usual size back, if the pointer has not moved.
+    Corner { card: usize, grab: (f32, f32), has_moved: bool, resets: bool },
     /// A pinned window keeps its distance to the pointer in the window of the app.
     Window { card: usize, grab: (f32, f32) },
     Select,
@@ -725,7 +726,7 @@ impl Canvas {
             }
         }
         match self.card_at(event.position) {
-            Some((card, part)) if self.is_active(card) || part.is_button() || part == Part::Head => self.press_card(card, part, event, window, cx),
+            Some((card, part)) if self.is_active(card) || part.is_button() || matches!(part, Part::Head | Part::Corner) => self.press_card(card, part, event, window, cx),
             _ => self.drag = Drag::Pan { press: event.clone(), camera: self.camera, has_moved: false },
         }
         cx.notify();
@@ -756,13 +757,15 @@ impl Canvas {
             }
             Part::Corner => {
                 let card_shown = self.cards[card].live();
-                self.drag = Drag::Corner { card, grab: (x - card_shown.w, y - card_shown.max_h) };
+                self.drag = Drag::Corner { card, grab: (x - card_shown.w, y - card_shown.height()), has_moved: false, resets: event.click_count == 2 };
             }
             Part::Body if self.press_margin(card, event, window, cx) || self.press_figure(card, event, window, cx) => {}
             Part::Body if event.click_count == 2 && self.cards[card].is_note && self.passage_at(card, event.position).is_none() && self.text_view(card).link_at(event.position).is_none() => {
+                let place = self.place_in_source(card, event.position);
                 self.write_on_card(card, window, cx);
+                self.put_caret(card, place, cx);
             }
-            Part::Body if event.click_count == 2 && self.cards[card].live().is_on_question(x, y) && self.edit_question(card, window, cx) => {}
+            Part::Body if event.click_count == 2 && self.cards[card].live().is_on_question(x, y) && self.edit_question_at(card, (x, y), window, cx) => {}
             Part::Body if event.click_count == 2 && self.edit_answer_at(card, event.position, window, cx) => {}
             Part::Body if self.cards[card].is_pdf => self.pdf_pressed(card, event, window, cx),
             Part::Body => {
@@ -773,12 +776,34 @@ impl Canvas {
         }
     }
 
-    /// Gives a card another size, and its text another width.
-    fn resize(&mut self, card: usize, w: f32, h: f32, window: &Window) {
+    /// Gives a card another size, whatever is in it, and its text another width.
+    fn resize(&mut self, card: usize, (w, h): (f32, f32), window: &Window) {
         let system = window.text_system().clone();
         if let Some(node) = self.book.as_ref().and_then(|book| book.node(&self.cards[card].id)) {
-            self.cards[card].live_mut().resize(node, w.max(240.), h.max(160.), &system);
+            self.cards[card].live_mut().resize(node, (w.max(SMALLEST.0), h.max(SMALLEST.1)), &system);
         }
+    }
+
+    /// Gives a card its usual size back, where its text decides the height. A window gets the size of its card.
+    fn reset_size(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        let card = &self.cards[index];
+        if card.pin.is_some() {
+            self.resize(index, (card.w, card.open_height()), window);
+            return self.keep_window(index, cx);
+        }
+        // A note or a question that was written on the empty canvas is narrower than the others.
+        let is_free = card.parent.is_none() && !card.is_root && (card.is_note || card.question.is_some());
+        self.resize(index, if card.is_root { card::ROOT_SIZE } else if is_free { writing::FREE } else { card::CHILD_SIZE }, window);
+        let card = &mut self.cards[index];
+        card.is_fixed = false;
+        if is_free && card.is_note {
+            card.max_h = writing::note_height(card);
+        }
+        card.scroll_by(0.);
+        if let Some(book) = &mut self.book {
+            book.fit_to_text(&card.id, (card.w.into(), card.max_h.into()));
+        }
+        self.save_soon(false, cx);
     }
 
     /// A card and every card below it.
@@ -796,10 +821,12 @@ impl Canvas {
     fn mouse_moved(&mut self, event: &MouseMoveEvent, is_covered: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.stay_awake(window, cx);
         if !event.dragging() {
-            self.drag = Drag::None; // The button may have been released outside the window.
+            // The button may have been released outside the window. What was dragged stays there.
+            let drag = std::mem::replace(&mut self.drag, Drag::None);
+            self.keep_dragged(&drag, window, cx);
         }
         if matches!(self.drag, Drag::None) {
-            let corner = self.hit(event.position).filter(|(card, part)| !is_covered && *part == Part::Corner && self.is_active(*card)).map(|(card, _)| card);
+            let corner = self.hit(event.position).filter(|(_, part)| !is_covered && *part == Part::Corner).map(|(card, _)| card);
             if std::mem::replace(&mut self.hovered_corner, corner) != corner {
                 cx.notify();
             }
@@ -843,9 +870,17 @@ impl Canvas {
                     *has_moved = true;
                 }
             }
-            Drag::Corner { card, grab } => {
-                let (x, y) = self.camera_of(*card).to_canvas(at.x.into(), at.y.into());
-                self.resize(*card, x - grab.0, y - grab.1, window);
+            Drag::Corner { card, grab, has_moved, .. } => {
+                let (card, camera, shown) = (*card, self.camera_of(*card), self.cards[*card].live());
+                let (x, y) = camera.to_canvas(at.x.into(), at.y.into());
+                let (w, h) = (x - grab.0, y - grab.1);
+                if !has_moved && f64::from((w - shown.w).hypot(h - shown.height()) * camera.scale) <= STILL {
+                    return;
+                }
+                if let Drag::Corner { has_moved, .. } = &mut self.drag {
+                    *has_moved = true;
+                }
+                self.resize(card, (w, h), window);
             }
             Drag::Window { card, grab } => self.move_window(*card, f32::from(at.x) - grab.0, f32::from(at.y) - grab.1),
             Drag::Select => self.select_to(at, cx),
@@ -887,6 +922,23 @@ impl Canvas {
         selection.range = whole(&self.cards[card].document, selection.anchor.start.min(unit.start)..selection.anchor.end.max(unit.end));
     }
 
+    /// Writes where cards were dragged, or how large they are now, into the document.
+    fn keep_dragged(&mut self, drag: &Drag, window: &Window, cx: &mut Context<Self>) {
+        match drag {
+            Drag::Cards { origins, .. } => self.keep_positions(origins, cx),
+            Drag::Corner { card, has_moved: false, resets: true, .. } => self.reset_size(*card, window, cx),
+            Drag::Window { card, .. } | Drag::Corner { card, .. } if self.cards[*card].pin.is_some() => self.keep_window(*card, cx),
+            Drag::Corner { card, has_moved: true, .. } => {
+                let card = &self.cards[*card];
+                if let Some(book) = &mut self.book {
+                    book.resize(&card.id, (card.w.into(), card.max_h.into()));
+                }
+                self.save_soon(false, cx);
+            }
+            _ => {}
+        }
+    }
+
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mut drag = std::mem::replace(&mut self.drag, Drag::None);
         if let Drag::Pan { press, has_moved: false, .. } = &drag {
@@ -904,18 +956,7 @@ impl Canvas {
             self.release_figure(press, event.position, window, cx);
             return cx.notify();
         }
-        match &drag {
-            Drag::Cards { origins, .. } => self.keep_positions(origins, cx),
-            Drag::Window { card, .. } | Drag::Corner { card, .. } if self.cards[*card].pin.is_some() => self.keep_window(*card, cx),
-            Drag::Corner { card, .. } => {
-                let card = &self.cards[*card];
-                if let Some(book) = &mut self.book {
-                    book.update(&card.id, Update { size: Some((card.w.into(), card.max_h.into())), ..Default::default() });
-                }
-                self.save_soon(false, cx);
-            }
-            _ => {}
-        }
+        self.keep_dragged(&drag, window, cx);
         if let Drag::Page { card, surface, act } = drag {
             self.pdf_released(card, surface, act, event.position, window, cx);
             return cx.notify();
@@ -1054,7 +1095,7 @@ impl Canvas {
         match (&self.drag, self.hit(position)) {
             (Drag::Pan { .. } | Drag::Cards { .. } | Drag::Window { .. }, _) => CursorStyle::ClosedHand,
             (Drag::Corner { .. }, _) => CursorStyle::ResizeUpLeftDownRight,
-            (Drag::None, Some((card, Part::Corner))) if self.is_active(card) => CursorStyle::ResizeUpLeftDownRight,
+            (Drag::None, Some((_, Part::Corner))) => CursorStyle::ResizeUpLeftDownRight,
             (Drag::Select, _) => CursorStyle::IBeam,
             (Drag::Page { card, surface, .. }, _) => self.pdf_cursor(*card, *surface, position),
             (Drag::None, Some((card, Part::Body))) => {

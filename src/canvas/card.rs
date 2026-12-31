@@ -83,6 +83,17 @@ impl Tail {
         }
     }
 
+    /// Lays out the reason again, for a card of another width.
+    pub fn fit(&mut self, card_width: f32, system: &WindowTextSystem) {
+        let (Tail::Unanswered(reason) | Tail::Lost(reason) | Tail::Failed { reason, .. }) = self else { return };
+        let text = reason.document.text.clone();
+        *self = match self {
+            Tail::Failed { can_retry, .. } => failed(&text, *can_retry, card_width, system),
+            Tail::Lost(_) => Tail::Lost(plain_reason(&text, card_width, system)),
+            _ => unanswered(&text, card_width, system),
+        };
+    }
+
     /// When the text that still arrives began, and whether its caret moves.
     pub fn caret(&self) -> Option<(Instant, bool)> {
         match self {
@@ -134,8 +145,10 @@ pub struct Card {
     pub x: f32,
     pub y: f32,
     pub w: f32,
-    /// The tallest the card may be. A short document makes a shorter card.
+    /// The tallest the card may be. A short document makes a shorter card, if its height is not fixed.
     pub max_h: f32,
+    /// Whether the person chose the height, so that the text does not change it.
+    pub is_fixed: bool,
     pub text_scale: f64,
     pub is_root: bool,
     pub title_mark: Option<(&'static str, String)>,
@@ -268,6 +281,7 @@ impl Card {
             y: node.position.1 as f32,
             w,
             max_h,
+            is_fixed: node.has_fixed_height(),
             text_scale,
             is_root: false,
             title_mark: None,
@@ -433,13 +447,14 @@ impl Card {
         (x, y + self.layout.height + self.tail.above(self.is_empty()))
     }
 
-    /// Gives the card another size and lays out everything in it again.
-    pub fn resize(&mut self, node: &Node, w: f32, max_h: f32, system: &WindowTextSystem) {
-        self.max_h = max_h;
+    /// Gives the card the size that the person wants and lays out everything in it again.
+    pub fn resize(&mut self, node: &Node, (w, h): (f32, f32), system: &WindowTextSystem) {
+        (self.max_h, self.is_fixed) = (h, true);
         if self.w != w {
             self.w = w;
             self.set_title(&node.title, system);
             self.fit_question(node, system);
+            self.tail.fit(w, system);
             let layout = lay_out(self.document.clone(), self.room(), system);
             self.set_text(self.document.clone(), Arc::new(layout));
         }
@@ -482,8 +497,10 @@ impl Card {
 
     /// How tall it is when it is not folded.
     pub fn open_height(&self) -> f32 {
-        if self.is_root || self.is_window || self.is_pdf || (self.is_note && self.parent.is_none()) {
-            return self.max_h;
+        if self.is_fixed || self.is_root || self.is_window || self.is_pdf || (self.is_note && self.parent.is_none()) {
+            // A question that is changed is in sight with its buttons, however low the card is.
+            let writing = self.writing.map_or(0., |question| HEAD + 1. + question + 2. * INSET.2 + FOOT);
+            return self.max_h.max(writing);
         }
         self.full_height().min(self.max_h)
     }

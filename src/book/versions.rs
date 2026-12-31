@@ -1,7 +1,7 @@
 //! The versions of a question and its answer. The one on the canvas is a node like any other. The node keeps the other ones,
 //! each with the cards that stood below it, so that a version comes back with everything that belongs to it.
 
-use super::{Book, LENSES, Node, anchor, assets, blocks, json_canvas, shorten};
+use super::{Book, FIXED_HEIGHT, LENSES, Node, anchor, assets, blocks, json_canvas, shorten};
 use anyhow::{Result, ensure};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
@@ -173,9 +173,11 @@ impl Node {
         self.shift((other.position.0 - self.position.0, other.position.1 - self.position.1));
         (self.size, self.font_scale) = (other.size, other.font_scale);
         let mut view = self.extension("canvas").as_object().cloned().unwrap_or_default();
-        match &other.extension("canvas")["pin"] {
-            Value::Null => drop(view.shift_remove("pin")),
-            pin => drop(view.insert("pin".into(), pin.clone())),
+        for name in ["pin", FIXED_HEIGHT] {
+            match &other.extension("canvas")[name] {
+                Value::Null => drop(view.shift_remove(name)),
+                value => drop(view.insert(name.into(), value.clone())),
+            }
         }
         self.extensions.shift_remove("canvas");
         if !view.is_empty() {

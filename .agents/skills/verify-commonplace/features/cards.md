@@ -14,7 +14,7 @@ Every document is a card that a person can move, resize, rename, fold, pin to th
 
 ## How to get to it (user POV)
 
-- Drag the top of a card. To resize it, click it first, then drag its bottom right corner.
+- Drag the top of a card. To resize it, drag its bottom right corner. Double-click the corner to undo that.
 - Choose `Card menu` at the top right of a card.
 - Choose `Collapse card` or `Expand card` at the top of a card. Right-click that button for the whole branch.
 - Choose `Rename` in the card menu.
@@ -28,7 +28,7 @@ Preconditions:
 
 - **Move.** Run `u drag 700 110 760 150`. The heading `tour` in `u tree` has moved by 60 and 40. The note has not.
 - **Move the branch.** Take the new place of the heading and drag from 60 points right of it with `shift` at the end. Both headings move by the same distance.
-- **Resize.** Take the middle and the size of the card from `u tree` and `u shot`, and drag its bottom right corner. The middle of the group `tour` changes.
+- **Resize.** Take the middle and the size of the card from `u tree` and `u shot`, and drag its bottom right corner. The middle of the group `tour` changes. An answer with a few words can be made taller than its text, and a card with a long text lower than it, down to 200 by 80. After `quit` and `launch NAME` the sizes are the same. `u click X Y 2` on the corner gives the card back the size it had before.
 - **Menu.** Run `u press "Card menu"`. A menu `Card actions` appears.
 - **Rename.** Run `u press Rename`, `u type "New title"` and `u key enter`. The heading is `New title`. Open the menu again, run `u press Rename`, `u key cmd-a`, `u type tour` and `u key enter`. The heading is `tour`.
 - **Text size.** Open the menu and run `u press "Increase text size"`. The text on the card is larger, and `nodes[0].commonplace.font_scale` in the saved `.canvas` file for `tour` is 1.1.

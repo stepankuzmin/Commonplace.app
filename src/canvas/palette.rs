@@ -207,6 +207,7 @@ impl Canvas {
         const BRANCH: &str = "New branch";
         const NOTE: &str = "Edit note";
         const ANSWER: &str = "Edit answer";
+        const DOCUMENT: &str = "Edit document";
         let id = self.cards[card].id.clone();
         let command = |name: &str, act: fn(&mut Canvas, usize, Option<Item>, &mut Window, &mut Context<Canvas>), item: Option<Item>| {
             let id = id.clone();
@@ -220,7 +221,7 @@ impl Canvas {
                 (_, Some(Item::Fold(fold::Scope::Card))) => &[&Fold],
                 (_, Some(Item::Delete)) => &[&Delete],
                 (NOTE, _) | (_, Some(Item::EditQuestion)) => &[&EditQuestion],
-                (ANSWER, _) => &[&EditAnswer],
+                (ANSWER | DOCUMENT, _) => &[&EditAnswer],
                 (_, Some(Item::Again(versions::Scope::One))) => &[&Rewrite],
                 (_, Some(Item::Again(versions::Scope::Branch))) => &[&RewriteBranch],
                 _ => &[],
@@ -233,8 +234,8 @@ impl Canvas {
             let name = if matches!(self.cards[card].tail, Tail::Lost(_)) { "Select passage again" } else { "Retry answer" };
             commands.push(command(name, |canvas, card, _, window, cx| canvas.press_button(card, Part::Retry, true, window, cx), None));
         }
-        if self.has_answer(card) {
-            commands.push(command(ANSWER, |canvas, card, _, window, cx| canvas.edit_whole_answer(card, window, cx), None));
+        if self.can_edit_text(card) {
+            commands.push(command(if self.is_ask(card) { ANSWER } else { DOCUMENT }, |canvas, card, _, window, cx| canvas.edit_whole_answer(card, window, cx), None));
         }
         if self.reader.is_shown {
             commands.extend(self.question_items(&id).into_iter().map(|(item, _, label)| command(label, run_item, Some(item))));

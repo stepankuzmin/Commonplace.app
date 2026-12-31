@@ -54,6 +54,35 @@ fn the_window_shows_what_an_agent_changed_and_undo_takes_it_back(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_card_has_the_size_that_an_agent_gives_it(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    let frame = |cx: &VisualTestContext| canvas.read_with(cx, |canvas, _| canvas.cards[canvas.index_of("c").unwrap()].frame());
+    let before = frame(cx);
+    change(&mut agent, &canvas, "o1", json!([{ "op": "resize", "id": "c", "width": 200, "height": 700 }]), cx);
+    assert_eq!((frame(cx).w, frame(cx).h), (200., 700.));
+    canvas.update_in(cx, |canvas, window, cx| canvas.press_toast(window, cx));
+    cx.run_until_parked();
+    assert_eq!(frame(cx), before, "undo lets the text decide again");
+}
+
+#[gpui::test]
+fn a_document_that_an_agent_added_gets_its_own_size_back(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let mut agent = Agent::open(&canvas, cx);
+    let result = change(&mut agent, &canvas, "o1", json!([{ "op": "add", "text": "Both dig." }, { "op": "add", "kind": "note", "text": "Look here" }]), cx);
+    for added in result["added"].as_array().unwrap() {
+        canvas.update_in(cx, |canvas, window, cx| {
+            let card = canvas.index_of(added.as_str().unwrap()).unwrap();
+            let before = canvas.cards[card].frame();
+            canvas.resize(card, (700., 700.), window);
+            canvas.reset_size(card, window, cx);
+            assert_eq!(canvas.cards[card].frame(), before);
+        });
+    }
+}
+
+#[gpui::test]
 fn undo_keeps_a_card_while_the_person_renames_it(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     let mut agent = Agent::open(&canvas, cx);

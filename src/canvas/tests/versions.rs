@@ -554,6 +554,7 @@ fn two_clicks_change_a_question_where_it_stands(cx: &mut TestAppContext) {
         click(on_question(&canvas, "a", cx), 2, cx);
         cx.run_until_parked();
         assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("a")));
+        cx.simulate_keystrokes("cmd-down");
     };
     edit(cx);
     cx.simulate_input(" Never");
@@ -602,7 +603,7 @@ fn two_clicks_change_an_answer_and_keep_what_is_below_it(cx: &mut TestAppContext
     assert_eq!((text(&canvas, "n", cx).as_str(), cards(&canvas, cx)), ("Changed.", ["a", "b", "c", "n"].map(str::to_string).to_vec()));
     // Words that stay the same are no version.
     click(on_answer(&canvas, "a", cx), 2, cx);
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes("cmd-down enter");
     assert_eq!(canvas.read_with(cx, |canvas, _| canvas.cards[canvas.index_of("a").unwrap()].versions), 2);
 }
 
@@ -656,6 +657,7 @@ fn the_reader_leads_to_the_source_with_one_click_and_changes_the_question_with_t
     let on_text = canvas.read_with(cx, |canvas, _| canvas.pane_view(canvas.reader.index_of("b").unwrap()).origin + point(px(20.), px(10.)));
     click(on_text, 2, cx);
     cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-down");
     cx.simulate_input(" Changed.");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -1761,7 +1763,7 @@ fn a_question_grows_with_its_answer(cx: &mut TestAppContext) {
         // Twice, before the first size is laid out.
         canvas.set_text_size(card, 1.2, cx);
         canvas.set_text_size(card, 1.5, cx);
-        canvas.resize(card, 500., 400., window);
+        canvas.resize(card, (500., 400.), window);
     });
     cx.run_until_parked();
     assert_eq!(shares(cx), (usual, small * 1.5));
@@ -1824,7 +1826,7 @@ fn the_line_at_the_top_stays_when_the_question_above_it_gets_taller(cx: &mut Tes
     });
     canvas.update(cx, |canvas, _| canvas.cards[card].scroll_by(700.));
     let before = on_card(cx);
-    canvas.update_in(cx, |canvas, window, _| canvas.resize(card, 260., 400., window));
+    canvas.update_in(cx, |canvas, window, _| canvas.resize(card, (260., 400.), window));
     assert_eq!(on_card(cx), before, "in a narrower card");
     canvas.update(cx, |canvas, cx| canvas.set_text_size(card, 1.6, cx));
     cx.run_until_parked();
@@ -1839,4 +1841,99 @@ fn the_line_at_the_top_stays_when_the_question_above_it_gets_taller(cx: &mut Tes
     canvas.update(cx, |canvas, cx| canvas.set_text_size(card, 1., cx));
     cx.run_until_parked();
     assert_eq!(in_reader(cx), before, "in the reader");
+}
+
+#[gpui::test]
+fn a_document_that_an_agent_added_is_changed_like_an_answer(cx: &mut TestAppContext) {
+    let mut book = tree();
+    book.create(New { id: "added".into(), markdown: "What the studies say.\n\nThey agree.".into(), title: Some("Studies".into()), position: (0., 900.), is_by_agent: true, ..Default::default() }, "1").unwrap();
+    let (canvas, cx) = open_book(book, cx);
+    let card = canvas.read_with(cx, |canvas, _| canvas.index_of("added").unwrap());
+    canvas.update(cx, |canvas, cx| canvas.show_all(true, cx));
+    cx.run_until_parked();
+    let words = canvas.read_with(cx, |canvas, _| {
+        let (x, y) = canvas.cards[card].text_origin();
+        canvas.place(x + 20., y + 8.)
+    });
+    // The first click selects the card and the second one opens its words.
+    click(words, 1, cx);
+    click(words, 2, cx);
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on("added")));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("They do not agree.");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, _| {
+        assert_eq!(canvas.book.as_ref().unwrap().node("added").unwrap().markdown, "They do not agree.");
+        assert_eq!(canvas.cards[card].document.text, "They do not agree.");
+    });
+}
+
+#[gpui::test]
+fn a_double_click_in_the_document_a_book_is_about_selects_a_word(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update(cx, |canvas, cx| canvas.show_all(true, cx));
+    cx.run_until_parked();
+    let (words, root) = canvas.read_with(cx, |canvas, _| {
+        let (x, y) = canvas.cards[0].text_origin();
+        (canvas.place(x + 20., y + 8.), canvas.cards[0].id.clone())
+    });
+    click(words, 1, cx);
+    click(words, 2, cx);
+    canvas.read_with(cx, |canvas, _| {
+        let selection = canvas.selection.as_ref().expect("a word to ask about");
+        assert_eq!((&canvas.cards[0].document.text[selection.range.clone()], canvas.writing.is_none()), ("Imported", true));
+    });
+    // The keyboard still opens its words.
+    cx.simulate_keystrokes("escape cmd-shift-e");
+    cx.run_until_parked();
+    assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on(&root)));
+}
+
+#[gpui::test]
+fn a_double_click_puts_the_caret_where_it_was(cx: &mut TestAppContext) {
+    let words: String = (0..60).map(|line| format!("Line {line} about **rabbits** that dig.\n\n")).collect();
+    let mut book = tree();
+    book.edit_answer("b", &words, "2");
+    book.create(New { id: "note".into(), markdown: words.clone(), is_note: true, position: (0., 900.), size: Some((420., 400.)), ..Default::default() }, "1").unwrap();
+    let (canvas, cx) = open_book(book, cx);
+    canvas.update(cx, |canvas, cx| canvas.show_all(true, cx));
+    cx.run_until_parked();
+    for id in ["b", "note"] {
+        let card = canvas.read_with(cx, |canvas, _| canvas.index_of(id).unwrap());
+        canvas.update(cx, |canvas, _| canvas.cards[card].scroll_by(700.));
+        // The upper left corner of a letter of the word in bold.
+        let at = canvas.read_with(cx, |canvas, _| {
+            let shown = &canvas.cards[card];
+            let place = shown.document.text.find("Line 25").unwrap() + "Line 25 about rab".len();
+            let (left, top) = shown.text_origin();
+            let (x, y, _, h) = shown.layout.area(&(place..place + 1)).unwrap();
+            canvas.place(left + x + 0.5, top + y + h / 2.)
+        });
+        click(at, 1, cx);
+        click(at, 2, cx);
+        assert!(canvas.read_with(cx, |canvas, _| canvas.is_writing_on(id)));
+        cx.simulate_input("X");
+        // The keyboard of a test types a line break with Enter, which macOS does not do here.
+        let save = cx.debug_bounds("Save").unwrap().center();
+        cx.simulate_click(save, Modifiers::none());
+        cx.run_until_parked();
+        canvas.read_with(cx, |canvas, _| {
+            let text = &canvas.book.as_ref().unwrap().node(id).unwrap().markdown;
+            assert!(text.contains("Line 25 about **rabXbits** that dig."), "{id}: {:?}", text.find('X').map(|at| &text[at.saturating_sub(30)..]));
+        });
+    }
+    // The question has its own words.
+    let at = canvas.read_with(cx, |canvas, _| {
+        let shown = &canvas.cards[canvas.index_of("a").unwrap()];
+        let question = shown.question.as_ref().unwrap();
+        let (left, top) = shown.question_origin();
+        let (x, y, _, h) = question.area(&("“Wh".len().."“Wha".len())).unwrap();
+        (canvas.place(left + x + 0.5, top + y + h / 2.), question.document.text.clone())
+    });
+    click(at.0, 1, cx);
+    click(at.0, 2, cx);
+    cx.simulate_input("X");
+    let draft = canvas.read_with(cx, |canvas, cx| canvas.writing_in().unwrap().read(cx).draft(cx));
+    assert_eq!(draft.find('X'), Some(2), "{draft:?} for {:?}", at.1);
 }

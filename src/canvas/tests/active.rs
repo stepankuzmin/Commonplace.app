@@ -230,6 +230,9 @@ fn the_tip_about_dragging_never_covers_another_tip(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("tip: Drag to move card · Shift-drag to move branch").is_none());
     rest(button, cx);
     assert!(cx.debug_bounds("tip: Collapse card · Right-click toggles branch").is_some());
+    let (w, h) = canvas.read_with(cx, |canvas, _| (canvas.cards[LONG].w, canvas.cards[LONG].height()));
+    rest(on(&canvas, LONG, w - 6., h - 6., cx), cx);
+    assert!(cx.debug_bounds("tip: Drag to resize · double-click to reset").is_some());
 }
 
 #[gpui::test]
