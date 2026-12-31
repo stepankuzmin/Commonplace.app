@@ -23,6 +23,10 @@ pub(crate) struct State {
     pub asked: HashMap<String, String>,
     /// What the metadata of the sign-in says instead of the truth.
     pub lie: Option<(&'static str, Value)>,
+    /// Whether the server fails to list its tools.
+    pub is_broken: bool,
+    /// How long a new token is on its way.
+    pub delay: Duration,
 }
 
 pub(crate) type Shared = Arc<Mutex<State>>;
@@ -44,6 +48,10 @@ pub(crate) fn service(needs_sign_in: bool) -> (String, Shared) {
     let shared = state.clone();
     let address = serve(move |head, body, stream| {
         let reply = reply(head, body, &mut shared.lock().unwrap());
+        if head.starts_with("POST /token") {
+            let delay = shared.lock().unwrap().delay;
+            std::thread::sleep(delay);
+        }
         stream.write_all(reply.as_bytes()).unwrap();
     });
     (format!("{address}/mcp"), state)
@@ -67,6 +75,9 @@ fn reply(head: &str, body: &str, state: &mut State) -> String {
                 return respond("404 Not Found", "", "");
             } else if header("mcp-protocol-version").as_deref() != Some("2025-06-18") {
                 return respond("400 Bad Request", "", "");
+            }
+            if method == "tools/list" && state.is_broken {
+                return ok(json!({ "jsonrpc": "2.0", "id": message["id"], "error": { "code": -32603, "message": "Broken. ".repeat(1000) } }));
             }
             let schema = json!({ "type": "object", "properties": { "query": { "type": "string" } } });
             let result = match method {

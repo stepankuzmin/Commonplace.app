@@ -20,6 +20,12 @@ use std::{
 
 /// Providers take names of 64 letters, and Claude Code puts `mcp__commonplace__` before each.
 const LONGEST_NAME: usize = 46;
+/// The descriptions of tools name other tools, so the name of the server gives way to that of the tool.
+const LONGEST_SERVER: usize = 16;
+
+/// Only one thread at a time renews or forgets what a person signed in with. A refresh token often counts only once, and a new one must
+/// not be saved after the server was removed.
+static GRANTS: Mutex<()> = Mutex::new(());
 
 pub struct Server {
     pub address: String,
@@ -67,9 +73,7 @@ fn keep_grant(store: &Store, address: &str, grant: &Grant) -> anyhow::Result<()>
 
 /// Gets another token than the one that the server refused, or none if the person has to sign in again.
 fn renew(store: &Store, address: &str, refused: &str) -> anyhow::Result<Option<Grant>> {
-    // A refresh token often counts only once, so two answers must not use it at the same time.
-    static RENEWING: Mutex<()> = Mutex::new(());
-    let _renewing = RENEWING.lock();
+    let _renewing = GRANTS.lock();
     let Some(kept) = grant(store, address) else { return Ok(None) };
     if kept.access != refused {
         return Ok(Some(kept));
@@ -119,12 +123,12 @@ pub fn add(store: &Store, address: &str, stop: &Stop, browse: impl FnOnce(String
         Problem::SignIn(_) => anyhow::anyhow!("Sign-in failed. Try again."),
         Problem::SessionOver => anyhow::anyhow!("The server closed the connection. Try again."),
     };
-    let opened = match open(store, address) {
+    let (opened, new) = match open(store, address) {
         Err(Problem::SignIn(challenge)) => {
-            keep_grant(store, address, &sign_in(address, &challenge, stop, browse)?)?;
-            open(store, address)
+            let new = sign_in(address, &challenge, stop, browse)?;
+            (Session::open(address, Some(&new.access)), Some(new))
         }
-        opened => opened,
+        opened => (opened, None),
     };
     let mut session = opened.map_err(words)?;
     let tools = session.tools().map_err(words)?;
@@ -134,12 +138,15 @@ pub fn add(store: &Store, address: &str, stop: &Stop, browse: impl FnOnce(String
     change(store, |servers| match servers.iter_mut().find(|server| server.address == address) {
         Some(server) => *server = added,
         None => servers.push(added),
-    })
+    })?;
+    // Only a server in the list can be removed, so nothing is kept for another one.
+    new.map_or(Ok(()), |new| keep_grant(store, address, &new))
 }
 
 /// Forgets a server and what the person signed in with.
 pub fn remove(store: &Store, address: &str) -> anyhow::Result<()> {
     change(store, |servers| servers.retain(|server| server.address != address))?;
+    let _forgetting = GRANTS.lock();
     if grant(store, address).is_some() {
         passwords::delete_generic_password(&service(store), &account(address))?;
     }
@@ -149,7 +156,11 @@ pub fn remove(store: &Store, address: &str) -> anyhow::Result<()> {
 /// The name of a tool for the model: that of its server, and its own. Providers take only letters, digits and `_`.
 fn full_name(server: &str, tool: &str) -> String {
     let plain = |name: &str| name.split(|letter: char| !letter.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join("_").to_lowercase();
-    let server = Some(plain(server)).filter(|name| !name.is_empty()).unwrap_or("server".into());
+    let mut server = Some(plain(server)).filter(|name| !name.is_empty()).unwrap_or("server".into());
+    while server.len() > LONGEST_SERVER {
+        // The last word goes, or the end of the only one.
+        server.truncate(server.rfind('_').unwrap_or(LONGEST_SERVER));
+    }
     let mut name = format!("{server}_{}", plain(tool));
     name.truncate(LONGEST_NAME);
     name
@@ -267,7 +278,8 @@ pub(crate) mod tests {
         assert_eq!(offer.run("read", &json!({})), None);
         assert_eq!(state.lock().unwrap().calls, [("search".to_string(), json!({ "query": "deltas" }))]);
         // The server starts again in the middle of an answer.
-        state.lock().unwrap().forgotten = 1;
+        let sessions = state.lock().unwrap().sessions;
+        state.lock().unwrap().forgotten = sessions;
         assert_eq!(offer.run("paper_search_break", &json!({})), Some(json!({ "error": "tool_failed", "message": "It broke." })));
 
         remove(&place.0, &address).unwrap();
@@ -307,6 +319,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sign_in_to_a_server_that_was_not_added_is_forgotten() {
+        let place = Place::new();
+        let (address, state) = service(true);
+        state.lock().unwrap().is_broken = true;
+        assert!(add(&place.0, &address, &Stop::default(), browse).is_err());
+        assert!(state.lock().unwrap().asked.contains_key("code_challenge") && list(&place.0).is_empty());
+        assert!(grant(&place.0, &address).is_none(), "nobody could remove it any more");
+    }
+
+    #[test]
+    fn a_token_that_is_renewed_during_the_removal_is_forgotten_too() {
+        let place = Place::new();
+        let (address, state) = service(true);
+        add(&place.0, &address, &Stop::default(), browse).unwrap();
+        state.lock().unwrap().token = Some("another".into());
+        state.lock().unwrap().delay = std::time::Duration::from_millis(300);
+        let (store, server) = (place.0.clone(), address.clone());
+        let look = std::thread::spawn(move || drop(connect(&store, &server)));
+        while state.lock().unwrap().renewals == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        remove(&place.0, &address).unwrap();
+        look.join().unwrap();
+        assert!(grant(&place.0, &address).is_none() && list(&place.0).is_empty());
+    }
+
+    #[test]
     fn only_a_safe_address_is_added() {
         let place = Place::new();
         for address in ["mcp.example.com", "http://mcp.example.com/mcp", "https://me:secret@mcp.example.com/mcp", "file:///etc/hosts"] {
@@ -317,7 +356,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_name_fits_every_provider() {
-        assert_eq!(full_name("Consensus: Papers & more", "get.paper"), "consensus_papers_more_get_paper");
+        assert_eq!(full_name("Consensus: Papers & more", "get.paper"), "consensus_papers_get_paper");
+        assert_eq!(full_name("Consensus Academic Research", "remove_papers_from_collection"), "consensus_remove_papers_from_collection", "the model reads the whole name of the tool");
         assert_eq!(full_name("", "search"), "server_search");
         assert_eq!(full_name("論文", "search"), "server_search");
         assert_eq!(full_name(&"long ".repeat(9), &"name".repeat(20)).len(), LONGEST_NAME);

@@ -53,31 +53,36 @@ struct Rules {
     names_itself: bool,
 }
 
-/// Whether nobody on the way can read or change what is sent.
-pub fn is_safe(address: &Url) -> bool {
-    let is_here = match address.host() {
+fn is_on_this_mac(address: &Url) -> bool {
+    match address.host() {
         Some(url::Host::Domain(name)) => name == "localhost",
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
-    };
-    address.scheme() == "https" || (address.scheme() == "http" && is_here)
+    }
 }
 
-fn safe(address: &str) -> Result<Url> {
-    Url::parse(address).ok().filter(is_safe).with_context(|| format!("Couldn't sign in. {address} doesn't use HTTPS."))
+/// Whether nobody on the way can read or change what is sent.
+pub fn is_safe(address: &Url) -> bool {
+    address.scheme() == "https" || (address.scheme() == "http" && is_on_this_mac(address))
+}
+
+/// Reads an address that `server` gave. A server on the web must not lead the app to programs on this Mac.
+fn safe(address: &str, server: &Url) -> Result<Url> {
+    Url::parse(address).ok().filter(|address| is_safe(address) && (is_on_this_mac(server) || !is_on_this_mac(address))).with_context(|| format!("Couldn't sign in. {address} doesn't use HTTPS."))
 }
 
 /// Lets the person sign in. `browse` opens a page in the browser.
 pub fn sign_in(address: &str, challenge: &Challenge, stop: &Stop, browse: impl FnOnce(String)) -> Result<Grant> {
-    let own = describe_server(address, challenge)?;
-    let resource = own["resource"].as_str().filter(|resource| covers(resource, address)).context("Couldn't sign in. The server's sign-in details don't match its address.")?;
+    let server = Url::parse(address)?;
+    let own = describe_server(&server, challenge)?;
+    let resource = own["resource"].as_str().filter(|resource| covers(resource, &server)).context("Couldn't sign in. The server's sign-in details don't match its address.")?;
     let issuer = own["authorization_servers"][0].as_str().context("This server doesn't support browser sign-in.")?;
     let supported = || Some(own["scopes_supported"].as_array()?.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "));
     let scope = challenge.scope.clone().or_else(supported);
-    let rules = Rules::of(issuer)?;
+    let rules = Rules::of(issuer, &server)?;
     let door = Door::open()?;
-    let client = register(&rules, &door.address)?;
+    let client = register(&rules, &door.address, &server)?;
     let (verifier, state) = (secret()?, secret()?);
     let mut page = rules.authorization_endpoint.clone();
     page.query_pairs_mut()
@@ -108,7 +113,7 @@ impl Grant {
         let mut form = url::form_urlencoded::Serializer::new(String::new());
         form.extend_pairs(fields).append_pair("client_id", &self.client.id).append_pair("resource", &self.resource);
         form.extend_pairs(self.client.secret.iter().map(|secret| ("client_secret", secret)));
-        let (status, answer) = fetch(&self.token_endpoint, Some(("application/x-www-form-urlencoded", form.finish())))?;
+        let (status, answer) = fetch(&self.token_endpoint, &Url::parse(&self.resource)?, Some(("application/x-www-form-urlencoded", form.finish())))?;
         if matches!(status, 400 | 401) {
             return Ok(None);
         }
@@ -131,9 +136,9 @@ impl Grant {
     }
 }
 
-/// Gets JSON, or sends something first. What is no JSON counts as nothing.
-fn fetch(address: &str, body: Option<(&str, String)>) -> Result<(u16, Value)> {
-    safe(address)?;
+/// Gets JSON from an address that `server` gave, or sends something first. What is no JSON counts as nothing.
+fn fetch(address: &str, server: &Url, body: Option<(&str, String)>) -> Result<(u16, Value)> {
+    safe(address, server)?;
     let mut headers = vec![("Accept", "application/json".to_string())];
     headers.extend(body.as_ref().map(|(kind, _)| ("Content-Type", kind.to_string())));
     let request = Request { address, headers, body: body.map(|(_, body)| body.into_bytes()), follows_redirects: false, patience: web::SOON };
@@ -146,9 +151,9 @@ fn place(address: &Url, name: &str) -> String {
     format!("{}/.well-known/{name}{}", address.origin().ascii_serialization(), address.path().trim_end_matches('/'))
 }
 
-fn first(places: impl IntoIterator<Item = String>) -> Result<Option<Value>> {
+fn first(places: impl IntoIterator<Item = String>, server: &Url) -> Result<Option<Value>> {
     for place in places {
-        let (status, description) = fetch(&place, None)?;
+        let (status, description) = fetch(&place, server, None)?;
         if status == 200 && description.is_object() {
             return Ok(Some(description));
         }
@@ -156,30 +161,29 @@ fn first(places: impl IntoIterator<Item = String>) -> Result<Option<Value>> {
     Ok(None)
 }
 
-fn describe_server(address: &str, challenge: &Challenge) -> Result<Value> {
-    let address = safe(address)?;
-    let root = address.join("/").expect("an address has a root");
-    let usual = [place(&address, "oauth-protected-resource"), place(&root, "oauth-protected-resource")];
-    first(challenge.metadata.clone().into_iter().chain(usual))?.context("This server doesn't support browser sign-in.")
+fn describe_server(server: &Url, challenge: &Challenge) -> Result<Value> {
+    let root = server.join("/").expect("an address has a root");
+    let usual = [place(server, "oauth-protected-resource"), place(&root, "oauth-protected-resource")];
+    first(challenge.metadata.clone().into_iter().chain(usual), server)?.context("This server doesn't support browser sign-in.")
 }
 
-/// Whether a description of `resource` is about the server at `address`.
-fn covers(resource: &str, address: &str) -> bool {
-    let (Ok(resource), Ok(address)) = (Url::parse(resource), Url::parse(address)) else { return false };
+/// Whether a description of `resource` is about `server`.
+fn covers(resource: &str, server: &Url) -> bool {
+    let Ok(resource) = Url::parse(resource) else { return false };
     let path = resource.path().trim_end_matches('/');
-    resource.origin() == address.origin() && address.path().strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    resource.origin() == server.origin() && server.path().strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 impl Rules {
-    fn of(issuer: &str) -> Result<Rules> {
-        let address = safe(issuer)?;
+    fn of(issuer: &str, server: &Url) -> Result<Rules> {
+        let address = safe(issuer, server)?;
         let inside = format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'));
-        let rules = first([place(&address, "oauth-authorization-server"), place(&address, "openid-configuration"), inside])?.context("This server doesn't support browser sign-in.")?;
+        let rules = first([place(&address, "oauth-authorization-server"), place(&address, "openid-configuration"), inside], server)?.context("This server doesn't support browser sign-in.")?;
         // Otherwise one server could send the person to the sign-in of another.
         ensure!(rules["issuer"].as_str().is_some_and(|name| name.trim_end_matches('/') == issuer.trim_end_matches('/')), "Couldn't sign in. The server's sign-in details don't match its address.");
         let has = |list: &str, name: &str| rules[list].as_array().is_some_and(|names| names.iter().any(|known| known == name));
         ensure!(has("code_challenge_methods_supported", "S256"), "Couldn't sign in. The server doesn't support PKCE.");
-        let endpoint = |name: &str| safe(rules[name].as_str().with_context(|| format!("Couldn't sign in. The server has no {name}."))?);
+        let endpoint = |name: &str| safe(rules[name].as_str().with_context(|| format!("Couldn't sign in. The server has no {name}."))?, server);
         Ok(Rules {
             authorization_endpoint: endpoint("authorization_endpoint")?,
             token_endpoint: endpoint("token_endpoint")?.into(),
@@ -190,12 +194,12 @@ impl Rules {
     }
 }
 
-fn register(rules: &Rules, redirect: &str) -> Result<Client> {
+fn register(rules: &Rules, redirect: &str, server: &Url) -> Result<Client> {
     let app = json!({
         "client_name": "Commonplace", "application_type": "native", "redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
         "token_endpoint_auth_method": rules.proof,
     });
-    let (status, client) = fetch(&rules.registration_endpoint, Some(("application/json", app.to_string())))?;
+    let (status, client) = fetch(&rules.registration_endpoint, server, Some(("application/json", app.to_string())))?;
     let id = client["client_id"].as_str().with_context(|| format!("The server refused to register Commonplace (HTTP {status})."))?;
     Ok(Client { id: id.to_string(), secret: client["client_secret"].as_str().map(str::to_string) })
 }
@@ -319,9 +323,17 @@ mod tests {
     }
 
     #[test]
+    fn a_server_on_the_web_never_leads_the_app_to_this_mac() {
+        let [web, mac] = ["https://a.example/mcp", "http://127.0.0.1:1/mcp"].map(|address| Url::parse(address).unwrap());
+        for (address, from_web, from_mac) in [("https://b.example/token", true, true), ("http://127.0.0.1:631/token", false, true), ("http://localhost:631/token", false, true), ("http://b.example/token", false, false), ("file:///etc/hosts", false, false)] {
+            assert_eq!((safe(address, &web).is_ok(), safe(address, &mac).is_ok()), (from_web, from_mac), "{address}");
+        }
+    }
+
+    #[test]
     fn the_description_has_to_be_of_the_server_that_the_person_added() {
         for (resource, is_its_own) in [("https://a.example", true), ("https://a.example/", true), ("https://a.example/mcp", true), ("https://a.example/m", false), ("https://b.example", false), ("http://a.example", false)] {
-            assert_eq!(covers(resource, "https://a.example/mcp"), is_its_own, "{resource}");
+            assert_eq!(covers(resource, &Url::parse("https://a.example/mcp").unwrap()), is_its_own, "{resource}");
         }
     }
 

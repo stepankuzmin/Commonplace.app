@@ -11,6 +11,8 @@ const VERSION: &str = "2025-11-25";
 const WORKING: Duration = Duration::from_secs(120);
 /// The most bytes that the model gets from one call. Claude Code keeps results of more than about 25,000 tokens from the model.
 const LONGEST: usize = 80_000;
+/// The most letters of a reason that a server gives.
+const LONGEST_REASON: usize = 180;
 /// The most bytes that a server may send at once.
 const LARGEST: usize = 16 * 1024 * 1024;
 /// The most pages of tools that the app asks for.
@@ -96,7 +98,7 @@ impl Session {
         }
         let mut message = reply(response, id).map_err(|error| Problem::Failed(error.to_string()))?;
         if !message["error"].is_null() {
-            return Err(Problem::Failed(message["error"]["message"].as_str().unwrap_or("The server returned an error.").to_string()));
+            return Err(Problem::Failed(reason(message["error"]["message"].as_str().unwrap_or("The server returned an error."))));
         }
         Ok(message["result"].take())
     }
@@ -116,11 +118,16 @@ impl Session {
             status => {
                 let body: Value = response.all(LARGEST).ok().and_then(|body| serde_json::from_slice(&body).ok()).unwrap_or_default();
                 let detail = body["error"]["message"].as_str().or(body["error_description"].as_str());
-                let reason = detail.unwrap_or("Check the server URL.");
+                let reason = reason(detail.unwrap_or("Check the server URL."));
                 Err(Problem::Failed(format!("The server returned HTTP {status}. {reason}")))
             }
         }
     }
+}
+
+/// The person reads it in one line of the settings.
+fn reason(words: &str) -> String {
+    words.chars().take(LONGEST_REASON).collect()
 }
 
 /// Finds the answer to a request, alone or in a stream of events with other messages.
@@ -157,10 +164,10 @@ fn said(result: &Value) -> Value {
     if text.is_empty() && !result["structuredContent"].is_null() {
         text = result["structuredContent"].to_string();
     }
-    if result["isError"] == true {
-        return json!({ "error": "tool_failed", "message": text });
-    }
     let end = text.floor_char_boundary(LONGEST);
+    if result["isError"] == true {
+        return json!({ "error": "tool_failed", "message": text[..end] });
+    }
     let mut said = json!({ "text": text[..end] });
     if end < text.len() {
         said["is_cut"] = true.into();
@@ -202,6 +209,24 @@ mod tests {
     }
 
     #[test]
+    fn the_token_never_follows_a_redirect() {
+        let (other, state) = service(false);
+        let address = crate::ai::tests::serve(move |_, _, stream| {
+            std::io::Write::write_all(stream, format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {other}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        });
+        assert!(matches!(Session::open(&address, Some("secret")), Err(Problem::Failed(words)) if words.starts_with("The server returned HTTP 307.")));
+        assert_eq!(state.lock().unwrap().sessions, 0);
+    }
+
+    #[test]
+    fn a_long_reason_of_the_server_is_cut() {
+        let (address, state) = service(false);
+        state.lock().unwrap().is_broken = true;
+        let Err(Problem::Failed(words)) = Session::open(&address, None).unwrap().tools() else { panic!("it listed its tools") };
+        assert!(words.starts_with("Broken.") && words.chars().count() == LONGEST_REASON, "{}", words.len());
+    }
+
+    #[test]
     fn a_page_that_is_no_mcp_server_says_so() {
         let (address, _) = service(false);
         let Some(Problem::Failed(words)) = Session::open(&address.replace("/mcp", "/other"), None).err() else { panic!("it opened") };
@@ -213,6 +238,8 @@ mod tests {
         let result = json!({ "content": [{ "type": "text", "text": "ö".repeat(LONGEST) }] });
         let said = said(&result);
         assert_eq!((said["text"].as_str().unwrap().len(), &said["is_cut"]), (LONGEST, &json!(true)));
+        let failure = super::said(&json!({ "content": result["content"], "isError": true }));
+        assert_eq!((failure["message"].as_str().unwrap().len(), &failure["error"]), (LONGEST, &json!("tool_failed")));
         assert_eq!(super::said(&json!({ "content": [], "structuredContent": { "count": 2 } })), json!({ "text": "{\"count\":2}" }));
     }
 }
