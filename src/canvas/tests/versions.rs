@@ -447,6 +447,22 @@ fn editing_an_answer_uses_the_cards_reading_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn another_font_lays_out_the_questions_and_the_answers_again(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    let texts = |cx: &VisualTestContext| {
+        canvas.read_with(cx, |canvas, _| {
+            let card = &canvas.cards[canvas.index_of("a").unwrap()];
+            (card.question.clone().unwrap(), card.layout.clone())
+        })
+    };
+    let before = texts(cx);
+    canvas.update_in(cx, |canvas, window, cx| canvas.show_fonts(window, cx));
+    cx.run_until_parked();
+    let after = texts(cx);
+    assert!(!std::sync::Arc::ptr_eq(&before.0, &after.0) && !std::sync::Arc::ptr_eq(&before.1, &after.1));
+}
+
+#[gpui::test]
 fn the_answer_makes_room_for_the_question_that_is_changed_above_it(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     let place = |cx: &VisualTestContext| {

@@ -5,6 +5,7 @@ use crate::{
     controls::{self, press, primary, quiet_as},
     ingest,
     settings_sheet::Purpose,
+    text::layout::WRITING_FONT,
     theme::Theme,
 };
 use gpui::{
@@ -301,7 +302,7 @@ impl Canvas {
         let keys = if way == Way::Paste { "⌘↵" } else { "↵" };
         let go = primary("go", go, !is_busy, theme).gap(px(8.)).child(div().text_size(px(11.)).opacity(0.7).child(keys)).when(!is_busy, |button| button.on_click(cx.listener(|canvas, _, window, cx| canvas.submit(window, cx))));
         let area = controls::text_area(field, theme, window, cx).rounded(px(10.)).px(px(13.)).py(px(11.));
-        let area = if way == Way::Link { area.text_size(px(14.)) } else { area.font_family("Charter").text_size(px(17.)).line_height(px(25.)) };
+        let area = if way == Way::Link { area.text_size(px(14.)) } else { area.font_family(WRITING_FONT.name()).text_size(px(17.)).line_height(px(25.)) };
         div()
             .flex()
             .flex_col()

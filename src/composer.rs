@@ -6,8 +6,8 @@ use crate::{
     pictures::{self, Picture, Raw},
     settings::questions::{Questions, THUMBS},
     text::{
-        layout::font_for,
-        markdown::{PLAIN_LINE, Face, Weight},
+        layout::WRITING_FONT,
+        markdown::PLAIN_LINE,
         source::{Look, Part, looks},
     },
     theme::Theme,
@@ -515,7 +515,7 @@ impl Render for Composer {
             }
         };
         let this = cx.entity();
-        let editor = font_for(Face::Mono, Weight::Regular, false);
+        let editor = gpui::font(WRITING_FONT.name());
         let text = div().flex_1().font(editor.clone()).text_color(theme.text).child(Textarea::new(&self.text));
         let text = if self.purpose.is_text() {
             text.px(px(16. * scale)).py(px(14. * scale)).text_size(px(13. * scale * self.letters)).line_height(px(EDIT_LINE * scale * self.letters))

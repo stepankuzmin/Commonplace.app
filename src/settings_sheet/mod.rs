@@ -1,5 +1,6 @@
 //! The settings: one window in the window for every choice that belongs to the person and not to a document.
 
+mod fonts;
 mod model;
 mod picker;
 mod questions;
@@ -28,6 +29,7 @@ pub fn keys() -> Vec<KeyBinding> {
 pub enum Event {
     Theme,
     ReadingSize(f32),
+    Fonts,
     AutoTidy,
     /// Another provider, model or key answers from now on.
     Provider,
@@ -54,6 +56,7 @@ pub struct Sheet {
     section: Section,
     scroll: ScrollHandle,
     editor: Option<questions::Editor>,
+    fonts: Option<fonts::Picker>,
     model: model::Pane,
     /// Why the last choice could not be saved.
     problem: String,
@@ -70,7 +73,7 @@ impl Focusable for Sheet {
 impl Sheet {
     pub fn new(store: Store, section: Section, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let model = model::Pane::new(&store, purpose, window, cx);
-        let mut sheet = Self { store, focus: cx.focus_handle(), section, scroll: ScrollHandle::new(), editor: None, model, problem: String::new() };
+        let mut sheet = Self { store, focus: cx.focus_handle(), section, scroll: ScrollHandle::new(), editor: None, fonts: None, model, problem: String::new() };
         if section == Section::Model {
             sheet.look_up(window, cx);
         }
@@ -81,7 +84,7 @@ impl Sheet {
     pub fn show_model(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
         self.model = model::Pane::new(&self.store, purpose, window, cx);
         self.section = Section::Model;
-        self.editor = None;
+        (self.editor, self.fonts) = (None, None);
         self.look_up(window, cx);
         cx.notify();
     }

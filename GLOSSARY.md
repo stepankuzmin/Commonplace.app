@@ -208,7 +208,7 @@ _Avoid_: Provider, assistant, bot
 The time from when an **Agent** opens a **Canvas** until the person or the **Agent** ends it. New **Questions** in that time wait for the **Agent** and do not go to the **Provider**.
 _Avoid_: Connection, conversation
 
-## Sizes
+## Sizes and fonts
 
 **Reading Size**:
 The person's own text size, which applies to every **Document**.
@@ -217,3 +217,11 @@ _Avoid_: Font size, zoom
 **Text Size**:
 The text size of one **Document**, on top of the **Reading Size**. A **Pinned Window** can have its own.
 _Avoid_: Font scale, zoom
+
+**Reading Font**:
+The font in which the person reads **Documents** and **Questions**. Code has its own.
+_Avoid_: Text font, body font
+
+**Writing Font**:
+The font in which the person writes and edits text.
+_Avoid_: Editor font, code font

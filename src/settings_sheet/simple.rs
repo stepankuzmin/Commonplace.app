@@ -2,7 +2,7 @@
 
 use super::{Event, Sheet, row};
 use crate::{
-    canvas::card::reading_scale,
+    canvas::card::{READING_FONT, WRITING_FONT, reading_scale},
     controls::{self, quiet, quiet_as},
     settings::{self, TIDY_DELAY, TIDY_DELAYS},
     theme::Theme,
@@ -64,7 +64,14 @@ impl Sheet {
             cx.emit(Event::ReadingSize(scale));
         };
         let size = self.stepper(format!("{percent}%"), steps, (percent != 100).then_some(100), choose, theme, cx);
-        div().flex().flex_col().gap(px(8.)).child(row("Theme", "What the canvas follows.", themes, theme)).child(row("Reading size", "Scales every card; each can fine-tune.", size, theme))
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(row("Theme", "What the canvas follows.", themes, theme))
+            .child(row("Reading size", "Scales every card; each can fine-tune.", size, theme))
+            .child(row("Reading font", "For documents, answers and notes.", self.font_button(&READING_FONT, "Reading font", theme, cx), theme))
+            .child(row("Writing font", "For everything you write and edit.", self.font_button(&WRITING_FONT, "Writing font", theme, cx), theme))
     }
 
     pub(super) fn canvas(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {

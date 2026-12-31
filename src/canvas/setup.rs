@@ -118,8 +118,31 @@ impl Canvas {
     fn set_reading_scale(&mut self, scale: f32, window: &mut Window, cx: &mut Context<Self>) {
         card::set_reading_scale(scale);
         self.fit_panes(window);
+        self.lay_out_all(cx);
+    }
+
+    fn lay_out_all(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<String> = self.cards.iter().map(|card| card.id.clone()).collect();
         ids.iter().for_each(|id| self.lay_out_soon(id, cx));
+    }
+
+    /// Shows every text in the fonts that were just chosen.
+    pub(super) fn show_fonts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A layout that is on its way still has the old font.
+        self.layouts.clear();
+        // As after a change of the size, the line at the top of a pane stays there.
+        self.reader.panes.iter_mut().for_each(|pane| pane.em = 0.);
+        self.fit_panes(window);
+        let system = self.system(cx);
+        if let Some(book) = &self.book {
+            for card in &mut self.cards {
+                if let Some(node) = book.node(&card.id) {
+                    card.change(|card| card.fit_question(node, &system));
+                }
+            }
+        }
+        self.lay_out_all(cx);
+        cx.notify();
     }
 
     pub fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -153,6 +176,10 @@ impl Canvas {
             Event::Theme => canvas.everywhere(Self::apply_theme, window, cx),
             Event::AutoTidy => canvas.everywhere(|canvas, _, cx| canvas.read_auto_tidy(cx), window, cx),
             Event::ReadingSize(scale) => canvas.everywhere(|canvas, window, cx| canvas.set_reading_scale(*scale, window, cx), window, cx),
+            Event::Fonts => {
+                card::load_fonts(&canvas.store, cx.text_system());
+                canvas.everywhere(Self::show_fonts, window, cx);
+            }
             Event::Provider => canvas.everywhere(|canvas, _, cx| canvas.look_if_ready(cx), window, cx),
             Event::Close => canvas.close_settings(window, cx),
             Event::Ready => {

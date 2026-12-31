@@ -159,3 +159,43 @@ fn a_test_of_a_model_that_ends_after_the_address_changed_selects_nothing(cx: &mu
     assert_eq!(sheet.read_with(cx, |sheet, _| sheet.model.trial_words().to_string()), "");
     std::fs::remove_dir_all(store.folder()).unwrap();
 }
+
+#[test]
+fn a_chosen_font_is_saved_and_the_usual_one_leaves_no_trace() {
+    // Only the text system of macOS has a list of fonts.
+    let fonts = std::sync::Arc::new(gpui_platform_apple::AppleTextSystem::new());
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, fonts);
+    let (sheet, _, cx) = open(Section::Appearance, &mut cx);
+    let store = sheet.read_with(cx, |sheet, _| sheet.store.clone());
+    let mut choose = |words: &str| {
+        sheet.update_in(cx, |sheet, window, cx| sheet.toggle_fonts(&crate::canvas::card::READING_FONT, window, cx));
+        cx.run_until_parked();
+        cx.simulate_input(words);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let is_closed = sheet.read_with(cx, |sheet, _| sheet.fonts.is_none());
+        cx.simulate_keystrokes("escape");
+        (crate::settings::font(&store, "reading-font"), is_closed)
+    };
+    assert_eq!(choose("georgia"), (Some("Georgia".into()), true));
+    assert_eq!(choose("zapf dingbats"), (Some("Georgia".into()), false), "no font fits, so the list stays open");
+    // Without a search, the first line is the usual font.
+    assert_eq!(choose(""), (None, true));
+    std::fs::remove_dir_all(store.folder()).unwrap();
+}
+
+#[gpui::test]
+fn the_arrows_go_through_the_fonts_and_escape_closes_only_the_list(cx: &mut TestAppContext) {
+    let (sheet, is_closed, cx) = open(Section::Appearance, cx);
+    sheet.update_in(cx, |sheet, window, cx| sheet.toggle_fonts(&crate::canvas::card::WRITING_FONT, window, cx));
+    cx.run_until_parked();
+    let active = |cx: &VisualTestContext| sheet.read_with(cx, |sheet, _| sheet.fonts.as_ref().map(fonts::Picker::active));
+    sheet.update(cx, |sheet, _| sheet.fonts.as_mut().unwrap().show_for_test(&["Menlo", "Monaco"]));
+    cx.simulate_keystrokes("down");
+    assert_eq!(active(cx), Some(1));
+    cx.simulate_keystrokes("down");
+    assert_eq!(active(cx), Some(0));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(active(cx).is_none() && !is_closed.get());
+}

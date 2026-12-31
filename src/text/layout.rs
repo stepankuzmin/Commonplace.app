@@ -7,13 +7,13 @@ use super::{
     markdown::{BODY, Block, Document, Face, Ink, Kind, Marker, Style, Weight},
 };
 use crate::book::blocks::Check;
-use gpui::{Font, FontId, FontStyle, FontWeight, GlyphId, Hsla, TextRun, WindowTextSystem, font, px};
+use gpui::{Font, FontId, FontStyle, FontWeight, GlyphId, Hsla, SharedString, TextRun, TextSystem, WindowTextSystem, font, px};
 use serde_json::Value;
 use std::{
     collections::HashMap,
     ops::Range,
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -180,15 +180,56 @@ pub struct TextLayout {
     pub height: f32,
 }
 
+/// A font that the person can choose.
+pub struct ChosenFont {
+    /// Its name in the preferences.
+    pub setting: &'static str,
+    /// The font until the person chooses one.
+    pub usual: &'static str,
+    chosen: RwLock<Option<SharedString>>,
+}
+
+pub static READING_FONT: ChosenFont = ChosenFont::new("reading-font", "Charter");
+pub static WRITING_FONT: ChosenFont = ChosenFont::new("writing-font", "Menlo");
+
+impl ChosenFont {
+    const fn new(setting: &'static str, usual: &'static str) -> ChosenFont {
+        ChosenFont { setting, usual, chosen: RwLock::new(None) }
+    }
+
+    pub fn name(&self) -> SharedString {
+        self.chosen.read().expect("no thread panics with it").clone().unwrap_or(SharedString::new_static(self.usual))
+    }
+
+    /// A font that is not on this Mac gives way to the usual one.
+    pub fn choose(&self, name: Option<String>, system: &TextSystem) {
+        *self.chosen.write().expect("no thread panics with it") = name.filter(|name| is_usable(name, system)).map(SharedString::from);
+    }
+}
+
+/// The fonts on this Mac that text can be shown in, by name. It loads each of them, which takes a moment.
+pub fn font_names(system: &TextSystem) -> Vec<String> {
+    // The names of the fonts that macOS keeps for itself start with a dot.
+    let mut names: Vec<String> = system.all_font_names().into_iter().filter(|name| !name.starts_with('.') && is_usable(name, system)).collect();
+    names.sort_by_cached_key(|name| name.to_lowercase());
+    names
+}
+
+/// GPUI takes another font for one that is missing or has no Latin letters.
+fn is_usable(name: &str, system: &TextSystem) -> bool {
+    let id = system.resolve_font(&font(name.to_string()));
+    system.get_font_for_id(id).is_some_and(|font| font.family == name)
+}
+
 pub fn font_for(face: Face, weight: Weight, italic: bool) -> Font {
     let mut font = font(match face {
-        Face::Doc => "Charter",
-        Face::Ui => ".SystemUIFont",
-        Face::Mono => "Menlo",
+        Face::Doc => READING_FONT.name(),
+        Face::Ui => ".SystemUIFont".into(),
+        Face::Mono => "Menlo".into(),
     });
     font.weight = match weight {
         Weight::Regular => FontWeight::NORMAL,
-        // Charter and Menlo have no weight between regular and bold.
+        // Many fonts have no weight between regular and bold.
         Weight::Semibold if face == Face::Ui => FontWeight::SEMIBOLD,
         Weight::Semibold | Weight::Bold => FontWeight::BOLD,
     };
@@ -1243,6 +1284,20 @@ impl TextLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_font_that_cannot_be_used_gives_way_to_the_usual_one_and_is_not_listed() {
+        // The app shares its fonts between tests, so this one has its own.
+        let chosen = ChosenFont::new("test-font", "Charter");
+        let system = TextSystem::new(Arc::new(gpui_platform_apple::AppleTextSystem::new()));
+        let mut choose = |name: Option<&str>| {
+            chosen.choose(name.map(String::from), &system);
+            chosen.name()
+        };
+        assert_eq!([Some("Georgia"), Some("No Such Font"), Some("Zapf Dingbats"), Some("Helvetica"), None].map(&mut choose), ["Georgia", "Charter", "Charter", "Helvetica", "Charter"]);
+        let names = font_names(&system);
+        assert!(names.contains(&"Georgia".into()) && !names.iter().any(|name| name == "Zapf Dingbats" || name.starts_with('.')));
+    }
 
     /// Two paragraphs, "gone" and "one". Every letter is 10 wide and every line 20 high.
     fn two_lines() -> TextLayout {

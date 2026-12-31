@@ -11,7 +11,7 @@ use crate::{
     theme::Theme,
 };
 use gpui::{
-    AnyElement, AppContext, Context, Div, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    AnyElement, AppContext, Context, Deferred, Div, ElementId, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Subscription, Task, UniformListScrollHandle, Window, actions, anchored, deferred, div, prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_base::input::{Input, InputEvent, InputState};
@@ -139,6 +139,90 @@ impl Picker {
     }
 }
 
+/// The button that shows a choice and opens the list below it.
+pub(super) fn opener(id: &'static str, label: impl Into<SharedString>, words: impl Into<SharedString>, is_open: bool, is_enabled: bool, theme: &Theme) -> Stateful<Div> {
+    let hover = theme.highlight;
+    press(id, label, theme)
+        .aria_expanded(is_open)
+        .max_w(px(260.))
+        .gap(px(7.))
+        .px(px(8.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(if is_enabled { theme.heading } else { theme.faint })
+        .when(is_open, |button| button.bg(hover))
+        .when(is_enabled, |button| button.hover(move |style| style.bg(hover)))
+        .when(!is_enabled, |button| button.cursor_default())
+        .child(div().min_w_0().truncate().child(words.into()))
+        .child(controls::icon("chevron", 12., theme.faint))
+}
+
+/// One line of a list, with a check mark at what is chosen.
+pub(super) fn option(id: impl Into<ElementId>, label: impl Into<SharedString>, name: impl IntoElement, is_selected: bool, is_active: bool, theme: &Theme) -> Stateful<Div> {
+    let hover = theme.highlight;
+    press(id, label, theme)
+        .role(gpui::Role::ListBoxOption)
+        .aria_selected(is_selected)
+        .tab_stop(false)
+        .h(px(30.))
+        .w_full()
+        .gap(px(7.))
+        .pl(px(5.))
+        .pr(px(8.))
+        .rounded(px(6.))
+        .when(is_active, |row| row.bg(hover))
+        .hover(move |style| style.bg(hover))
+        .child(div().w(px(14.)).flex_none().children(is_selected.then(|| controls::icon("check", 12., theme.accent))))
+        .child(div().flex_1().min_w_0().truncate().font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(if is_selected { theme.heading } else { theme.text }).child(name))
+}
+
+/// A word that marks one line of a list.
+pub(super) fn chip(word: &'static str, theme: &Theme) -> Div {
+    div().flex_none().px(px(7.)).py(px(2.)).rounded_full().bg(theme.accent.opacity(0.1)).text_color(theme.accent).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).child(word)
+}
+
+/// A list with a field that searches it. The arrows go through it, and Escape or a click beside it closes it.
+pub(super) fn searchable(
+    query: &Entity<InputState>,
+    body: Div,
+    close: fn(&mut Sheet, &mut Window, &mut Context<Sheet>),
+    step: fn(&mut Sheet, isize),
+    theme: &Theme,
+    cx: &mut Context<Sheet>,
+) -> [Deferred; 2] {
+    controls::bare_field(query, theme, cx);
+    let search = div().flex().items_center().gap(px(8.)).px(px(10.)).py(px(8.)).border_b_1().border_color(theme.border).child(controls::icon("search", 13., theme.faint)).child(div().flex_1().child(Input::new(query))).child(controls::key_hint("esc", 1., theme));
+    let list = controls::popover(theme)
+        .id("picker")
+        .key_context("Picker")
+        .on_action(cx.listener(move |sheet, _: &Close, window, cx| close(sheet, window, cx)))
+        .on_action(cx.listener(move |sheet, _: &Up, _, cx| {
+            step(sheet, -1);
+            cx.notify();
+        }))
+        .on_action(cx.listener(move |sheet, _: &Down, _, cx| {
+            step(sheet, 1);
+            cx.notify();
+        }))
+        .w(px(340.))
+        .text_size(px(13.))
+        .child(search)
+        .child(body);
+    // A click beside the list closes it and does nothing else.
+    let beside = div().id("beside-picker").occlude().size(px(10000.)).on_mouse_down(MouseButton::Left, cx.listener(move |sheet, _, window, cx| {
+        close(sheet, window, cx);
+        cx.stop_propagation();
+    }));
+    let list = deferred(anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(14.)).child(list)).with_priority(2);
+    [deferred(anchored().position(Default::default()).child(beside)).with_priority(1), list]
+}
+
+/// A button with its list, if that is open.
+pub(super) fn below(button: Stateful<Div>, list: Option<[Deferred; 2]>) -> Div {
+    div().relative().min_w_0().child(button).child(div().absolute().right_0().top(px(34.)).children(list.into_iter().flatten()))
+}
+
 impl Sheet {
     pub(super) fn toggle_picker(&mut self, used_for: Use, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.picker.as_ref().is_some_and(|picker| picker.used_for == used_for) {
@@ -222,7 +306,7 @@ impl Sheet {
 
     fn row(&self, at: usize, picker: &Picker, current: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let line = div().h(px(30.)).w_full().flex().items_center().gap(px(7.));
-        let (id, name, chip, detail) = match (&picker.rows[at], &picker.models) {
+        let (id, name, is_recommended, detail) = match (&picker.rows[at], &picker.models) {
             (Row::Group(name), _) => return line.px(px(8.)).pt(px(6.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.faint).child(*name).into_any_element(),
             (Row::Exact(id), _) if picker.used_for == Use::Answers => (id.clone(), format!("Test “{id}”"), false, "for tools".to_string()),
             (Row::Exact(id), _) => (id.clone(), format!("Use “{id}”"), false, "as-is".to_string()),
@@ -233,24 +317,9 @@ impl Sheet {
             }
             _ => return line.into_any_element(),
         };
-        let is_selected = id == current;
-        let hover = theme.highlight;
-        press(("model", at), name.clone(), theme)
-            .role(gpui::Role::ListBoxOption)
-            .aria_selected(is_selected)
-            .tab_stop(false)
-            .h(px(30.))
-            .w_full()
-            .gap(px(7.))
-            .pl(px(5.))
-            .pr(px(8.))
-            .rounded(px(6.))
-            .when(at == picker.active, |row| row.bg(theme.highlight))
-            .hover(move |style| style.bg(hover))
+        option(("model", at), name.clone(), name, id == current, at == picker.active, theme)
             .on_click(cx.listener(move |sheet, _, window, cx| sheet.take_row(at, window, cx)))
-            .child(div().w(px(14.)).flex_none().children(is_selected.then(|| controls::icon("check", 12., theme.accent))))
-            .child(div().flex_1().min_w_0().truncate().font_weight(if is_selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(if is_selected { theme.heading } else { theme.text }).child(name))
-            .when(chip, |row| row.child(div().flex_none().px(px(7.)).py(px(2.)).rounded_full().bg(theme.accent.opacity(0.1)).text_color(theme.accent).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).child("Recommended")))
+            .when(is_recommended, |row| row.child(chip("Recommended", theme)))
             .child(div().flex_none().text_size(px(11.)).text_color(theme.faint).child(detail))
             .into_any_element()
     }
@@ -313,54 +382,18 @@ impl Sheet {
     /// The button that shows the model and opens the list below it.
     pub(super) fn picker_button(&self, used_for: Use, words: impl Into<SharedString>, is_enabled: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let words = words.into();
-        let hover = theme.highlight;
         let open = self.model.picker.as_ref().filter(|picker| picker.used_for == used_for);
-        let button = press(used_for.setting(), words.clone(), theme)
-            .aria_expanded(open.is_some())
-            .max_w(px(260.))
-            .gap(px(7.))
-            .px(px(8.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(if is_enabled { theme.heading } else { theme.faint })
-            .when(open.is_some(), |button| button.bg(hover))
-            .when(is_enabled, |button| button.hover(move |style| style.bg(hover)).on_click(cx.listener(move |sheet, _, window, cx| sheet.toggle_picker(used_for, window, cx))))
-            .when(!is_enabled, |button| button.cursor_default())
-            .child(div().min_w_0().truncate().child(words))
-            .child(controls::icon("chevron", 12., theme.faint));
+        let button = opener(used_for.setting(), words.clone(), words, open.is_some(), is_enabled, theme)
+            .when(is_enabled, |button| button.on_click(cx.listener(move |sheet, _, window, cx| sheet.toggle_picker(used_for, window, cx))));
         let list = open.map(|picker| {
-            controls::bare_field(&picker.query, theme, cx);
-            let search = div().flex().items_center().gap(px(8.)).px(px(10.)).py(px(8.)).border_b_1().border_color(theme.border).child(controls::icon("search", 13., theme.faint)).child(div().flex_1().child(Input::new(&picker.query))).child(controls::key_hint("esc", 1., theme));
-            let body = controls::popover(theme)
-                .id("picker")
-                .key_context("Picker")
-                .on_action(cx.listener(|sheet, _: &Close, window, cx| sheet.close_picker(window, cx)))
-                .on_action(cx.listener(|sheet, _: &Up, _, cx| {
-                    if let Some(picker) = &mut sheet.model.picker {
-                        picker.step(-1);
-                    }
-                    cx.notify();
-                }))
-                .on_action(cx.listener(|sheet, _: &Down, _, cx| {
-                    if let Some(picker) = &mut sheet.model.picker {
-                        picker.step(1);
-                    }
-                    cx.notify();
-                }))
-                .w(px(340.))
-                .text_size(px(13.))
-                .child(search)
-                .child(self.picker_body(picker, theme, cx));
-            // A click beside the list closes it and does nothing else.
-            let beside = div().id("beside-picker").occlude().size(px(10000.)).on_mouse_down(MouseButton::Left, cx.listener(|sheet, _, window, cx| {
-                sheet.close_picker(window, cx);
-                cx.stop_propagation();
-            }));
-            let list = deferred(anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(14.)).child(body)).with_priority(2);
-            [deferred(anchored().position(Default::default()).child(beside)).with_priority(1), list]
+            let step = |sheet: &mut Sheet, by| {
+                if let Some(picker) = &mut sheet.model.picker {
+                    picker.step(by);
+                }
+            };
+            searchable(&picker.query, self.picker_body(picker, theme, cx), Self::close_picker, step, theme, cx)
         });
-        div().relative().min_w_0().child(button).child(div().absolute().right_0().top(px(34.)).children(list.into_iter().flatten()))
+        below(button, list)
     }
 }
 
