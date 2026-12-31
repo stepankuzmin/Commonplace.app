@@ -80,7 +80,6 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    /// Whether it is a text to read, which is written in the letters in which it is read.
     fn is_text(self) -> bool {
         matches!(self, Purpose::Note { .. } | Purpose::Answer)
     }
@@ -88,6 +87,8 @@ impl Purpose {
 
 /// The size of the letters of a question on its card.
 pub const QUESTION: f32 = 12.;
+/// The height of a line of a note or an answer while it is changed, at the usual text size.
+pub const EDIT_LINE: f32 = 21.;
 
 /// Where a field stands.
 #[derive(Clone, Copy, PartialEq)]
@@ -104,7 +105,7 @@ pub struct Composer {
     text: Entity<TextareaState>,
     /// Whether the text was styled for the dark theme. None after the text has changed.
     styled: Option<bool>,
-    /// Everything is this much larger, to match the zoom of the canvas.
+    /// Everything is this much larger, to match the zoom of the canvas. `set_size` changes it.
     pub scale: f32,
     /// Whether the document is complete, so that questions about it make sense.
     can_ask: bool,
@@ -141,6 +142,28 @@ fn between(above: &str, below: &str) -> (&'static str, &'static str) {
 #[test]
 fn a_picture_in_a_text_gets_its_own_paragraph() {
     assert_eq!([between("", ""), between("a", "b"), between("a\n", "\n\nb"), between("a\n\n", "\nb")], [("", ""), ("\n\n", "\n\n"), ("\n", ""), ("", "\n")]);
+}
+
+#[gpui::test]
+fn the_same_lines_stay_in_sight_when_the_letters_change_their_size(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        cx.set_global(Theme::light());
+        cx.set_global(Questions::default());
+        gpui_base::init(cx);
+    });
+    let (field, cx) = cx.add_window_view(|window, cx| Composer::with_words(&["A line."; 300].join("\n"), 5, Purpose::Answer, Pictures::Ignored, window, cx));
+    cx.run_until_parked();
+    field.update(cx, |field, cx| field.text.update(cx, |text, cx| text.set_scroll_offset(gpui::point(px(0.), px(-10. * EDIT_LINE)), cx)));
+    cx.run_until_parked();
+    for (scale, letters) in [(0.8, 1.), (0.5, 1.5), (1.5, 0.8)] {
+        field.update(cx, |field, cx| {
+            field.set_size(scale, letters, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let above = field.read_with(cx, |field, cx| -f32::from(field.text.read(cx).scroll_offset().y) / (EDIT_LINE * scale * letters));
+        assert!((above - 10.).abs() < 0.1, "{above} lines are above the field at {scale} and {letters}");
+    }
 }
 
 pub const HINT: &str = "Ask or note…";
@@ -194,6 +217,16 @@ impl Composer {
     /// Whether there is something to keep or to ask.
     pub fn has_content(&self, cx: &App) -> bool {
         !self.pictures.is_empty() || !self.draft(cx).is_empty()
+    }
+
+    /// Follows the zoom of the canvas and the text size of the card. A field that grows with its text keeps its scroll in pixels, so it is scaled too.
+    pub fn set_size(&mut self, scale: f32, letters: f32, cx: &mut Context<Self>) {
+        let ratio = scale * letters / (self.scale * self.letters);
+        (self.scale, self.letters) = (scale, letters);
+        let scroll = self.text.read(cx).scroll_offset();
+        if ratio != 1. && scroll.y != px(0.) {
+            self.text.update(cx, |text, cx| text.set_scroll_offset(scroll * ratio, cx));
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -279,11 +312,11 @@ impl Composer {
         let decorate = |(range, look): (Range<usize>, Look)| {
             let style = HighlightStyle {
                 color: match look.part {
-                    Part::Words | Part::Code => None,
-                    Part::Sign => Some(theme.faint),
+                    Part::Words => None,
+                    Part::Code => Some(theme.heading),
+                    Part::Sign => Some(theme.dim),
                     Part::Link => Some(theme.accent),
                 },
-                background_color: (look.part == Part::Code).then_some(theme.code),
                 font_weight: look.is_bold.then_some(FontWeight::BOLD),
                 font_style: look.is_italic.then_some(FontStyle::Italic),
                 strikethrough: look.is_struck.then(|| StrikethroughStyle { thickness: px(1.), color: None }),
@@ -371,7 +404,7 @@ impl Composer {
         if self.text.read(cx).value().is_empty() { self.quick(index, cx) } else { cx.propagate() }
     }
 
-    /// `is_main` is what most people want next. It has the accent color.
+    /// `is_main` is what most people want next. It is darker than the others. The accent color would make it look like a link.
     fn button(&self, id: &'static str, label: impl Into<SharedString>, key: &'static str, (is_on, is_main): (bool, bool), theme: &Theme) -> gpui::Stateful<gpui::Div> {
         let label = label.into();
         let scale = self.scale;
@@ -380,6 +413,7 @@ impl Composer {
             .id(id)
             .role(gpui::Role::Button)
             .aria_label(label.clone())
+            .debug_selector(|| label.to_string())
             .flex()
             .items_center()
             .justify_center()
@@ -389,7 +423,7 @@ impl Composer {
             .rounded(px(8. * scale))
             .text_size(px(11. * scale))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(if is_main && is_on { theme.accent } else { theme.dim })
+            .text_color(if is_main && is_on { theme.heading } else { theme.dim })
             .map(|button| if is_on { button.cursor_pointer().hover(move |style| style.bg(hover).text_color(bold)).active(move |style| style.bg(press)) } else { button.opacity(0.5) })
             .child(label)
             .child(key_hint(key, scale, theme))
@@ -437,7 +471,7 @@ impl Render for Composer {
         let has_draft = self.has_content(cx) || self.is_busy();
         let is_focused = self.focus_handle(cx).contains_focused(window, cx);
         self.text.update(cx, |text, _| {
-            text.set_editor_style(InputEditorStyle { foreground: if matches!(self.place, Place::Question { .. }) { theme.dim } else { theme.text }, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.heading, ..Default::default() })
+            text.set_editor_style(InputEditorStyle { foreground: theme.text, muted_foreground: theme.faint, selection: theme.highlight_strong, caret: theme.accent, ..Default::default() })
         });
         let (edge, line, radius) = match self.place {
             Place::Alone => (if is_focused { theme.focus } else { theme.border }, px(scale), px(12. * scale)),
@@ -465,22 +499,26 @@ impl Render for Composer {
             buttons.flex_wrap().children(quick).when(self.selection, |buttons| buttons.child(div().ml_auto().flex().gap(px(2. * scale)).children(THUMBS.map(thumb))))
         } else {
             let note = |label: &'static str, is_on: bool, is_main: bool, hint: &'static str| self.button("note", label, "↵", (is_on, is_main), &theme).tooltip(tip(hint)).on_click(cx.listener(|composer, _, _, cx| composer.note(false, cx)));
-            let ask = |label: &'static str, is_on: bool, hint: &'static str| self.button("ask", label, "⌘↵", (is_on, true), &theme).tooltip(tip(hint)).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)));
+            let ask = |label: &'static str, is_on: bool, is_main: bool, hint: &'static str| self.button("ask", label, "⌘↵", (is_on, is_main), &theme).tooltip(tip(hint)).on_click(cx.listener(|composer, _, _, cx| composer.ask(cx)));
             let buttons = buttons.justify_end();
             match self.purpose {
-                Purpose::Question => buttons.child(ask("Rewrite", self.can_ask, "Rewrite the answer (Command+Enter)")),
+                Purpose::Question => buttons.child(ask("Rewrite", self.can_ask, true, "Rewrite the answer (Command+Enter)")),
                 Purpose::Answer => buttons.child(note("Save", can_keep, true, "Save as a new version (Enter)")),
-                Purpose::New | Purpose::Note { .. } => {
-                    let can_ask = self.purpose != Purpose::Note { can_ask: false };
+                Purpose::Note { can_ask } => {
+                    let save = note("Save", can_keep, true, "Save note (Enter)");
+                    buttons.when(can_ask, |buttons| buttons.child(ask("Ask", self.can_ask && can_keep, false, "Ask (Command+Enter)"))).child(save)
+                }
+                Purpose::New => {
                     let hint = if self.can_note { "Save note (Enter)" } else { "You can ask about this selection, but you can't add a note." };
-                    buttons.child(note("Note", can_keep && self.can_note, !can_ask, hint)).when(can_ask, |buttons| buttons.child(ask("Ask", self.can_ask && can_keep, "Ask (Command+Enter)")))
+                    buttons.child(note("Note", can_keep && self.can_note, false, hint)).child(ask("Ask", self.can_ask && can_keep, true, "Ask (Command+Enter)"))
                 }
             }
         };
         let this = cx.entity();
-        let text = div().flex_1().text_color(theme.text).child(Textarea::new(&self.text));
+        let editor = font_for(Face::Mono, Weight::Regular, false);
+        let text = div().flex_1().font(editor.clone()).text_color(theme.text).child(Textarea::new(&self.text));
         let text = if self.purpose.is_text() {
-            text.px(px(16. * scale)).py(px(14. * scale)).font(font_for(Face::Doc, Weight::Regular, false)).text_size(px(14. * scale * self.letters)).line_height(px(24. * scale * self.letters))
+            text.px(px(16. * scale)).py(px(14. * scale)).text_size(px(13. * scale * self.letters)).line_height(px(EDIT_LINE * scale * self.letters))
         } else {
             text.px(px(14. * scale)).py(px(11. * scale)).text_size(px(13. * scale)).line_height(px(19.5 * scale))
         };
@@ -518,7 +556,6 @@ impl Render for Composer {
         .absolute()
         .size_full();
         if let Place::Question { left, top, width, .. } = self.place {
-            // The letters are the ones in which the card shows the question, with its first mark.
             let words = div()
                 .absolute()
                 .left(left)
@@ -526,10 +563,10 @@ impl Render for Composer {
                 .w(width)
                 .block_mouse_except_scroll()
                 .flex()
-                .font(font_for(Face::Doc, Weight::Regular, true))
+                .font(editor)
                 .text_size(px(QUESTION * scale))
                 .line_height(px(QUESTION * PLAIN_LINE * scale))
-                .text_color(theme.dim)
+                .text_color(theme.text)
                 .child("“")
                 .child(div().flex_1().min_w_0().child(Textarea::new(&self.text)))
                 .child(measure);

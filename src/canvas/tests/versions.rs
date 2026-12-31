@@ -429,6 +429,24 @@ fn a_question_goes_out_again_without_the_pictures_that_were_refused(cx: &mut Tes
 }
 
 #[gpui::test]
+fn editing_an_answer_uses_the_cards_reading_size(cx: &mut TestAppContext) {
+    let (canvas, cx) = open_book(tree(), cx);
+    canvas.update_in(cx, |canvas, window, cx| {
+        let index = canvas.index_of("a").unwrap();
+        canvas.cards[index].text_scale = 1.1;
+        canvas.write_answer("a".into(), &["All rabbits can dig."; 50].join("\n"), window, cx);
+    });
+    cx.run_until_parked();
+    canvas.read_with(cx, |canvas, cx| {
+        let field = canvas.writing_in().unwrap();
+        assert_eq!(field.read(cx).letters, card::em_for(card::EM, 1.1) / card::EM);
+        let card = &canvas.cards[canvas.index_of("a").unwrap()];
+        let height = f32::from(field.read(cx).height) / field.read(cx).scale;
+        assert!(height > 0. && height <= card.max_h - card::HEAD, "{height}");
+    });
+}
+
+#[gpui::test]
 fn the_answer_makes_room_for_the_question_that_is_changed_above_it(cx: &mut TestAppContext) {
     let (canvas, cx) = open_book(tree(), cx);
     let place = |cx: &VisualTestContext| {

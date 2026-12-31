@@ -29,8 +29,6 @@ const READABLE: f32 = 0.6;
 
 /// The space around the words in a field, with its line.
 const INSET: (f32, f32) = (17., 15.);
-/// The height of a line in a field.
-const LINE: f32 = 24.;
 
 /// What is written, and where.
 #[derive(Clone, PartialEq)]
@@ -161,7 +159,15 @@ impl Canvas {
         let id = self.cards[card].id.clone();
         let Some((text, can_ask)) = self.book.as_ref().and_then(|book| Some((book.node(&id)?.markdown.clone(), book.can_become_question(&id)))) else { return };
         self.selection = None;
-        self.write(What::Note(id), &text, 40, can_ask, Pictures::InText, window, cx);
+        self.write(What::Note(id), &text, self.edit_rows(card), can_ask, Pictures::InText, window, cx);
+    }
+
+    /// On a low card the field grows past the card, as far as a new note does.
+    fn edit_rows(&self, index: usize) -> usize {
+        let card = self.cards[index].live();
+        let room = card.max_h.max(TALLEST) - HEAD - FOOT - 2. * INSET.1;
+        let letters = card::em_for(EM, card.text_scale) / EM;
+        (room / (composer::EDIT_LINE * letters)) as usize
     }
 
     /// Changes an answer where it stands.
@@ -169,7 +175,14 @@ impl Canvas {
         self.selection = None;
         // In the reader the field has the height of the pane at most, and its text scrolls.
         let pane = self.reader.index_of(&id).filter(|_| self.reader.is_shown).map(|pane| &self.reader.panes[pane]);
-        let rows = pane.map_or(40, |pane| ((f32::from(self.reader_area().size.height) - BAR - FOOT - 3. * INSET.1) / (LINE * pane.em / EM)).max(3.) as usize);
+        let rows = if let Some(pane) = pane {
+            let room = f32::from(self.reader_area().size.height) - BAR - FOOT - 3. * INSET.1;
+            (room / (composer::EDIT_LINE * pane.em / EM)).max(3.) as usize
+        } else if let Some(card) = self.index_of(&id) {
+            self.edit_rows(card)
+        } else {
+            return;
+        };
         self.write(What::Answer(id), text, rows, false, Pictures::InText, window, cx);
     }
 
@@ -486,7 +499,10 @@ impl Canvas {
         let is_answer = matches!(writing.what, What::Answer(_));
         let top = strip_place(shown, &view).filter(|_| !is_answer).map_or(view.origin.y, |(strip, _)| strip.top());
         let letters = if is_answer { shown.em / EM } else { 1. };
-        writing.field.update(cx, |field, _| (field.scale, field.letters, field.least, field.place) = (1., letters, 0., Place::Alone));
+        writing.field.update(cx, |field, cx| {
+            (field.least, field.place) = (0., Place::Alone);
+            field.set_size(1., letters, cx);
+        });
         // It never reaches over the bar or below the window, however far the text is scrolled.
         let (first, last) = (view.clip.top() + px(BAR), view.clip.bottom() - writing.field.read(cx).height - px(INSET.1));
         let field = div().absolute().left(view.origin.x - px(INSET.0)).top((top - px(INSET.1)).min(last).max(first)).w(px(shown.layout_width() + 2. * INSET.0));
@@ -501,7 +517,7 @@ impl Canvas {
         let can_ask = if writing.parent.is_some() { self.parent_in_writing().is_some_and(|parent| !self.cards[parent].is_busy()) } else { is_complete };
         let hint = self.field_hint(cx);
         writing.field.update(cx, |field, cx| {
-            field.scale = scale;
+            field.set_size(scale, 1., cx);
             field.set_can_ask(can_ask, hint, window, cx);
         });
         let width = if writing.parent.is_some() { CHILD_SIZE.0 } else { NEW.0 };
@@ -520,7 +536,7 @@ impl Canvas {
             What::Note(id) | What::Answer(id) | What::Question(id) => {
                 let card = self.index_of(id)?;
                 let (camera, live) = (self.camera_of(card), self.cards[card].live());
-                (camera, live.frame(), live.text_scale as f32, self.edge_of(card, live, camera.scale, &theme), live.writing.map(|_| live.question_origin()))
+                (camera, live.frame(), card::em_for(EM, live.text_scale) / EM, self.edge_of(card, live, camera.scale, &theme), live.writing.map(|_| live.question_origin()))
             }
         };
         let scale = camera.scale;
@@ -536,8 +552,7 @@ impl Canvas {
         };
         writing.field.update(cx, |field, cx| {
             field.place = place;
-            field.scale = scale;
-            field.letters = letters;
+            field.set_size(scale, letters, cx);
             field.least = room;
             field.set_can_ask(true, HINT, window, cx);
         });
